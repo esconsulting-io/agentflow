@@ -7,6 +7,7 @@ from framework.services.agent_chat_error_classifier import (
     enrich_error_info,
     error_part_extra_metadata,
 )
+from framework.services.artifact_service import ArtifactPresentationContractError
 
 
 def _exception_named(name: str, message: str) -> BaseException:
@@ -91,6 +92,17 @@ def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> N
     )
 
 
+def test_classifies_transport_failures_for_evaluation_accounting() -> None:
+    assert classify_agent_chat_error(error_type="Timeout")["error_category"] == "provider_timeout"
+    assert classify_agent_chat_error(exc=ConnectionError("connection reset"))["error_category"] == "network"
+    assert classify_agent_chat_error(error_type="RateLimitError")["error_category"] == "provider_rate_limit"
+    assert classify_agent_chat_error(status_code=408) == {
+        "error_source": "agentflow",
+        "error_category": "request_timeout",
+        "retryable": True,
+    }
+
+
 def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget() -> None:
     provider_extensible_budget = classify_agent_chat_error(error_type="BudgetLimitReached")
     assert provider_extensible_budget == {
@@ -116,32 +128,83 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
     assert classify_agent_chat_error(error_type="HistoryBudgetExceeded")["error_category"] == "request_too_large"
 
 
-def test_every_pricing_error_a_user_can_hit_is_model_policy_with_an_action() -> None:
-    """Enumerated from the runtime's own classes, so an unmapped pricing error fails here."""
+@pytest.mark.parametrize(
+    ("error_type", "category", "retryable"),
+    [
+        ("BudgetAdmissionDenied", "budget_limit", False),
+        ("ReservationDenied", "budget_limit", False),
+        ("BudgetAdmissionUnavailable", "budget_unavailable", True),
+        ("BudgetEnforcementUnavailable", "budget_unavailable", True),
+        ("BudgetCounterAuthorityMissing", "budget_unavailable", True),
+        ("BudgetCounterFenceChanged", "budget_unavailable", True),
+        ("BudgetRedisUnavailable", "budget_unavailable", True),
+        ("AuthorityUnavailable", "budget_unavailable", True),
+        ("AuthorityConflict", "budget_unavailable", True),
+    ],
+)
+def test_classifies_canonical_budget_admission_outcomes(error_type: str, category: str, retryable: bool) -> None:
+    result = classify_agent_chat_error(error_type=error_type)
+
+    assert result == {
+        "error_source": "agentflow",
+        "error_category": category,
+        "retryable": retryable,
+    }
+
+
+def _runtime_error_types(base: type) -> list[str]:
     from framework.llm import litellm_service
 
-    pricing_error_types = sorted(
-        {
-            value.__name__
-            for value in vars(litellm_service).values()
-            if isinstance(value, type)
-            and issubclass(value, litellm_service.ModelPricingMissingError)
-            and value.__module__ == litellm_service.__name__
-        }
+    return sorted(
+        value.__name__
+        for value in vars(litellm_service).values()
+        if isinstance(value, type) and issubclass(value, base) and value.__module__ == litellm_service.__name__
     )
-    assert pricing_error_types == ["ModelPricingMissingError", "ProviderCostReceiptMissingError"]
 
-    for error_type in pricing_error_types:
-        classification = classify_agent_chat_error(
-            exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"),
-        )
-        assert classification["error_category"] == "model_policy", error_type
-        assert classification["error_source"] == "agentflow", error_type
-        assert classification["retryable"] is False, error_type
-        assert classification["model"] == "openai/gpt-5.4-mini", error_type
-        user_message = classification["user_message"]
-        assert "model" in user_message.lower(), error_type
-        assert user_message.endswith("."), error_type
+
+def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_distinct() -> None:
+    """Enumerated from the runtime's own classes, so a new error in either family is classified here.
+
+    Catches a dispatched request whose provider omitted its charge being filed as
+    ``model_policy``: evaluations treat that category as "nothing was sent", so
+    real provider spend was reported as a failed attempt with $0 known cost.
+    """
+    from framework.llm import litellm_service
+
+    refusal_types = _runtime_error_types(litellm_service.ModelPricingMissingError)
+    unknown_charge_types = _runtime_error_types(litellm_service.ProviderChargeUnknownError)
+    assert refusal_types == ["ModelPricingMissingError"]
+    assert unknown_charge_types == [
+        "ProviderBillableUsageMissingError",
+        "ProviderChargeUnknownError",
+        "ProviderCostReceiptMissingError",
+        "StreamTokenCountingError",
+    ]
+
+    categories = {
+        error_type: classify_agent_chat_error(exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"))
+        for error_type in [*refusal_types, *unknown_charge_types]
+        if error_type != "ProviderChargeUnknownError"
+    }
+    categories["ProviderChargeUnknownError"] = classify_agent_chat_error(
+        exc=litellm_service.ProviderChargeUnknownError("openai/gpt-5.4-mini", "served model has no price")
+    )
+    # A failure persisted before the fix carries only its type name, as does a
+    # generic accounting failure that may follow dispatch.
+    categories["LLMUsageAccountingError"] = classify_agent_chat_error(
+        error_type="LLMUsageAccountingError", model="openai/gpt-5.4-mini"
+    )
+    assert {
+        error_type: (c["error_category"], c["error_source"], c["retryable"], c["model"])
+        for error_type, c in categories.items()
+    } == {
+        "ModelPricingMissingError": ("model_policy", "agentflow", False, "openai/gpt-5.4-mini"),
+        "ProviderBillableUsageMissingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "ProviderChargeUnknownError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "ProviderCostReceiptMissingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "StreamTokenCountingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "LLMUsageAccountingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+    }
 
 
 def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_message() -> None:
@@ -334,6 +397,17 @@ def test_validation_errors_are_non_retryable_agentflow_validation_errors() -> No
         assert result["error_source"] == "agentflow"
         assert result["error_category"] == "validation_error"
         assert result["retryable"] is False
+
+
+def test_artifact_presentation_contract_violation_is_a_non_retryable_model_output_error() -> None:
+    """A model presenting an artifact it never created is a model fault, not an internal error."""
+    exc = ArtifactPresentationContractError("Presented artifact 'art_email_draft' does not exist.")
+
+    for result in (
+        classify_agent_chat_error(exc=exc),
+        classify_agent_chat_error(error_type="ArtifactPresentationContractError", error_message=str(exc)),
+    ):
+        assert result == {"error_source": "agentflow", "error_category": "model_output_contract", "retryable": False}
 
 
 def test_classifies_auth_access_and_unknown_errors() -> None:

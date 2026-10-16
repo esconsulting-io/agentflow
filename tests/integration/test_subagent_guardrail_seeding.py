@@ -176,7 +176,7 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
         async def _fail_seeding(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("simulated guardrail seeding failure")
 
-        monkeypatch.setattr(db, "assign_guardrail_if_absent_in_session", _fail_seeding)
+        monkeypatch.setattr(db, "assign_guardrails_if_absent_in_session", _fail_seeding)
         with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
             await SubAgentService.create_sub_agent(
                 parent_agent_id=parent_id,

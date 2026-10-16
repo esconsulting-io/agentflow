@@ -24,19 +24,31 @@ ERROR_CLASSIFICATION_KEYS = (
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
-# Every pricing-family failure a user can reach before or after dispatch. Each
-# one is a model-policy problem with an action the user can actually take, so
-# none of them may fall through to a bare ``internal_error``.
+# A pricing refusal happens before dispatch: nothing was sent, nothing charged.
 _MODEL_PRICING_USER_MESSAGES = {
     "ModelPricingMissingError": (
         "This model has no active price list, so AgentFlow cannot bill the request and did not send it. "
         "Choose another model, or ask an admin to publish its rate card."
     ),
-    "ProviderCostReceiptMissingError": (
-        "The provider did not return an exact cost for this request, so AgentFlow stopped rather than "
-        "record unpriced spend. Retry, or choose another model if it keeps happening."
-    ),
 }
+# Accounting failures whose request may already have been sent and charged: the
+# provider omitted its charge or usage, or AgentFlow could not record it. Distinct
+# from a pre-dispatch policy refusal, because money may have moved. The generic
+# accounting error is included because most of its raises follow dispatch; for the
+# few that precede it, "possibly charged" is the safe reading.
+_CHARGE_UNKNOWN_ERROR_TYPES = frozenset(
+    {
+        "ProviderChargeUnknownError",
+        "ProviderCostReceiptMissingError",
+        "ProviderBillableUsageMissingError",
+        "StreamTokenCountingError",
+        "LLMUsageAccountingError",
+    }
+)
+_CHARGE_UNKNOWN_USER_MESSAGE = (
+    "AgentFlow could not confirm what this request cost, so it is treated as possibly charged and its "
+    "budget hold stays in place."
+)
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 # Every reasoning rejection the resolver and the dispatch-time clamp raise. The
 # message already names the model and the supported alternative, so it is shown
@@ -88,7 +100,24 @@ _PROVIDER_RATE_LIMIT_TYPES = {
 _PROVIDER_TIMEOUT_TYPES = {
     "Timeout",
     "StreamIdleTimeout",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "LiteLLMTimeout",
     "provider_timeout",
+}
+_NETWORK_ERROR_TYPES = {
+    "ConnectionError",
+    "ConnectionResetError",
+    "BrokenPipeError",
+    "NetworkError",
+    "ConnectError",
+    "ReadError",
+    "WriteError",
+    "RemoteProtocolError",
+    "LiteLLMAPIConnectionError",
+    "network",
 }
 _PROVIDER_UNAVAILABLE_TYPES = {
     "APIConnectionError",
@@ -195,6 +224,8 @@ def _default_retryable(category: str) -> bool:
         "provider_rate_limit",
         "provider_timeout",
         "provider_unavailable",
+        "request_timeout",
+        "budget_unavailable",
         "agent_rate_limit",
         "tool_rate_limit",
         "tool_failure",
@@ -214,6 +245,8 @@ def _category_from_status(status_code: int | None) -> str | None:
         return "access_denied"
     if status_code == 404:
         return "not_found"
+    if status_code == 408:
+        return "request_timeout"
     if status_code == 413:
         return "request_too_large"
     if status_code == 429:
@@ -237,6 +270,8 @@ def _category_from_error(
     if prefer_status_code and (status_category := _category_from_status(status_code)):
         return status_category
 
+    if error_type == "RunBudgetReached":
+        return "run_budget"
     if error_type in {
         "BudgetLimitReached",
         "TenantBudgetExceeded",
@@ -244,8 +279,20 @@ def _category_from_error(
         "tenant_budget_exceeded",
     }:
         return "tenant_budget"
-    if error_type in {"UserBudgetExceeded", "user_budget_exceeded"}:
+    if error_type in {"UserBudgetExceeded", "UserBudgetLimitReached", "user_budget_exceeded"}:
         return "user_budget"
+    if error_type in {"BudgetAdmissionDenied", "ReservationDenied"}:
+        return "budget_limit"
+    if error_type in {
+        "BudgetAdmissionUnavailable",
+        "BudgetEnforcementUnavailable",
+        "BudgetCounterAuthorityMissing",
+        "BudgetCounterFenceChanged",
+        "BudgetRedisUnavailable",
+        "AuthorityUnavailable",
+        "AuthorityConflict",
+    }:
+        return "budget_unavailable"
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
     if (
@@ -253,6 +300,8 @@ def _category_from_error(
         or error_type in _MODEL_PRICING_USER_MESSAGES
     ):
         return "model_policy"
+    if error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
+        return "charge_unknown"
     if error_type == "PromptConfigReadTimeout":
         return "required_context"
     if error_type == "HistoryBudgetExceeded":
@@ -263,8 +312,13 @@ def _category_from_error(
         return "tool_approval"
     if error_type in {"VALIDATION_ERROR", "ToolValidationError"}:
         return "validation_error"
-    if error_type == "ResponseFormatValidationError":
+    if error_type in {"ResponseFormatValidationError", "ResponseOutputLimitExceeded"}:
         return "response_format"
+    if error_type == "ArtifactPresentationContractError":
+        return "model_output_contract"
+
+    if error_type in _NETWORK_ERROR_TYPES:
+        return "network"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
@@ -358,6 +412,8 @@ def classify_agent_chat_error(
     explicit_retryable = retryable
     if explicit_retryable is None and isinstance(exc, ToolError):
         explicit_retryable = exc.is_retryable
+    if effective_error_type == "ResponseOutputLimitExceeded":
+        explicit_retryable = False
 
     result: dict[str, Any] = {
         "error_source": _source_for_category(category),
@@ -370,6 +426,10 @@ def classify_agent_chat_error(
         result["user_message"] = (
             "The monthly AI budget has been reached. Contact an admin to request an increased budget."
         )
+    elif effective_error_type == "UserBudgetLimitReached":
+        result["user_message"] = (
+            "Your monthly AI budget has been reached. Contact an admin to request an increased budget."
+        )
     elif effective_error_type == "PromptConfigReadTimeout":
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:
@@ -378,6 +438,8 @@ def classify_agent_chat_error(
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
     elif effective_error_type in _MODEL_PRICING_USER_MESSAGES:
         result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
+    elif effective_error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
+        result["user_message"] = _CHARGE_UNKNOWN_USER_MESSAGE
     elif effective_error_type == REASONING_ERROR_TYPE and (reasoning_message := _clean_string(effective_error_message)):
         result["user_message"] = reasoning_message
     if clean_provider:

@@ -196,9 +196,9 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
 @pytest.mark.parametrize(
     ("model", "configured", "expected"),
     [
-        # Unconfigured: ``None`` lets the LLM service apply the model default, as the turn does.
-        ("anthropic/claude-opus-4-8", {}, None),
-        ("anthropic/claude-sonnet-5", {}, None),
+        # Unconfigured: the model's catalog default, as the turn sends it.
+        ("anthropic/claude-opus-4-8", {}, ReasoningConfig(mode="enabled")),
+        ("anthropic/claude-sonnet-5", {}, ReasoningConfig(mode="enabled")),
         ("anthropic/claude-opus-4-8", {"reasoning_effort": "high"}, ReasoningConfig(mode="effort", effort="high")),
         (
             "anthropic/claude-opus-5",
@@ -211,7 +211,7 @@ async def test_adaptive_anthropic_warm_sends_the_reasoning_the_agent_turn_sends(
     monkeypatch: pytest.MonkeyPatch,
     model: str,
     configured: dict,
-    expected: ReasoningConfig | None,
+    expected: ReasoningConfig,
 ) -> None:
     """Adaptive thinking keys the tools+system cache on effort; any other effort warms a cache the turn never reads."""
     set_tenant_context("tenant-x")

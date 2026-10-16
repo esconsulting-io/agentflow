@@ -1,0 +1,786 @@
+{
+  "source": "GET https://openrouter.ai/api/v1/models",
+  "captured_at": "2026-10-10",
+  "recovery": {
+    "reconstructed_at": "2026-10-15",
+    "original_fixture_sha256": "04229fae5b9d19d7ef9f02f35eeb28af060606ebeedb107c5e75b26cd493c819",
+    "original_response_recovered": false,
+    "public_response_sha256": "294874dbd64621cc679540a554558abd8b4e3462ac7c8feabcac5fc2407485cc",
+    "historical_row_evidence": [
+      {
+        "id": "anthropic/claude-haiku-4.5",
+        "source": "retained_20260927_projection",
+        "sha256": "5cefc7de35861dbbde4a2894f09844814b6e77870a35714471c0969e7701acb8"
+      },
+      {
+        "id": "anthropic/claude-opus-4.8",
+        "source": "public_20261015_response",
+        "sha256": "434c7091d0e973e200cf56eae3e96284958b505002d6072325fca39f3354b891"
+      },
+      {
+        "id": "anthropic/claude-sonnet-4.6",
+        "source": "retained_20260927_projection",
+        "sha256": "9c84304a441071b9e66388f4cf23410ca42cb1fa35dab3282e745226a7c6220a"
+      },
+      {
+        "id": "cohere/north-mini-code:free",
+        "source": "retained_20260927_projection",
+        "sha256": "b5882a52c8042a313380f73e1fd1384b44718be81be851c1de53bee17010e568"
+      },
+      {
+        "id": "deepseek/deepseek-v4-flash",
+        "source": "retained_20260927_projection",
+        "sha256": "a40e4e34ab78108def4eb02c69cb93da1060514f5dd0f0ed27f7346e18a6ddb9"
+      },
+      {
+        "id": "deepseek/deepseek-v4-pro",
+        "source": "retained_20260927_projection",
+        "sha256": "5e7b07232030b59535aa019fd52280a0fa3098a2cbea8f303f0ee71249d751e4"
+      },
+      {
+        "id": "google/gemini-3.1-pro-preview",
+        "source": "retained_20260927_projection",
+        "sha256": "6d7f0b2980cd20638f1e2d4869c60de200a1b28de86d9a6fc2c1acc03b5dd002"
+      },
+      {
+        "id": "google/gemini-3.5-flash",
+        "source": "retained_20260927_projection",
+        "sha256": "8d0f9fc8e1ea4aa370fd114af01064c9476bc4f202fde4f5af9a461196184077"
+      },
+      {
+        "id": "google/gemma-3-27b-it",
+        "source": "retained_20260927_projection",
+        "sha256": "7f301f8dc9040615513b0dfd048f669f4bc6e035a1c3ad25b7571adfecc58737"
+      },
+      {
+        "id": "meta-llama/llama-3.3-70b-instruct",
+        "source": "retained_20260927_projection",
+        "sha256": "70d2cd389278e7a7198688b77f2b9647b778b82decd0fe861c78c67cd42f3d6f"
+      },
+      {
+        "id": "meta/muse-spark-1.1",
+        "source": "retained_20260927_projection",
+        "sha256": "ebdf54db6e205be38b8bc09984b4bda33317391e630a2b51b9bad44f81a1bd38"
+      },
+      {
+        "id": "minimax/minimax-m3",
+        "source": "retained_20260927_projection",
+        "sha256": "c4fe50a183d97c5dcd72776c087f341d4f0291de9e813f300d17f594f132dd6f"
+      },
+      {
+        "id": "mistralai/codestral-2508",
+        "source": "retained_20260927_projection",
+        "sha256": "841f1c9702d39219cceded9bf3b125858a68f49bf27a55286ae044bea182b47a"
+      },
+      {
+        "id": "mistralai/mistral-large-2512",
+        "source": "retained_20260927_projection",
+        "sha256": "02261d0ce2cbf49fc44cda7bb3c6d173d3bfed7a369861f9c2a3f00f42b9fa58"
+      },
+      {
+        "id": "moonshotai/kimi-k3",
+        "source": "retained_20260927_projection",
+        "sha256": "72a67bd6587ace60452657bc92a54a4b6a7c966526cc14b5ad6e5a4bd32b3b2b"
+      },
+      {
+        "id": "openai/gpt-5.4",
+        "source": "public_20261015_response",
+        "sha256": "ff12cf56cdc9049bc5733e08be9ec5424310a1cabaae273d0c79e96e89a70660"
+      },
+      {
+        "id": "openai/gpt-5.4-mini",
+        "source": "public_20261015_response",
+        "sha256": "f83041e10ca489201c563ae27ade95e99864066fa5702f6865824b05ee5a7ea5"
+      },
+      {
+        "id": "openai/gpt-5.4-nano",
+        "source": "public_20261015_response",
+        "sha256": "9806f7b6d38d9b657e4a7e892bd75dd3661c52936a79815f8e713cf970154463"
+      },
+      {
+        "id": "openai/gpt-oss-safeguard-20b",
+        "source": "retained_20260927_projection",
+        "sha256": "fb589fdc9fcffcd07d153b75f0c13d73024ada2c180cc7f105ac47ad87095cc4"
+      },
+      {
+        "id": "poolside/laguna-s-2.1",
+        "source": "retained_20260927_projection",
+        "sha256": "5aa920645725019d8b3997212be692ed89215aa4875cdad9b4b88822f738278f"
+      },
+      {
+        "id": "qwen/qwen3-235b-a22b-thinking-2507",
+        "source": "public_20261015_response",
+        "sha256": "19d979a4601e8d2459cb572706f0acf9a517ddd894a601a564ce2f3adf1ac477"
+      },
+      {
+        "id": "qwen/qwen3.7-max",
+        "source": "retained_20260927_projection",
+        "sha256": "17806b8917e52de1ee1d3929a14d96b44931543231df5a543caadcfe800c1dcc"
+      },
+      {
+        "id": "thinkingmachines/inkling",
+        "source": "retained_20260927_projection",
+        "sha256": "53ce4213eb85f0be2edaabe184f73e715692748d66af087c145c16e544d99c4a"
+      },
+      {
+        "id": "x-ai/grok-4.3",
+        "source": "retained_20260927_projection",
+        "sha256": "f4fe531cae9ab9e160740fd53afb9a4a9d849e533daf372f324a2539fc90c00b"
+      },
+      {
+        "id": "z-ai/glm-5.2",
+        "source": "retained_20260927_projection",
+        "sha256": "236a6342318341d9c6ce5e9afac24120740f856a363be5eead9c3a0a7ea0f537"
+      }
+    ]
+  },
+  "data": [
+    {
+      "id": "anthropic/claude-haiku-4.5",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_completion_tokens",
+        "max_tokens",
+        "reasoning",
+        "response_format",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false
+      }
+    },
+    {
+      "id": "anthropic/claude-opus-4.8",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_completion_tokens",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "stop",
+        "structured_outputs",
+        "tool_choice",
+        "tools",
+        "verbosity"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": false,
+        "supported_efforts": [
+          "max",
+          "xhigh",
+          "high",
+          "medium",
+          "low"
+        ],
+        "default_effort": "high"
+      }
+    },
+    {
+      "id": "anthropic/claude-sonnet-4.6",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_completion_tokens",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p",
+        "verbosity"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "supported_efforts": [
+          "max",
+          "high",
+          "medium",
+          "low"
+        ],
+        "default_effort": "medium"
+      }
+    },
+    {
+      "id": "cohere/north-mini-code:free",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "max_tokens",
+        "presence_penalty",
+        "reasoning",
+        "seed",
+        "stop",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false
+      }
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "logit_bias",
+        "logprobs",
+        "max_completion_tokens",
+        "max_tokens",
+        "min_p",
+        "presence_penalty",
+        "reasoning",
+        "reasoning_effort",
+        "repetition_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_a",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "supported_efforts": [
+          "xhigh",
+          "high"
+        ],
+        "default_effort": "high"
+      }
+    },
+    {
+      "id": "deepseek/deepseek-v4-pro",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "logit_bias",
+        "logprobs",
+        "max_completion_tokens",
+        "max_tokens",
+        "min_p",
+        "presence_penalty",
+        "reasoning",
+        "reasoning_effort",
+        "repetition_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "supported_efforts": [
+          "xhigh",
+          "high"
+        ],
+        "default_effort": "high"
+      }
+    },
+    {
+      "id": "google/gemini-3.1-pro-preview",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": true,
+        "supported_efforts": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "default_effort": "medium"
+      }
+    },
+    {
+      "id": "google/gemini-3.5-flash",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": true,
+        "default_enabled": true,
+        "supported_efforts": [
+          "high",
+          "medium",
+          "low",
+          "minimal"
+        ],
+        "default_effort": "medium"
+      }
+    },
+    {
+      "id": "google/gemma-3-27b-it",
+      "supported_parameters": [
+        "frequency_penalty",
+        "logit_bias",
+        "logprobs",
+        "max_tokens",
+        "min_p",
+        "presence_penalty",
+        "repetition_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ]
+    },
+    {
+      "id": "meta-llama/llama-3.3-70b-instruct",
+      "supported_parameters": [
+        "frequency_penalty",
+        "logit_bias",
+        "logprobs",
+        "max_tokens",
+        "min_p",
+        "presence_penalty",
+        "repetition_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ]
+    },
+    {
+      "id": "meta/muse-spark-1.1",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "repetition_penalty",
+        "response_format",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": true,
+        "supported_efforts": [
+          "xhigh",
+          "high",
+          "medium",
+          "low",
+          "minimal"
+        ],
+        "default_effort": "medium"
+      }
+    },
+    {
+      "id": "minimax/minimax-m3",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "logit_bias",
+        "logprobs",
+        "max_tokens",
+        "min_p",
+        "presence_penalty",
+        "reasoning",
+        "repetition_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false
+      }
+    },
+    {
+      "id": "mistralai/codestral-2508",
+      "supported_parameters": [
+        "frequency_penalty",
+        "max_tokens",
+        "prediction",
+        "presence_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p"
+      ]
+    },
+    {
+      "id": "mistralai/mistral-large-2512",
+      "supported_parameters": [
+        "frequency_penalty",
+        "max_tokens",
+        "presence_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "logit_bias",
+        "logprobs",
+        "max_tokens",
+        "min_p",
+        "presence_penalty",
+        "reasoning",
+        "reasoning_effort",
+        "repetition_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": true,
+        "supported_efforts": [
+          "max",
+          "high",
+          "low"
+        ],
+        "default_effort": "max"
+      }
+    },
+    {
+      "id": "openai/gpt-5.4",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_completion_tokens",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "structured_outputs",
+        "tool_choice",
+        "tools",
+        "verbosity"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": false,
+        "supported_efforts": [
+          "xhigh",
+          "high",
+          "medium",
+          "low",
+          "none"
+        ],
+        "default_effort": "medium"
+      }
+    },
+    {
+      "id": "openai/gpt-5.4-mini",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_completion_tokens",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "structured_outputs",
+        "tool_choice",
+        "tools",
+        "verbosity"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": false,
+        "supported_efforts": [
+          "xhigh",
+          "high",
+          "medium",
+          "low",
+          "none"
+        ],
+        "default_effort": "medium"
+      }
+    },
+    {
+      "id": "openai/gpt-5.4-nano",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_completion_tokens",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "structured_outputs",
+        "tool_choice",
+        "tools",
+        "verbosity"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": false,
+        "supported_efforts": [
+          "xhigh",
+          "high",
+          "medium",
+          "low",
+          "none"
+        ],
+        "default_effort": "medium"
+      }
+    },
+    {
+      "id": "openai/gpt-oss-safeguard-20b",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_tokens",
+        "reasoning",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": true
+      }
+    },
+    {
+      "id": "poolside/laguna-s-2.1",
+      "supported_parameters": [
+        "include_reasoning",
+        "max_tokens",
+        "reasoning",
+        "temperature",
+        "tool_choice",
+        "tools"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": true
+      }
+    },
+    {
+      "id": "qwen/qwen3-235b-a22b-thinking-2507",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "max_tokens",
+        "presence_penalty",
+        "reasoning",
+        "stop",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": true
+      }
+    },
+    {
+      "id": "qwen/qwen3.7-max",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "logprobs",
+        "max_tokens",
+        "presence_penalty",
+        "reasoning",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": true
+      }
+    },
+    {
+      "id": "thinkingmachines/inkling",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "logit_bias",
+        "max_tokens",
+        "min_p",
+        "presence_penalty",
+        "reasoning",
+        "reasoning_effort",
+        "repetition_penalty",
+        "seed",
+        "stop",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": true,
+        "supported_efforts": [
+          "max",
+          "high",
+          "medium",
+          "low",
+          "minimal",
+          "none"
+        ],
+        "default_effort": "high"
+      }
+    },
+    {
+      "id": "x-ai/grok-4.3",
+      "supported_parameters": [
+        "include_reasoning",
+        "logprobs",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_logprobs",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": true,
+        "supported_efforts": [
+          "high",
+          "medium",
+          "low",
+          "none"
+        ],
+        "default_effort": "low"
+      }
+    },
+    {
+      "id": "z-ai/glm-5.2",
+      "supported_parameters": [
+        "frequency_penalty",
+        "include_reasoning",
+        "logit_bias",
+        "logprobs",
+        "max_tokens",
+        "min_p",
+        "parallel_tool_calls",
+        "presence_penalty",
+        "reasoning",
+        "reasoning_effort",
+        "repetition_penalty",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_logprobs",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "default_enabled": true,
+        "supported_efforts": [
+          "xhigh",
+          "high"
+        ],
+        "default_effort": "high"
+      }
+    }
+  ]
+}

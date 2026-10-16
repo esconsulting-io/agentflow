@@ -35,6 +35,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     execution_status_for_terminal_outcome,
     validate_terminal_outcome,
     validate_terminal_outcome_status,
@@ -96,7 +97,8 @@ def approval_terminal_payload_from_event(event: Event) -> dict[str, Any] | None:
         "approval_request_id": content.get("id"),
         "tool_name": content.get("tool_name"),
     }
-    for key in ("approver", "reason", "timeout"):
+    # The approval event retains audit identity; the tool result is model-facing.
+    for key in ("reason", "timeout"):
         if key in content:
             result[key] = content[key]
     return result
@@ -221,7 +223,7 @@ def _approval_pending_event(
 async def _restamp_execution_start_after_approval(
     *,
     context: ExecutionContext,
-    part_id: str,
+    call_id: str,
     approval_requested_at: datetime,
 ) -> None:
     """Move the gated execution row's start from dispatch to approval resolution.
@@ -239,14 +241,14 @@ async def _restamp_execution_start_after_approval(
         return
     try:
         await ExecutionService.begin_approved_execution_part(
-            part_id,
+            build_execution_part_id(context.conversation_id, call_id),
             started_at=utc_now_naive(),
             approval_requested_at=approval_requested_at,
         )
     except Exception as e:  # noqa: BLE001 — a trace-row correction must never break an approval gate
         logger.warning(
-            f"Failed to restamp execution start after approval (part_id={part_id!r}): {e}",
-            data={"call_id": part_id, "conversation_id": context.conversation_id},
+            f"Failed to restamp execution start after approval (call_id={call_id!r}): {e}",
+            data={"call_id": call_id, "conversation_id": context.conversation_id},
         )
 
 
@@ -265,8 +267,12 @@ async def handle_executable_approval_workflow(
     call_id: str | None = None,
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
+    approval_preview: dict[str, Any] | None = None,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
+
+    ``approval_preview`` is a JSON object the executable derived before the wait (for example the resolved
+    recipients of a reply). It reaches the approver as ``content.approval_preview`` on APPROVAL_REQUIRED.
 
     ``arguments`` is mutated in place when an approver supplies modified
     arguments.
@@ -282,6 +288,10 @@ async def handle_executable_approval_workflow(
     """
     if not (approval_config and approval_config.enabled):
         return
+    if approval_preview is not None and (
+        type(approval_preview) is not dict or any(type(key) is not str for key in approval_preview)
+    ):
+        raise TypeError("approval_preview must be a string-keyed JSON object")
 
     event_call_id = call_id or context.call_id
     event_parent_call_id = parent_call_id if parent_call_id is not None else context.parent_call_id
@@ -336,6 +346,7 @@ async def handle_executable_approval_workflow(
                 "timeout": timeout,
                 "conversation_id": context.conversation_id,
                 "call_id": event_call_id,
+                **({"approval_preview": approval_preview} if approval_preview is not None else {}),
             },
             metadata=_approval_metadata(display_metadata, description="Waiting for approval..."),
             seq=context.next_seq(),
@@ -415,7 +426,7 @@ async def handle_executable_approval_workflow(
     # bill the approver's think-time to the executable.
     await _restamp_execution_start_after_approval(
         context=context,
-        part_id=event_call_id,
+        call_id=event_call_id,
         approval_requested_at=approval_requested_at,
     )
 

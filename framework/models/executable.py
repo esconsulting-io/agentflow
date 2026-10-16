@@ -28,6 +28,7 @@ from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_error_classifier import (
     STRUCTURED_ERROR_INFO_KEYS,
@@ -99,6 +100,10 @@ class EventType(str, Enum):
 # turn-text terminus for reasoning and non-reasoning turns alike) so distinct
 # turns' text is joined with a blank line instead of concatenated raw.
 RESULT_SEGMENT_BOUNDARY_KEY = "result_segment_boundary"
+# Metadata marker an executable emits to drop the open result-text segment: the
+# turn that streamed it was discarded (its durable row superseded) and re-run,
+# so its text must not reach the aggregated result.
+RESULT_SEGMENT_DISCARD_KEY = "result_segment_discard"
 
 
 USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
@@ -732,6 +737,8 @@ class Executable(ABC):
             initial_seq=initial_seq,
             depth=kwargs.get("depth", 0),
         )
+        if persist_trace_phases:
+            context.add_custom_metric(DEBUG_CAPTURE_METRIC_KEY, True)
 
         # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
         # Tools already provide an explicit content_type via Tool.run().
@@ -932,6 +939,7 @@ class Executable(ABC):
             full_result: list[Any] = []
             full_result_segments: list[list[str]] = []
             current_result_segment: list[str] | None = None
+            current_result_segment_start = 0
             saw_non_string_result_delta = False
             full_reasoning_result = []
 
@@ -1050,6 +1058,7 @@ class Executable(ABC):
                             if isinstance(event.content, str):
                                 if current_result_segment is None:
                                     current_result_segment = []
+                                    current_result_segment_start = len(full_result) - 1
                                     full_result_segments.append(current_result_segment)
                                 current_result_segment.append(event.content)
                             else:
@@ -1067,6 +1076,13 @@ class Executable(ABC):
                     # through this loop — cannot split this executable's segment at the
                     # wrong point.
                     elif event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) == call_id:
+                        current_result_segment = None
+                    elif (
+                        event_additional_data.get(RESULT_SEGMENT_DISCARD_KEY) == call_id
+                        and current_result_segment is not None
+                    ):
+                        full_result_segments.pop()
+                        del full_result[current_result_segment_start:]
                         current_result_segment = None
 
                 setup_end_event = close_execution_setup_phase()
@@ -1743,4 +1759,5 @@ __all__ = [
     "Event",
     "Executable",
     "RESULT_SEGMENT_BOUNDARY_KEY",
+    "RESULT_SEGMENT_DISCARD_KEY",
 ]

@@ -19,6 +19,7 @@ from litellm.llms.openrouter.chat.transformation import (
 from litellm.types.utils import ModelResponse
 
 from framework.billing.provider_receipts import (
+    PROVIDER_COST_RECEIPT_HIDDEN_KEY,
     InvalidProviderCostReceiptError,
     ProviderCostReceipt,
     attach_provider_cost_receipt,
@@ -40,6 +41,8 @@ _TRANSFORM_PARAMETERS = (
     "json_mode",
 )
 _STREAM_PARAMETERS = ("self", "str_line")
+_CHUNK_CREATOR_PARAMETERS = ("self", "chunk")
+_RESPONSE_CREATOR_PARAMETERS = ("self", "chunk", "hidden_params")
 _ADAPTER_MARKER = "__agentflow_openrouter_exact_receipt_adapter__"
 
 
@@ -97,6 +100,15 @@ def _assert_pinned_litellm_surface() -> None:
     if stream_handler is not BaseModelResponseIterator._handle_string_chunk:
         raise RuntimeError("LiteLLM OpenRouter streaming handler inheritance changed")
 
+    chunk_creator = litellm.CustomStreamWrapper.chunk_creator
+    if tuple(inspect.signature(chunk_creator).parameters) != _CHUNK_CREATOR_PARAMETERS:
+        raise RuntimeError("LiteLLM CustomStreamWrapper.chunk_creator signature changed")
+    if (
+        tuple(inspect.signature(litellm.CustomStreamWrapper.model_response_creator).parameters)
+        != _RESPONSE_CREATOR_PARAMETERS
+    ):
+        raise RuntimeError("LiteLLM CustomStreamWrapper.model_response_creator signature changed")
+
 
 def install_openrouter_exact_receipt_adapter() -> None:
     """Install the pinned, idempotent OpenRouter chat receipt adapter."""
@@ -106,6 +118,8 @@ def install_openrouter_exact_receipt_adapter() -> None:
     _assert_pinned_litellm_surface()
     original_transform = OpenrouterConfig.transform_response
     original_stream_handler = OpenRouterChatCompletionStreamingHandler._handle_string_chunk
+    original_chunk_creator = litellm.CustomStreamWrapper.chunk_creator
+    original_response_creator = litellm.CustomStreamWrapper.model_response_creator
 
     @wraps(original_transform)
     def transform_response(
@@ -156,7 +170,34 @@ def install_openrouter_exact_receipt_adapter() -> None:
             attach_provider_cost_receipt(chunk, receipt)
         return chunk
 
+    @wraps(original_chunk_creator)
+    def chunk_creator(self: litellm.CustomStreamWrapper, chunk: Any) -> Any:
+        # The provider sends the receipt after finish_reason. LiteLLM consumes
+        # that frame and synthesizes its own terminal usage chunk.
+        receipt = getattr(chunk, "_hidden_params", {}).get(PROVIDER_COST_RECEIPT_HIDDEN_KEY)
+        if receipt is not None:
+            attach_provider_cost_receipt(self, receipt)
+        return original_chunk_creator(self, chunk)
+
+    @wraps(original_response_creator)
+    def model_response_creator(
+        self: litellm.CustomStreamWrapper,
+        chunk: dict[str, Any] | None = None,
+        hidden_params: dict[str, Any] | None = None,
+    ) -> Any:
+        result = original_response_creator(self, chunk=chunk, hidden_params=hidden_params)
+        # LiteLLM snapshots hidden params at stream creation. Carry the late
+        # exact receipt explicitly rather than relying on that stale snapshot.
+        receipt = self._hidden_params.get(PROVIDER_COST_RECEIPT_HIDDEN_KEY)
+        if receipt is not None:
+            attach_provider_cost_receipt(result, receipt)
+        return result
+
     setattr(transform_response, _ADAPTER_MARKER, True)
     setattr(handle_string_chunk, _ADAPTER_MARKER, True)
+    setattr(chunk_creator, _ADAPTER_MARKER, True)
+    setattr(model_response_creator, _ADAPTER_MARKER, True)
     OpenrouterConfig.transform_response = transform_response
     OpenRouterChatCompletionStreamingHandler._handle_string_chunk = handle_string_chunk
+    litellm.CustomStreamWrapper.chunk_creator = chunk_creator
+    litellm.CustomStreamWrapper.model_response_creator = model_response_creator

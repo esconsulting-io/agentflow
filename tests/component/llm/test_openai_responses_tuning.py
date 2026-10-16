@@ -727,7 +727,6 @@ async def test_create_response_omits_service_tier_and_store_when_none(monkeypatc
         )
 
     assert "service_tier" not in captured_params
-    assert captured_params["previous_response_id"] == "resp_prev"
     assert "store" not in captured_params
 
 

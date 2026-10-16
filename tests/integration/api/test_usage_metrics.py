@@ -31,14 +31,6 @@ from tests.integration.api.canonical_usage_columns import (
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
-    pytest.mark.skipif(
-        not os.getenv("TENANT"),
-        reason="Explicit disposable TENANT required because usage source tables are cleared",
-    ),
-    pytest.mark.skipif(
-        os.getenv("TENANT", "").lower() == "syncly" and os.getenv("ALLOW_USAGE_METRICS_TESTS_ON_SYNCLY") != "1",
-        reason="Refusing to clear usage tables in TENANT=syncly without ALLOW_USAGE_METRICS_TESTS_ON_SYNCLY=1",
-    ),
 ]
 
 TENANT = os.getenv("TENANT", "")

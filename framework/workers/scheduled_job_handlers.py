@@ -378,11 +378,9 @@ async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, 
     The part-type predicate keeps pruning away from visible timeline rows. No
     conversation-scoping predicate is needed: ``phase_request`` / ``phase_response``
     rows are persisted only when ``persist_trace_phases`` is set — that is, for
-    Agent Lab child lanes or turns whose request opted into ``debug`` (see the
-    chat / direct-run handlers). Retention is those rows' single lifecycle clock,
-    so unfiltered pruning by ``started_at`` only ever touches debug/Agent-Lab
-    phase rows. Re-scoping to ``origin_type = 'agent_lab'`` would instead strand
-    debug-request phase rows forever.
+    turns whose request opted into ``debug`` (see the chat / direct-run handlers).
+    Retention is those rows' single lifecycle clock, so unfiltered pruning by
+    ``started_at`` only ever touches debug phase rows.
     """
     retention_days = _resolve_agent_lab_trace_phase_retention_days(config)
     logger.info(f"Running agent_lab_trace_phase_reaper for tenant {tenant_id} (retention {retention_days}d)")

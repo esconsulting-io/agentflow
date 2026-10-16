@@ -311,11 +311,19 @@ async def test_enable_skill_registration_provisions_and_invalidates(monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_disable_skill_registration_404_when_not_assigned(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("protected", "status", "detail"),
+    [(False, 404, "not assigned"), (True, 409, "Resource is required by protected assignments")],
+)
+async def test_disable_skill_registration_rejection_preserves_runtime(
+    monkeypatch: pytest.MonkeyPatch, protected: bool, status: int, detail: str
+) -> None:
     skill = _skill(id="22222222-3333-4444-5555-666666666666", name="account-magazine")
 
     class _FakeDB:
         async def unassign_skill(self, _agent_id: str, _skill_id: str) -> bool:
+            if protected:
+                raise ValueError("Resource is required by protected assignments")
             return False
 
     async def _get_agent_by_id(_id: str):
@@ -346,8 +354,8 @@ async def test_disable_skill_registration_404_when_not_assigned(monkeypatch: pyt
             current_user=SimpleNamespace(tenant_name="tenant-a"),
         )
 
-    assert exc.value.status_code == 404
-    assert "not assigned" in exc.value.detail
+    assert exc.value.status_code == status
+    assert detail in exc.value.detail
 
 
 @pytest.mark.asyncio

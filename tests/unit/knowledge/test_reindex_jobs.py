@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint, router
+from framework.budget import tenant_budget_context
 from framework.knowledge import refresh
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -382,7 +383,9 @@ async def test_duplicate_reindex_submit_returns_active_durable_job(monkeypatch: 
     monkeypatch.setattr(refresh, "create_job_in_session", create_job)
     kb = _FakeFileKB()
 
-    submission = await refresh.submit_reindex_job(kb=kb, user_id="user-a", tenant_id="tenant-a")
+    submission = await refresh.submit_reindex_job(
+        kb=kb, user_id="user-a", tenant_id="tenant-a", budget_context=tenant_budget_context("tenant-a")
+    )
 
     assert submission.job_id == "existing-job"
     assert submission.status == "processing"
@@ -399,7 +402,9 @@ async def test_reindex_submit_conflicts_with_active_refresh_job(monkeypatch: pyt
     kb = _FakeFileKB()
 
     with pytest.raises(refresh.IndexJobConflictError, match="kb_refresh"):
-        await refresh.submit_reindex_job(kb=kb, user_id="user-a", tenant_id="tenant-a")
+        await refresh.submit_reindex_job(
+            kb=kb, user_id="user-a", tenant_id="tenant-a", budget_context=tenant_budget_context("tenant-a")
+        )
 
     create_job.assert_not_awaited()
 
@@ -421,12 +426,15 @@ async def test_reindex_resubmit_after_terminal_job_creates_new_job_without_durab
     monkeypatch.setattr(refresh, "create_job_in_session", create_job)
     kb = _FakeFileKB()
 
-    submission = await refresh.submit_reindex_job(kb=kb, user_id="user-a", tenant_id="tenant-a")
+    submission = await refresh.submit_reindex_job(
+        kb=kb, user_id="user-a", tenant_id="tenant-a", budget_context=tenant_budget_context("tenant-a")
+    )
 
     assert submission.status == "queued"
     create_job.assert_awaited_once()
     metadata = create_job.await_args.kwargs["metadata"]
     assert metadata.idempotency_key is None
+    assert metadata.budget_context == tenant_budget_context("tenant-a").model_dump(mode="json", by_alias=True)
     dedupe_sql, dedupe_params = session.executed[-1]
     assert "config'->>'kb_id'" in dedupe_sql
     assert "'queued', 'processing'" in dedupe_sql

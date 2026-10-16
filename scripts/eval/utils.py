@@ -483,6 +483,9 @@ def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
         turn_payload["required_tool_calls"] = _normalize_reference_call_list(
             turn_payload.get("required_tool_calls"), "required_tool_calls"
         )
+        turn_payload["forbidden_tool_calls"] = _normalize_reference_call_list(
+            turn_payload.get("forbidden_tool_calls"), "forbidden_tool_calls"
+        )
         turns.append(turn_payload)
 
     return EvalDataset(
@@ -958,6 +961,7 @@ def build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
                 "reference_response": turn.reference_response,
                 "reference_tool_calls": turn.reference_tool_calls,
                 "required_tool_calls": turn.required_tool_calls,
+                "forbidden_tool_calls": turn.forbidden_tool_calls,
             }
     return lookup
 

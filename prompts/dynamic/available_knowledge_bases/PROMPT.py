@@ -8,8 +8,8 @@ by the per-call ``get_knowledge_bases()`` scope contextvar.
 from __future__ import annotations
 
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_knowledge_bases
-from framework.evals.context import active_prompt_fixture_set
-from framework.evals.dispatcher import get_fixture_initial_state_value
+from framework.evals.context import active_prompt_eval_environment
+from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
@@ -46,26 +46,26 @@ def _knowledge_base_scope_key() -> str:
     scope_key = _knowledge_base_resource_scope_key()
     access_key = "admin" if get_is_tenant_admin() else "user"
     base = f"{access_key}:{scope_key}" if scope_key else access_key
-    fixture_set = active_prompt_fixture_set() or "live"
-    return f"{base}|{_doc_access_scope_key()}|fixture:{fixture_set}"
+    eval_environment = active_prompt_eval_environment() or "live"
+    return f"{base}|{_doc_access_scope_key()}|eval-environment:{eval_environment}"
 
 
-def _fixture_knowledge_bases(fixture_set: str, *, scope: list[str] | None) -> list[KnowledgeBase]:
-    raw_catalog = get_fixture_initial_state_value(fixture_set, "knowledge_bases")
+def _eval_environment_knowledge_bases(eval_environment: str, *, scope: list[str] | None) -> list[KnowledgeBase]:
+    raw_catalog = get_eval_environment_initial_state_value(eval_environment, "knowledge_bases")
     if not isinstance(raw_catalog, list):
-        raise ValueError(f"Fixture set {fixture_set!r} does not define a knowledge_bases catalog")
+        raise ValueError(f"Eval environment {eval_environment!r} does not define a knowledge_bases catalog")
     allowed = set(scope) if scope is not None else None
     catalog: list[KnowledgeBase] = []
     for index, item in enumerate(raw_catalog):
         if not isinstance(item, dict):
-            raise ValueError(f"Fixture knowledge_bases[{index}] must be an object")
+            raise ValueError(f"Eval environment knowledge_bases[{index}] must be an object")
         kb_id = item.get("id")
         name = item.get("name")
         description = item.get("description")
         if not isinstance(kb_id, str) or not kb_id or not isinstance(name, str) or not name:
-            raise ValueError(f"Fixture knowledge_bases[{index}] must define exact id and name strings")
+            raise ValueError(f"Eval environment knowledge_bases[{index}] must define exact id and name strings")
         if description is not None and not isinstance(description, str):
-            raise ValueError(f"Fixture knowledge_bases[{index}].description must be a string or null")
+            raise ValueError(f"Eval environment knowledge_bases[{index}].description must be a string or null")
         if allowed is None or kb_id in allowed:
             catalog.append(KnowledgeBase(id=kb_id, name=name, description=description))
     return catalog
@@ -76,12 +76,13 @@ def _fixture_knowledge_bases(fixture_set: str, *, scope: list[str] | None) -> li
     category="capabilities",
     scope_key=_knowledge_base_scope_key,
     configurable=True,
+    supports_evaluation=True,
 )
 async def render() -> str:
     include_doc_access = tools_enabled(*_DOC_ACCESS_TOOLS)
-    fixture_set = active_prompt_fixture_set()
-    if fixture_set is not None:
-        catalog = _fixture_knowledge_bases(fixture_set, scope=get_knowledge_bases())
+    eval_environment = active_prompt_eval_environment()
+    if eval_environment is not None:
+        catalog = _eval_environment_knowledge_bases(eval_environment, scope=get_knowledge_bases())
         catalog = filter_runtime_resource_catalog(catalog, resource_type="knowledge_base")
         if not catalog:
             raise PromptBlockEmpty()

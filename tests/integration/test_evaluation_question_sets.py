@@ -1,0 +1,337 @@
+"""Real PostgreSQL coverage for reusable evaluation question sets."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from app.endpoints.evals import list_evaluation_question_sets
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.evals.datasets import QuestionTurn
+from framework.evals.question_sets import find_packaged_question_set
+from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
+from framework.extensions.eval_environments import EvalEnvironmentError, eval_environment_registry
+from framework.extensions.registry import LoadedExtension, extension_registry
+from framework.llm.model_registry import ReasoningConfig
+from framework.services.evaluation_run_service import (
+    EvaluationModelConfig,
+    EvaluationQuestionInput,
+    EvaluationQuestionSetInput,
+    EvaluationQuestionSetNotFoundError,
+    EvaluationRunService,
+)
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+_JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+]
+
+
+def _extension_with_question_set(content_root: Path) -> AgentFlowExtension:
+    scenario_file = content_root / "eval_question_sets" / "checks.json"
+    scenario_file.parent.mkdir(parents=True)
+    scenario_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "standalone-1",
+                    "source_conversation_id": "source",
+                    "turns": [{"user_message": "Which region?", "reference_response": "EMEA."}],
+                },
+                {
+                    "id": "follow-up",
+                    "source_conversation_id": "source",
+                    "turns": [
+                        {"user_message": "Remember 17.", "reference_response": "I will remember 17."},
+                        {"user_message": "What number?", "reference_response": "17."},
+                    ],
+                },
+                {
+                    "id": "standalone-2",
+                    "source_conversation_id": "source",
+                    "turns": [{"user_message": "Which quarter?", "reference_response": "Q3."}],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return AgentFlowExtension(
+        id="customer-evals",
+        version="1.0.0",
+        content_root=content_root.resolve(),
+        evaluation_question_sets=(
+            EvaluationQuestionSetContribution(
+                id="checks",
+                name="Customer checks",
+                scenario_file=scenario_file.resolve(),
+                eval_environment="core",
+            ),
+        ),
+    )
+
+
+async def _listed_question_sets(tenant: str, user_id: str) -> list[tuple[str, str, int]]:
+    async with tenant_context(tenant):
+        response = await list_evaluation_question_sets(
+            limit=50,
+            offset=0,
+            current_user=authenticated_principal_fixture(user_id=user_id, tenant_name=tenant),
+        )
+    return [(item.id, item.source, item.excluded_scenario_count) for item in response.question_sets]
+
+
+async def test_inactive_saved_environments_refuse_preflight_and_queue_without_changing_history(processing_tenant):
+    """The real aggregate query and queue transaction must fail closed on an unloaded case environment."""
+    database = await get_database()
+    owner = canonical_test_user_id(f"inactive-eval-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner, tenant_name=processing_tenant)
+    assert eval_environment_registry.get("inactive_test") is None
+    for default, override in [("inactive_test", None), (None, "inactive_test")]:
+        question = EvaluationQuestionInput(
+            turns=[QuestionTurn(question="Read the state", expected_answer="Unchanged")], eval_environment=override
+        )
+        set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner,
+            question_set=EvaluationQuestionSetInput(
+                name="Preserved inactive set", eval_environment=default, questions=[question]
+            ),
+        )
+        with pytest.raises(EvalEnvironmentError, match="^Unknown eval environment 'inactive_test'$"):
+            await EvaluationRunService.count_questions(question_set_ids=[set_id])
+        with pytest.raises(EvalEnvironmentError, match="^Unknown eval environment 'inactive_test'$"):
+            await EvaluationRunService.create_run(
+                question_set_ids=[set_id],
+                agent_id="agent-a",
+                candidates=[_JUDGE],
+                judge_agent_id="judge-a",
+                judge=_JUDGE,
+                execution_principal=principal,
+                idempotency_key=uuid4().hex,
+            )
+        saved = await EvaluationRunService.get_question_set(question_set_id=set_id)
+        assert saved is not None
+        assert saved.eval_environment == default
+        assert saved.questions[0].eval_environment == override
+        assert saved.questions[0].turns == [turn.model_dump(exclude_defaults=True) for turn in question.turns]
+    async with database.async_session_factory() as session:
+        assert await session.scalar(text("SELECT count(*) FROM evaluation_runs")) == 0
+        assert await session.scalar(text("SELECT count(*) FROM batch_jobs")) == 0
+
+
+async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted(
+    processing_tenant: str,
+    tmp_path: Path,
+) -> None:
+    """Catches tenant sets hidden from teammates or leaking across tenants, reordered run questions, and edits
+    rewriting run history."""
+    database = await get_database()
+    owner_user_id = canonical_test_user_id(f"eval-question-set-{uuid4().hex}")
+    other_user_id = canonical_test_user_id(f"eval-question-set-other-{uuid4().hex}")
+    principal = authenticated_principal_fixture(
+        user_id=owner_user_id,
+        tenant_name=processing_tenant,
+    )
+    question_set_ids: list[str] = []
+    run_id: str | None = None
+    job_id: str | None = None
+    core_packaged_id = "packaged:agentflow:demo:demo_smoke"
+    extension_packaged_id = "packaged:extension:customer-evals:checks"
+    extension_snapshot = extension_registry.snapshot()
+    environment_snapshot = eval_environment_registry.snapshot()
+
+    try:
+        assert await _listed_question_sets(processing_tenant, owner_user_id) == [(core_packaged_id, "packaged", 1)]
+        extension_registry.register(
+            LoadedExtension(
+                module_name="customer_evals",
+                descriptor=_extension_with_question_set(tmp_path / "content"),
+            )
+        )
+        packaged = find_packaged_question_set(extension_packaged_id)
+        assert packaged is not None
+        questions = [
+            EvaluationQuestionInput(
+                turns=[QuestionTurn(question=f"Question {index}", expected_answer=f"Expected answer {index}.")]
+            )
+            for index in range(11)
+        ]
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Launch review",
+                eval_environment="demo",
+                questions=questions,
+            ),
+        )
+        question_set_ids.append(question_set_id)
+        second_question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Safety review",
+                eval_environment="core",
+                questions=[EvaluationQuestionInput(turns=[QuestionTurn(question="Safe?", expected_answer="Yes.")])],
+            ),
+        )
+        question_set_ids.append(second_question_set_id)
+        other_question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=other_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Other user's set",
+                questions=[EvaluationQuestionInput(turns=[QuestionTurn(question="Shared?", expected_answer="Yes.")])],
+            ),
+        )
+        question_set_ids.append(other_question_set_id)
+
+        question_set = await EvaluationRunService.get_question_set(
+            question_set_id=question_set_id,
+        )
+        assert question_set is not None
+        assert [item.turns for item in question_set.questions] == [
+            [turn.model_dump(exclude_defaults=True) for turn in item.turns] for item in questions
+        ]
+        assert await _listed_question_sets(processing_tenant, owner_user_id) == [
+            (core_packaged_id, "packaged", 1),
+            (extension_packaged_id, "packaged", 0),
+            (other_question_set_id, "user", 0),
+            (second_question_set_id, "user", 0),
+            (question_set_id, "user", 0),
+        ]
+
+        other_tenant = f"eval-isolation-{uuid4().hex[:12]}"
+        provisioner = TenantProvisioner()
+        if not await provisioner.create_database(other_tenant):
+            raise RuntimeError(f"Disposable evaluation tenant already exists: {other_tenant}")
+        try:
+            await provisioner.run_migrations(other_tenant)
+            assert await _listed_question_sets(other_tenant, owner_user_id) == [
+                (core_packaged_id, "packaged", 1),
+                (extension_packaged_id, "packaged", 0),
+            ]
+        finally:
+            other_tenant_database = _tenant_database_registry.detach_for_testing(other_tenant)
+            if other_tenant_database is not None:
+                await other_tenant_database.close()
+            result = await provisioner.deprovision_tenant(
+                other_tenant,
+                force=True,
+                deprovision_s3_bucket=False,
+            )
+            if not result.database_dropped:
+                raise RuntimeError(f"Disposable evaluation tenant was not dropped: {other_tenant}")
+
+        run_id = await EvaluationRunService.create_run(
+            question_set_ids=[second_question_set_id, packaged.id, other_question_set_id, question_set_id],
+            agent_id="agent-a",
+            candidates=[
+                EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
+                EvaluationModelConfig(model_id="openai/gpt-5.4", reasoning=ReasoningConfig()),
+            ],
+            judge_agent_id="judge-agent",
+            judge=_JUDGE,
+            execution_principal=principal,
+            idempotency_key=f"question-set-snapshot-{uuid4().hex}",
+        )
+        queued_run = await EvaluationRunService.get_run(run_id=run_id)
+        assert queued_run is not None
+        job_id = queued_run.active_job_id
+
+        replaced = await EvaluationRunService.replace_question_set(
+            question_set_id=question_set_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Launch review v2",
+                questions=[
+                    EvaluationQuestionInput(
+                        turns=[
+                            QuestionTurn(
+                                question="What is next?", expected_answer="Review the candidate conversations first."
+                            )
+                        ]
+                    )
+                ],
+            ),
+        )
+        assert replaced is True
+
+        updated_set = await EvaluationRunService.get_question_set(
+            question_set_id=question_set_id,
+        )
+        assert updated_set is not None
+        assert updated_set.name == "Launch review v2"
+        assert [item.turns for item in updated_set.questions] == [
+            [{"question": "What is next?", "expected_answer": "Review the candidate conversations first."}]
+        ]
+
+        run = await EvaluationRunService.get_run(run_id=run_id)
+        assert run is not None
+        assert run.question_set_ids == [second_question_set_id, packaged.id, other_question_set_id, question_set_id]
+        assert [(item.turns, item.eval_environment) for item in run.questions] == [
+            ([{"question": "Safe?", "expected_answer": "Yes."}], "core"),
+            ([{"question": "Which region?", "expected_answer": "EMEA."}], "core"),
+            (
+                [
+                    {"question": "Remember 17.", "expected_answer": "I will remember 17."},
+                    {"question": "What number?", "expected_answer": "17."},
+                ],
+                "core",
+            ),
+            ([{"question": "Which quarter?", "expected_answer": "Q3."}], "core"),
+            ([{"question": "Shared?", "expected_answer": "Yes."}], None),
+            *(([turn.model_dump(exclude_defaults=True) for turn in item.turns], "demo") for item in questions),
+        ]
+        assert [[attempt.model_id for attempt in question.candidate_attempts] for question in run.questions] == [
+            ["openai/gpt-5.4-mini", "openai/gpt-5.4"]
+        ] * len(run.questions)
+
+        assert (
+            await EvaluationRunService.delete_question_set(
+                question_set_id=question_set_id,
+            )
+            is True
+        )
+        assert (
+            await EvaluationRunService.get_question_set(
+                question_set_id=question_set_id,
+            )
+            is None
+        )
+        remaining_run = await EvaluationRunService.get_run(run_id=run_id)
+        assert remaining_run is not None
+        assert remaining_run.question_set_ids == [
+            second_question_set_id,
+            packaged.id,
+            other_question_set_id,
+            question_set_id,
+        ]
+        with pytest.raises(EvaluationQuestionSetNotFoundError):
+            await EvaluationRunService.create_run(
+                question_set_ids=[question_set_id],
+                agent_id="agent-a",
+                candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+                judge_agent_id="judge-agent",
+                judge=_JUDGE,
+                execution_principal=principal,
+                idempotency_key=f"missing-question-set-{uuid4().hex}",
+            )
+    finally:
+        extension_registry.restore(extension_snapshot)
+        eval_environment_registry.restore(environment_snapshot)
+        async with database.async_session_factory() as session, session.begin():
+            if job_id is not None:
+                await session.execute(text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
+            if run_id is not None:
+                await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
+            for question_set_id in question_set_ids:
+                await session.execute(
+                    text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                    {"question_set_id": question_set_id},
+                )

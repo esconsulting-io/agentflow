@@ -134,7 +134,7 @@ def _runtime_from_row(
     if model is not None and not isinstance(model, str):
         raise ValueError(f"Guardrail {slug!r} model must be a string or null")
     # ``row`` is the plan cache's own row, shared across every caller in the
-    # tenant rather than deep-copied per read. Park a read-only view on the
+    # request rather than deep-copied per read. Park a read-only view on the
     # runtime so an evaluator cannot rewrite the entry everyone else reads.
     config = MappingProxyType(validate_guardrail_config(definition, row.get("config")))
     return GuardrailRuntime(

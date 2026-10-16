@@ -18,10 +18,10 @@ import pytest
 from app.endpoints import chat_configuration_events, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
-    AGENT_LAB_RECORD_TYPE_KEY,
-    AGENT_LAB_SESSION_RECORD_TYPE,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -43,9 +43,7 @@ def _conversation(**kwargs: Any) -> SimpleNamespace:
 def _agent_lab_session_metadata() -> dict[str, object]:
     return {
         AGENT_LAB_METADATA_KEY: {
-            AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
-            "candidates": [],
-            "lanes": [],
+            AGENT_LAB_CANDIDATES_KEY: [],
         }
     }
 
@@ -170,6 +168,37 @@ async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch
 
     assert exc.value.status_code == 409
     assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_experiment_conversation_rejects_continuation_as_read_only(monkeypatch):
+    existing = _conversation(
+        id="conv_eval123",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="EvaluationJudgeAgent",
+        origin_type="experiment",
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_eval123",
+            current_user=_user(),
+            agent_id="EvaluationJudgeAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == {
+        "error_code": "read_only_conversation",
+        "message": "Conversation conv_eval123 is read-only.",
+        "conversation_id": "conv_eval123",
+    }
+    assert exc.value.headers["X-AgentFlow-Error-Code"] == "read_only_conversation"
 
 
 @pytest.mark.asyncio
@@ -741,13 +770,13 @@ def test_validate_applied_chat_configuration_changes_accepts_a_canonical_reasoni
     request = execution_module.BaseAgentRequest(
         message="Continue",
         message_id="msg-1",
-        model="openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+        model="openrouter/qwen/qwen3.7-max",
         reasoning={"mode": "enabled"},
         chat_configuration_changes=[
             {
                 "kind": "model",
-                "from_id": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
-                "to_id": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                "from_id": "openrouter/qwen/qwen3.7-max",
+                "to_id": "openrouter/qwen/qwen3.7-max",
                 "from_reasoning": {"mode": "disabled"},
                 "to_reasoning": {"mode": "enabled"},
             },
@@ -1056,7 +1085,7 @@ async def test_agent_lab_continuation_rejects_non_lane_conversation_with_400(mon
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab candidate conversation."
 
 
 @pytest.mark.asyncio
@@ -1083,7 +1112,7 @@ async def test_existing_agent_lab_session_rejects_non_agent_lab_continuation_wit
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab candidate conversation."
 
 
 @pytest.mark.asyncio
@@ -1095,8 +1124,8 @@ async def test_existing_historical_agent_lab_lane_cannot_be_reused_for_execution
         origin_type="agent_lab",
         metadata={
             AGENT_LAB_METADATA_KEY: {
-                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
-                "session_id": "lab_parent",
+                AGENT_LAB_EXPERIMENT_ID_KEY: "lab_parent",
+                AGENT_LAB_CANDIDATE_ID_KEY: "candidate-main",
             }
         },
     )

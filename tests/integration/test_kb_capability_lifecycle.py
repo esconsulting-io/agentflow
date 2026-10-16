@@ -12,13 +12,14 @@ from sqlalchemy import text
 from app.endpoints.manifests import tools as manifest_tools
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.migration_models import SkillModel
 from framework.knowledge.kb_capabilities import (
     KB_CAPABILITY_CONFIG_KEY,
     KB_CAPABILITY_TOOL_NAMES,
     sync_knowledge_base_capability_assignments,
 )
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
+from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
@@ -35,6 +36,67 @@ pytestmark = [
 ]
 
 TENANT = os.getenv("TENANT", "syncly")
+
+
+@pytest.mark.parametrize("kb_first", [False, True])
+async def test_skill_retrieval_requirement_survives_kb_detach_and_registry_reload(kb_first: bool) -> None:
+    db = await get_database()
+    state = await _create_lifecycle_agent(db)
+    skill_id = str(uuid.uuid4())
+    try:
+        async with db.async_session_factory() as session:
+            session.add(
+                SkillModel(
+                    id=uuid.UUID(skill_id),
+                    name=f"retrieval-{skill_id}",
+                    description="A skill independently requiring retrieval",
+                    required_tools=["retrieval"],
+                )
+            )
+            await session.commit()
+        if kb_first:
+            await db.assign_knowledge_base(state.agent_id, state.kb_id)
+        await attach_agent_resource_with_required_tools(
+            db,
+            state.agent_id,
+            resource_type="skill",
+            resource_id=skill_id,
+        )
+        assignments = await get_active_agent_tool_assignments(db, [state.agent_id])
+        assert "retrieval" in assignments[state.agent_id].tool_names
+        if not kb_first:
+            await db.assign_knowledge_base(state.agent_id, state.kb_id)
+        await db.unassign_knowledge_base(state.agent_id, state.kb_id)
+        await sync_knowledge_base_capability_assignments(db, agent_ids=[state.agent_id])
+        async with db.async_session_factory() as session:
+            row = (
+                await session.execute(
+                    text("""
+                SELECT assignment_source, config FROM agent_tools
+                WHERE agent_id = :agent_id AND tool_id = CAST(:tool_id AS uuid) AND is_active = true
+            """),
+                    {"agent_id": state.agent_id, "tool_id": state.retrieval_id},
+                )
+            ).one()
+        assert row.assignment_source == "user"
+        assert KB_CAPABILITY_CONFIG_KEY not in row.config
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT skill_id::text FROM agent_skills WHERE agent_id = :id AND is_active = true"),
+                    {"id": state.agent_id},
+                )
+                == skill_id
+            )
+        registry = DatabaseBackedRegistry(cache_enabled=False)
+        runtime_agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
+        assert runtime_agent is not None
+        assert "retrieval" in {entry["name"] for entry in manifest_tools(runtime_agent)}
+    finally:
+        await _delete_lifecycle_state(db, agent_id=state.agent_id, kb_id=state.kb_id)
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM skills WHERE id = CAST(:id AS uuid)"), {"id": skill_id})
+            await session.commit()
 
 
 async def _create_lifecycle_agent(db):
@@ -154,7 +216,7 @@ async def _assignment_rows(db, agent_id: str):
         return (
             await session.execute(
                 text("""
-                    SELECT t.name, at.is_active, at.assignment_source, at.config
+                    SELECT t.name, at.tool_id, at.is_active, at.assignment_source, at.config
                     FROM agent_tools at
                     JOIN tools t ON t.id = at.tool_id
                     WHERE at.agent_id = :agent_id AND t.name = ANY(:tool_names)
@@ -249,23 +311,13 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
     db, state = lifecycle_state
 
     async with db.async_session_factory() as session:
-        tool_ids, preserve_sources = await resolve_agent_tool_snapshot(
-            session,
-            state.agent_id,
-            requested_tool_ids=requested_tool_ids,
-            requested_kb_ids=[state.kb_id],
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
-        )
-        assert tool_ids == []
-        assert preserve_sources is expected_preserve
         await db.update_agent_configuration_in_session(
             session,
             state.agent_id,
             {},
-            tool_ids=tool_ids,
+            tool_ids=requested_tool_ids,
             kb_ids=[state.kb_id],
-            preserve_existing_tool_sources=preserve_sources,
+            preserve_existing_tool_sources=expected_preserve,
         )
         await session.commit()
 
@@ -277,14 +329,7 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
     # A later exact tool save includes the hydrated capability ids, but that
     # round-trip must not convert marker-owned rows into durable user choices.
     async with db.async_session_factory() as session:
-        current_tool_ids, _ = await resolve_agent_tool_snapshot(
-            session,
-            state.agent_id,
-            requested_tool_ids=None,
-            requested_kb_ids=None,
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
-        )
+        current_tool_ids = [str(row.tool_id) for row in await _assignment_rows(db, state.agent_id)]
         await db.update_agent_configuration_in_session(
             session,
             state.agent_id,
@@ -297,25 +342,36 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
     assert all(row.assignment_source == "system_default" for row in rows.values())
 
     async with db.async_session_factory() as session:
-        tool_ids, preserve_sources = await resolve_agent_tool_snapshot(
-            session,
-            state.agent_id,
-            requested_tool_ids=requested_tool_ids,
-            requested_kb_ids=[],
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
-        )
         await db.update_agent_configuration_in_session(
             session,
             state.agent_id,
             {},
-            tool_ids=tool_ids,
+            tool_ids=requested_tool_ids,
             kb_ids=[],
-            preserve_existing_tool_sources=preserve_sources,
+            preserve_existing_tool_sources=expected_preserve,
         )
         await session.commit()
 
     assert await _assignment_rows(db, state.agent_id) == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_kb_tool_removal_survives_save_and_registry_reload(lifecycle_state):
+    db, state = lifecycle_state
+    await db.replace_agent_tool_assignments(state.agent_id, list(state.tool_ids.values()))
+    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+
+    async with db.async_session_factory() as session:
+        await db.update_agent_configuration_in_session(session, state.agent_id, {}, tool_ids=[], kb_ids=[])
+        await session.commit()
+    await sync_knowledge_base_capability_assignments(db, agent_ids=[state.agent_id])
+
+    rows = await _assignment_rows(db, state.agent_id)
+    assert all(not row.is_active and row.assignment_source == "user" for row in rows)
+    registry = DatabaseBackedRegistry(cache_enabled=False)
+    runtime_agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
+    assert runtime_agent is not None
+    assert not {entry["name"] for entry in manifest_tools(runtime_agent)} & set(KB_CAPABILITY_TOOL_NAMES)
 
 
 @pytest.mark.asyncio

@@ -37,12 +37,14 @@ async def _strategies_by_extension(kb: KnowledgeBase) -> dict[str, set[str]]:
 
 @pytest.mark.asyncio
 async def test_md_file_in_file_kb_uses_markdown_strategy(tmp_path: Path) -> None:
+    """Markdown headings must remain in indexed content so title searches can find the source."""
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)
 
-    strategies = await _strategies_by_extension(_file_kb([str(md_path)]))
+    documents = [doc async for doc in _file_kb([str(md_path)])._create_source().load()]
 
-    assert strategies == {".md": {"markdown"}}
+    assert {doc.metadata["chunking_strategy"] for doc in documents} == {"markdown"}
+    assert [doc.content.splitlines()[0].rstrip() for doc in documents] == ["# Guide", "## Setup"]
 
 
 @pytest.mark.asyncio

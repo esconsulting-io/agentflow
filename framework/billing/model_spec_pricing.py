@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -12,10 +13,18 @@ from framework.billing.pricing import (
     select_service_tier_rates,
 )
 from framework.billing.provider_rate_cards import (
+    ProviderRateCard,
     ProviderRateCardMissingEntryError,
     ProviderRateEntry,
 )
-from framework.llm.model_registry import ModelSpec, RateTable, get_canonical_model_id
+from framework.llm.model_registry import (
+    ModelSpec,
+    RateTable,
+    get_active_catalog_snapshot_id,
+    get_canonical_model_id,
+    get_code_catalog_digest,
+    get_model_spec,
+)
 
 _MODEL_SPEC_CHAT_METERS = {
     "input_tokens": "input",
@@ -150,3 +159,33 @@ def model_spec_rate_card_entries(
     for table in _model_spec_rate_tables(model=exact_model, spec=spec):
         add_rates(table.rates, service_tier=table.service_tier, long_context_tier=table.long_context_tier)
     return tuple(entries)
+
+
+def published_catalog_rate_card(*, model: str, provider: str, effective_at: datetime) -> ProviderRateCard:
+    """Return the active catalog's published per-token prices for ``model``.
+
+    Receipt-settled providers (OpenRouter) are charged from the provider's
+    receipt; these prices only size the admission hold. The active catalog
+    carries the router's own published per-model prices, including models it
+    discovered that the code catalog has never seen.
+
+    Raises:
+        ProviderRateCardMissingEntryError: The catalog publishes no price for ``model``.
+    """
+    canonical_model = get_canonical_model_id(model) or model
+    spec = get_model_spec(canonical_model)
+    if spec is None:
+        raise ProviderRateCardMissingEntryError(f"Model catalog has no entry for {canonical_model!r}")
+    entries = model_spec_rate_card_entries(model=canonical_model, spec=spec)
+    snapshot_id = get_active_catalog_snapshot_id()
+    source_version = snapshot_id if snapshot_id is not None else f"code:{get_code_catalog_digest()}"
+    return ProviderRateCard(
+        rate_card_id=f"model-catalog:{source_version}:{canonical_model}:chat_completion",
+        billing_scope_id=None,
+        provider=provider,
+        source="model_catalog",
+        source_version=source_version,
+        currency="USD",
+        effective_from=effective_at,
+        entries=entries,
+    )

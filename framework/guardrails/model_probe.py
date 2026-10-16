@@ -30,6 +30,7 @@ from framework.llm.litellm_service import (
     capture_provider_charge_plan,
     check_and_reserve_tenant_capacity,
     provider_credential_reference,
+    provider_rejection_proves_no_spend,
     record_provider_attempt_failure,
     record_raw_chat_completion_usage,
 )
@@ -98,7 +99,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 params=provider_kwargs,
                 service_tier=None,
             ),
-            requested_cache_write_ttl=resolve_anthropic_cache_ttls(model).most_expensive,
+            requested_cache_write_ttl=resolve_anthropic_cache_ttls(model).unsplit_write_ttl,
             tenant_id=tenant,
         )
         budget_reservations = await check_and_reserve_tenant_capacity(
@@ -148,6 +149,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 budget_reservations=budget_reservations,
                 provider_dispatch_attempt=provider_dispatch_attempt,
                 provider_started=provider_started,
+                no_spend_proven=provider_rejection_proves_no_spend(exc),
                 provider_request_id=provider_request_id,
                 duration_ms=int((time.perf_counter() - started) * 1000),
                 error_type=type(exc).__name__,

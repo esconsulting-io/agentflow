@@ -31,6 +31,8 @@ def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) 
 
 @artifact(
     artifact_type="draft_skill",
+    required_tools=(),
+    required_skills=("skill-authoring",),
     label="Skill draft",
     icon="book",
     description="A reviewable, editable AgentFlow skill draft awaiting explicit creation from Settings.",

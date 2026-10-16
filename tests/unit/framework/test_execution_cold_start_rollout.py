@@ -15,6 +15,7 @@ from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.settings import user_settings_fixture
 
@@ -999,7 +1000,7 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
-                "part_id": "tool_1",
+                "part_id": build_execution_part_id("conv_tool", "tool_1"),
                 "output_data": {"success": False, "error_message": "malformed output", "error_type": "ToolError"},
                 "error_info": {"error_type": "ToolError", "error_message": "malformed output"},
                 "status": "failed",
@@ -1045,7 +1046,7 @@ async def test_direct_tool_persisting_stream_preserves_error_message_success_pay
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
-                "part_id": "tool_1",
+                "part_id": build_execution_part_id("conv_tool", "tool_1"),
                 "output_data": result,
                 "error_info": None,
                 "status": "completed",
@@ -1089,7 +1090,7 @@ async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_te
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
-                "part_id": "tool_1",
+                "part_id": build_execution_part_id("conv_tool", "tool_1"),
                 "output_data": None,
                 "error_info": {
                     "error_type": "ValueError",
@@ -1132,7 +1133,7 @@ async def test_direct_tool_persisting_stream_records_cancellation_terminal_metad
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
-                "part_id": "tool_1",
+                "part_id": build_execution_part_id("conv_tool", "tool_1"),
                 "output_data": {
                     "cancelled": True,
                     "status": "cancelled",

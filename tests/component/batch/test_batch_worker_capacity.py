@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+from framework.budget import tenant_budget_context
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity, batch_worker_background_capacity_limit
 from framework.workers.batch_worker import BatchJobWorker
 
@@ -27,6 +28,14 @@ def test_existing_background_task_setting_now_defines_process_capacity(monkeypat
     assert BatchJobBackgroundCapacity.from_env().limit == 7
 
 
+@pytest.mark.parametrize("value", ["invalid", "0", "-1"])
+def test_background_capacity_rejects_invalid_setting(monkeypatch, value):
+    monkeypatch.setenv("BATCH_WORKER_MAX_BACKGROUND_TASKS", value)
+
+    with pytest.raises(ValueError, match="BATCH_WORKER_MAX_BACKGROUND_TASKS must be a positive integer"):
+        batch_worker_background_capacity_limit()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("operation", "request_payload"),
@@ -34,6 +43,7 @@ def test_existing_background_task_setting_now_defines_process_capacity(monkeypat
         ("kb_ingest", {}),
         ("kb_create", {"operation_id": "kb_creation_operation"}),
         ("kb_refresh", {}),
+        ("kb_reindex", {}),
         ("system_kb_reindex", {}),
         ("tool_async", {"tool_name": "search_web"}),
         (ARTIFACT_ACTION_FOLLOW_UP_OPERATION, {"conversation_id": "conversation"}),
@@ -52,7 +62,10 @@ async def test_every_detached_operation_respects_shared_capacity(
         "id": job_id,
         "created_by_user_id": f"auth0|{uuid4()}",
         "request_payload": request_payload,
-        "metadata": {"operation": operation},
+        "metadata": {
+            "operation": operation,
+            "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+        },
     }
 
     with patch("framework.knowledge.creation.creation_operations_enabled", return_value=True):

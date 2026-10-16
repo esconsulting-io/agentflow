@@ -7,6 +7,7 @@ from framework.billing import provider_dispatch_attempt as dispatch
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.database.connection import get_async_session
 from framework.llm import litellm_service
 from framework.observability.usage_context import LLMUsageContext
 
@@ -137,7 +138,7 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
     monkeypatch.setattr(litellm_service, "_adjust_budget_counter_with_retry_or_raise", release)
     fence, authority = object(), object()
-    admit = AsyncMock()
+    admit = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
     monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=fence))
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
@@ -171,6 +172,7 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     )
 
     assert result is attempt
+    admit.assert_awaited_once_with(get_async_session, authority, attempt, fence, enforce=False)
     release.assert_not_awaited()
     assert arm.await_args.kwargs["dispatchable"] is False
     admit.assert_awaited_once()
@@ -198,38 +200,68 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     assert "sensitive prompt" not in repr(arm.await_args)
 
 
-async def test_ambiguous_provider_failure_preserves_dispatch_evidence_and_hold_without_usage(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
-    reservations = litellm_service._BudgetReservationBundle(
-        tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"), "reservation-1"),
-        release_delegated=True,
-    )
-    unknown = AsyncMock()
-    release = AsyncMock(return_value=True)
-    record = AsyncMock()
-    monkeypatch.setattr(litellm_service, "record_provider_dispatch_unknown", unknown)
-    monkeypatch.setattr(litellm_service, "_release_budget_reservation_bundle", release)
-    monkeypatch.setattr(litellm_service, "_record_llm_usage_event", record)
+@pytest.mark.parametrize("model", ["xai/grok-4.3", "xai/grok-4.20-0309-non-reasoning"])
+async def test_xai_responses_dispatch_captures_request_sized_admission_price(
+    monkeypatch: pytest.MonkeyPatch, model: str
+):
+    from datetime import datetime, timezone
 
-    recorded = await litellm_service.record_provider_attempt_failure(
-        tenant_id="tenant-a",
-        context=None,
-        model="openai/gpt-5.4-mini",
+    from framework.llm.litellm_service import ProviderChargePlan
+
+    attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-xai", tenant_id="tenant-a", usage_event_key="xai-1")
+    charge_plan = ProviderChargePlan(
+        installation_id="installation-test",
+        billing_scope_id="scope-test",
+        credential_version_id="credential-test",
+        provider="xai",
         operation="chat_completion",
-        usage_event_key="usage-1",
-        budget_reservations=reservations,
-        provider_dispatch_attempt=attempt,
-        provider_started=True,
-        duration_ms=12,
-        error_type="TimeoutError",
+        effective_at=datetime(2026, 9, 24, tzinfo=timezone.utc),
+        request_dimensions={"service_tier": "default"},
+        rate_card=None,
+    )
+    arm = AsyncMock(return_value=attempt)
+    admit = AsyncMock(return_value=True)
+    fence, authority = object(), object()
+    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
+    monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
+    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=fence))
+    monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
+
+    result = await litellm_service.arm_provider_dispatch_accounting(
+        tenant_id="tenant-a",
+        model=model,
+        operation="responses_api",
+        usage_event_key="xai-1",
+        budget_reservations=None,
+        charge_plan=charge_plan,
+        request_params={
+            "model": model,
+            "messages": [{"role": "user", "content": "Answer 2 + 2."}],
+            "tools": [],
+            "max_output_tokens": 64,
+        },
+        context=LLMUsageContext(
+            budget_context=BudgetContext(
+                provider="xplor",
+                funder_subject=BudgetSubject(provider="xplor", subject_type="hq_pool", subject_id="hq-a"),
+            )
+        ),
     )
 
-    assert recorded is False
-    unknown.assert_awaited_once_with(attempt, reason="TimeoutError")
-    release.assert_not_awaited()
-    record.assert_not_awaited()
+    assert result is attempt
+    admit.assert_awaited_once()
+    evidence = arm.await_args.kwargs["dispatch_evidence"]
+    assert evidence["operation"] == "responses_api"
+    assert evidence["pricing_operation"] == "chat_completion"
+    assert evidence["reservation_estimate"] == {"input_tokens": 100, "output_tokens": 64}
+    snapshot = AttemptPriceSnapshot.from_payload(evidence["price_snapshot"])
+    assert snapshot.provider == "xai"
+    assert snapshot.model_name == model
+    assert snapshot.operation == "chat_completion"
+    assert snapshot.source_reference.startswith("model-catalog:")
+    assert snapshot.ceiling_usd > 0
 
 
 async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evidence(

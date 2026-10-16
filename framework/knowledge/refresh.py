@@ -22,6 +22,7 @@ from framework.batch.job_store import (
     mark_failed,
     save_results,
 )
+from framework.budget.context import BudgetContext
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
@@ -206,6 +207,7 @@ async def _submit_index_job(
     operation: str,
     user_id: str,
     tenant_id: str,
+    budget_context: BudgetContext,
 ) -> tuple[RefreshJobSubmission, bool]:
     """Create or deduplicate one durable index-mutating job; returns (submission, created).
 
@@ -224,6 +226,7 @@ async def _submit_index_job(
         operation=operation,
         config={"kb_id": kb_id},
         tenant_id=tenant_id,
+        budget_context=budget_context.model_dump(mode="json", by_alias=True),
     )
 
     db = await get_database()
@@ -264,6 +267,7 @@ async def submit_refresh_job(
     kb: KnowledgeBase,
     user_id: str,
     tenant_id: str,
+    budget_context: BudgetContext,
 ) -> RefreshJobSubmission:
     """Create or deduplicate a durable refresh job for one authorized KB."""
     kb_id = _canonical_uuid(str(kb.id), field_name="knowledge-base ID")
@@ -277,6 +281,7 @@ async def submit_refresh_job(
         operation=KB_REFRESH_OPERATION,
         user_id=user_id,
         tenant_id=tenant_id,
+        budget_context=budget_context,
     )
     if not created:
         return submission
@@ -297,6 +302,7 @@ async def submit_reindex_job(
     kb: KnowledgeBase,
     user_id: str,
     tenant_id: str,
+    budget_context: BudgetContext,
 ) -> RefreshJobSubmission:
     """Create or deduplicate a durable reindex job for one file-based KB."""
     kb_id = _canonical_uuid(str(kb.id), field_name="knowledge-base ID")
@@ -310,6 +316,7 @@ async def submit_reindex_job(
         operation=KB_REINDEX_OPERATION,
         user_id=user_id,
         tenant_id=tenant_id,
+        budget_context=budget_context,
     )
     return submission
 

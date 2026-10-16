@@ -687,7 +687,7 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
     )
 
     assert result["status"] == "ok"
-    assert result["wrapped"] == "<dynamic_context>\nruntime body\n</dynamic_context>"
+    assert result["wrapped"] == "<dynamic_context>\n\nruntime body\n\n</dynamic_context>"
 
 
 @pytest.mark.asyncio
@@ -759,7 +759,9 @@ async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db):
         clear_context()
 
     assert result["status"] == "ok"
-    assert result["wrapped"] == "<dynamic_context>\nagent_id=agent-MainAgent agent_name=MainAgent\n</dynamic_context>"
+    assert (
+        result["wrapped"] == "<dynamic_context>\n\nagent_id=agent-MainAgent agent_name=MainAgent\n\n</dynamic_context>"
+    )
 
 
 @pytest.mark.asyncio

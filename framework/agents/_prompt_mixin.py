@@ -9,6 +9,7 @@ from html import escape
 import json
 import time
 from typing import TYPE_CHECKING, Any, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import stamp_user_message
@@ -16,6 +17,7 @@ from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
 )
+from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
@@ -108,14 +110,15 @@ async def _build_prompt_blocks_for_request(
     *,
     names: list[str] | None,
     metadata_overrides: dict[str, dict[str, Any]],
-    eval_fixture_set: str | None,
+    eval_environment: str | None,
+    is_evaluation: bool = False,
     raise_on_error: bool = False,
     memory_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     from framework.context.tool_context import get_memory_policy, set_memory_policy
-    from framework.evals.context import fixture_prompt_catalog_scope
+    from framework.evals.context import eval_environment_prompt_catalog_scope
 
-    with fixture_prompt_catalog_scope(eval_fixture_set):
+    with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
         previous_policy = get_memory_policy()
         if memory_policy is not None:
             set_memory_policy(dict(memory_policy))
@@ -172,7 +175,9 @@ class PromptMixin:
                 "earlier briefs, its tool results, and its replies—but not the user conversation, your other "
                 "context, or other children's work. Work iteratively: follow up to refine the scope, investigate "
                 "a result, or correct course instead of front-loading an oversized brief. Explicitly provide any "
-                "relevant context the child has not seen.\n"
+                "relevant context the child has not seen. For requests about 'me' or 'my' work, include the "
+                "requester's name, email or scoped identifier when needed to interpret ownership, plus the "
+                "relevant date window and timezone. Do not assume the child receives your user profile.\n"
                 "\n"
                 "Request only the evidence or records needed for the assigned task, at the required level of "
                 "detail. Keep interpretation, analysis, and final synthesis with you; do not ask a child to "
@@ -207,6 +212,9 @@ class PromptMixin:
             "preserve any IDs, mentions, citations, and tool-result values the parent may need. If completion "
             "requires an approval-gated action, prepare the action or draft without requesting approval and tell "
             "the parent that it is ready and requires user approval.",
+            "Attribute each fact you return to its source, such as a record field, a dated email, a meeting note or "
+            "transcript, or a message, so the parent can tell a system-of-record value from a reported one. If you "
+            "find nothing, say which sources you searched.",
         ]
         if self.config.max_turns:
             lines.append(f"You may use at most {self.config.max_turns} tool-calling turns.")
@@ -491,7 +499,8 @@ class PromptMixin:
                 self.name,
                 names=["user_memory"],
                 metadata_overrides=request_context.prompt_block_overrides,
-                eval_fixture_set=request_context.eval_fixture_set,
+                eval_environment=request_context.eval_environment,
+                is_evaluation=request_context.origin_type == "experiment",
                 raise_on_error=True,
                 memory_policy=request_context.memory_policy,
             )
@@ -605,7 +614,7 @@ class PromptMixin:
         # reorder registered and DB-only blocks. ToolExecutor strips a
         # parent's prepared state before dispatching a sub-agent, which then
         # builds its own scoped composition below.
-        if self.role != ExecutionType.SUB_AGENT and ctx.prepared_runtime_prompt_block_names:
+        if ctx.prepared_runtime_prompt_block_names:
             ctx.set_context_blocks_injected(list(ctx.runtime_prompt_blocks.keys()))
             return ctx
         try:
@@ -635,6 +644,13 @@ class PromptMixin:
                         **registered_prompt_block_overrides(db_prompt_blocks),
                     }
                     ctx.set_prompt_block_overrides(agent_prompt_block_overrides)
+            is_evaluation = ctx.eval_environment is not None or ctx.origin_type == "experiment"
+            if is_evaluation:
+                agent_prompt_block_overrides = {
+                    name: override
+                    for name, override in agent_prompt_block_overrides.items()
+                    if prompt_block_registry.is_evaluation_enabled(name)
+                }
             agent_prompt_block_overrides = render_prompt_block_templates(
                 agent_prompt_block_overrides,
                 agent_name=self.name,
@@ -678,7 +694,8 @@ class PromptMixin:
                     self.name,
                     names=registry_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
-                    eval_fixture_set=ctx.eval_fixture_set,
+                    eval_environment=ctx.eval_environment,
+                    is_evaluation=ctx.origin_type == "experiment",
                     memory_policy=ctx.memory_policy,
                 )
                 if self.role == ExecutionType.SUB_AGENT:
@@ -725,6 +742,12 @@ class PromptMixin:
                 allowed_dynamic_block_names = set(registry_block_names)
                 registry_blocks = {
                     name: content for name, content in registry_blocks.items() if name in allowed_dynamic_block_names
+                }
+            if is_evaluation:
+                registry_blocks = {
+                    name: body
+                    for name, body in registry_blocks.items()
+                    if prompt_block_registry.is_evaluation_enabled(name)
                 }
             routed_blocks = route_registered_prompt_blocks(
                 registry_blocks,
@@ -832,6 +855,10 @@ class PromptMixin:
                 context_lines.append("Manages a team: Yes")
             if request_context.user_timezone:
                 context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
+                if local_date := _local_date_line(
+                    request_context.user_timezone, eval_environment=request_context.eval_environment
+                ):
+                    context_lines.append(local_date)
             if personalization_location:
                 # A self-declared location takes precedence over the browser's
                 # coarse city/region/country; only one Location line is rendered.
@@ -1021,3 +1048,17 @@ class PromptMixin:
             reminders=list(request_context.user_prompt_reminder_blocks) if request_context is not None else [],
             prefixes=list(request_context.user_prompt_prefix_blocks) if request_context is not None else [],
         )
+
+
+def _local_date_line(timezone_name: str, *, eval_environment: str | None = None) -> str | None:
+    """The user's calendar date. Turn anchors are UTC (``<sent_at utc>``), so late evening in the Americas already
+    reads as tomorrow; relative dates ("tomorrow", "Friday") must be worked out from this local date instead."""
+    try:
+        zone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning(
+            "Unknown client timezone; no local date in <current_user>", event="prompt.local_date.unknown_zone"
+        )
+        return None
+    today = eval_environment_now(eval_environment).astimezone(zone).date()
+    return f"Local date: {today.strftime('%A')}, {today.isoformat()}"

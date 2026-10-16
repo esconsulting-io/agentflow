@@ -20,6 +20,7 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import exact_usd
+from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -184,11 +185,16 @@ async def append_funder_outcome_in_session(
     else:
         amount = Decimal(0)
     digest = canonical_json_digest({"phase": phase, "payload": payload, "budget_charge_usd": str(amount)})
+    # A late outcome names the expiry that already released this hold. The
+    # transition writer holds the attempt row lock, which the expiry writer also
+    # takes, so an expiry is either committed and linked here or absent.
     await session.execute(
         sa.text("""
         INSERT INTO funder_delivery_events
-            (event_id, attempt_id, kind, transition_phase, outcome_digest, budget_charge_usd)
-        VALUES (:id, :attempt, :kind, :phase, :digest, :amount)
+            (event_id, attempt_id, kind, transition_phase, previous_digest, outcome_digest, budget_charge_usd)
+        VALUES (:id, :attempt, :kind, :phase,
+            (SELECT outcome_digest FROM funder_delivery_events WHERE attempt_id=:attempt AND kind='expire'),
+            :digest, :amount)
         ON CONFLICT(attempt_id, transition_phase) DO NOTHING
     """),
         {
@@ -279,13 +285,21 @@ async def append_funder_adjustment_in_session(session: Any, adjustment: Any) -> 
 
 
 async def deliver_funder_events(
-    sessions: SessionFactory, authority: FunderRedisAuthority, *, tenant_id: str, limit: int = MAX_BATCH
+    sessions: SessionFactory,
+    authority: FunderRedisAuthority,
+    *,
+    tenant_id: str,
+    limit: int = MAX_BATCH,
+    attempt_id: uuid.UUID | None = None,
 ) -> int:
-    """At most 100 outcomes (funder and user), two short DB transactions.
+    """At most 100 outcomes (funder, user and run), two short DB transactions.
 
     Claims expire after 30 seconds; lost replies retry with the same event identity.
     Only one predecessor per attempt is claimed, preventing correction reordering.
-    No generic outbox row is ever claimed.
+    No generic outbox row is ever claimed. ``attempt_id`` narrows the claim to
+    one attempt so the request that committed its outcome can apply it at once;
+    the scheduled lane remains the recovery owner for anything left unclaimed.
+    An outcome that follows an expiry is applied as a correction of that expiry.
     """
     require_tenant(tenant_id)
     require_batch(limit)
@@ -303,6 +317,7 @@ async def deliver_funder_events(
                   AND e.delivered_generation IS NULL AND e.next_retry_at <= now()
                   AND e.sequence > a.replay_cutoff
                   AND (e.claim_until IS NULL OR e.claim_until <= now())
+                  AND (CAST(:attempt AS uuid) IS NULL OR e.attempt_id=CAST(:attempt AS uuid))
                   AND NOT EXISTS (SELECT 1 FROM funder_delivery_events p WHERE p.attempt_id=e.attempt_id
                       AND p.sequence < e.sequence AND p.sequence > a.replay_cutoff
                       AND p.delivered_generation IS NULL)
@@ -315,13 +330,14 @@ async def deliver_funder_events(
                    b.evidence_digest, e.sequence,
                    p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
                    p.evidence #>> '{dispatch_evidence,funding,principal_type}' AS principal_type,
+                   p.evidence #>> '{dispatch_evidence,funding,run_budget,run_id}' AS run_id,
                    a.environment, a.shard_key, a.subject_key, a.period_start,
                    a.generation, a.policy_digest, a.cap_usd
             FROM claimed e JOIN funder_attempt_bindings b USING(attempt_id)
             JOIN provider_attempt_evidence p USING(attempt_id)
             JOIN funder_authorities a USING(subject_key, period_start) ORDER BY e.sequence
         """),
-                    {"tenant": tenant_id, "limit": limit, "token": token},
+                    {"tenant": tenant_id, "limit": limit, "token": token, "attempt": attempt_id},
                 )
             )
             .mappings()
@@ -337,7 +353,7 @@ async def deliver_funder_events(
             break
         fence = fence_from_row(row)
         try:
-            if row["kind"] == "correct":
+            if row["previous_digest"] is not None:
                 await authority.correct(
                     fence,
                     row["attempt_id"],
@@ -346,7 +362,9 @@ async def deliver_funder_events(
                     row["outcome_digest"],
                     row["budget_charge_usd"],
                 )
-            elif row["kind"] == "settle":
+            elif row["kind"] in {"settle", "expire"}:
+                # An expiry closes the hold at zero charge; the attempt stays
+                # unknown durably and a late outcome corrects this zero.
                 await authority.settle(
                     fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"], row["budget_charge_usd"]
                 )
@@ -364,6 +382,14 @@ async def deliver_funder_events(
                     row["sequence"],
                     row["budget_charge_usd"],
                 )
+            if row["run_id"] is not None:
+                await RunRedisCounter(authority.redis).outcome(
+                    RunCounter(fence.shard, row["run_id"]),
+                    row["attempt_id"],
+                    row["evidence_digest"],
+                    row["sequence"],
+                    row["budget_charge_usd"],
+                )
             succeeded.append(row["event_id"])
             logger.info(
                 "Funder outcome applied to Redis; durable delivery acknowledgement follows",
@@ -376,6 +402,7 @@ async def deliver_funder_events(
                     "kind": row["kind"],
                     "budget_charge_usd": str(row["budget_charge_usd"]),
                     "user_accounted": row["principal_type"] == "human",
+                    "run_accounted": row["run_id"] is not None,
                 },
             )
         except AuthorityUnavailable as exc:
@@ -429,10 +456,11 @@ async def deliver_funder_events(
 
 
 async def recover_funder_reservations(sessions: SessionFactory, *, tenant_id: str, limit: int = MAX_BATCH) -> int:
-    """Park interrupted dispatches as unknown. Age alone never releases funds.
+    """Park interrupted dispatches as unknown; their hold stays until outcome or expiry.
 
     Pre-dispatch attempts are also retained: a paused owner could still dispatch.
     Known no-spend transitions use the ordinary terminal hook and delivery lane.
+    ``expire_unknown_holds`` bounds how long an unknown hold survives.
     """
     require_tenant(tenant_id)
     require_batch(limit)
@@ -458,3 +486,69 @@ async def recover_funder_reservations(sessions: SessionFactory, *, tenant_id: st
         count = len(result.all())
         await session.commit()
     return count
+
+
+async def expire_unknown_holds(
+    sessions: SessionFactory, *, tenant_id: str, hold_seconds: int, limit: int = MAX_BATCH
+) -> int:
+    """Release, exactly once, the hold of an enrolled call whose charge is still unknown.
+
+    The attempt stays ``unknown`` and is still reported as unresolved. The
+    ``expire`` event is the audit record that cap protection for this call ended
+    without a known charge; a later provider outcome corrects it. A transition
+    writer holds the same attempt row lock, so expiry never races a settlement.
+    """
+    require_tenant(tenant_id)
+    require_batch(limit)
+    if type(hold_seconds) is not int or hold_seconds < 1:
+        raise ValueError("Unknown hold lifetime must be a positive integer of seconds")
+    async with bounded_session(sessions) as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.text("""
+            SELECT p.attempt_id, b.ceiling_usd FROM provider_attempt_evidence p
+            JOIN funder_attempt_bindings b USING(attempt_id)
+            WHERE p.tenant_name=:tenant AND p.phase='unknown'
+              AND p.created_at < now()-make_interval(secs => :hold)
+              AND NOT EXISTS (SELECT 1 FROM funder_delivery_events e WHERE e.attempt_id=p.attempt_id)
+            ORDER BY p.created_at, p.attempt_id LIMIT :limit FOR UPDATE OF p SKIP LOCKED
+        """),
+                    {"tenant": tenant_id, "hold": hold_seconds, "limit": limit},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in rows:
+            await session.execute(
+                sa.text("""
+                INSERT INTO funder_delivery_events(event_id, attempt_id, kind, outcome_digest, budget_charge_usd)
+                VALUES (:id, :attempt, 'expire', :digest, 0)
+            """),
+                {
+                    "id": uuid.uuid4(),
+                    "attempt": row["attempt_id"],
+                    "digest": canonical_json_digest(
+                        {
+                            "kind": "expire",
+                            "attempt_id": str(row["attempt_id"]),
+                            "reason": "hold_expired_charge_unresolved",
+                            "hold_seconds": hold_seconds,
+                        }
+                    ),
+                },
+            )
+        await session.commit()
+    for row in rows:
+        logger.warning(
+            "Budget hold expired while the provider charge is still unknown; cap protection for this call ended",
+            event="budget_hold_expired_charge_unresolved",
+            data={
+                "tenant_id": tenant_id,
+                "attempt_id": str(row["attempt_id"]),
+                "released_hold_usd": str(row["ceiling_usd"]),
+                "hold_seconds": hold_seconds,
+            },
+        )
+    return len(rows)

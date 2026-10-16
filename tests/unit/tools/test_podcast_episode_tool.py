@@ -9,6 +9,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jsonschema
 import pytest
 
 from framework.artifacts.defaults import get_artifact_default
@@ -648,8 +649,13 @@ def test_create_podcast_episode_exposes_voice_dropdown_enums_and_no_model_choice
     schema = podcast_module.create_podcast_episode.get().input_schema_openai
 
     assert "script_model" not in schema["properties"]
+    # Optional voices accept null, including when the schema represents it in a separate union branch.
     assert _schema_enum(schema, "voice_a_id") == ["eve", "ara", "rex", "sal", "leo"]
     assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
+    for name in ("voice_a_id", "voice_b_id"):
+        jsonschema.validate(None, schema["properties"][name])
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate("None", schema["properties"][name])
 
 
 def test_podcast_skill_documents_only_parameters_the_tool_accepts():

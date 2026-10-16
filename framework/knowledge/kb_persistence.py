@@ -62,7 +62,6 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
     prepared_embedding_model = getattr(kb, "_prepared_embedding_model", None)
     payload = {
         "source_type": kb.source_type,
-        "source_paths": list(kb.source_paths or []),
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,
@@ -85,6 +84,9 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
         # filtering it would invalidate every existing system-KB index.
         "kb_metadata": kb.kb_metadata,
     }
+    # File membership is reconciled per document; it does not change how surviving chunks are processed.
+    if kb.source_type != "file":
+        payload["source_paths"] = list(kb.source_paths or [])
     # Chonkie implementation identity shapes chunks for semantic and token KBs;
     # key it conditionally so unrelated KBs stay stable across upgrades.
     chunking_strategy = kb._create_chunking_config().strategy

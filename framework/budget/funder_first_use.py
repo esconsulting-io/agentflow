@@ -20,7 +20,12 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderFence,
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.policy import require_single_funder_policy
-from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
+from framework.budget.policy_store import (
+    BudgetPolicyNotProvisionedError,
+    ensure_budget_policy_in_session,
+    get_active_budget_policy_in_session,
+    registered_budget_policy_default,
+)
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -33,18 +38,36 @@ return 1
 
 
 async def ensure_runtime_fence(
-    sessions: SessionFactory, authority: FunderRedisAuthority, *, context: BudgetContext, instant: datetime
+    sessions: SessionFactory,
+    authority: FunderRedisAuthority,
+    *,
+    context: BudgetContext,
+    instant: datetime,
+    explicit_enrollment: bool = False,
 ) -> FunderFence:
-    """Warm calls keep the existing point lookup; only absent pools initialize."""
-    from framework.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled, load_runtime_fence
+    """Warm calls keep the existing point lookup; only absent pools initialize.
 
+    ``explicit_enrollment`` is an administrator's decision that ``context`` now
+    funds the tenant, including core funding after an extension was withdrawn.
+    """
+    from framework.budget.funder_runtime import (
+        AuthorityInitializing,
+        AuthorityNotEnrolled,
+        claim_funding_provider,
+        load_runtime_fence,
+    )
+
+    tenant = get_current_tenant()
+    require_tenant(tenant)
+    assert tenant is not None
+    if explicit_enrollment:
+        async with bounded_session(sessions) as session:
+            await claim_funding_provider(session, tenant=tenant, context=context, explicit=True)
+            await session.commit()
     try:
         return await load_runtime_fence(sessions, context=context, instant=instant)
     except (AuthorityNotEnrolled, AuthorityInitializing):
         pass
-    tenant = get_current_tenant()
-    require_tenant(tenant)
-    assert tenant is not None
     identity = FunderFence(
         TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=tenant),
         canonical_budget_subject_key(context),
@@ -141,6 +164,8 @@ async def ensure_runtime_fence(
 async def _create_empty_pool(
     sessions: SessionFactory, identity: FunderFence, *, context: BudgetContext, tenant: str
 ) -> FunderFence:
+    from framework.budget.funder_runtime import claim_funding_provider
+
     include_unscoped = context.funder_subject.subject_type == "tenant"
     owner = context.allowance_override_scope or (
         context.override_path[-1] if context.override_path and not include_unscoped else None
@@ -181,7 +206,17 @@ async def _create_empty_pool(
             sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:id FOR UPDATE"),
             {"id": context.policy_template_id},
         )
-        policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        try:
+            policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        except BudgetPolicyNotProvisionedError:
+            # Provision the composition's registered initial policy, as enrollment
+            # and the admin endpoints do; otherwise an extension-funded tenant
+            # could never open its pool.
+            policy = await ensure_budget_policy_in_session(
+                session,
+                policy_id=context.policy_template_id,
+                default_document=registered_budget_policy_default(context.policy_template_id),
+            )
         require_single_funder_policy(policy.document)
         cap = (
             context.allowance_override_usd
@@ -214,6 +249,7 @@ async def _create_empty_pool(
         )
         if prior:
             raise AuthorityUnavailable("Existing accounting requires recovery; zero initialization refused")
+        await claim_funding_provider(session, tenant=tenant, context=context, explicit=False)
         await session.execute(
             sa.text("""
             INSERT INTO funder_authorities(subject_key,period_start,tenant_name,environment,shard_key,

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 
@@ -31,6 +35,51 @@ class ProviderDispatchAttempt:
     usage_event_key: str
     price_snapshot: AttemptPriceSnapshot | None = None
     funding: AttemptFundingEvidence | None = None
+    # Learned only after dispatch; kept with an unknown outcome so reconciliation
+    # can ask the provider for this generation's exact charge.
+    provider_generation_id: str | None = field(default=None, compare=False)
+
+    def observe_provider_generation(self, generation_id: str) -> None:
+        object.__setattr__(self, "provider_generation_id", require_non_empty_str(generation_id, "generation_id"))
+
+
+_observed_attempts: ContextVar[list[ProviderDispatchAttempt] | None] = ContextVar(
+    "observed_provider_dispatch_attempts", default=None
+)
+
+
+@contextmanager
+def observe_provider_dispatch_attempts() -> Iterator[list[ProviderDispatchAttempt]]:
+    """Collect every attempt armed in this context, including tasks it starts.
+
+    Arming is the only way to a provider, so an empty list proves nothing was sent.
+    """
+    observed: list[ProviderDispatchAttempt] = []
+    token = _observed_attempts.set(observed)
+    try:
+        yield observed
+    finally:
+        _observed_attempts.reset(token)
+
+
+async def provider_charge_outstanding(attempts: Sequence[ProviderDispatchAttempt]) -> bool:
+    """Whether any attempt may have reached its provider without a settled or rejected outcome."""
+    for tenant_id in {attempt.tenant_id for attempt in attempts}:
+        async with tenant_context(tenant_id):
+            database = await get_database()
+            async with database.async_session_factory() as session:
+                if await session.scalar(
+                    sa.text(
+                        "SELECT EXISTS (SELECT 1 FROM provider_attempt_evidence WHERE tenant_name = :tenant "
+                        "AND attempt_id = ANY(:ids) AND phase IN ('dispatchable', 'unknown'))"
+                    ),
+                    {
+                        "tenant": tenant_id,
+                        "ids": [uuid.UUID(a.attempt_id) for a in attempts if a.tenant_id == tenant_id],
+                    },
+                ):
+                    return True
+    return False
 
 
 def _decode_payload(
@@ -66,6 +115,7 @@ def _decode_payload(
         "resolved_model_name",
         "served_model_name",
         "provider_request_id",
+        "conversation_id",
         "rate_card_id",
         "pricing_operation",
         "reservation_ceiling_usd",
@@ -139,13 +189,17 @@ async def arm_provider_dispatch_attempt(
     else:
         async with tenant_context(tenant_id):
             attempt_id = await _arm()
-    return ProviderDispatchAttempt(
+    attempt = ProviderDispatchAttempt(
         attempt_id=attempt_id,
         tenant_id=tenant_id,
         usage_event_key=payload["usage_event_key"],
         price_snapshot=snapshot,
         funding=funding,
     )
+    observed = _observed_attempts.get()
+    if observed is not None:
+        observed.append(attempt)
+    return attempt
 
 
 async def mark_provider_dispatch_attempt_dispatchable(attempt: ProviderDispatchAttempt) -> None:
@@ -227,6 +281,9 @@ async def prepare_provider_dispatch_finalization_in_session(
 
 async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, reason: str) -> None:
     """Keep uncertain exposure durable, without manufacturing a usage charge."""
+    payload = {"reason": reason}
+    if attempt.provider_generation_id is not None:
+        payload["provider_generation_id"] = attempt.provider_generation_id
     async with tenant_context(attempt.tenant_id):
         database = await get_database()
         async with database.async_session_factory() as session:
@@ -236,7 +293,7 @@ async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, 
                 tenant_id=attempt.tenant_id,
                 usage_event_key=attempt.usage_event_key,
                 phase="unknown",
-                payload={"reason": reason},
+                payload=payload,
             )
             await session.commit()
 
@@ -280,6 +337,8 @@ __all__ = [
     "arm_provider_dispatch_attempt",
     "cancel_provider_dispatch_attempt",
     "mark_provider_dispatch_attempt_dispatchable",
+    "observe_provider_dispatch_attempts",
+    "provider_charge_outstanding",
     "prepare_provider_dispatch_finalization_in_session",
     "record_provider_dispatch_unknown",
     "release_stale_provider_dispatch_attempt",

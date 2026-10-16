@@ -147,6 +147,7 @@ async def test_put_partial_update_persists_and_renders(admin_client):
             {"role": "key", "name": "Brand Green", "hex": "#81FBA5", "description": None},
         ],
         "color_usage_rules": ["Use brand key as the dominant accent (60%)."],
+        "company_links": [{"label": "Docs", "url": "https://acme.example/docs"}],
     }
     async with admin_client as client:
         put_resp = await client.put("/api/v1/brand-profile", json=payload)
@@ -163,7 +164,7 @@ async def test_put_partial_update_persists_and_renders(admin_client):
     assert body["typography"] == []
     assert body["hierarchy"] == []
     assert body["social_links"] == []
-    assert body["company_links"] == []
+    assert body["company_links"] == [{"label": "Docs", "url": "https://acme.example/docs"}]
     assert body["hero_image_url"] is None
     assert body["design_tokens"] == {"radius_px": [], "spacing_px": [], "shadow_tokens": []}
 
@@ -181,9 +182,13 @@ async def test_put_partial_update_persists_and_renders(admin_client):
     assert skill_row is not None, "brand skill row missing after profile update"
     assert "Brand Asset Creation" in skill_row[1], "Rendered body should keep the base brand skill"
     rendered_files = dict(file_rows)
+    # Name, website, and overview reach the agent via the company_context
+    # prompt block; the skill must not repeat them when loaded.
+    assert "Acme Corp" not in skill_row[1]
     assert "references/company-context.md" in rendered_files
-    assert "Acme Corp" in rendered_files["references/company-context.md"]
-    assert "Acme builds delightful" in rendered_files["references/company-context.md"]
+    assert "https://acme.example/docs" in rendered_files["references/company-context.md"]
+    assert "Acme Corp" not in rendered_files["references/company-context.md"]
+    assert "Acme builds delightful" not in rendered_files["references/company-context.md"]
     assert "references/visual-identity.md" in rendered_files
     assert "#81FBA5" in rendered_files["references/visual-identity.md"]
 

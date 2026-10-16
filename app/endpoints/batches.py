@@ -657,6 +657,13 @@ async def cancel_batch(
     # path that didn't populate the field), reject rather than admit.
     _require_batch_owner(job, current_user)
 
+    metadata_dict = parse_metadata_dict(job.get("metadata"))
+    if isinstance(metadata_dict, dict) and metadata_dict.get("operation") == "evaluation_run":
+        # Cancelling the job alone would strand its run and leave its in-flight chats running.
+        raise HTTPException(
+            status_code=409,
+            detail="Evaluation runs are cancelled with POST /api/v1/evals/runs/{run_id}/cancel",
+        )
     current_status = str(job.get("status") or "")
     if current_status == "cancelled":
         return {
@@ -671,7 +678,6 @@ async def cancel_batch(
             detail=f"Cannot cancel batch job in terminal state '{current_status}'",
         )
 
-    metadata_dict = parse_metadata_dict(job.get("metadata"))
     provider_metadata = metadata_dict.get("provider_batch") if isinstance(metadata_dict, dict) else None
     if current_status == "submitted" and isinstance(provider_metadata, dict):
         try:
@@ -692,14 +698,10 @@ async def cancel_batch(
         user_id=current_user.user_id,
     )
 
-    tool_call_id = None
-    if isinstance(metadata_dict, dict):
-        config = metadata_dict.get("config")
-        if isinstance(config, dict):
-            tool_call_id = config.get("tool_call_id")
-    if isinstance(tool_call_id, str) and tool_call_id:
+    # A background tool or sub-agent job registers its cancellation handle under its own job id.
+    if isinstance(metadata_dict, dict) and metadata_dict.get("operation") in {"tool_async", "sub_agent_async"}:
         await cancel_call(
-            tool_call_id,
+            batch_id,
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
         )

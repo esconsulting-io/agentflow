@@ -35,26 +35,28 @@ async def test_agent_lab_approval_rolls_back_and_retries_idempotently() -> None:
     approved_auto = {"mode": "auto", "proposals": [{"id": "proposal-1", "status": "approved"}]}
     initial_metadata = {
         "agent_lab": {
-            "record_type": "session",
             "auto": expected_auto,
             "candidates": [],
-            "lanes": [],
         },
         "unrelated_metadata": {"must_survive": True},
     }
     next_metadata = {
         "agent_lab": {
-            "record_type": "session",
             "auto": approved_auto,
-            "candidates": [{"id": f"{agent_id}__agent_lab_slot_2", "agent_id": agent_id}],
-            "lanes": [{"candidate_id": f"{agent_id}__agent_lab_slot_2", "conversation_id": child_id}],
+            "candidates": [
+                {
+                    "id": f"{agent_id}__agent_lab_slot_2",
+                    "agent_id": agent_id,
+                    "conversation_id": child_id,
+                }
+            ],
         },
         "unrelated_metadata": {"must_survive": True},
     }
     message_metadata = {
         "agent_lab_event": "message",
         "message_id": message_id,
-        "lanes": [{"candidate_id": f"{agent_id}__agent_lab_slot_2", "conversation_id": child_id}],
+        "responses": [{"candidate_id": f"{agent_id}__agent_lab_slot_2", "message_id": message_id}],
     }
     now = datetime.utcnow()
 
@@ -82,7 +84,7 @@ async def test_agent_lab_approval_rolls_back_and_retries_idempotently() -> None:
                             "agent_lab_event": "message",
                             "message_id": message_id,
                             "unrelated_message_metadata": "must_survive",
-                            "lanes": [],
+                            "responses": [],
                         },
                     ),
                 ]
@@ -97,11 +99,16 @@ async def test_agent_lab_approval_rolls_back_and_retries_idempotently() -> None:
                 child_id=child_id,
                 child_title="Atomic approval test - Agent 1",
                 child_origin_id=origin_id,
-                child_metadata={"agent_lab": {"record_type": "child", "session_id": session_id}},
+                child_metadata={
+                    "agent_lab": {
+                        "experiment_id": session_id,
+                        "candidate_id": f"{agent_id}__agent_lab_slot_2",
+                    }
+                },
                 session_metadata=next_metadata,
                 expected_agent_lab_metadata=initial_metadata["agent_lab"],
                 message_id=message_id,
-                message_lanes=[object()],
+                message_responses=[object()],
             )
 
         async with database.async_session_factory() as session:
@@ -113,7 +120,7 @@ async def test_agent_lab_approval_rolls_back_and_retries_idempotently() -> None:
             assert part is not None
             assert part.content == "Original response"
             assert part.extra_metadata["unrelated_message_metadata"] == "must_survive"
-            assert part.extra_metadata["lanes"] == []
+            assert part.extra_metadata["responses"] == []
 
         committed = await database.commit_agent_lab_recommendation_approval(
             session_id=session_id,
@@ -122,11 +129,16 @@ async def test_agent_lab_approval_rolls_back_and_retries_idempotently() -> None:
             child_id=child_id,
             child_title="Atomic approval test - Agent 1",
             child_origin_id=origin_id,
-            child_metadata={"agent_lab": {"record_type": "child", "session_id": session_id}},
+            child_metadata={
+                "agent_lab": {
+                    "experiment_id": session_id,
+                    "candidate_id": f"{agent_id}__agent_lab_slot_2",
+                }
+            },
             session_metadata=next_metadata,
             expected_agent_lab_metadata=initial_metadata["agent_lab"],
             message_id=message_id,
-            message_lanes=message_metadata["lanes"],
+            message_responses=message_metadata["responses"],
         )
         assert committed is not None
         assert committed[0].metadata == next_metadata
@@ -136,7 +148,7 @@ async def test_agent_lab_approval_rolls_back_and_retries_idempotently() -> None:
             part = await session.get(ConversationPart, message_id)
             assert part is not None
             assert part.extra_metadata["unrelated_message_metadata"] == "must_survive"
-            assert part.extra_metadata["lanes"] == message_metadata["lanes"]
+            assert part.extra_metadata["responses"] == message_metadata["responses"]
 
         assert (
             await database.commit_agent_lab_recommendation_approval(
@@ -146,11 +158,16 @@ async def test_agent_lab_approval_rolls_back_and_retries_idempotently() -> None:
                 child_id=child_id,
                 child_title="Atomic approval test - Agent 1",
                 child_origin_id=origin_id,
-                child_metadata={"agent_lab": {"record_type": "child", "session_id": session_id}},
+                child_metadata={
+                    "agent_lab": {
+                        "experiment_id": session_id,
+                        "candidate_id": f"{agent_id}__agent_lab_slot_2",
+                    }
+                },
                 session_metadata=next_metadata,
                 expected_agent_lab_metadata=initial_metadata["agent_lab"],
                 message_id=message_id,
-                message_lanes=message_metadata["lanes"],
+                message_responses=message_metadata["responses"],
             )
             is None
         )

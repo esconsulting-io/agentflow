@@ -17,10 +17,13 @@ SUPPORTED_EXTENSION_CONTENT_SUBDIRS = (
     "mentions",
     "entity_resolvers",
     "context/resolvers",
+    "eval_question_sets",
 )
 
 _EXTENSION_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
+_EVAL_QUESTION_SET_ID_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_EVAL_ENVIRONMENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 class InvalidExtensionError(ValueError):
@@ -44,6 +47,28 @@ class ExtensionMigrationSet:
 
 
 @dataclass(frozen=True, slots=True)
+class EvaluationQuestionSetContribution:
+    """Read-only question and expected-answer data shipped by one extension."""
+
+    id: str
+    name: str
+    scenario_file: Path
+    eval_environment: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not _EVAL_QUESTION_SET_ID_RE.fullmatch(self.id):
+            raise InvalidExtensionError("evaluation question-set id must be lowercase snake_case")
+        if not isinstance(self.name, str) or not self.name or self.name != self.name.strip():
+            raise InvalidExtensionError("evaluation question-set name must be a non-empty exact string")
+        if not isinstance(self.scenario_file, Path) or not self.scenario_file.is_absolute():
+            raise InvalidExtensionError("evaluation question-set scenario_file must be an absolute path")
+        if self.eval_environment is not None and (
+            not isinstance(self.eval_environment, str) or not _EVAL_ENVIRONMENT_NAME_RE.fullmatch(self.eval_environment)
+        ):
+            raise InvalidExtensionError("evaluation question-set eval_environment must be a lowercase identifier")
+
+
+@dataclass(frozen=True, slots=True)
 class AgentFlowExtension:
     """One explicitly configured unit of customer code and content.
 
@@ -63,6 +88,7 @@ class AgentFlowExtension:
     api_version: int = EXTENSION_API_VERSION
     migrations: ExtensionMigrationSet | None = None
     tenant_chat_settings: bool = False
+    evaluation_question_sets: tuple[EvaluationQuestionSetContribution, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.tenant_chat_settings) is not bool:
@@ -79,6 +105,16 @@ class AgentFlowExtension:
             raise InvalidExtensionError("extension content_root must be a pathlib.Path")
         if self.migrations is not None and not isinstance(self.migrations, ExtensionMigrationSet):
             raise InvalidExtensionError("extension migrations must be an ExtensionMigrationSet")
+        if not isinstance(self.evaluation_question_sets, tuple) or any(
+            not isinstance(question_set, EvaluationQuestionSetContribution)
+            for question_set in self.evaluation_question_sets
+        ):
+            raise InvalidExtensionError("extension evaluation_question_sets must be a tuple of contributions")
+        question_set_ids = [question_set.id for question_set in self.evaluation_question_sets]
+        if len(question_set_ids) != len(set(question_set_ids)):
+            raise InvalidExtensionError("extension evaluation question-set ids must be unique")
+        if self.evaluation_question_sets and self.content_root is None:
+            raise InvalidExtensionError("extension evaluation question sets require a content_root")
         if self.register is None and self.content_root is None and self.migrations is None:
             raise InvalidExtensionError("extension must define register, content_root, migrations, or a combination")
 
@@ -88,6 +124,7 @@ __all__ = [
     "EXTENSION_EXPORT_NAME",
     "SUPPORTED_EXTENSION_CONTENT_SUBDIRS",
     "AgentFlowExtension",
+    "EvaluationQuestionSetContribution",
     "ExtensionMigrationSet",
     "InvalidExtensionError",
 ]

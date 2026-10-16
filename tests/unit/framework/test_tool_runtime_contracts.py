@@ -1,5 +1,9 @@
+import asyncio
+from dataclasses import replace
+
 import pytest
 
+from framework.decorators import tool
 from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.models.executable import EventType
 from framework.services.tool_service import (
@@ -9,11 +13,41 @@ from framework.services.tool_service import (
 )
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
-from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_runtime_tool_failure_preserves_the_error_without_serializing_injected_context():
+    """A dependency failure must remain useful even when runtime capabilities cannot be copied."""
+    blocker = asyncio.Event()
+    waiter = asyncio.create_task(blocker.wait())
+    await asyncio.sleep(0)
+
+    @tool(name="runtime_failure_diagnostic", description="Fail at an external dependency")
+    async def fail_dependency(query: str, *, runtime: ToolRuntimeContext) -> None:
+        assert runtime.cancellation_token is blocker
+        raise ValueError("Owned dependency is unavailable")
+
+    try:
+        base = build_tool_runtime_context(call_id="runtime-failure", cancellation_token=blocker)
+        runtime = replace(base, client=replace(base.client, interactive=False))
+        events = [
+            event
+            async for event in fail_dependency.get().run(
+                input={"query": "synthetic task"}, runtime=runtime, cancellation_token=blocker, stream=False
+            )
+        ]
+        [error] = [event for event in events if event.type == EventType.ERROR]
+        assert error.content["error_type"] == "EXECUTION_ERROR"
+        assert error.content["error_message"] == "Owned dependency is unavailable"
+        assert error.content["retryable"] is False
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
 
 
 @pytest.mark.asyncio

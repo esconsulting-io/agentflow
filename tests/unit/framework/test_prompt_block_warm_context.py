@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import clear_context, current_request_cache
 from framework.database.base import PromptBlockData
+from framework.evals.context import active_prompt_eval_environment, eval_environment_prompt_catalog_scope
 from framework.prompts import db_blocks
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
@@ -45,6 +47,43 @@ def _db_prompt_block(name: str, *, agents: list[str] | None = None, type: str = 
         created_at=now,
         updated_at=now,
     )
+
+
+@pytest.mark.asyncio
+async def test_evaluation_excludes_enrichment_before_cache_and_partitions_supported_builder_content():
+    """Warmed human/tenant content cannot enter candidate or judge prompts, including body overrides."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="prompt-eval-test", user_id=canonical_test_user_id("prompt-owner")
+    )
+    registry = PromptBlockRegistry()
+    calls: list[str] = []
+
+    async def private_context() -> str:
+        calls.append("private")
+        return "HUMAN_PRIVATE_CANARY"
+
+    async def catalog() -> str:
+        environment = active_prompt_eval_environment()
+        calls.append(f"catalog:{environment}")
+        return f"Catalog for {environment}"
+
+    registry._register(PromptBlockRegistration(name="private_context", builder=private_context, cache_scope="tenant"))
+    registry._register(
+        PromptBlockRegistration(name="catalog", builder=catalog, cache_scope="tenant", supports_evaluation=True)
+    )
+    ordinary = await registry.build_blocks("Agent")
+    assert "HUMAN_PRIVATE_CANARY" in ordinary["private_context"]
+    assert "Catalog for None" in ordinary["catalog"]
+
+    for environment in ("core", "other-world", None):
+        with eval_environment_prompt_catalog_scope(environment, is_evaluation=True):
+            rendered = await registry.build_blocks(
+                "Agent", metadata_overrides={"private_context": {"content": "OVERRIDE_PRIVATE_CANARY"}}
+            )
+            assert rendered == {"catalog": f"<catalog>\n\nCatalog for {environment}\n\n</catalog>"}
+            assert await registry.build_blocks("Agent") == rendered
+    assert Counter(calls) == {"private": 1, "catalog:None": 2, "catalog:core": 1, "catalog:other-world": 1}
+    assert await registry.build_blocks("Agent") == ordinary
 
 
 def test_prompt_block_is_preloadable_only_for_cached_conversation_dynamic_blocks():
@@ -287,7 +326,8 @@ async def test_load_db_prompt_blocks_queries_globally_and_filters_unregistered_r
 
 
 @pytest.mark.asyncio
-async def test_load_db_prompt_blocks_caches_canonical_tenant_rows(monkeypatch):
+async def test_prompt_row_edits_reach_the_next_request_without_worker_invalidation(monkeypatch):
+    rows = [_db_prompt_block("instructions", agents=["Agent"])]
     queried_agent_names: list[str | None] = []
 
     class _FakeDB:
@@ -296,88 +336,34 @@ async def test_load_db_prompt_blocks_caches_canonical_tenant_rows(monkeypatch):
         ) -> list[PromptBlockData]:
             assert include_all_owned is True
             queried_agent_names.append(agent_name)
-            return [
-                _db_prompt_block("global_context", agents=[]),
-                _db_prompt_block("agent_context", agents=["Agent"]),
-                _db_prompt_block("other_context", agents=["OtherAgent"]),
-            ]
+            return rows
 
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(
-        db_blocks,
-        "_db_prompt_block_rows_cache",
-        db_blocks.SharedCache(cache_name="db_prompt_block_rows_test", ttl_sec=60),
-    )
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
-
-    first = await db_blocks.load_db_prompt_blocks(
-        "Agent",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
-    second = await db_blocks.load_db_prompt_blocks(
-        "Agent",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
-    await db_blocks.invalidate_db_prompt_block_rows_cache("tenant-a")
-    third = await db_blocks.load_db_prompt_blocks(
-        "Agent",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
-
-    assert queried_agent_names == [None, None]
-    assert [row["name"] for row in first] == ["global_context", "agent_context"]
-    assert [row["name"] for row in second] == ["global_context", "agent_context"]
-    assert [row["name"] for row in third] == ["global_context", "agent_context"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "malformed_rows",
-    [
-        [{"name": "malformed"}],
-        [
-            {
-                **db_blocks.prompt_block_data_to_dict(_db_prompt_block("global_context")),
-                "unexpected_extra": True,
-            }
-        ],
-    ],
-)
-async def test_load_db_prompt_blocks_treats_malformed_cached_rows_as_miss(
-    monkeypatch: pytest.MonkeyPatch,
-    malformed_rows: list[dict[str, Any]],
-) -> None:
-    queried_agent_names: list[str | None] = []
-    cache = db_blocks.SharedCache(cache_name="db_prompt_block_rows_malformed_test", ttl_sec=60)
-
-    class _FakeDB:
-        async def list_prompt_blocks(
-            self, agent_name: str | None = None, *, include_all_owned: bool = False
-        ) -> list[PromptBlockData]:
-            assert include_all_owned is True
-            queried_agent_names.append(agent_name)
-            return [_db_prompt_block("global_context", agents=[])]
-
-    async def _get_database() -> _FakeDB:
-        return _FakeDB()
-
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
-    monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(db_blocks, "_db_prompt_block_rows_cache", cache)
-    monkeypatch.setattr(db_blocks, "get_database", _get_database)
-
-    await cache.set("tenant-a:active", malformed_rows)
-    rows = await db_blocks.load_db_prompt_blocks("Agent", include_disabled=True)
-
+    first = await db_blocks.load_db_prompt_blocks("Agent")
+    repeated = await db_blocks.load_db_prompt_blocks("Agent")
+    assert [row["body"] for row in first] == ["body"]
+    assert repeated == first
     assert queried_agent_names == [None]
-    assert [row["name"] for row in rows] == ["global_context"]
+
+    # A different worker commits a new body and disables this block. Starting
+    # the next request must read those rows without a local invalidation call.
+    rows = [rows[0].model_copy(update={"body": "new guidance", "enabled": False})]
+    current_request_cache.set(None)
+    assert await db_blocks.load_db_prompt_blocks("Agent") == []
+    disabled = await db_blocks.load_db_prompt_blocks("Agent", include_disabled=True)
+    assert [row["body"] for row in disabled] == ["new guidance"]
+    assert queried_agent_names == [None, None]
+
+    # A write followed by another read inside one request also stays current.
+    rows = [rows[0].model_copy(update={"enabled": True})]
+    await db_blocks.invalidate_db_prompt_block_rows_cache("tenant-a")
+    enabled = await db_blocks.load_db_prompt_blocks("Agent")
+    assert [row["body"] for row in enabled] == ["new guidance"]
+    assert queried_agent_names == [None, None, None]
 
 
 @pytest.mark.asyncio
@@ -407,13 +393,7 @@ async def test_load_db_prompt_blocks_rejects_malformed_db_rows(
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(
-        db_blocks,
-        "_db_prompt_block_rows_cache",
-        db_blocks.SharedCache(cache_name="bad_rows", ttl_sec=60),
-    )
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
 
     with pytest.raises(db_blocks.PromptBlockRowsLoadError):
@@ -422,14 +402,10 @@ async def test_load_db_prompt_blocks_rejects_malformed_db_rows(
 
 @pytest.mark.asyncio
 async def test_load_db_prompt_blocks_raises_when_db_rows_cannot_load(monkeypatch):
-    cache = db_blocks.SharedCache(cache_name="db_prompt_block_rows_failure_test", ttl_sec=60)
-
     async def _get_database():
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(db_blocks, "_db_prompt_block_rows_cache", cache)
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
 
     with pytest.raises(db_blocks.PromptBlockRowsLoadError):
@@ -593,7 +569,7 @@ async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkey
         ],
     )
 
-    assert context_blocks == {"shared_context": "<shared_context>\nshared body\n</shared_context>"}
+    assert context_blocks == {"shared_context": "<shared_context>\n\nshared body\n\n</shared_context>"}
     assert db_rows == [
         {
             "name": "shared_context",
@@ -653,7 +629,7 @@ async def test_build_registered_prompt_blocks_applies_config_after_metadata_over
     )
 
     assert context_blocks == {
-        "retargeted_context": "<retargeted_context>\nretargeted_context body\n</retargeted_context>"
+        "retargeted_context": "<retargeted_context>\n\nretargeted_context body\n\n</retargeted_context>"
     }
 
 
@@ -680,7 +656,7 @@ async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
         metadata_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
     )
 
-    assert result == {"shared_context": "<shared_context>\nshared body\n</shared_context>"}
+    assert result == {"shared_context": "<shared_context>\n\nshared body\n\n</shared_context>"}
 
 
 @pytest.mark.asyncio
@@ -694,7 +670,7 @@ async def test_build_blocks_ignores_blank_dynamic_content_override():
         metadata_overrides={"shared_context": {"type": "dynamic", "body": "", "content": ""}},
     )
 
-    assert result == {"shared_context": "<shared_context>\nshared body\n</shared_context>"}
+    assert result == {"shared_context": "<shared_context>\n\nshared body\n\n</shared_context>"}
 
 
 @pytest.mark.asyncio
@@ -717,7 +693,7 @@ async def test_build_blocks_omits_block_when_builder_raises_prompt_block_empty()
     result = await registry.build_blocks("Agent")
 
     assert "empty_block" not in result
-    assert result["kept_block"] == "<kept_block>\nkept\n</kept_block>"
+    assert result["kept_block"] == "<kept_block>\n\nkept\n\n</kept_block>"
 
 
 @pytest.mark.asyncio

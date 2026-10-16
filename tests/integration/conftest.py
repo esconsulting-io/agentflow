@@ -11,6 +11,7 @@ import uuid
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
 
 from framework.database.connection import (
     _tenant_database_registry,
@@ -22,6 +23,7 @@ from framework.database.connection import (
 from framework.database.tenant_provisioning import TenantProvisioner
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
+_MODEL_POLICY_COLUMNS = "llm_disabled_providers, llm_enabled_models, llm_disabled_models"
 
 
 @pytest_asyncio.fixture
@@ -33,7 +35,8 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
     from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
     from framework.budget.funder_rebuild import initialize_funder
     from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-    from framework.budget.user_reconciliation import reconcile_users
+    from framework.budget.run_budget import RunCounter
+    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter
 
     context = BudgetContext(
@@ -63,6 +66,7 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
             shard=fence.shard,
             period_start=fence.period_start,
         )
+        assert await reconcile_runs(db.async_session_factory, authority, tenant_id=processing_tenant, shard=fence.shard)
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         try:
             yield context, fence, authority
@@ -72,6 +76,8 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
                 await authority.redis.delete(*keys)
             user_prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
             user_keys = [key async for key in authority.redis.scan_iter(match=user_prefix + ":*")]
+            run_prefix = RunCounter(fence.shard, "baseline").prefix
+            user_keys += [key async for key in authority.redis.scan_iter(match=run_prefix + ":*")]
             if user_keys:
                 await authority.redis.delete(*user_keys)
             # Immutable attempts and audits survive until the fixture drops the
@@ -79,17 +85,15 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
 
 
 _MISSING_DATABASE_PREREQUISITE = (
-    "Prerequisite missing: this test runs against a live PostgreSQL tenant database, so it needs "
-    "both DATABASE_URL and TENANT. Not set: {missing}. Start Postgres (CI uses pgvector/pgvector:pg16 "
-    "— see .github/workflows/ci.yml), then run "
-    "`DATABASE_URL=postgresql+asyncpg://<user>:<pass>@<host>:<port>/<db> TENANT=<tenant> "
-    "uv run alembic upgrade head` before re-running the integration gate."
+    "Prerequisite missing: this test runs against PostgreSQL, so DATABASE_URL must locate a server "
+    "(CI uses pgvector/pgvector:pg16 - see .github/workflows/ci.yml). The test session creates, migrates, "
+    "and drops its own database there (tests/fixtures/session_database.py)."
 )
 
 
 @pytest.fixture
 def requires_database() -> Iterator[str]:
-    """Declare the live-Postgres prerequisite, and bind the tenant the test writes through.
+    """Declare the Postgres prerequisite, and bind the session tenant the test writes through.
 
     Two things this makes explicit that were previously ambient. First, without
     ``DATABASE_URL`` the first ``get_database()`` call raises a bare
@@ -103,9 +107,8 @@ def requires_database() -> Iterator[str]:
     This fails and never skips: per ``.cursor/rules/05-testing-and-ops.mdc`` a
     selected test either executes its contract or fails prerequisite setup.
     """
-    missing = [name for name in ("DATABASE_URL", "TENANT") if not os.getenv(name)]
-    if missing:
-        pytest.fail(_MISSING_DATABASE_PREREQUISITE.format(missing=", ".join(missing)))
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail(_MISSING_DATABASE_PREREQUISITE)
 
     previous_tenant = get_current_tenant()
     set_current_tenant(os.environ["TENANT"])
@@ -151,9 +154,26 @@ async def processing_tenant(
         db = await get_database()
         async with db.async_session_factory() as session:
             current_database = await session.scalar(sa.text("SELECT current_database()"))
+            model_policy = (await session.execute(sa.text(f"SELECT {_MODEL_POLICY_COLUMNS} FROM tenant_config"))).one()
         if current_database != disposable_processing_tenant:
             raise RuntimeError(
                 f"Refusing ownership test write: expected {disposable_processing_tenant!r}, "
                 f"connected to {current_database!r}"
             )
         yield disposable_processing_tenant
+        # Fault-injection tests can dispose the connection; reacquire the registered tenant database.
+        db = await get_database()
+        # The processing database outlives the test; a model policy one test narrows
+        # must not refuse the models the next test's run creation checks.
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    "UPDATE tenant_config SET llm_disabled_providers = :disabled_providers, "
+                    "llm_enabled_models = :enabled_models, llm_disabled_models = :disabled_models"
+                ).bindparams(
+                    sa.bindparam("disabled_providers", type_=JSONB),
+                    sa.bindparam("enabled_models", type_=JSONB),
+                    sa.bindparam("disabled_models", type_=JSONB),
+                ),
+                dict(zip(("disabled_providers", "enabled_models", "disabled_models"), model_policy, strict=True)),
+            )

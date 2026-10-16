@@ -61,7 +61,7 @@ async def _fetch_user_profile() -> RequestUserProfile | None:
     return profile
 
 
-async def _load_prompt_configs(user_id: str) -> dict[str, Any]:
+async def _load_prompt_configs(user_id: str | None) -> dict[str, Any]:
     """Load effective prompt configs (defaults + user overrides) for a user."""
     prompt_config_service = await get_prompt_config_service()
     return await prompt_config_service.list_effective_prompt_configs(user_id=user_id)

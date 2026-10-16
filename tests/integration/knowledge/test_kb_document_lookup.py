@@ -31,7 +31,7 @@ async def seeded_kb_document():
     from framework.database.connection import get_database, set_current_tenant
     from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
 
-    set_current_tenant("syncly")
+    set_current_tenant(os.environ["TENANT"])
     kb_uuid = uuid.uuid4()
     document_id = f"doc-{uuid.uuid4().hex[:8]}"
     chunk_id = f"chunk-{uuid.uuid4().hex[:8]}"

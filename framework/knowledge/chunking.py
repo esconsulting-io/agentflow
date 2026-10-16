@@ -620,7 +620,8 @@ class MarkdownChunker(_StructureAwareChunker):
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = MarkdownHeaderTextSplitter(
-            headers_to_split_on=[("#", "Header 1"), ("##", "Header 2"), ("###", "Header 3")]
+            headers_to_split_on=[("#", "Header 1"), ("##", "Header 2"), ("###", "Header 3")],
+            strip_headers=False,
         )
         chunks = splitter.split_text(text)
         return self._build_docs_from_header_chunks(chunks, "markdown", metadata)

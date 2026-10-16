@@ -17,6 +17,8 @@ class MotionHtmlCanvasContent(BaseModel):
 
 @artifact(
     artifact_type="motion_html_canvas",
+    required_tools=("create_motion_html_canvas",),
+    required_skills=("motion-html-canvas",),
     label="Motion Canvas",
     icon="film",
     default_status="Ready",

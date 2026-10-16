@@ -887,7 +887,7 @@ async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_fi
         await wrapped.aclose()
 
     payload = usage_event.await_args.kwargs
-    assert payload["success"] is False
+    assert payload["success"] is True
     assert payload["execution_charge"].total == Decimal("0.0007000000000000000001")
     assert payload["total_cost_usd"] == Decimal("0.0007000000000000000001")
     assert payload["budget_reservations"] is None

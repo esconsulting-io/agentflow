@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -21,7 +21,7 @@ from app.endpoints import (
     artifacts as artifacts_endpoint,
     shared as shared_endpoint,
 )
-from framework.artifacts import Artifact, specs as artifact_specs
+from framework.artifacts import Artifact, defaults as artifact_defaults, specs as artifact_specs
 from framework.artifacts.defaults import (
     artifact_id_for,
     default_artifact_ids_for_new_agents,
@@ -133,6 +133,21 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]
     assert [item["origin"] for item in response] == ["system", "system", "system"]
     assert [item["default_for_new_agent"] for item in response] == [True, False, False]
+
+
+@pytest.mark.parametrize("catalog_size", [1, 25])
+async def test_custom_artifact_catalog_reads_do_not_repeat_startup_discovery(monkeypatch, catalog_size):
+    specs = [_spec(id=f"custom-{index}", name=f"custom_{index}") for index in range(catalog_size)]
+    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", AsyncMock(return_value=specs))
+    scan = Mock(side_effect=AssertionError("Catalog reads must not discover filesystem content"))
+    monkeypatch.setattr(artifact_defaults, "_scan_artifact_root", scan)
+    _patch_db(monkeypatch, {})
+
+    response = await artifact_types_endpoint.get_artifact_types()
+
+    assert [item["name"] for item in response] == [spec.name for spec in specs]
+    assert all(item["required_tools"] == [] and item["required_skills"] == [] for item in response)
+    scan.assert_not_called()
 
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:

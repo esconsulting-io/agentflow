@@ -16,7 +16,8 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.llm.model_registry import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
-from framework.models.executable import ExecutionContext
+from framework.models.executable import EventType, ExecutionContext
+from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from framework.tools.tool import Tool
 from tests.utils.mock_services import MockLLMService
@@ -112,6 +113,46 @@ async def test_json_object_response_format_reaches_provider():
     await _run_chat(agent, response_format=response_format)
 
     assert service.create_response_calls[0]["response_format"] is response_format
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content,finish_reason,error_type",
+    [
+        ('{"answer":"cut', "length", "ResponseOutputLimitExceeded"),
+        ('{"answer":"ok"}', "length", "ResponseOutputLimitExceeded"),
+        ('{"answer":"cut', "stop", "ResponseFormatValidationError"),
+        ('{"answer":"ok"}', "stop", None),
+    ],
+)
+async def test_structured_response_cutoff_is_distinct_from_invalid_complete_json(content, finish_reason, error_type):
+    """A token cutoff must reject the draft and identify the limit, even when its partial JSON parses."""
+
+    class TerminalReasonService(_RecordingLLMService):
+        async def create_response(self, *args, **kwargs):
+            stream = await super().create_response(*args, **kwargs)
+
+            async def chunks():
+                async for chunk in stream:
+                    for choice in chunk.choices:
+                        if choice.finish_reason == "stop":
+                            choice.finish_reason = finish_reason
+                    yield chunk
+
+            return chunks()
+
+    service = TerminalReasonService(responses=[content])
+    agent = Agent(name="StructuredAgent", llm_service=service, enable_reflection=False, max_turns=1)
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1")
+    response_format = strict_json_schema("answer", properties={"answer": {"type": "string"}})
+    events = [event async for event in agent._do("Respond with JSON.", context, response_format=response_format)]
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert [error["error_type"] for error in errors] == ([] if error_type is None else [error_type])
+    if finish_reason == "length":
+        assert context.get_custom_metrics()["final_response_truncated"] is True
+        classification = classify_agent_chat_error(error_type=errors[0]["error_type"])
+        assert classification["error_category"] == "response_format"
+        assert classification["retryable"] is False
 
 
 @pytest.mark.asyncio
@@ -223,7 +264,8 @@ async def test_per_call_model_and_generation_config_reaches_request():
     assert call["model"] == "openai/gpt-5.4-mini"
     assert call["temperature"] == 0.0
     assert call["max_tokens"] == 1024
-    assert call["reasoning"] is None
+    # No request or configured reasoning: the per-call model's catalog default.
+    assert call["reasoning"] == ReasoningConfig(mode="enabled")
     assert "reasoning_effort" not in call
     assert call["reasoning_summary"] is None
     assert call["execution_role"] == "agent"

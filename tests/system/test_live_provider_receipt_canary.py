@@ -12,9 +12,11 @@ import json
 import os
 
 import httpx
+import litellm
 import pytest
 
-from framework.billing.provider_receipts import XAI_USD_TICKS_PER_DOLLAR
+from framework.billing.openrouter_exact_receipt_adapter import install_openrouter_exact_receipt_adapter
+from framework.billing.provider_receipts import XAI_USD_TICKS_PER_DOLLAR, provider_cost_receipt
 
 pytestmark = [pytest.mark.system, pytest.mark.real_api, pytest.mark.llm_integration]
 
@@ -141,3 +143,38 @@ async def test_xai_tick_receipt_equals_first_party_model_rate_token_math() -> No
 
     assert actual_ticks == expected_ticks
     assert Decimal(actual_ticks) / XAI_USD_TICKS_PER_DOLLAR > 0
+
+
+@pytest.mark.asyncio
+async def test_openrouter_streamed_receipt_survives_the_litellm_stream_wrapper() -> None:
+    """LiteLLM rebuilds streamed chunks; the exact receipt must still arrive with them."""
+    _require_paid_canary()
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if not api_key:
+        pytest.fail("OPENROUTER_API_KEY is required for the authorized paid canary")
+
+    install_openrouter_exact_receipt_adapter()
+    requested_model = f"openrouter/{_OPENROUTER_MODEL}"
+    stream = await litellm.acompletion(
+        model=requested_model,
+        api_key=api_key,
+        messages=[{"role": "user", "content": "Reply with exactly: 1"}],
+        max_tokens=1,
+        temperature=0,
+        stream=True,
+        stream_options={"include_usage": True},
+    )
+
+    receipts = []
+    async for chunk in stream:
+        receipt = provider_cost_receipt(
+            requested_model_name=requested_model,
+            result=chunk,
+            usage=getattr(chunk, "usage", None),
+        )
+        if receipt is not None:
+            receipts.append(receipt)
+
+    assert receipts, "no streamed chunk carried OpenRouter's exact cost receipt"
+    assert type(receipts[-1].total_cost_usd) is Decimal
+    assert receipts[-1].total_cost_usd > 0

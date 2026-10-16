@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import pytest
 
@@ -59,9 +60,22 @@ def test_available_artifacts_renders_catalog_without_teaching_body() -> None:
 
 
 def test_available_artifacts_escapes_summary_markup() -> None:
-    rendered = render_artifact_catalog([_artifact("records_table", "Rows & <records> table.")])
+    rendered = render_artifact_catalog(
+        [
+            _artifact("records_table", "Rows & <records> table."),
+            _artifact("report", "A <report> document."),
+        ]
+    )
+    root = ElementTree.fromstring(rendered)
+    assert root.text == "\n\n  "
+    assert list(root)[-1].tail == "\n\n"
+    entries = root.findall("artifact")
 
-    assert "Rows &amp; &lt;records&gt; table." in rendered
+    assert [(entry.findtext("name"), entry.findtext("description")) for entry in entries] == [
+        ("records_table", "Rows & <records> table."),
+        ("report", "A <report> document."),
+    ]
+    assert "\n\n" in entries[0].tail
 
 
 def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> None:

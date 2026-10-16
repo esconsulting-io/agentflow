@@ -210,30 +210,27 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
     import sqlalchemy as sa
 
     from framework.database.connection import get_database
-    from framework.database.migration_models import KBDocumentModel
+    from framework.evals.knowledge import knowledge_document_table
 
-    kb_uuid_ids: list[uuid.UUID] = []
-    for kb_id in kb_ids:
-        try:
-            kb_uuid_ids.append(uuid.UUID(str(kb_id)))
-        except ValueError:
-            logger.warning(f"Skipping KB with invalid UUID format while counting documents: {kb_id}")
-
-    if not kb_uuid_ids:
-        return {}
+    kb_uuid_ids = [uuid.UUID(kb_id) for kb_id in kb_ids]
+    tables: dict[str, list[uuid.UUID]] = {}
+    for kb_id, kb_uuid in zip(kb_ids, kb_uuid_ids, strict=True):
+        table_name = await knowledge_document_table(kb_id)
+        tables.setdefault(table_name, []).append(kb_uuid)
 
     db = await get_database()
+    rows = []
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(
-                KBDocumentModel.kb_id,
-                sa.func.count().label("chunk_count"),
-                sa.func.count(sa.distinct(KBDocumentModel.source_file)).label("file_count"),
+        for table_name, ids in tables.items():
+            # One grouped query per trusted index namespace, never per document/KB.
+            result = await session.execute(
+                sa.text(
+                    f"SELECT kb_id, COUNT(*) AS chunk_count, COUNT(DISTINCT source_file) AS file_count "
+                    f"FROM {table_name} WHERE kb_id::text = ANY(:kb_ids) GROUP BY kb_id"
+                ),
+                {"kb_ids": [str(kb_id) for kb_id in ids]},
             )
-            .where(KBDocumentModel.kb_id.in_(kb_uuid_ids))
-            .group_by(KBDocumentModel.kb_id)
-        )
-        rows = result.all()
+            rows.extend(result.all())
 
     counts_by_kb: dict[str, dict[str, int]] = {}
     for kb_uuid, chunk_count, file_count in rows:

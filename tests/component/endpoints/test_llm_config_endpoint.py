@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import llm
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.providers import tenant_budget_context
@@ -16,6 +17,7 @@ from framework.identity.principal import PrincipalRef
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
+    ReasoningCapabilities,
     clear_spec_overrides,
     get_model_category,
     get_supported_model_ids,
@@ -105,6 +107,11 @@ async def _machine_principal() -> AuthenticatedPrincipal:
     )
 
 
+async def _machine_generation_config_principal() -> AuthenticatedPrincipal:
+    principal = await _machine_principal()
+    return principal.model_copy(update={"token_scopes": [*principal.token_scopes, MACHINE_AGENT_CHAT_SCOPE]})
+
+
 async def _user_principal() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|user_123"),
@@ -183,6 +190,120 @@ def test_resolve_llm_api_key_rejects_user_principal():
 
     assert response.status_code == 403
     assert response.json() == {"detail": "This endpoint requires a machine principal."}
+
+
+def test_validate_generation_configs_uses_canonical_model_registry():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": "openai/gpt-5.4-mini", "temperature": 1.0}]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": []}
+
+
+def test_validate_generation_configs_reports_model_capability_errors():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": "openai/gpt-5.4-mini", "temperature": 0.2}]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert body["errors"]
+    assert body["errors"][0]["index"] == 0
+    assert body["errors"][0]["path"] == "config"
+
+
+def test_validate_generation_configs_rejects_unsupported_reasoning_controls():
+    model_id = "openrouter/test-unproven"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                provider="openrouter",
+                name="Unproven reasoning capability",
+                context_window=128000,
+                reasoning=ReasoningCapabilities(state="unknown"),
+                released_at="2026-07-04",
+            )
+        },
+        available_model_ids={model_id},
+        snapshot_id="catalog:test",
+    )
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": model_id, "reasoning_effort": "low"}]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert body["errors"][0]["index"] == 0
+    assert body["errors"][0]["path"] == "config"
+    assert "cannot prove support" in body["errors"][0]["message"]
+
+
+def test_validate_generation_configs_requires_machine_scope():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": "openai/gpt-5.4-mini"}]},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": f"Machine token is missing required scope: {MACHINE_AGENT_CHAT_SCOPE}"}
+
+
+def test_validate_generation_configs_preserves_batch_error_indices_and_rejects_unknown_controls():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={
+            "configs": [
+                {"model": "openai/gpt-5.4-mini", "temperature": 1.0},
+                {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+                {"model": "openai/gpt-5.4-mini", "unknown_control": True},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["valid"] is False
+    assert [(error["index"], error["path"]) for error in response.json()["errors"]] == [
+        (1, "config"),
+        (2, "config"),
+    ]
+    assert "unknown_control" in response.json()["errors"][1]["message"]
+
+
+@pytest.mark.parametrize("count", [0, 101])
+def test_validate_generation_configs_enforces_batch_bounds(count: int):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}] * count})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "configs"]
 
 
 def test_save_llm_configuration_allows_machine_principal(monkeypatch):
@@ -1344,17 +1465,16 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert openrouter_model["category"] == "chat"
     assert discovered_model["catalog_source"] == "openrouter"
     assert discovered_model["cost_per_1k_tokens"] is None
-    assert discovered_model["available"] is True
+    # Dispatch sizes a receipt-settled model's hold from its published price, so without one it cannot run.
+    assert (discovered_model["available"], discovered_model["pricing_mode"]) == (False, "unavailable")
     unpriced_direct_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_direct_model["available"] is True
-    assert unpriced_direct_model["availability_reason"] is None
+    assert (unpriced_direct_model["available"], unpriced_direct_model["pricing_mode"]) == (False, "unavailable")
     unpriced_byo_model = next(
         model for model in body["byo_credential_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_byo_model["available"] is True
-    assert unpriced_byo_model["pricing_mode"] == "rate_card"
+    assert (unpriced_byo_model["available"], unpriced_byo_model["pricing_mode"]) == (False, "unavailable")
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
     assert set(actual_agentflow_ids) == expected_model_access_ids | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
     assert actual_agentflow_ids == list(
@@ -1454,15 +1574,15 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     assert response.status_code == 200
     body = response.json()
     catalog_models = {model["id"]: model for model in body["agentflow_catalog_models"]}
+    # Listed with the provider's access verdict, but not selectable: dispatch could not price them.
+    for model_id in ("xai/example-receipt-settled", "openai/example-unpriced"):
+        model = catalog_models[model_id]
+        assert (model["available"], model["pricing_mode"], model["provider_accessible"]) == (
+            False,
+            "unavailable",
+            True,
+        )
     assert catalog_models["xai/example-receipt-settled"]["cost_per_1k_tokens"] is None
-    assert catalog_models["xai/example-receipt-settled"]["available"] is True
-    assert catalog_models["xai/example-receipt-settled"]["availability_reason"] is None
-    assert catalog_models["xai/example-receipt-settled"]["provider_accessible"] is True
-    assert catalog_models["xai/example-receipt-settled"]["provider_access_reason"] is None
-    assert catalog_models["openai/example-unpriced"]["available"] is True
-    assert catalog_models["openai/example-unpriced"]["availability_reason"] is None
-    assert catalog_models["openai/example-unpriced"]["provider_accessible"] is True
-    assert catalog_models["openai/example-unpriced"]["provider_access_reason"] is None
     credential_model_ids = {model["id"] for model in body["byo_credential_models"]}
     assert "xai/example-receipt-settled" in credential_model_ids
     assert "openai/example-unpriced" in credential_model_ids
@@ -1534,9 +1654,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     assert platform[titan]["cost_per_1k_tokens_exact"]["input"] == "0.00002"
     assert byo[titan]["available"] is False
     for model_id in model_ids:
-        assert platform[model_id]["available"] is True
-        assert platform[model_id]["availability_reason"] is None
-        assert platform[model_id]["pricing_mode"] == "rate_card"
+        assert platform[model_id]["provider_accessible"] is True
         assert platform[model_id]["rate_card_id"] is None
         assert byo[model_id]["available"] is False
         assert byo[model_id]["availability_reason"] == "Credential does not include this model."

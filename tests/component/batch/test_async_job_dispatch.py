@@ -324,7 +324,7 @@ async def test_process_async_job_dispatches_goal_progress_payload():
         "goal_id": "goal_1",
         "goal_version": 4,
         "reason_key": "resumed",
-        "eval_fixture_set": "core",
+        "eval_environment": "core",
     }
 
     with (
@@ -353,7 +353,7 @@ async def test_process_async_job_dispatches_goal_progress_payload():
         goal_version=4,
         reason_key="resumed",
         user_id=_USER_123,
-        eval_fixture_set="core",
+        eval_environment="core",
         wake_reason=None,
         wake_payload=None,
     )

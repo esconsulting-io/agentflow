@@ -72,7 +72,7 @@ async def _create_parent_agent(db) -> str:
 
 
 def _removable_block_ids(catalog) -> list[str]:
-    return _get_default_prompt_config(catalog)["block_ids"]
+    return _get_default_prompt_config(catalog, agent_name=_PROSPECTIVE_AGENT_NAME)["block_ids"]
 
 
 async def _prospective_sub_agent_defaults() -> list[str]:
@@ -148,7 +148,7 @@ async def test_create_without_composition_snapshots_current_defaults(enabled: bo
                 .all()
             )
         assert set(defaults) <= owned_names
-        assert {"role", "instructions", "sub_agent_context"}.isdisjoint(owned_names)
+        assert {"instructions", "sub_agent_context"}.isdisjoint(owned_names)
     finally:
         await close_database()
 

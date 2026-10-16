@@ -210,11 +210,10 @@ class _ConversationSearchMixin:
                         agent_id=scoped_agent_id,
                         exclude_origin_type=exclude_origin_type,
                         scope_partition_key=scope_partition_key,
+                        conversation_id=scoped_conversation_id,
                     ),
                     Conversation.id.in_(ranked_ids),
                 ]
-                if scoped_conversation_id is not None:
-                    conditions.append(Conversation.id == scoped_conversation_id)
                 conv_rows = (await session.execute(select(Conversation).where(and_(*conditions)))).scalars().all()
                 conv_by_id = {row.id: row for row in conv_rows}
 

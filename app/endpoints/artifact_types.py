@@ -179,6 +179,8 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "description": spec.description,
         "label": spec.label,
         "icon": spec.icon,
+        "required_tools": list(spec.required_tools),
+        "required_skills": list(spec.required_skills),
         "default_status": spec.default_status,
         "in_progress_status": spec.in_progress_status,
         "actions": dict(spec.actions),

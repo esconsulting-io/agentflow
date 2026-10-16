@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
+from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_configuration_events import (
     persist_applied_chat_configuration_changes_best_effort,
     validate_applied_chat_configuration_changes,
@@ -61,9 +62,12 @@ from app.endpoints.shared import (
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
     ERROR_CODE_ALREADY_PROCESSED,
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
+    ERROR_CODE_READ_ONLY_CONVERSATION,
     ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
     ChatResponseVariant,
+    ConversationAccessPolicy,
+    ConversationAccessShare,
     _agent_text_response_payload,
     _existing_chat_response_payload,
     _existing_chat_stream_event,
@@ -94,6 +98,7 @@ from framework.agents.conversation_memory import (
 from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
+    EVALUATION_SERVICE_IDENTITY,
     ensure_request_cache,
     get_auth_principal,
     get_tenant_id,
@@ -111,11 +116,12 @@ from framework.context.tool_context import (
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
+    EXPERIMENT_ORIGIN_TYPE,
     ConversationData,
     compare_variant_group,
     conversation_access_satisfies,
 )
-from framework.evals.context import fixture_eval_tool_catalog_scope
+from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope
 from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
     _extract_personalization,
@@ -133,7 +139,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
-from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
+from framework.llm.model_registry import agent_turn_reasoning, cheapest_supported_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import Event, EventMetadata
@@ -151,7 +157,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_chat_error_classifier import (
     enrich_error_info,
 )
-from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
+from framework.services.agent_lab_conversations import is_agent_lab_candidate_conversation
 from framework.services.conversation_service import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     ConversationService,
@@ -402,12 +408,19 @@ def _conversation_creation_payload_from_request(
     default_origin_type: str,
     default_surface: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
+    origin_override: tuple[str, str, dict[str, Any] | None] | None = None,
 ) -> tuple[dict[str, Any], str, str | None, dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]] | None]:
-    origin_type, origin_id, origin_metadata = _conversation_origin_from_request(
-        request,
-        default_origin_type=default_origin_type,
-        default_surface=default_surface,
-    )
+    if origin_override is None:
+        origin_type, origin_id, origin_metadata = _conversation_origin_from_request(
+            request,
+            default_origin_type=default_origin_type,
+            default_surface=default_surface,
+        )
+    else:
+        origin_type, origin_id, origin_metadata = origin_override
+        origin_metadata = dict(origin_metadata or {})
+        if default_surface and "surface" not in origin_metadata:
+            origin_metadata["surface"] = default_surface
     metadata: dict[str, Any] = {
         "auto_created": True,
         "first_message_at": datetime.now(timezone.utc).isoformat(),
@@ -707,7 +720,7 @@ async def _require_existing_origin_conversation_access(
         allow_root_agent_switch=allow_root_agent_switch,
     ):
         require_conversation_agent_scope(conversation, agent_id)
-    if is_agent_lab_child_conversation(conversation):
+    if is_agent_lab_candidate_conversation(conversation):
         from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
 
         await _require_writable_agent_lab_conversation(conversation)
@@ -736,6 +749,7 @@ async def _sync_existing_origin_conversation(
 async def _resolve_origin_conversation_before_sync(
     *,
     current_user: AuthenticatedPrincipal,
+    owner_user_id: str,
     agent_id: str,
     title: str,
     metadata: dict[str, Any] | None,
@@ -751,7 +765,7 @@ async def _resolve_origin_conversation_before_sync(
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
         raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
     existing = await ConversationService.find_conversation_by_origin(
-        owner_user_id=current_user.user_id,
+        owner_user_id=owner_user_id,
         origin_type=origin_type,
         origin_id=origin_id,
     )
@@ -767,7 +781,7 @@ async def _resolve_origin_conversation_before_sync(
     if before_origin_create is not None:
         await before_origin_create()
     conversation, was_created = await ConversationService.get_or_create_conversation_by_origin(
-        owner_user_id=current_user.user_id,
+        owner_user_id=owner_user_id,
         origin_type=origin_type,
         origin_id=origin_id,
         title=title,
@@ -821,14 +835,22 @@ async def _resolve_or_create_conversation(
             allow_root_agent_switch=allow_root_agent_switch,
         ):
             require_conversation_agent_scope(existing, agent_id)
+        if getattr(existing, "origin_type", None) == EXPERIMENT_ORIGIN_TYPE:
+            raise conflict_error(
+                error_code=ERROR_CODE_READ_ONLY_CONVERSATION,
+                message=f"Conversation {requested_conversation_id} is read-only.",
+                extra={"conversation_id": requested_conversation_id},
+            )
         requested_agent_lab_origin = origin_type == AGENT_LAB_ORIGIN_TYPE
         existing_agent_lab_origin = getattr(existing, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE
-        if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_child_conversation(existing):
+        if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_candidate_conversation(
+            existing
+        ):
             raise HTTPException(
                 status_code=400,
-                detail=f"Conversation {requested_conversation_id} is not an Agent Lab lane conversation.",
+                detail=f"Conversation {requested_conversation_id} is not an Agent Lab candidate conversation.",
             )
-        if is_agent_lab_child_conversation(existing):
+        if is_agent_lab_candidate_conversation(existing):
             from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
 
             await _require_writable_agent_lab_conversation(existing)
@@ -1950,6 +1972,7 @@ async def _resolve_chat_conversation(
     *,
     requested_conversation_id: str | None,
     current_user: Any,
+    owner_user_id: str,
     agent: Any,
     agent_db_id: Any,
     request: BaseAgentRequest,
@@ -1975,6 +1998,7 @@ async def _resolve_chat_conversation(
     if requested_conversation_id is None and origin_id is not None:
         resolve_result = await _resolve_origin_conversation_before_sync(
             current_user=current_user,
+            owner_user_id=owner_user_id,
             agent_id=agent_db_id,
             title=request.title or "New Conversation",
             metadata=conv_metadata,
@@ -2011,6 +2035,43 @@ async def _resolve_chat_conversation(
     return resolve_result, False
 
 
+def _conversation_owner_for_turn(
+    request: BaseAgentRequest,
+    *,
+    current_user: AuthenticatedPrincipal,
+    experiment_id: str | None,
+) -> str:
+    """Return who owns a conversation this turn creates.
+
+    Experiment (evaluation) conversations belong to the evaluation service and are shared read-only with the whole
+    tenant: every tenant user reviews every evaluation. The principal running the turn (whoever queued it, or an
+    eval environment's persona) is the conversation's editor, so it can send the question's later turns into it.
+    """
+    if experiment_id is None:
+        return current_user.user_id
+    policy = request.conversation_access or ConversationAccessPolicy()
+    request.conversation_access = policy.model_copy(
+        update={
+            "visibility": "tenant",
+            "shares": [*policy.shares, ConversationAccessShare(user_id=current_user.user_id, access_level="editor")],
+        }
+    )
+    return EVALUATION_SERVICE_IDENTITY.user_id
+
+
+def _require_experiment_conversation_origin(
+    conversation: ConversationData,
+    *,
+    experiment_id: str | None,
+) -> None:
+    if experiment_id is None or conversation.origin_type == EXPERIMENT_ORIGIN_TYPE:
+        return
+    raise HTTPException(
+        status_code=409,
+        detail="Internal experiment turns require an experiment-owned conversation.",
+    )
+
+
 def _stamp_preflight_step(timings: dict[str, float], name: str, started_at: float) -> None:
     """Record the duration of one preflight operation."""
     timings[name] = round((time.perf_counter() - started_at) * 1000, 1)
@@ -2044,6 +2105,23 @@ def _apply_chat_request_context(
     if request.artifacts is not None:
         set_artifacts(request.artifacts)
     return _resolve_agent_db_id(agent, request_agent_id)
+
+
+def _isolate_evaluation_settings(
+    request: BaseAgentRequest,
+    user_settings: dict[str, Any],
+    *,
+    is_evaluation: bool,
+) -> dict[str, Any]:
+    """Exclude the initiator's private context before evaluation prompt preparation."""
+    if not is_evaluation:
+        return user_settings
+    request.session_context = None
+    return {
+        **user_settings,
+        "personalization": None,
+        "capabilities": {**user_settings["capabilities"], "memoryEnabled": False},
+    }
 
 
 def _record_agent_run_dispatch_latency(request_context: RuntimeContext, *, request_started_at: float) -> float:
@@ -2226,6 +2304,7 @@ async def _execute_prepared_run(
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
     goal_review_target: _GoalReviewTarget | None = None,
+    cancel_on_request_cancel: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """Run an already-prepared agent generator to a terminal HTTP response.
 
@@ -2322,9 +2401,14 @@ async def _execute_prepared_run(
             return await build_in_progress_response()
         return await asyncio.shield(execution_task)
     except asyncio.CancelledError:
-        # Client disconnected mid-run. Adopt the still-running task so it
-        # completes, persists the run, and drains on shutdown.
-        _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
+        try:
+            if cancel_on_request_cancel is not None:
+                await cancel_on_request_cancel()
+        finally:
+            # Client disconnected mid-run. Adopt the still-running task so it
+            # completes, persists the run, and drains on shutdown, even when
+            # cancellation delivery itself fails.
+            _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
         raise
 
 
@@ -2485,10 +2569,10 @@ async def prewarm_agent_cache(
     if provider == "anthropic" and target_spec is not None and target_spec.thinking_mechanism == "adaptive":
         # Adaptive-thinking models key the tools+system cache on the thinking
         # effort, so a warm at any other effort writes a cache the real turn
-        # never reads. Warm with the reasoning the agent's turn will send
-        # (``None`` lets the LLM service apply the model default, as the turn
-        # does). A per-message composer override still misses this warm.
-        warm_reasoning = configured_llm_reasoning(agent.config.llm_config)
+        # never reads. Warm with the reasoning the agent's turn will send: its
+        # configured intent, else the effective model's catalog default. A
+        # per-message composer override still misses this warm.
+        warm_reasoning = agent_turn_reasoning(agent.config.llm_config, target_model)
     else:
         # Anthropic budget-thinking models keep the tools+system cache across
         # thinking changes but reject thinking with ``max_tokens=0``, so they
@@ -2589,6 +2673,48 @@ async def _register_completion_callback(request: BaseAgentRequest, run_id: str |
     )
 
 
+async def _apply_root_agent_selection_for_turn(
+    *,
+    request: BaseAgentRequest,
+    conversation: ConversationData,
+    agent: Any,
+    agent_db_id: str,
+    message_id: str,
+    tenant_name: str,
+    previous_agent_id: str | None,
+    root_agent_switch_requested: bool,
+    is_new_conversation: bool,
+    allow_root_agent_switch: bool,
+) -> ConversationData:
+    """Apply validated selector changes after the turn's access and tool preflight."""
+    validate_applied_chat_configuration_changes(
+        request=request,
+        previous_agent_id=previous_agent_id,
+        target_agent_id=agent_db_id,
+        root_agent_switch_requested=root_agent_switch_requested,
+    )
+    if not is_new_conversation and allow_root_agent_switch:
+        conversation = await _switch_conversation_agent_for_turn(
+            conversation,
+            agent_id=agent_db_id,
+            agent_name=agent.name,
+        )
+        if root_agent_switch_requested:
+            # Rebuild the selected agent's resources instead of reusing the previous turn's prompt cache.
+            prompt_block_registry.invalidate_agent_cache(tenant_id=tenant_name, agent_name=agent.name)
+
+    if is_new_conversation or (allow_root_agent_switch and root_agent_switch_requested):
+        await persist_applied_chat_configuration_changes_best_effort(
+            request=request,
+            conversation_id=conversation.id,
+            message_id=message_id,
+            target_agent=agent,
+            persist_root_agent=True,
+            persist_model=False,
+        )
+    return conversation
+
+
 async def _chat_with_agent_impl(
     *,
     request: BaseAgentRequest,
@@ -2596,8 +2722,9 @@ async def _chat_with_agent_impl(
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
     eval_guardrails_enabled: bool | None = None,
+    experiment_id: str | None = None,
     allow_root_agent_switch: bool = False,
     request_started_at: float | None = None,
 ) -> Any:
@@ -2608,10 +2735,10 @@ async def _chat_with_agent_impl(
     supported.
     """
     request_started_at = _request_start_stamp(request_started_at)
-    from framework.evals.actor import principal_for_eval_fixture
+    from framework.evals.actor import principal_for_eval_environment
 
-    current_user = principal_for_eval_fixture(current_user, fixture_set=eval_fixture_set)
-    if eval_fixture_set is not None and eval_guardrails_enabled is None:
+    current_user = principal_for_eval_environment(current_user, eval_environment=eval_environment)
+    if eval_environment is not None and eval_guardrails_enabled is None:
         eval_guardrails_enabled = False
     preflight_started_at = time.perf_counter()
     # Preflight is the serial chain between request receipt and the concurrent
@@ -2636,7 +2763,7 @@ async def _chat_with_agent_impl(
             # Scoped availability is admission, not execution: reject an unknown
             # or denied UUID before reserving a request lock or stream slot.
             step_at = time.perf_counter()
-            with fixture_eval_tool_catalog_scope(eval_fixture_set):
+            with eval_environment_scope(eval_environment), eval_environment_tool_catalog_scope(eval_environment):
                 authenticated_request = await _init_authenticated_request(
                     current_user=current_user,
                     credentials=credentials,
@@ -2674,7 +2801,7 @@ async def _chat_with_agent_impl(
         stamp_preflight("request_lock", step_at)
         if authenticated_request is None:
             step_at = time.perf_counter()
-            with fixture_eval_tool_catalog_scope(eval_fixture_set):
+            with eval_environment_scope(eval_environment), eval_environment_tool_catalog_scope(eval_environment):
                 authenticated_request = await _init_authenticated_request(
                     current_user=current_user,
                     credentials=credentials,
@@ -2684,6 +2811,11 @@ async def _chat_with_agent_impl(
             stamp_preflight("auth_and_agent", step_at)
         user_settings, agent = authenticated_request
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        user_settings = _isolate_evaluation_settings(
+            request,
+            user_settings,
+            is_evaluation=experiment_id is not None or eval_environment is not None,
+        )
         requested_kb_ids = request.knowledge_bases
         apply_runtime_effective_resources_to_request(request, current_user)
 
@@ -2731,6 +2863,11 @@ async def _chat_with_agent_impl(
         # resolution and prompt-context assembly, so it runs in parallel and
         # is awaited before the agent stream can be consumed.
 
+        conversation_owner_user_id = _conversation_owner_for_turn(
+            request,
+            current_user=current_user,
+            experiment_id=experiment_id,
+        )
         (
             conv_metadata,
             origin_type,
@@ -2742,6 +2879,18 @@ async def _chat_with_agent_impl(
             request,
             default_origin_type="user_chat",
             default_surface="playground",
+            origin_override=(
+                (
+                    EXPERIMENT_ORIGIN_TYPE,
+                    experiment_id,
+                    {
+                        "surface": "internal_eval",
+                        **({"eval_environment": eval_environment} if eval_environment is not None else {}),
+                    },
+                )
+                if experiment_id is not None
+                else None
+            ),
         )
         tool_preflight = _ToolPreflightState()
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
@@ -2762,6 +2911,7 @@ async def _chat_with_agent_impl(
         resolve_result, origin_sync_pending = await _resolve_chat_conversation(
             requested_conversation_id=requested_conversation_id,
             current_user=current_user,
+            owner_user_id=conversation_owner_user_id,
             agent=agent,
             agent_db_id=agent_db_id,
             request=request,
@@ -2777,17 +2927,21 @@ async def _chat_with_agent_impl(
         stamp_preflight("resolve_conversation", step_at)
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
+        _require_experiment_conversation_origin(
+            conversation,
+            experiment_id=experiment_id,
+        )
         conversation_id = conversation.id
         previous_agent_id = getattr(conversation, "agent_id", None)
         root_agent_switch_requested = (
             not is_new_conversation and allow_root_agent_switch and previous_agent_id != agent_db_id
         )
         # Detailed debug capture (phase-trace rows + durable LLM request
-        # snapshots) is opt-in: only for Agent Lab child lanes or when the
-        # request explicitly asks for it. The same effective flag propagates to
+        # snapshots) is opt-in: only when the request explicitly asks for it.
+        # The same effective flag propagates to
         # the snapshot recorder at the LLM choke point via the request-scoped
         # contextvar, which the detached run + sub-agent tasks inherit.
-        persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+        persist_trace_phases = request.debug
         request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
         # A just-created conversation cannot already hold this turn's part, so
@@ -2850,52 +3004,18 @@ async def _chat_with_agent_impl(
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
 
-        validate_applied_chat_configuration_changes(
+        conversation = await _apply_root_agent_selection_for_turn(
             request=request,
+            conversation=conversation,
+            agent=agent,
+            agent_db_id=agent_db_id,
+            message_id=message_id,
+            tenant_name=current_user.tenant_name,
             previous_agent_id=previous_agent_id,
-            target_agent_id=agent_db_id,
             root_agent_switch_requested=root_agent_switch_requested,
+            is_new_conversation=is_new_conversation,
+            allow_root_agent_switch=allow_root_agent_switch,
         )
-
-        # A selector change made on the welcome screen is applied when this
-        # first turn creates its conversation. Persist it immediately while
-        # keeping the draft preview out of the timeline until a turn exists.
-        if is_new_conversation:
-            await persist_applied_chat_configuration_changes_best_effort(
-                request=request,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                target_agent=agent,
-                persist_root_agent=True,
-                persist_model=False,
-            )
-
-        # Persist a root-agent change only after request-level validation has
-        # succeeded. A failed tool/goal/KB preflight must not retarget the
-        # conversation for a turn that never ran.
-        if not is_new_conversation and allow_root_agent_switch:
-            conversation = await _switch_conversation_agent_for_turn(
-                conversation,
-                agent_id=agent_db_id,
-                agent_name=agent.name,
-            )
-            if root_agent_switch_requested:
-                # A switch is an explicit execution-boundary change. Rebuild
-                # this worker's target-agent prompt snapshot so stale-while-
-                # revalidate entries from an earlier turn cannot hide current
-                # artifacts, skills, KBs, memory, or prompt configuration.
-                prompt_block_registry.invalidate_agent_cache(
-                    tenant_id=current_user.tenant_name,
-                    agent_name=agent.name,
-                )
-                await persist_applied_chat_configuration_changes_best_effort(
-                    request=request,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    target_agent=agent,
-                    persist_root_agent=True,
-                    persist_model=False,
-                )
 
         _reject_response_variants_without_stream(request)
 
@@ -2946,7 +3066,7 @@ async def _chat_with_agent_impl(
                         preparation_progress_callback=_publish_preparation_progress,
                         preflight_started_at=preflight_started_at,
                         preflight_timings_ms=preflight_timings_ms,
-                        eval_fixture_set=eval_fixture_set,
+                        eval_environment=eval_environment,
                     )
                     user_message_persisted = True
                     await persist_applied_chat_configuration_changes_best_effort(
@@ -3166,7 +3286,7 @@ async def _chat_with_agent_impl(
                 root_call_id=lifecycle.runtime_call_id,
                 preflight_started_at=preflight_started_at,
                 preflight_timings_ms=preflight_timings_ms,
-                eval_fixture_set=eval_fixture_set,
+                eval_environment=eval_environment,
             )
             _persisted_conversation_id = conversation_id
             await persist_applied_chat_configuration_changes_best_effort(
@@ -3207,7 +3327,12 @@ async def _chat_with_agent_impl(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+        start_run = (
+            agent_chat_runtime.start_conversation_run
+            if experiment_id is not None
+            else agent_chat_runtime.start_conversation_run_best_effort
+        )
+        lifecycle.run_id = await start_run(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=lifecycle.runtime_call_id,
@@ -3299,6 +3424,14 @@ async def _chat_with_agent_impl(
                 )
             return response
 
+        async def _cancel_experiment_run() -> None:
+            await cancel_active_runs_for_conversation(
+                conversation_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.user_id,
+                origin_type=EXPERIMENT_ORIGIN_TYPE,
+            )
+
         goal_review_target = _GoalReviewTarget(
             prepared_run.active_goal_id,
             prepared_run.active_goal_version,
@@ -3331,6 +3464,7 @@ async def _chat_with_agent_impl(
             active_goal_id=prepared_run.active_goal_id,
             active_goal_version=prepared_run.active_goal_version,
             goal_review_target=goal_review_target,
+            cancel_on_request_cancel=_cancel_experiment_run if experiment_id is not None else None,
         )
 
     except asyncio.CancelledError:

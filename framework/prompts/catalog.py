@@ -28,6 +28,7 @@ PROMPT_BLOCK_LANE_ORDER: tuple[PromptBlockLane, ...] = (
 _PROMPT_BLOCK_LANE_RANK = {lane: index for index, lane in enumerate(PROMPT_BLOCK_LANE_ORDER)}
 DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "execution_protocol",
+    "next_step",
     "communication",
     "answer_format",
     "data_provenance",
@@ -345,8 +346,14 @@ def project_prompt_block_ids(
     )
 
 
-def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
-    """Return the exact neutral composition for every new agent.
+def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name: str) -> list[str]:
+    """Return the neutral composition plus the registered blocks meant for this agent.
+
+    A registered block joins when its ``agents=`` list names ``agent_name``
+    (the agent's own block, e.g. ``research_role``) or when it is a static
+    block with an empty ``agents=`` list (a global block, e.g. ``soul``).
+    Each joins at its catalog position so the composition never reorders
+    blocks across locked slots.
 
     Registered blocks with ``default_enabled=False`` are excluded here — they
     stay catalog-visible and explicitly enableable, but never join a default
@@ -361,6 +368,27 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
     unavailable = [block_id for block_id in default_ids if block_id not in by_id or not by_id[block_id].enabled]
     if unavailable:
         raise PromptBlockContractError(f"Default prompt blocks are unavailable: {', '.join(unavailable)}")
+    catalog_index = {item.id: index for index, item in enumerate(items)}
+    for item in items:
+        reg = prompt_block_registry.get_block(item.id)
+        if (
+            reg is None
+            or not (agent_name in reg.agents or (not reg.agents and reg.block_type == "static"))
+            or not reg.default_enabled
+            or not item.enabled
+            or not item.capabilities.can_remove
+            or item.id in default_ids
+        ):
+            continue
+        insert_at = next(
+            (
+                position
+                for position, block_id in enumerate(default_ids)
+                if catalog_index[block_id] > catalog_index[item.id]
+            ),
+            len(default_ids),
+        )
+        default_ids.insert(insert_at, item.id)
     return default_ids
 
 

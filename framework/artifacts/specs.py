@@ -271,6 +271,8 @@ def artifact(
     export_formats: Sequence[ArtifactExportFormat] = (),
     default_export_format: ArtifactExportFormat | None = None,
     new_agent_order: int | None = None,
+    required_tools: Sequence[str] = (),
+    required_skills: Sequence[str] = (),
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
     content_attributes: Sequence[str] = (),
     description: str,
@@ -351,6 +353,11 @@ def artifact(
 
     ``content_attributes`` declares XML attributes that belong in the parsed
     artifact content. Undeclared attributes remain transport metadata.
+
+    ``required_tools`` and ``required_skills`` declare the producer and authoring
+    playbooks that form a capability bundle with this artifact. Assigning or
+    removing any bundle member also assigns or removes its companions. Generic
+    loaders are shared requirements and remain while another resource needs them.
     """
     type_name = artifact_type or type
     if artifact_type and type and artifact_type != type:
@@ -639,6 +646,8 @@ def artifact(
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,
                 new_agent_order=new_agent_order,
+                required_tools=tuple(required_tools),
+                required_skills=tuple(required_skills),
                 cache_ref_normalizer=cache_ref_normalizer,
                 content_attributes=validated_content_attributes,
             )

@@ -42,7 +42,6 @@ from framework.security.redaction import redact_text
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
-    resolve_agent_tool_snapshot,
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.knowledge_base_assignments import (
@@ -628,42 +627,21 @@ async def _update_agent_settings(
                     session=session,
                     lock_for_assignment=True,
                 )
-            resolved_tool_ids: list[str] | None = None
-            preserve_existing_tool_sources = False
-            if validated_resources:
-                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
-                    session,
-                    agent_id,
-                    requested_tool_ids=validated_resources.get("tool_ids"),
-                    requested_kb_ids=validated_resources.get("kb_ids"),
-                    requested_skill_ids=validated_resources.get("skill_ids"),
-                    requested_artifact_ids=validated_resources.get("artifact_ids"),
-                )
             updated_agent = await db.update_agent_configuration_in_session(
                 session,
                 agent_id,
                 updates,
-                tool_ids=resolved_tool_ids,
+                tool_ids=validated_resources.get("tool_ids"),
                 kb_ids=validated_resources.get("kb_ids"),
                 skill_ids=validated_resources.get("skill_ids"),
                 artifact_ids=validated_resources.get("artifact_ids"),
-                preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
             if updated_agent is None:
                 raise ToolError("Agent not found or unavailable.", tool_name=_TOOL_NAME)
             await session.commit()
 
         after_values = _agent_base_values(updated_agent)
-        if "tool_ids" in validated_resources:
-            after_values["resources.toolIds"] = list(resolved_tool_ids or [])
-        if "kb_ids" in validated_resources:
-            after_values["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(
-                validated_resources["kb_ids"]
-            )
-        if "skill_ids" in validated_resources:
-            after_values["resources.skillIds"] = validated_resources["skill_ids"]
-        if "artifact_ids" in validated_resources:
-            after_values["resources.artifactIds"] = validated_resources["artifact_ids"]
+        after_values.update(await _load_agent_resource_values(db, agent_id, resource_paths))
 
         await _invalidate_agent_runtime(agent_id, tools=bool(validated_resources))
         await _record_agent_settings_audit(

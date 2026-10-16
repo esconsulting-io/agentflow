@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from decimal import Decimal
 import traceback
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import litellm
 from litellm.llms.openai.chat.gpt_transformation import OpenAIGPTConfig
 from litellm.llms.openrouter.chat.transformation import (
     OpenRouterChatCompletionStreamingHandler,
@@ -96,6 +97,47 @@ def test_real_pinned_streaming_handler_preserves_exact_openrouter_cost() -> None
     assert type(chunk.usage.cost) is float
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync_stream", [True, False])
+async def test_complete_stream_keeps_the_late_exact_receipt_on_synthesized_usage(sync_stream: bool) -> None:
+    """Live eval lost usage.cost after finish_reason because LiteLLM reused an earlier hidden-params snapshot."""
+    install_openrouter_exact_receipt_adapter()
+    prefix = 'data: {"id":"generation-late-cost","created":1,"model":"openai/gpt-test",'
+    lines = [
+        prefix + '"choices":[{"index":0,"delta":{"content":"4","role":"assistant"},"finish_reason":null}]}',
+        prefix + '"choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}]}',
+        prefix
+        + '"choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],'
+        + '"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":'
+        + str(_EXACT_COST)
+        + "}}",
+        "data: [DONE]",
+    ]
+
+    async def async_lines():
+        for line in lines:
+            yield line
+
+    handler = OpenRouterChatCompletionStreamingHandler(
+        streaming_response=iter(lines) if sync_stream else async_lines(), sync_stream=sync_stream
+    )
+    logging_obj = MagicMock(async_success_handler=AsyncMock())
+    logging_obj.model_call_details = {"litellm_params": {}}
+    wrapper = litellm.CustomStreamWrapper(
+        completion_stream=handler,
+        model="openai/gpt-test",
+        custom_llm_provider="openrouter",
+        logging_obj=logging_obj,
+        stream_options={"include_usage": True},
+    )
+    chunks = list(wrapper) if sync_stream else [chunk async for chunk in wrapper]
+    terminal = chunks[-1]
+    assert terminal.usage.total_tokens == 2
+    assert terminal._hidden_params[PROVIDER_COST_RECEIPT_HIDDEN_KEY] == ProviderCostReceipt(
+        total_cost_usd=_EXACT_COST, source="chat_stream.usage.cost", reference="generation-late-cost"
+    )
+
+
 @pytest.mark.parametrize("cost_json", ['"not-a-number"', "-0.01", "true", "null", "NaN"])
 def test_present_malformed_nonstream_cost_fails_closed(cost_json: str) -> None:
     install_openrouter_exact_receipt_adapter()
@@ -154,11 +196,13 @@ def test_install_is_idempotent() -> None:
     install_openrouter_exact_receipt_adapter()
     first_nonstream = OpenrouterConfig.transform_response
     first_stream = OpenRouterChatCompletionStreamingHandler._handle_string_chunk
+    first_chunk_creator = litellm.CustomStreamWrapper.chunk_creator
 
     install_openrouter_exact_receipt_adapter()
 
     assert OpenrouterConfig.transform_response is first_nonstream
     assert OpenRouterChatCompletionStreamingHandler._handle_string_chunk is first_stream
+    assert litellm.CustomStreamWrapper.chunk_creator is first_chunk_creator
 
 
 def test_install_does_not_modify_direct_openai_transform() -> None:

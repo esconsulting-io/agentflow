@@ -156,6 +156,9 @@ async def upload_kb_documents(
     Poll GET /api/v1/batches/{job_id} for progress.
     """
     kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
+        raise HTTPException(status_code=503, detail="Trusted budget context is required for document ingestion")
 
     from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
@@ -181,6 +184,7 @@ async def upload_kb_documents(
             operation="kb_ingest",
             config={"kb_id": kb.id},
             tenant_id=get_current_tenant(),
+            budget_context=budget_context.model_dump(mode="json", by_alias=True),
         ),
     )
 

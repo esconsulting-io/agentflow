@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
@@ -21,6 +22,7 @@ from app.endpoints.shared import (
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.knowledge_bases import KnowledgeBase
 from framework.models.enums import ExecutionType
+from framework.services.agent_resource_dependencies import AgentResourceSelection
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.sub_agents, pytest.mark.unit]
@@ -399,8 +401,13 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     kb_id = str(uuid.uuid4())
-    monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(prompts_endpoint, "expand_required_tool_ids", AsyncMock(return_value=[]))
+    database = SimpleNamespace(async_session_factory=lambda: nullcontext(object()))
+    monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(
+        prompts_endpoint,
+        "resolve_resource_selection_in_session",
+        AsyncMock(return_value=AgentResourceSelection([], [kb_id], [], [])),
+    )
     monkeypatch.setattr(prompts_endpoint.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         prompts_endpoint,

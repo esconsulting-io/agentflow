@@ -578,6 +578,7 @@ def test_public_event_metadata_includes_primary_llm_metrics():
             total_tokens=1545,
             total_cost=0.037,
             custom_metrics={
+                "debug_capture": True,
                 "primary_provider": "openai",
                 "primary_model": "openai/gpt-5.4-mini-2026-08-01",
                 "primary_requested_model": "openai/gpt-5.4-mini",
@@ -633,6 +634,7 @@ def test_public_event_metadata_includes_primary_llm_metrics():
     assert metadata["primary_context_usage"]["categories"] == [
         {"id": "tools", "label": "Tools", "tokens": 1200, "item_count": 3}
     ]
+    assert metadata["debug_capture"] is True
     assert "primary_context_usage_summary" in custom_metrics
     assert "primary_context_usage_detail" not in custom_metrics
     assert "primary_context_usage_detail" not in metadata

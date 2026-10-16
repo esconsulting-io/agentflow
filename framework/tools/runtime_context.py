@@ -21,7 +21,7 @@ from framework.context.tool_context import (
     get_user_id,
     resolve_interactive_client,
 )
-from framework.evals.context import fixture_scope
+from framework.evals.context import eval_environment_scope
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.outbound_actions import GoalAutonomy
 
@@ -33,6 +33,10 @@ class ToolExecutionContext:
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
+    # Set by ``Tool.run`` only after the user approved this call on its approval card.
+    user_approved: bool = False
+    approval_preview: Mapping[str, Any] | None = None
+    """Resolved action shown on this call's approval card, set by ``Tool.run`` after approval."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +79,9 @@ class ToolClientContext:
     browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     mcp_use_user_credential: bool = False
-    eval_fixture_set: str | None = None
+    eval_environment: str | None = None
+    timezone: str | None = None
+    """The requesting user's IANA timezone (``RuntimeContext.user_timezone``); None for runs that sent none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +154,7 @@ class ToolRuntimeSnapshot:
             interactive_client=self.client.interactive,
             automated=self.client.automated,
             origin_type=self.client.origin_type,
-            eval_fixture_set=self.client.eval_fixture_set,
+            eval_environment=self.client.eval_environment,
             goal_mode_active=self.client.goal_mode_active,
             goal_unattended=self.client.goal_unattended,
             goal_autonomy=self.client.goal_autonomy,
@@ -158,6 +164,7 @@ class ToolRuntimeSnapshot:
             tool_approval_policies=(
                 {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
             ),
+            user_timezone=self.client.timezone,
             budget_context=self.budget_context,
         )
 
@@ -170,12 +177,13 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "interactive_client",
         "automated",
         "origin_type",
-        "eval_fixture_set",
+        "eval_environment",
         "goal_mode_active",
         "goal_unattended",
         "goal_autonomy",
         "browser_location",
         "tool_approval_policies",
+        "user_timezone",
         "budget_context",
         "mcp_use_user_credential",
     }
@@ -238,13 +246,14 @@ def _project_request_context(
             ),
             automated=request.automated,
             origin_type=request.origin_type,
-            eval_fixture_set=request.eval_fixture_set,
+            eval_environment=request.eval_environment,
             goal_mode_active=request.goal_mode_active,
             goal_unattended=request.goal_unattended,
             goal_autonomy=request.goal_autonomy,
             browser_location=browser_location,
             tool_approval_policies=approval_policies,
             mcp_use_user_credential=mcp_use_user_credential,
+            timezone=request.user_timezone,
         ),
         request.budget_context,
     )
@@ -329,7 +338,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     agent_token = current_agent_id.set(runtime.identity.agent_id)
     conversation_token = current_conversation_id.set(runtime.conversation.conversation_id)
     try:
-        with budget_context_scope(runtime.budget_context), fixture_scope(runtime.client.eval_fixture_set):
+        with budget_context_scope(runtime.budget_context), eval_environment_scope(runtime.client.eval_environment):
             yield
     finally:
         for key, (was_present, value) in original_scoped_values.items():

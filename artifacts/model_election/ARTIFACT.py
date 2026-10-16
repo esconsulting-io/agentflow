@@ -5,6 +5,8 @@ from framework.artifacts import artifact
 
 @artifact(
     artifact_type="model_election",
+    required_tools=("model_election",),
+    required_skills=(),
     label="Model Election",
     icon="check_circle",
     default_status="Complete",

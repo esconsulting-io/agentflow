@@ -33,6 +33,7 @@ from app.endpoints import direct_runs
 from framework.batch import processor
 from framework.batch.processor import _execute_background_job
 from framework.models.executable import Event, EventType
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import _complete_execution_part
 from tests.fixtures.batch_jobs import make_batch_job_ownership
@@ -42,6 +43,7 @@ pytestmark = pytest.mark.unit
 
 CONVERSATION_ID = "conv_duration"
 TOOL_CALL_ID = "call_duration"
+PART_ID = build_execution_part_id(CONVERSATION_ID, TOOL_CALL_ID)
 
 # A tool that is dispatched at DISPATCHED_AT, actually starts at RUN_STARTED_AT
 # and finishes at FINISHED_AT: 300ms of queue wait in front of 250ms of work.
@@ -67,9 +69,9 @@ class _FakePartRow:
         self.seq = 1
         self.content = None
         self.enrichment_data = None
-        self.call_id = part_id
+        self.call_id = TOOL_CALL_ID
         self.parent_call_id = None
-        self.root_call_id = part_id
+        self.root_call_id = TOOL_CALL_ID
         self.tool_name = "background_tool"
         self.input_data = {}
         self.output_data = None
@@ -160,8 +162,8 @@ def _install_database(monkeypatch: pytest.MonkeyPatch, rows: dict[str, _FakePart
 
 def _tool_request_row(*, status: str, started_at: datetime | None) -> dict[str, _FakePartRow]:
     return {
-        TOOL_CALL_ID: _FakePartRow(
-            part_id=TOOL_CALL_ID,
+        PART_ID: _FakePartRow(
+            part_id=PART_ID,
             part_type="tool_request",
             status=status,
             started_at=started_at,
@@ -238,7 +240,7 @@ async def test_direct_tool_duration_ignores_however_long_the_outbox_took(monkeyp
             lambda lag=outbox_lag: FINISHED_AT + lag,
         )
         await _complete_execution_part({key: value for key, value in completion.items() if key != "handler"})
-        durations.append(rows[TOOL_CALL_ID].duration_ms)
+        durations.append(rows[PART_ID].duration_ms)
 
     assert durations == [WORK_MS, WORK_MS], f"outbox lag leaked into the tool's duration: {durations}"
 
@@ -295,7 +297,7 @@ async def test_background_job_start_is_when_it_started_not_when_it_was_queued(
     rows = _tool_request_row(status="queued", started_at=DISPATCHED_AT)
     await _drive_background_job(monkeypatch, rows)
 
-    row = rows[TOOL_CALL_ID]
+    row = rows[PART_ID]
     assert row.status == "running"
     assert row.started_at == RUN_STARTED_AT, "the row still carries dispatch time, so the wait is inside the duration"
     assert row.extra_metadata["queued_at"] == DISPATCHED_AT.isoformat()
@@ -308,10 +310,10 @@ async def test_background_job_restamp_preserves_the_rows_dispatch_metadata(
 ) -> None:
     """The turn's reasoning payload rides on this row; the restamp must not drop it."""
     rows = _tool_request_row(status="queued", started_at=DISPATCHED_AT)
-    rows[TOOL_CALL_ID].extra_metadata = {"thought_signature": "sig_abc"}
+    rows[PART_ID].extra_metadata = {"thought_signature": "sig_abc"}
     await _drive_background_job(monkeypatch, rows)
 
-    assert rows[TOOL_CALL_ID].extra_metadata["thought_signature"] == "sig_abc"
+    assert rows[PART_ID].extra_metadata["thought_signature"] == "sig_abc"
 
 
 @pytest.mark.asyncio
@@ -323,10 +325,10 @@ async def test_background_job_leaves_a_settled_row_alone(monkeypatch: pytest.Mon
     duration of an execution that is already over.
     """
     rows = _tool_request_row(status="cancelled", started_at=DISPATCHED_AT)
-    rows[TOOL_CALL_ID].completed_at = FINISHED_AT
+    rows[PART_ID].completed_at = FINISHED_AT
     await _drive_background_job(monkeypatch, rows)
 
-    row = rows[TOOL_CALL_ID]
+    row = rows[PART_ID]
     assert row.status == "cancelled"
     assert row.started_at == DISPATCHED_AT
     assert "queued_ms" not in row.extra_metadata
@@ -349,13 +351,13 @@ async def test_background_job_duration_ignores_however_long_it_waited(monkeypatc
         # reaches the real duration arithmetic in
         # ``complete_execution_part_atomic``.
         await ExecutionService.complete_execution_part(
-            part_id=TOOL_CALL_ID,
+            part_id=PART_ID,
             output_data={"ok": True},
             status="completed",
             completed_at=FINISHED_AT,
         )
-        durations.append(rows[TOOL_CALL_ID].duration_ms)
-        queue_waits.append(rows[TOOL_CALL_ID].extra_metadata["queued_ms"])
+        durations.append(rows[PART_ID].duration_ms)
+        queue_waits.append(rows[PART_ID].extra_metadata["queued_ms"])
 
     assert durations == [WORK_MS, WORK_MS], f"queue wait leaked into the tool's duration: {durations}"
     assert queue_waits == [QUEUE_WAIT_MS, 3_600_000], f"the wait was discarded rather than named: {queue_waits}"

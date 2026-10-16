@@ -5,9 +5,9 @@ Usage:
 
     # Explicit batches (merged into one PDF):
     uv run python -m scripts.eval.scenario_change_report \\
-        --batch scripts/eval/scenario_change_report/changes/core_100_batch_001.json \\
-        --batch scripts/eval/scenario_change_report/changes/core_100_batch_002.json \\
-        --output ../agentflow-evals/reports/scenario_changes/core_100_scenario_changes.pdf
+        --batch scripts/eval/scenario_change_report/changes/core_batch_001.json \\
+        --batch scripts/eval/scenario_change_report/changes/core_batch_002.json \\
+        --output ../agentflow-evals/reports/scenario_changes/core_scenario_changes.pdf
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from scripts.eval.scenario_change_report.pdf_builder import ScenarioChangePdfBui
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT.parent / "agentflow-evals" / "reports" / "scenario_changes"
 DEFAULT_CHANGES_DIR = Path(__file__).resolve().parent / "changes"
-DEFAULT_OUTPUT_NAME = "core_100_scenario_changes.pdf"
+DEFAULT_OUTPUT_NAME = "core_scenario_changes.pdf"
 DEFAULT_TITLE = "CORE-100 Scenario Changes"
 
 
@@ -50,7 +50,7 @@ def _load_batch(path: Path) -> ChangeReport:
 
 
 def _default_batch_paths() -> list[Path]:
-    return sorted(DEFAULT_CHANGES_DIR.glob("core_100_batch_*.json"))
+    return sorted(DEFAULT_CHANGES_DIR.glob("core_batch_*.json"))
 
 
 def _combined_subtitle(reports: list[ChangeReport]) -> str:
@@ -64,7 +64,7 @@ def main() -> None:
         "--batch",
         action="append",
         default=[],
-        help="JSON batch file(s) to merge (repeatable; default: all core_100_batch_*.json)",
+        help="JSON batch file(s) to merge (repeatable; default: all core_batch_*.json)",
     )
     parser.add_argument(
         "--title",

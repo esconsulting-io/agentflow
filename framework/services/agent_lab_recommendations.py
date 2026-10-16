@@ -29,7 +29,7 @@ from framework.models.agent_lab_recommendations import (
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import is_sensitive_key, redact_text, redact_value, truncate_text
 from framework.services import ServiceRegistry
-from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY, agent_lab_uses_legacy_target_format
+from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_reflection_model, resolve_tenant_model
 
@@ -87,6 +87,16 @@ characters cut, and a value that repeats an earlier one may be replaced by
 "<same as PATH>": it is identical to the value at PATH, for example
 observed_request_snapshot.tools.
 </evidence_contract>
+
+<evaluation_improvements>
+When evaluation_context is present, use its original questions, tool constraints
+and verdict as diagnostic evidence. Never copy expected answers into a proposed
+prompt or tailor an agent to a test's labels. Preserve broad retrieval coverage,
+including searches with empty results. Improve latency through independent
+parallel work, demonstrated duplicate reads and orchestration overhead rather
+than removing evidence sources. Judge settings and evaluation environments stay
+fixed during comparison and question-set validation.
+</evaluation_improvements>
 
 <diagnosis_method>
 Read the full conversation, then compare the user's request and feedback with
@@ -177,36 +187,7 @@ evidence.
 def agent_lab_auto_state(conversation: ConversationData) -> AgentLabAutoState:
     payload = conversation.metadata.get(AGENT_LAB_METADATA_KEY)
     raw_auto = payload.get("auto") if isinstance(payload, dict) else None
-    if not isinstance(raw_auto, dict):
-        return AgentLabAutoState.model_validate(raw_auto or {})
-    proposals = raw_auto.get("proposals")
-    if not isinstance(proposals, list):
-        return AgentLabAutoState.model_validate(raw_auto)
-    canonical_proposals: list[Any] = []
-    has_legacy_approval_id = False
-    for proposal in proposals:
-        if (
-            not isinstance(proposal, dict)
-            or "approved_target_id" not in proposal
-            or "approved_candidate_id" in proposal
-        ):
-            canonical_proposals.append(proposal)
-            continue
-        has_legacy_approval_id = True
-        canonical_proposals.append(
-            {
-                "approved_candidate_id": proposal["approved_target_id"],
-                **{key: value for key, value in proposal.items() if key != "approved_target_id"},
-            }
-        )
-    if not has_legacy_approval_id:
-        return AgentLabAutoState.model_validate(raw_auto)
-    return AgentLabAutoState.model_validate(
-        {
-            **raw_auto,
-            "proposals": canonical_proposals,
-        }
-    )
+    return AgentLabAutoState.model_validate(raw_auto or {})
 
 
 async def update_agent_lab_auto_state(
@@ -215,8 +196,6 @@ async def update_agent_lab_auto_state(
     *,
     expected_auto: AgentLabAutoState | None = None,
 ) -> ConversationData:
-    if agent_lab_uses_legacy_target_format(conversation):
-        raise ValueError("Agent Lab session is read-only because it uses the legacy target format")
     if expected_auto is not None:
         payload = conversation.metadata.get(AGENT_LAB_METADATA_KEY)
         if not isinstance(payload, dict) or not isinstance(payload.get("auto"), dict):
@@ -399,6 +378,7 @@ def build_evidence_snapshot(
     source_assistant_part_id: str,
     source_assistant_call_id: str | None,
     current_agent_config: Mapping[str, Any],
+    evaluation_context: Mapping[str, Any] | None = None,
     source_trace: Mapping[str, Any],
     observed_request_snapshot: Mapping[str, Any] | None = None,
     feedback: AgentLabFeedback,
@@ -428,6 +408,7 @@ def build_evidence_snapshot(
         )
     # Walk order matters for repeated values: the observed request keeps the full copy.
     sections: dict[str, Any] = {
+        "evaluation_context": evaluation_context,
         "observed_request_snapshot": observed_request_snapshot,
         "source_trace": source_trace,
         "current_agent_config": current_agent_config,
@@ -444,6 +425,7 @@ def build_evidence_snapshot(
             source_assistant_part_id=source_assistant_part_id,
             source_assistant_call_id=source_assistant_call_id,
             current_agent_config=_bound_evidence_strings(redacted_sections["current_agent_config"], max_chars),
+            evaluation_context=_bound_evidence_strings(redacted_sections["evaluation_context"], max_chars),
             source_trace=_bound_evidence_strings(redacted_sections["source_trace"], max_chars),
             observed_request_snapshot=_bound_evidence_strings(
                 redacted_sections["observed_request_snapshot"], max_chars

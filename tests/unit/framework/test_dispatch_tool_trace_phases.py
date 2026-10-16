@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Callable
 import contextlib
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -34,6 +35,14 @@ from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _no_execution_row_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise dispatch, not persistence; their conversations do not exist in any database."""
+    monkeypatch.setattr(tool_executor_module.ExecutionService, "start_execution_part", AsyncMock())
+    monkeypatch.setattr(tool_executor_module, "enqueue_outbox", AsyncMock(return_value="outbox_1"))
+
 
 DISPATCH_PARENT_CALL_ID = "agent_trace:phase:7:dispatch_tool_calls"
 

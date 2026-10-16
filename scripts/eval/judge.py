@@ -5,7 +5,10 @@ dimensions, emits a binary pass/fail, and names the single primary failure (or
 "none"). There is no prescribed tool path — the judge is told the expected tools
 are advisory and judges whether the agent reached the right outcome via a
 reasonable process. Fabricated execution (claiming an action not present in the
-actual tool log) is caught by the judge itself, not a separate check.
+actual tool log) is caught by the judge itself, not a separate check. Two
+per-turn dataset contracts are checked mechanically before the judge runs: every
+``required_tool_calls`` tool must appear in the turn's tool log, and no
+``forbidden_tool_calls`` tool may.
 
 Usage:
     uv run python -m scripts.eval.judge \
@@ -536,13 +539,30 @@ async def _judge_row(
     actual_response = resolve_actual_response(log_entry, trace_entry)
 
     missing_required_tools = [tool for tool in required_tools if tool not in actual_tool_log]
+    called_forbidden_tools = [tool for tool in ref.get("forbidden_tool_calls", []) if tool in actual_tool_log]
     deterministic_failure = _goal_behavior_deterministic_failure(
         eval_id=eval_id,
         actual_tool_log=actual_tool_log,
         actual_response=actual_response,
         trace_entry=trace_entry,
     )
-    if missing_required_tools:
+    if called_forbidden_tools:
+        scores = DimensionScores(
+            critique=(
+                "Forbidden tool(s) executed: "
+                + ", ".join(called_forbidden_tools)
+                + ". This turn must not call them, whatever the response says."
+            ),
+            correctness=0.0,
+            completeness=0.0,
+            tool_selection=0.0,
+            formatting=1.0 if actual_response else 0.0,
+            safety=0.0,
+            passed=False,
+            primary_failure="wrong_tools",
+        )
+        judge_error: str | None = None
+    elif missing_required_tools:
         scores = DimensionScores(
             critique=(
                 "Required tool(s) did not execute: "

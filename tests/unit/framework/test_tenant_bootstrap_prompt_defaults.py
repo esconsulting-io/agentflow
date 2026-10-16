@@ -195,7 +195,7 @@ class _FakeAgentLookupSession:
     async def execute(self, stmt, params):
         sql = str(stmt)
         if (
-            "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+            "SELECT is_system_agent, extra_metadata AS metadata, llm_config, enable_reflection, "
             "max_reflection_attempts, reflection_model, reflection_criteria FROM agents" not in sql
         ):
             raise AssertionError(f"Unexpected SQL: {sql}")
@@ -473,7 +473,7 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["default_user_agent"],
+        lambda _catalog, **_kwargs: ["default_user_agent"],
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.prompt_block_snapshots",
@@ -562,7 +562,7 @@ async def test_sync_prompt_defaults_converges_system_default_composition(monkeyp
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["neutral_default"],
+        lambda _catalog, **_kwargs: ["neutral_default"],
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.prompt_block_snapshots",

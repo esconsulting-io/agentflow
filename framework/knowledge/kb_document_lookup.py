@@ -17,11 +17,15 @@ async def lookup_kb_document_reference(
     if not document_id:
         return None
 
+    from framework.evals.knowledge import knowledge_document_table
+
+    table_name = await knowledge_document_table(kb_id)
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                """
+                f"""
                 SELECT document_id,
                        MIN(source_file) AS source_file,
                        CASE
@@ -33,7 +37,7 @@ async def lookup_kb_document_reference(
                        MAX(NULLIF(chunk_metadata->>'source_type', '')) AS source_type,
                        MAX(NULLIF(chunk_metadata->>'media_type', '')) AS media_type,
                        MAX(NULLIF(chunk_metadata->>'content_type', '')) AS content_type
-                FROM kb_documents
+                FROM {table_name}
                 WHERE kb_id = :kb_id AND document_id = :document_id
                 GROUP BY document_id
                 ORDER BY MIN(chunk_index) ASC

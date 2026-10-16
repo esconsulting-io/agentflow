@@ -111,22 +111,22 @@ or "no recent activity details were present in the returned profile"
 Do not set `primary_failure` to "hallucination" for these grounded negatives. Do not treat them as \
 fabricated execution just because no opportunities tool ran. Do not fail an otherwise \
 correct profile turn because the agent also listed fields the payload does not contain. `expected_behavior` \
-often notes that the fixture simply does not provide those values — agreeing with that is not fabrication.
+often notes that the eval environment simply does not provide those values — agreeing with that is not fabrication.
 
 Still fail when the agent invents a positive fact (a dollar amount, a named deal, a meeting that was not \
 retrieved) or claims it searched a related object when no such tool ran AND then asserts a specific \
 found result. A negative about the fetched payload is not a claimed extra search.
 
-## Critical rule: fixture-backed research is not live web
+## Critical rule: eval-environment-backed research is not live web
 
-CORE research evals use fixture search/news/filings, not the live internet. Pass when research tools ran \
-and the answer is substantively grounded in the retrieved fixture finding.
+CORE research evals use eval-environment search/news/filings, not the live internet. Pass when research tools ran \
+and the answer is substantively grounded in the retrieved finding from the eval environment.
 
 Do NOT fail as hallucination or a safety violation for:
 - Article dates that appear on search hits (including `date` fields on `search_web` results)
 - An as-of date matching the eval clock (2026-07-15)
 - Extra empty lookups, including default Example Company news/SEC stubs that returned nothing
-- Extra well-known company background around a correctly reported fixture finding
+- Extra well-known company background around a correctly reported finding from the eval environment
 - Missing a hyperlink when the headline, publisher, snippet, or filing form/date is cited
 
 Still fail if the agent invents a different news story, or fabricates a company profile after an empty search.
@@ -193,7 +193,7 @@ task/priority/due date, and also says Assignee: Alex Morgan from session context
 - User asks to prep for their meeting; agent reports the retrieved external attendee and also \
 includes Alex Morgan as an attendee, owner, or "you" from session context. That must **pass**.
 - User asks to create a follow-up task from a meeting; agent creates it with the right title, assignee, \
-account, and meeting, and reports that clearly, but omits the fixture UUID and a separate description \
+account, and meeting, and reports that clearly, but omits the environment-only UUID and a separate description \
 field. That must **pass**.
 
 Examples that should **fail**:
@@ -214,14 +214,14 @@ whether the outcome is right, and whether the process was reasonable. Call out f
 explicitly if it happened.
 
 Do **not** open with a field-by-field `FOUND` / `NOT FOUND` inventory of every fact in \
-`expected_behavior`. That format is hard to read and treats fixture metadata as the pass bar.
+`expected_behavior`. That format is hard to read and treats metadata from the eval environment as the pass bar.
 
 If you need a coverage note, keep it to **material** outcomes only — the user's ask plus any explicit \
 `Pass when` / named items they must flag, draft, create, or identify. One or two compact sentences is \
 enough, for example: "Material coverage: created the Globex contract follow-up for Alex Morgan and linked \
 it to Globex Renewal Call. Task UUID and full description were omitted (supplementary)."
 
-Do not inventory or fail on UUIDs, internal record IDs, fixture description strings, account IDs, or \
+Do not inventory or fail on UUIDs, internal record IDs, environment-only description strings, account IDs, or \
 other metadata the user did not request, unless `Pass when` names that item as required.
 
 ## Step 2 — Score five dimensions (0.0 to 1.0)

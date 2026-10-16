@@ -50,7 +50,9 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.database.connection import get_database
-from framework.exceptions import ToolExecutionError
+from framework.evals.dispatcher import require_eval_environment_tool_available
+from framework.evals.reference import eval_environment_now
+from framework.exceptions import ToolExecutionError, ToolNotFoundError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -84,7 +86,10 @@ from framework.observability.llmobs import (
 )
 from framework.prompts.system_context import named_context_block
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
+from framework.services.agent_relationship_authority_service import (
+    InactiveSubAgentRelationshipError,
+    require_active_sub_agent_relationships,
+)
 from framework.services.agent_tool_assignment_service import require_active_agent_tools, session_scope
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
@@ -94,6 +99,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     execution_status_for_terminal_outcome,
     request_part_type_for_kind,
     response_part_type_for_kind,
@@ -122,6 +128,7 @@ from framework.tools.result_serialization import (
 )
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -137,6 +144,15 @@ _DELEGATED_MEMORY_RECALL_TIMEOUT_SEC = 5.0
 
 MAX_SUB_AGENT_DEPTH = 4
 MAX_FAILED_TOOL_CALL_RESULTS = 1000
+
+
+class ToolExecutionPersistenceError(RuntimeError):
+    """Raised when a tool call's execution rows could not be recorded, so the turn fails instead of losing them."""
+
+    def __init__(self, tool_call_id: str, operation: str) -> None:
+        self.tool_call_id = tool_call_id
+        self.operation = operation
+        super().__init__(f"Tool call {tool_call_id!r} was not durably recorded ({operation}).")
 
 
 class SubAgentSetupPersistenceError(RuntimeError):
@@ -492,6 +508,10 @@ class _ToolCallBatch:
     turn_reasoning_provenance: dict[str, str] | None = None
     assistant_tool_turn_index: int = 0
     trace_parent_call_id: str | None = None
+    # The first execution-row write that failed in this batch. The batch raises it once every task has settled.
+    persistence_error: ToolExecutionPersistenceError | None = None
+    # Children whose relationship to this agent was revoked or changed since the runtime was built.
+    unavailable_sub_agent_ids: frozenset[str] = frozenset()
 
 
 async def _cache_tool_result(
@@ -709,6 +729,13 @@ def _require_tool_auth_policy(*, tool_obj: Any, tool_name: str, tool_blocking: b
         supports_async=tool_obj.supports_async,
         blocking=tool_blocking,
     )
+
+
+def _background_job_id(context: ExecutionContext, job_id_prefix: str, tool_call_id: str) -> str:
+    """A background job and its execution rows belong to one conversation, so dispatch without one fails."""
+    if not context.conversation_id:
+        raise ValueError(f"Non-blocking dispatch of tool call {tool_call_id!r} requires a conversation.")
+    return async_job_id(job_id_prefix, context.conversation_id, tool_call_id)
 
 
 def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:
@@ -1498,6 +1525,20 @@ class ToolExecutor:
             )
         return str(child_id)
 
+    def _unavailable_sub_agent_error(self, tool_name: str, unavailable_ids: frozenset[str]) -> ToolNotFoundError:
+        """The tool result for a call to a child this agent may no longer delegate to."""
+        available = sorted(
+            sub_agent.name
+            for sub_agent in self.tool_manager.iter_sub_agents()
+            if self._require_sub_agent_id(sub_agent, sub_agent.name) not in unavailable_ids
+            and (self.allowed_tool_names is None or sub_agent.name in self.allowed_tool_names)
+        )
+        return ToolNotFoundError(
+            f"`{tool_name}` is not available from `{self.agent_name}`; available sub-agents: "
+            f"{', '.join(f'`{name}`' for name in available) or 'none'}.",
+            tool_name=tool_name,
+        )
+
     def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
         """Callback that revalidates one plain tool after an approval wait."""
         if self.agent_id is None:
@@ -1556,6 +1597,8 @@ class ToolExecutor:
         tool_obj = self.tool_manager.get_tool(tool_name)
         if tool_obj is None:
             raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
+        if getattr(tool_obj, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY:
+            raise ValueError(f"Tool '{tool_name}' is only available through direct tool execution")
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
             runtime_resource_decisions,
@@ -1663,6 +1706,7 @@ class ToolExecutor:
 
         recheck_tools = self.agent_id is not None and bool(requested_tool_names)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
+        unavailable_sub_agent_ids: frozenset[str] = frozenset()
         if recheck_tools or recheck_relationships:
             # A DB round trip that every tool in the batch waits behind, on the
             # deliberately small per-tenant pool. It is the serial head of the
@@ -1690,13 +1734,18 @@ class ToolExecutor:
                             session=recheck_session,
                         )
                     if recheck_relationships:
-                        await require_active_sub_agent_relationships(
-                            db,
-                            self.sub_agent_parent_id,
-                            requested_sub_agent_ids,
-                            self.expected_sub_agent_fingerprints,
-                            session=recheck_session,
-                        )
+                        try:
+                            await require_active_sub_agent_relationships(
+                                db,
+                                self.sub_agent_parent_id,
+                                requested_sub_agent_ids,
+                                self.expected_sub_agent_fingerprints,
+                                session=recheck_session,
+                            )
+                        except InactiveSubAgentRelationshipError as exc:
+                            # Calling a child this agent may no longer delegate to is a bad call, not a broken
+                            # run: each such call fails as its own tool result and the rest of the batch runs.
+                            unavailable_sub_agent_ids = frozenset(exc.child_ids)
             for authorization_event in authorization_events:
                 yield authorization_event
 
@@ -1768,6 +1817,7 @@ class ToolExecutor:
             turn_thinking_blocks=thinking_blocks,
             turn_reasoning_provenance=reasoning_provenance,
             trace_parent_call_id=trace_parent_call_id,
+            unavailable_sub_agent_ids=unavailable_sub_agent_ids,
         )
 
         from framework.observability.tracing import start_span as _te_start_span
@@ -2123,6 +2173,10 @@ class ToolExecutor:
         # so keep that serial seam out of the untraced runtime bucket.
         if dispatch_finalize_end is not None:
             yield dispatch_finalize_end
+        # A tool call whose rows were not recorded would vanish from the timeline, the trace, and every later
+        # history rebuild while its result still reached the model, so the turn fails instead of answering.
+        if batch.persistence_error is not None:
+            raise batch.persistence_error
 
         # Rebuild the tool-result history before the memory manager compacts it.
         # This is serial work after the concurrent tools complete, so it must not
@@ -2381,7 +2435,7 @@ class ToolExecutor:
     ) -> dict[str, str]:
         """Shared non-blocking dispatch for tools and sub-agents."""
         context = batch.context
-        job_id = async_job_id(job_id_prefix, tool_call_id)
+        job_id = _background_job_id(context, job_id_prefix, tool_call_id)
         background_auth_mode = _require_background_internal_auth(operation=operation, tool_name=tool_name)
         config_payload = {
             "operation": operation,
@@ -2408,7 +2462,6 @@ class ToolExecutor:
                     "top_p": batch.params.top_p,
                     "frequency_penalty": batch.params.frequency_penalty,
                     "presence_penalty": batch.params.presence_penalty,
-                    "reasoning": batch.params.reasoning.model_dump() if batch.params.reasoning else None,
                 }
             )
         else:
@@ -2492,7 +2545,7 @@ class ToolExecutor:
     ) -> dict[str, str] | None:
         """Return an existing non-blocking job handle without inserting execution rows."""
         context = batch.context
-        job_id = async_job_id(job_id_prefix, tool_call_id)
+        job_id = _background_job_id(context, job_id_prefix, tool_call_id)
         existing_job = await get_status(job_id)
         if not existing_job:
             return None
@@ -2882,10 +2935,11 @@ class ToolExecutor:
         )
         # One instant serves the persisted delegated-query row, the live child
         # turn's ``<sent_at/>`` anchor, and the background job's copy of it, so
-        # the child's first request and its scoped rebuild cannot disagree.
-        # ``execution_started_at`` is absent on dispatches that start no
-        # execution part; those still need a send time.
-        delegated_query_started_at = execution_started_at if execution_started_at is not None else utc_now_aware()
+        # the child's first request and its scoped rebuild cannot disagree. It
+        # is read from the same conversation clock as the root turn, so a child
+        # of an eval-environment run -- at any depth, since the child context
+        # carries the environment -- sees the frozen reference moment too.
+        delegated_query_started_at = eval_environment_now(child_context.eval_environment)
         sub_agent_setup_task = self._start_sub_agent_setup_task(
             context=context,
             tool_call_id=tool_call_id,
@@ -3104,6 +3158,13 @@ class ToolExecutor:
             terminal_error_emitted = True
             await batch.event_queue.put(event)
 
+        def _record_batch_persistence_error(operation: str, exc: BaseException) -> ToolExecutionPersistenceError:
+            error = ToolExecutionPersistenceError(tool_call_id or context.call_id, operation)
+            error.__cause__ = exc
+            if batch.persistence_error is None:
+                batch.persistence_error = error
+            return error
+
         async def _await_sub_agent_setup(*, raise_on_error: bool = False) -> None:
             nonlocal execution_part_started, _start_part_coro, sub_agent_setup_task
             if sub_agent_setup_task is None:
@@ -3120,6 +3181,8 @@ class ToolExecutor:
             finally:
                 sub_agent_setup_task = None
                 _start_part_coro = None
+            if setup_errors:
+                _record_batch_persistence_error(setup_errors[0][0], setup_errors[0][1])
             if setup_errors and raise_on_error:
                 raise SubAgentSetupPersistenceError([operation for operation, _error in setup_errors]) from (
                     setup_errors[0][1]
@@ -3162,15 +3225,18 @@ class ToolExecutor:
                     return terminal_event
             return None
 
-        async def _await_tool_start() -> None:
+        async def _await_tool_start(*, raise_on_error: bool = False) -> None:
             nonlocal execution_part_started, _start_part_coro
             if _start_part_coro is None:
                 return
             try:
                 await _start_part_coro
                 execution_part_started = True
-            except Exception as e:  # noqa: BLE001 — surfaced through the caller's error path when requested
+            except Exception as e:  # noqa: BLE001 — raised here or by the batch once every task settles
                 _record_context_error(context, "ExecutionService.start_execution_part", e)
+                error = _record_batch_persistence_error("ExecutionService.start_execution_part", e)
+                if raise_on_error:
+                    raise error from e
             finally:
                 _start_part_coro = None
 
@@ -3368,6 +3434,17 @@ class ToolExecutor:
                 terminal_error_seen = True
                 return
 
+            eval_environment = batch.request_context.eval_environment if batch.request_context is not None else None
+            if eval_environment is not None:
+                require_eval_environment_tool_available(
+                    eval_environment=eval_environment,
+                    tool_name=tool_name,
+                    arguments=tool_args,
+                )
+
+            if is_sub_agent and self._require_sub_agent_id(tool_obj, tool_name) in batch.unavailable_sub_agent_ids:
+                raise self._unavailable_sub_agent_error(tool_name, batch.unavailable_sub_agent_ids)
+
             # Check for cancellation before executing the tool
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(tool_call_id)
@@ -3382,9 +3459,9 @@ class ToolExecutor:
                         label="Start execution part",
                         input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
                     ):
-                        await _await_tool_start()
+                        await _await_tool_start(raise_on_error=True)
                 else:
-                    await _await_tool_start()
+                    await _await_tool_start(raise_on_error=True)
 
             sub_agent_approval_terminal_event = None
             if tool_blocking and is_sub_agent:
@@ -3730,7 +3807,7 @@ class ToolExecutor:
                                 await enqueue_outbox(
                                     HANDLER_COMPLETE_EXECUTION_PART,
                                     {
-                                        "part_id": tool_call_id,
+                                        "part_id": build_execution_part_id(context.conversation_id, tool_call_id),
                                         "output_data": dispatch_outcome.persistence_output_data,
                                         "error_info": dispatch_outcome.persistence_error_info,
                                         "status": dispatch_outcome.persistence_status,
@@ -3748,10 +3825,11 @@ class ToolExecutor:
                         # enqueue_outbox does a synchronous INSERT; letting a
                         # SQLAlchemy/asyncpg error escape would skip tool-task
                         # completion and wedge execute() until its outer timeout.
-                        # Record and continue, but do not let the LLM consume a
-                        # result that cannot be replayed.
+                        # Settle this task, then the batch raises the failure once
+                        # every sibling has settled.
                         finalize_error = e
                         _record_context_error(context, "ExecutionService.complete_execution_part", e)
+                        _record_batch_persistence_error("ExecutionService.complete_execution_part", e)
                         if tool_call_id:
                             original_tool_result_data = dispatch_outcome.to_batch_tool_result(
                                 tool_name=tool_name,

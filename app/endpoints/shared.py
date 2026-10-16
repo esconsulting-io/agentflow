@@ -34,6 +34,7 @@ from app.schemas.knowledge_bases import RetrievalOptions
 
 # Import framework components
 from framework.agent_request_options import (
+    AGENT_REQUEST_MESSAGE_MAX_CHARS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
     ToolApprovalPoliciesRequest,
@@ -56,6 +57,7 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPE_MAX_CHARS,
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
+    EXPERIMENT_ORIGIN_TYPE,
     ConversationPartData,
     validate_conversation_grant_values,
 )
@@ -93,6 +95,7 @@ from framework.personalization import validate_style, validate_verbosity, valida
 from framework.prompts.block_registry import (
     default_prompt_block_message,
     default_prompt_block_mode,
+    invalidate_tenant_prompt_block_cache,
     validate_prompt_block_name,
     validate_prompt_block_placement,
     validate_prompt_mode,
@@ -146,6 +149,7 @@ ERROR_CODE_SEQ_RESERVATION_EXHAUSTED = "conversation_seq_reservation_exhausted"
 ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
 ERROR_CODE_ALREADY_PROCESSED = "already_processed"
 ERROR_CODE_CONVERSATION_AGENT_MISMATCH = "conversation_agent_mismatch"
+ERROR_CODE_READ_ONLY_CONVERSATION = "read_only_conversation"
 ERROR_CODE_TURN_IN_FLIGHT = "turn_in_flight"
 
 
@@ -187,7 +191,6 @@ SESSION_CONTEXT_MAX_DEPTH = 6
 SESSION_CONTEXT_MAX_ITEMS = 100
 SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
 SESSION_CONTEXT_MAX_KEY_CHARS = 128
-MESSAGE_MAX_CHARS = 32_000
 PROMPT_BLOCK_MAX_ITEMS = 25
 PROMPT_BLOCK_BODY_MAX_CHARS = 64_000
 PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
@@ -773,7 +776,7 @@ class ToolInfo(BaseModel):
     timeline_source: str | None = None
     show_in_timeline: bool = True
     show_in_panel: bool = False
-    runtime_visibility: Literal["always", "goal_mode"] = "always"
+    runtime_visibility: Literal["always", "goal_mode", "direct_only"] = "always"
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
     execution_timeout: float | None = None
@@ -1115,7 +1118,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Hard-breaking: reject unknown fields at the API boundary.
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
-    message: str = Field(..., max_length=MESSAGE_MAX_CHARS)
+    message: str = Field(..., max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     title: str | None = Field(default=None, max_length=255)
     # Continuation token: when present the server looks up the existing row
     # (404 if missing) and never treats this as a create. Omit for new threads;
@@ -1181,7 +1184,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Opt into detailed debug capture for this turn: phase-trace rows and durable
     # LLM request snapshots (as-sent system prompt + tool schema + params). Off by
     # default so normal traffic persists no debug telemetry; the trace-view
-    # endpoints only have data for debug (or Agent Lab) turns.
+    # endpoints only have data for debug turns.
     debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 
@@ -1286,6 +1289,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'experiment' origin is reserved for internal experiments.")
         return v
 
     @field_validator("origin_metadata")
@@ -1471,6 +1476,8 @@ class ToolCallRequest(BaseModel):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'experiment' origin is reserved for internal experiments.")
         return v
 
     @field_validator("origin_metadata")
@@ -2100,12 +2107,62 @@ class PromptConfigurationResponse(BaseModel):
         return validate_prompt_block_ids(value, field_name=info.field_name)
 
 
+class AgentPromptPreviewDefinition(BaseModel):
+    """Exact editor definition used only for a read-only prompt preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_type: Literal["agent", "sub_agent"] = "agent"
+    name: str = Field(max_length=255)
+    description: str
+    voice: str
+    style: str
+    verbosity: str
+    tool_ids: list[str] = Field(default_factory=list)
+    kb_ids: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    artifact_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_setting(cls, value: str) -> str:
+        return validate_voice(value)
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_setting(cls, value: str) -> str:
+        return validate_style(value)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str) -> str:
+        return validate_verbosity(value)
+
+    @field_validator("tool_ids")
+    @classmethod
+    def validate_tool_ids(cls, value: list[str]) -> list[str]:
+        return (
+            validate_resource_uuid_ids(
+                value,
+                "tool_ids",
+                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+            )
+            or []
+        )
+
+    @field_validator("kb_ids", "skill_ids", "artifact_ids")
+    @classmethod
+    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        return validate_resource_uuid_ids(value, info.field_name) or []
+
+
 class SystemPromptPreviewRequest(BaseModel):
     """Request model for previewing the full system prompt."""
 
     model_config = ConfigDict(extra="forbid")
 
-    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
+    agent_draft: AgentPromptPreviewDefinition | None = None
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
     skills: list[str] | None = None
@@ -2143,56 +2200,13 @@ class SystemPromptPreviewRequest(BaseModel):
         return _validate_session_context(v)
 
 
-class ProspectiveSystemPromptPreviewRequest(BaseModel):
+class ProspectiveSystemPromptPreviewRequest(AgentPromptPreviewDefinition):
     """Full prompt preview for a not-yet-persisted agent definition."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(max_length=255)
-    description: str
-    voice: str
-    style: str
-    verbosity: str
-    tool_ids: list[str] = Field(default_factory=list)
-    kb_ids: list[str] = Field(default_factory=list)
-    skill_ids: list[str] = Field(default_factory=list)
-    artifact_ids: list[str] = Field(default_factory=list)
     invocation_mode: AgentInvocationMode
     prompt_config: PromptConfigurationDraft
-    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     client_timezone: str | None = None
-
-    @field_validator("voice")
-    @classmethod
-    def validate_voice_setting(cls, value: str) -> str:
-        return validate_voice(value)
-
-    @field_validator("style")
-    @classmethod
-    def validate_style_setting(cls, value: str) -> str:
-        return validate_style(value)
-
-    @field_validator("verbosity")
-    @classmethod
-    def validate_verbosity_setting(cls, value: str) -> str:
-        return validate_verbosity(value)
-
-    @field_validator("tool_ids")
-    @classmethod
-    def validate_tool_ids(cls, value: list[str]) -> list[str]:
-        return (
-            validate_resource_uuid_ids(
-                value,
-                "tool_ids",
-                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
-            )
-            or []
-        )
-
-    @field_validator("kb_ids", "skill_ids", "artifact_ids")
-    @classmethod
-    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
-        return validate_resource_uuid_ids(value, info.field_name) or []
 
     @model_validator(mode="after")
     def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":
@@ -2289,6 +2303,18 @@ async def invalidate_runtime_caches_after_commit(
             data=data,
         )
 
+    # A new runtime still reads the registry's cached resource disclosures.
+    # Complete the existing tenant broadcast before returning the saved settings
+    # so the next message sees them even when it lands on another worker.
+    tenant_id = get_current_tenant()
+    if tenant_id is not None:
+        try:
+            invalidation = invalidate_tenant_prompt_block_cache(tenant_id)
+            if invalidation is not None:
+                await invalidation
+        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+            warn("invalidate prompt blocks", "prompt_blocks", exc)
+
     if tools:
         try:
             tool_state.invalidate_tenant_state()
@@ -2365,10 +2391,13 @@ async def detach_agent_resource(
     not_assigned_detail: str,
 ) -> None:
     """Detach or disable one agent resource and invalidate its runtime tree."""
-    removed = await unassign()
+    try:
+        removed = await unassign()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not removed:
         raise HTTPException(status_code=404, detail=not_assigned_detail)
-    await invalidate_agent_resource_runtime_cache(agent_db_id, tools=False, operation=operation)
+    await invalidate_agent_resource_runtime_cache(agent_db_id, tools=True, operation=operation)
 
 
 async def invalidate_agent_runtime_cache(

@@ -132,7 +132,7 @@ def validate_skill_required_tools(value: object) -> list[str]:
     references tools inactive in some tenants). Existence is enforced at the
     boundary that needs it: runtime ``Skill.is_available_for_tools`` hides the
     skill when a required tool is absent, and attach/convergence
-    (``_expand_required_tool_ids_in_session``) raises loudly when an agent must
+    (``resolve_resource_selection_in_session``) raises loudly when an agent must
     actually receive the tool.
     """
     return _validate_skill_tool_requirements(value, field_name="required_tools")

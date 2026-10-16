@@ -50,7 +50,7 @@ class BudgetCounterRule(BaseModel):
     schema_version: Literal[1] = COUNTER_RULE_SCHEMA_VERSION
     counter_kind: CounterKind
     selector: dict[str, str]
-    monthly_cap_usd: Decimal = Field(ge=0, allow_inf_nan=False)
+    monthly_cap_usd: Decimal = Field(ge=0, decimal_places=8, allow_inf_nan=False)
     enabled: bool = True
     label: str | None = Field(default=None, min_length=1, max_length=120)
 
@@ -100,9 +100,9 @@ class BudgetPolicyDocument(BaseModel):
     """Immutable policy template persisted by core and seeded by extensions."""
 
     schema_version: Literal[1] = 1
-    monthly_cap_usd: Decimal = Field(ge=0, allow_inf_nan=False)
+    monthly_cap_usd: Decimal = Field(ge=0, decimal_places=8, allow_inf_nan=False)
     user_budget_enabled: bool = False
-    user_monthly_cap_usd: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    user_monthly_cap_usd: Decimal | None = Field(default=None, ge=0, decimal_places=8, allow_inf_nan=False)
     counter_rules: dict[str, BudgetCounterRule] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="forbid", frozen=True)

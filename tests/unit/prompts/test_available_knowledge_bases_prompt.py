@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from xml.etree import ElementTree
+
 import pytest
 
 from framework.context.tool_context import clear_context, set_knowledge_bases, set_tools
-from framework.evals.context import fixture_prompt_catalog_scope
+from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.knowledge_bases import KnowledgeBase
 from framework.prompts.block_registry import PromptBlockEmpty, wrap_prompt_block
 from framework.prompts.catalog_block import tools_enabled
@@ -36,7 +38,11 @@ def test_available_knowledge_bases_renders_one_wrapper() -> None:
 
     assert rendered.count("<available_knowledge_bases>") == 1
     assert rendered.count("</available_knowledge_bases>") == 1
-    assert "<knowledge_base_full_doc_access>" in rendered
+    root = ElementTree.fromstring(rendered)
+    assert root.text == "\n\n  "
+    assert list(root)[-1].tail == "\n\n"
+    assert root.findtext("knowledge_base_full_doc_access").strip().startswith("Each chunk")
+    assert "kb://<kb_id>/<document_id>" in root.findtext("knowledge_base_full_doc_access")
 
 
 def test_catalog_renders_each_canonical_id_name_and_description_once() -> None:
@@ -90,24 +96,25 @@ def test_scope_key_separates_doc_access_states(_clean_context) -> None:
 
     assert "|retrieval,read_kb_document:enabled|" in enabled_key
     assert "|retrieval,read_kb_document:disabled|" in disabled_key
-    assert enabled_key.endswith("|fixture:live")
-    assert disabled_key.endswith("|fixture:live")
+    assert enabled_key.endswith("|eval-environment:live")
+    assert disabled_key.endswith("|eval-environment:live")
     assert enabled_key != disabled_key
 
 
 @pytest.mark.asyncio
-async def test_fixture_eval_catalog_renders_fixture_kbs_without_live_database(_clean_context) -> None:
+async def test_eval_environment_catalog_renders_environment_kbs_without_live_database(_clean_context) -> None:
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases(["kb-product-001"])
 
-    with fixture_prompt_catalog_scope("core"):
+    with eval_environment_prompt_catalog_scope("core"):
         rendered = await render()
 
     assert "<id>kb-product-001</id>" in rendered
     assert "<name>Product Documentation</name>" in rendered
     assert "Legal and Compliance" not in rendered
-    assert "kb://&lt;kb_id&gt;/&lt;document_id&gt;" not in rendered
-    assert "kb://<kb_id>/<document_id>" in rendered
+    assert "kb://<kb_id>/<document_id>" in ElementTree.fromstring(
+        wrap_prompt_block("available_knowledge_bases", rendered)
+    ).findtext("knowledge_base_full_doc_access")
 
 
 @pytest.mark.asyncio
@@ -135,5 +142,5 @@ async def test_prompt_catalog_omits_all_kbs_for_signed_empty_projection(_clean_c
         auth_principal=principal,
     )
 
-    with fixture_prompt_catalog_scope("core"), pytest.raises(PromptBlockEmpty):
+    with eval_environment_prompt_catalog_scope("core"), pytest.raises(PromptBlockEmpty):
         await render()

@@ -2006,8 +2006,9 @@ class TestCreateResponse:
             assert mock_litellm.aresponses.call_args.kwargs["max_output_tokens"] == DEFAULT_AGENT_MAX_TOKENS
 
     @pytest.mark.asyncio
-    async def test_previous_response_id_with_user_follow_up_sends_latest_user(self):
-        """User follow-up with previous_response_id sends only the latest user content."""
+    @pytest.mark.parametrize("model", ["openai/gpt-5.4", "xai/grok-4"])
+    async def test_user_follow_up_sends_current_instructions_with_existing_history(self, model):
+        """Saved agent changes must reach the provider even when the conversation already has a response ID."""
         service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
@@ -2028,12 +2029,12 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[
-                    {"role": MessageRole.SYSTEM, "content": "Be helpful"},
+                    {"role": MessageRole.SYSTEM, "content": "Current skills: brand. Removed artifact: report."},
                     {"role": MessageRole.USER, "content": "first question"},
                     {"role": MessageRole.ASSISTANT, "content": "first answer"},
                     {"role": MessageRole.USER, "content": "follow-up"},
                 ],
-                model="openai/gpt-5.4",
+                model=model,
                 temperature=0.7,
                 stream=True,
                 response_metadata={"previous_response_id": "resp_prev"},
@@ -2042,16 +2043,16 @@ class TestCreateResponse:
                 pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert call_kwargs["previous_response_id"] == "resp_prev"
             assert type(call_kwargs["input"][0]["role"]) is str
+            assert "previous_response_id" not in call_kwargs
             assert call_kwargs["input"] == [
-                {
-                    "role": "user",
-                    "content": "follow-up",
-                }
+                {"role": "developer", "content": "Current skills: brand. Removed artifact: report."},
+                {"role": "user", "content": "first question"},
+                {"role": "assistant", "content": "first answer"},
+                {"role": "user", "content": "follow-up"},
             ]
             provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
-            assert provider_request["previous_response_id"] == "resp_prev"
+            assert provider_request.get("previous_response_id") == call_kwargs.get("previous_response_id")
             assert provider_request["input"] == call_kwargs["input"]
 
     @pytest.mark.asyncio
@@ -3967,6 +3968,7 @@ class TestCreateResponseLLMObs:
                 "llm.model": "openai/gpt-5.4-mini",
                 "llm.stream": "True",
                 "llm.operation": "responses_api",
+                "llm.reasoning_mode": "omitted",
             }
             mock_finish_llmobs_span.assert_called_once_with(fake_llmobs_span)
 

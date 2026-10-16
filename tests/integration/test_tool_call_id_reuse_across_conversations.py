@@ -1,0 +1,343 @@
+"""A provider tool-call id that repeats across conversations keeps each conversation's tool rows.
+
+Providers do not promise globally unique tool-call ids: scripted providers and several open-weight models repeat
+them. Every chat turn here runs through the real chat endpoint implementation, tool executor, tool registry and
+PostgreSQL; only the LLM is scripted, and it returns the same tool-call id in two conversations of one tenant.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints import conversations, execution
+from app.endpoints.shared import BaseAgentRequest
+from framework.agents import shared_registry
+from framework.agents.agent import Agent
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.tool_executor import ToolExecutor
+from framework.batch.job_store import get_status, parse_job_metadata
+from framework.batch.processor import process_tool_job
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.connection import get_database
+from framework.models.executable import ExecutionContext
+from framework.services import ServiceRegistry
+from framework.services.conversation_service import ConversationService
+from framework.services.conversation_trace_service import get_conversation_trace
+from framework.tools.runtime_context import ToolRuntimeSnapshot
+from framework.tools.tool import Tool
+from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.principals import (
+    authenticated_principal_fixture,
+    canonical_test_user_id,
+    set_full_context_fixture,
+)
+from tests.utils.mock_services import MockLLMService
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+_WEB_BASE_URL = "https://app.agentflow.test"
+_QUESTION = "Share this conversation link."
+_ARGUMENTS = {"label": "This conversation"}
+
+
+class _RepeatingCallIdLLM(MockLLMService):
+    """Answers every user turn with a tool call carrying the same provider tool-call id."""
+
+    def __init__(self, call_id: str) -> None:
+        super().__init__()
+        self.call_id = call_id
+
+    def _get_intelligent_response(self, messages, tools):
+        if messages[-1].get("role") == "tool":
+            return "Here is the link.", None
+        return None, [
+            SimpleNamespace(
+                id=self.call_id,
+                function=SimpleNamespace(name="get_current_conversation_link", arguments=json.dumps(_ARGUMENTS)),
+            )
+        ]
+
+
+def _link_result(conversation_id: str) -> dict[str, object]:
+    url = f"{_WEB_BASE_URL}/agent/c/{conversation_id}"
+    return {
+        "conversation_id": conversation_id,
+        "url": url,
+        "formats": {
+            "plain_text": f"This conversation: {url}",
+            "markdown": f"[This conversation]({url})",
+            "slack_mrkdwn": f"<{url}|This conversation>",
+            "html": f'<a href="{url}">This conversation</a>',
+        },
+        "access": {
+            "requires_authentication": True,
+            "required_conversation_access": "viewer",
+            "public_share_token": False,
+        },
+    }
+
+
+async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later conversation's tool rows are dropped, or land on an earlier conversation's rows,
+    because the stored row identity is the provider's tool-call id instead of being scoped to the conversation."""
+    register_runtime_catalog_modules()
+    db = await get_database()
+    await bootstrap_tenant(db)
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", _WEB_BASE_URL)
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    call_id = f"call_repeated_{uuid4().hex}"
+    ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"tool-call-id-reuse-{uuid4().hex}"),
+        tenant_name=os.environ["TENANT"],
+    )
+
+    conversation_ids: list[str] = []
+    for index in range(2):
+        response = await execution._chat_with_agent_impl(
+            request=BaseAgentRequest(message=_QUESTION, message_id=f"message_{index}_{uuid4().hex}", stream=False),
+            id=agent.id,
+            current_user=principal,
+            credentials=None,
+        )
+        conversation_ids.append(response["conversation_id"])
+
+    app = FastAPI()
+    app.include_router(conversations.router, prefix="/api/v1")
+    app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        timelines = [
+            (await client.get(f"/api/v1/conversations/{conversation_id}/timeline")).json()
+            for conversation_id in conversation_ids
+        ]
+
+    observed = []
+    expected = []
+    for conversation_id, timeline in zip(conversation_ids, timelines, strict=True):
+        parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+        (answer,) = [part for part in parts if part.part_type == "agent_text"]
+        # The scripted LLM bypasses usage recording, so record the turn's one LLM call the way the provider path does.
+        # The judge's trace hangs the conversation's parts off that call.
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    "INSERT INTO llm_usage_events (tenant_name, principal_type, provider, model_name, "
+                    "pricing_version, conversation_id, call_id, accounting_contract_version, usage_event_digest) "
+                    "VALUES (:tenant, 'user', 'openai', 'gpt-5.4-mini', 'test', :conversation_id, :call_id, 1, "
+                    "encode(sha256(convert_to(:call_id, 'UTF8')), 'hex'))"
+                ),
+                {"tenant": os.environ["TENANT"], "conversation_id": conversation_id, "call_id": answer.root_call_id},
+            )
+        trace = await get_conversation_trace(conversation_id)
+        observed.append(
+            {
+                "rows": [
+                    (part.conversation_id, part.call_id, part.part_type, part.input_data, part.output_data)
+                    for part in parts
+                    if part.part_type in {"tool_request", "tool_response"}
+                ],
+                "timeline": [
+                    (event["call_id"], event["type"], event["content"])
+                    for message in timeline["messages"]
+                    for event in message.get("unifiedEvents", [])
+                    if event["call_type"] == "tool"
+                ],
+                "judge_trace": [
+                    (child["call_id"], child["part_type"], child["input_data"], child["output_data"])
+                    for call in trace["calls"]
+                    for child in call["child_parts"]
+                    if child["part_type"] in {"tool_request", "tool_response"}
+                ],
+            }
+        )
+        link = _link_result(conversation_id)
+        expected.append(
+            {
+                "rows": [
+                    (conversation_id, call_id, "tool_request", _ARGUMENTS, None),
+                    (conversation_id, call_id, "tool_response", None, link),
+                ],
+                "timeline": [(call_id, "start", {"input": _ARGUMENTS}), (call_id, "end", link)],
+                "judge_trace": [
+                    (call_id, "tool_request", _ARGUMENTS, None),
+                    (call_id, "tool_response", None, link),
+                ],
+            }
+        )
+    assert observed == expected
+
+
+async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a tool call whose request row cannot be written still lets the turn answer and report success.
+
+    Row ids are unique per conversation, so a provider that repeats a call id inside one conversation cannot record
+    the second call. The turn must fail rather than answer from a tool result the timeline and trace will never show.
+    """
+    register_runtime_catalog_modules()
+    db = await get_database()
+    await bootstrap_tenant(db)
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", _WEB_BASE_URL)
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    call_id = f"call_repeated_{uuid4().hex}"
+    ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"tool-call-id-reuse-{uuid4().hex}"),
+        tenant_name=os.environ["TENANT"],
+    )
+
+    message_ids = [f"message_{index}_{uuid4().hex}" for index in range(2)]
+    first = await execution._chat_with_agent_impl(
+        request=BaseAgentRequest(message=_QUESTION, message_id=message_ids[0], stream=False),
+        id=agent.id,
+        current_user=principal,
+        credentials=None,
+    )
+    conversation_id = first["conversation_id"]
+    await execution._chat_with_agent_impl(
+        request=BaseAgentRequest(
+            message=_QUESTION, message_id=message_ids[1], conversation_id=conversation_id, stream=False
+        ),
+        id=agent.id,
+        current_user=principal,
+        credentials=None,
+    )
+
+    runs = await ConversationService.list_runs(conversation_id)
+    assert sorted(
+        (run.message_id, run.status, run.error_info["error_type"] if run.error_info else None) for run in runs
+    ) == [
+        (message_ids[0], "completed", None),
+        (message_ids[1], "failed", "ToolExecutionPersistenceError"),
+    ]
+    parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+    assert [
+        (part.call_id, part.part_type, part.output_data)
+        for part in parts
+        if part.part_type in {"tool_request", "tool_response"}
+    ] == [
+        (call_id, "tool_request", None),
+        (call_id, "tool_response", _link_result(conversation_id)),
+    ]
+
+
+async def test_repeated_provider_call_id_runs_every_conversations_background_tool(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later conversation's non-blocking dispatch with a repeated provider call id is handed the earlier
+    conversation's background job (so none of its own rows are written), or when the two background jobs cannot run
+    side by side because their cancellation handles are keyed by the provider call id."""
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=os.environ["TENANT"],
+        user_id=canonical_test_user_id(f"background-call-id-reuse-{uuid4().hex}"),
+    )
+    running: list[str] = []
+    both_running = asyncio.Event()
+
+    async def background_label(label: str) -> dict[str, str]:
+        running.append(label)
+        if len(running) == 2:
+            both_running.set()
+        await asyncio.wait_for(both_running.wait(), timeout=10)
+        return {"label": label}
+
+    tool = Tool(
+        name="background_label",
+        description="Returns its label once both background jobs are running.",
+        func=background_label,
+        auth="service",
+        supports_async=True,
+    )
+    agent = Agent(name="BackgroundCallIdReuseAgent")
+    agent.register_tool(tool)
+    call_id = f"call_repeated_{uuid4().hex}"
+
+    dispatched: list[tuple[str, str, str]] = []
+    for index in range(2):
+        conversation = await ConversationService.create_conversation(title=f"Background call id reuse {index}")
+        label = f"conversation {index}"
+        context = ExecutionContext(
+            call_id=f"root_{uuid4().hex}",
+            stream=True,
+            verbose=True,
+            conversation_id=conversation.id,
+            message_id=f"message_{index}_{uuid4().hex}",
+            conversation_history=[],
+        )
+        executor = ToolExecutor(
+            tool_manager=agent.tool_manager, memory_manager=agent.memory_manager, agent_name=agent.name
+        )
+        tool_call = {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": tool.name, "arguments": json.dumps({"label": label, "blocking": False})},
+        }
+        async for _event in executor.execute(tool_calls=[tool_call], context=context, content=""):
+            pass
+        (task,) = context.get_custom_metrics()["background_tasks"]
+        dispatched.append((conversation.id, label, task["task_id"]))
+
+    async def run_background_job(task_id: str) -> None:
+        config = parse_job_metadata(await get_status(task_id))["config"]
+        await process_tool_job(
+            job_id=task_id,
+            tool_obj=tool,
+            raw_args=config["raw_args"],
+            tool_call_id=config["tool_call_id"],
+            tool_name=config["tool_name"],
+            conversation_id=config["conversation_id"],
+            message_id=config["message_id"],
+            parent_call_id=config["parent_call_id"],
+            root_call_id=config["root_call_id"],
+            runtime_snapshot=ToolRuntimeSnapshot.from_payload(config["tool_runtime"]),
+        )
+
+    await asyncio.gather(*(run_background_job(task_id) for task_id in dict.fromkeys(t for _, _, t in dispatched)))
+
+    observed = []
+    expected = []
+    for conversation_id, label, task_id in dispatched:
+        job = await get_status(task_id)
+        parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+        observed.append(
+            {
+                "job": (parse_job_metadata(job)["config"]["conversation_id"], job["status"]),
+                "rows": [
+                    (part.call_id, part.part_type, part.status, part.input_data, part.output_data)
+                    for part in parts
+                    if part.part_type in {"tool_request", "tool_response"}
+                ],
+            }
+        )
+        arguments = {"label": label, "blocking": False}
+        expected.append(
+            {
+                "job": (conversation_id, "completed"),
+                "rows": [
+                    (call_id, "tool_request", "completed", arguments, None),
+                    (call_id, "tool_response", "completed", None, {"label": label}),
+                ],
+            }
+        )
+    assert observed == expected

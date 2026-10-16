@@ -14,9 +14,9 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ArtifactModel, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.registry import TenantToolState, tool_registry
-from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.customer_toolkit_service import _deactivate_tool, _reactivate_tool
+from framework.services.tool_service import ToolService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.tool import Tool
 
@@ -659,7 +659,7 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
 
         await database.replace_agent_tool_assignments(agent_id, [str(tool_id)])
 
-        with pytest.raises(IntegrityError):
+        with pytest.raises(ValueError, match="Selected resources are missing or inactive: artifact:"):
             await database.update_agent_configuration(
                 agent_id,
                 {"description": "Must roll back"},
@@ -730,6 +730,15 @@ async def test_artifact_attach_snapshot_preserves_existing_assignment_provenance
             )
             await session.commit()
 
+        # An unrelated resource edit must not take ownership of a system artifact.
+        async with database.async_session_factory() as session:
+            await database.replace_agent_assignments_in_session(session, agent_id, skill_ids=[])
+            await session.commit()
+        assert await _artifact_assignment(database, agent_id, existing_artifact_id) == (
+            True,
+            SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+        )
+
         async with database.async_session_factory() as session:
             await database.replace_agent_assignments_in_session(
                 session,
@@ -747,6 +756,19 @@ async def test_artifact_attach_snapshot_preserves_existing_assignment_provenance
             True,
             USER_ASSIGNMENT_SOURCE,
         )
+
+        # A complete settings save resubmits unchanged artifact IDs. It must
+        # retain existing ownership just like an additive attachment does.
+        async with database.async_session_factory() as session:
+            await database.replace_agent_assignments_in_session(
+                session, agent_id, artifact_ids=[str(existing_artifact_id), str(new_artifact_id)]
+            )
+            await session.commit()
+        assert await _artifact_assignment(database, agent_id, existing_artifact_id) == (
+            True,
+            SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+        )
+        assert await _artifact_assignment(database, agent_id, new_artifact_id) == (True, USER_ASSIGNMENT_SOURCE)
     finally:
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
@@ -925,10 +947,15 @@ async def test_explicit_tool_update_flips_snapshot_to_user_owned() -> None:
         await database.close()
 
 
-async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> None:
+async def test_assigned_but_catalog_disabled_tool_round_trips_through_save(monkeypatch) -> None:
     """An assigned tool disabled at the catalog survives a hydrate -> save exact
     snapshot, while a never-assigned inactive tool still fails loudly."""
     database = await _make_database()
+
+    async def _get_database():
+        return database
+
+    monkeypatch.setattr("framework.services.tool_service.get_database", _get_database)
     suffix = uuid4().hex
     agent_id = f"disabled-round-trip-{suffix}"
     agent_name = f"DisabledRoundTrip{suffix}"
@@ -977,6 +1004,13 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
                 {"tool_id": str(disabled_tool_id)},
             )
         assert catalog_active is False
+        preview_tools = await ToolService.list_tools_by_ids(
+            [str(active_tool_id), str(disabled_tool_id)], include_inactive=True
+        )
+        assert [(tool.name, tool.is_active) for tool in preview_tools] == [
+            (active_tool_name, True),
+            (disabled_tool_name, False),
+        ]
 
         # A never-assigned inactive id still fails loudly.
         with pytest.raises(ValueError, match="not found or inactive"):
@@ -990,53 +1024,5 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
                 text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
                 {"tool_names": [active_tool_name, disabled_tool_name, never_assigned_inactive_name]},
             )
-            await session.commit()
-        await database.close()
-
-
-async def test_resolve_agent_tool_snapshot_merges_current_and_reports_preserve() -> None:
-    """The shared resolver reads the current snapshot under the agent lock and reports
-    preserve=True only when tools were not explicitly requested."""
-    database = await _make_database()
-    suffix = uuid4().hex
-    agent_id = f"resolve-snapshot-{suffix}"
-    agent_name = f"ResolveSnapshot{suffix}"
-    tool_id = uuid4()
-    tool_name = f"resolve_current_{suffix}"
-
-    async with database.async_session_factory() as session:
-        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
-        await session.commit()
-    await _seed_active_tool(database, tool_id, tool_name)
-    await _seed_assignment(database, agent_id, tool_id, USER_ASSIGNMENT_SOURCE)
-
-    try:
-        async with database.async_session_factory() as session:
-            expanded, preserve = await resolve_agent_tool_snapshot(
-                session,
-                agent_id,
-                requested_tool_ids=None,
-                requested_kb_ids=None,
-                requested_skill_ids=None,
-                requested_artifact_ids=[],
-            )
-        assert preserve is True
-        assert expanded == [str(tool_id)]
-
-        async with database.async_session_factory() as session:
-            expanded_explicit, preserve_explicit = await resolve_agent_tool_snapshot(
-                session,
-                agent_id,
-                requested_tool_ids=[],
-                requested_kb_ids=None,
-                requested_skill_ids=None,
-                requested_artifact_ids=None,
-            )
-        assert preserve_explicit is False
-        assert expanded_explicit == []
-    finally:
-        async with database.async_session_factory() as session:
-            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
-            await session.execute(text("DELETE FROM tools WHERE name = :tool_name"), {"tool_name": tool_name})
             await session.commit()
         await database.close()

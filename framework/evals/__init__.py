@@ -1,5 +1,5 @@
-"""Deterministic evaluation fixture runtime."""
+"""Deterministic eval-environment runtime."""
 
-from framework.evals.dispatcher import FixtureDispatchError, dispatch_fixture_tool
+from framework.evals.dispatcher import EvalEnvironmentDispatchError, dispatch_eval_environment_tool
 
-__all__ = ["FixtureDispatchError", "dispatch_fixture_tool"]
+__all__ = ["EvalEnvironmentDispatchError", "dispatch_eval_environment_tool"]

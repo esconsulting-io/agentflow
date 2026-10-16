@@ -3,7 +3,7 @@
 Detailed per-turn telemetry — phase-trace rows and the durable
 ``llm_request_snapshots`` (full as-sent system prompt + tool schema + params) —
 is opt-in, not always-on. A turn captures it only when the originating request
-asked for it (``debug=true``) or the conversation is an Agent Lab child lane.
+asked for it (``debug=true``).
 
 The phase-trace decision is made in the request handlers, which hold both the
 request and the resolved conversation. The snapshot recorder, however, lives at
@@ -23,10 +23,12 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 
+DEBUG_CAPTURE_METRIC_KEY = "debug_capture"
+
 # Set by the chat / direct-run handlers once the effective capture signal
-# (``request.debug`` or Agent Lab child) is known; read by
+# (``request.debug``) is known; read by
 # ``record_llm_request_snapshot`` at the capture gate.
 request_debug_capture: ContextVar[bool] = ContextVar("request_debug_capture", default=False)
 
 
-__all__ = ["request_debug_capture"]
+__all__ = ["DEBUG_CAPTURE_METRIC_KEY", "request_debug_capture"]

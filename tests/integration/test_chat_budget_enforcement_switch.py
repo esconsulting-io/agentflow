@@ -145,9 +145,10 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
             attempt = await dispatch(False)
             assert (await authority.read(fence)).reserved_usd == Decimal("1.00025")
             await record(attempt)
-            assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 1
+            # Settlement applied the charge itself; the delivery lane has nothing left.
             state = await authority.read(fence)
             assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (expected, 0, 0)
+            assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 0
         async with sessions() as session:
             assert (
                 await session.execute(
@@ -335,9 +336,9 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
                 {"id": uuid.UUID(attempt.attempt_id)},
             ) == Decimal(0)
         await record(attempt)
-        assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 1
         state = await authority.read(fence)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 0, 0)
+        assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 0
 
 
 async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_authority_rebuild(monkeypatch):
@@ -390,3 +391,70 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
                 )
                 == state.reserved_usd
             )
+
+
+async def test_unestimated_chat_keeps_enforced_dispatch_flowing_for_the_tenant(monkeypatch):
+    """Audit D1: with enforcement off, a chat admission cannot estimate (here a provider-native tool)
+    dispatched unbound and moved the tenant's funder authority to rebuilding, refusing every enforced
+    dispatch until recovery rebuilt it. It must bind to the healthy authority and settle through it."""
+    from config import settings as config
+    from framework.budget import funder_runtime
+    from framework.llm import litellm_service as llm
+    from framework.observability.usage_context import LLMUsageContext
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
+
+    model = "openai/gpt-5.4-mini"
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+
+        async def dispatch(enforce, **params):
+            monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
+            return await llm.arm_provider_dispatch_accounting(
+                tenant_id="es268-disposable",
+                model=model,
+                usage_event_key=uuid.uuid4().hex,
+                budget_reservations=None,
+                operation="chat_completion",
+                charge_plan=replace(
+                    _local_charge_plan(model),
+                    billing_scope_id="local-development",
+                    credential_version_id="local-development",
+                    request_dimensions={"service_tier": "default"},
+                ),
+                price_snapshot=None,
+                request_params={"messages": [{"role": "user", "content": "hello"}], "max_output_tokens": 500, **params},
+                context=LLMUsageContext(budget_context=context),
+            )
+
+        async def authority_row():
+            async with sessions() as session:
+                return tuple(
+                    (
+                        await session.execute(
+                            sa.text("SELECT generation, status, legacy_dirty, reconciled_at FROM funder_authorities")
+                        )
+                    ).one()
+                )
+
+        baseline = await authority_row()
+        unestimated = await dispatch(False, tools=[{"type": "web_search"}])
+        assert await authority_row() == baseline
+        enforced = await dispatch(True)
+        async with sessions() as session:
+            holds = dict(
+                (await session.execute(sa.text("SELECT attempt_id, ceiling_usd FROM funder_attempt_bindings"))).all()
+            )
+        state = await authority.read(fence)
+        # The unestimated chat holds no invented estimate; the enforced chat is admitted on its own estimate.
+        assert holds[uuid.UUID(unestimated.attempt_id)] == 0
+        assert (state.reserved_usd, state.active_attempts) == (holds[uuid.UUID(enforced.attempt_id)], 2)
+        assert state.reserved_usd > 0
+        await record(unestimated)
+        await record(enforced)
+        # Settlement applied both charges itself; the delivery lane has nothing left.
+        state = await authority.read(fence)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.50"), 0, 0)
+        assert await deliver_funder_events(sessions, authority, tenant_id=unestimated.tenant_id) == 0
+        assert await authority_row() == baseline

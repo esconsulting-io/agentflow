@@ -1,32 +1,30 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import pytest
+
 from framework.evals.reference import (
-    CORE_FIXTURE_REFERENCE_DATETIME,
-    eval_fixture_operation_reminder,
-    fixture_reference_datetime,
+    CORE_EVAL_REFERENCE_DATETIME,
+    eval_environment_guidance,
+    eval_environment_reference_datetime,
 )
 
 
-def test_fixture_reference_datetime_for_core() -> None:
-    assert fixture_reference_datetime("core") == CORE_FIXTURE_REFERENCE_DATETIME
-    assert fixture_reference_datetime("demo") is None
-    assert fixture_reference_datetime(None) is None
+def test_eval_environment_reference_datetime_for_core() -> None:
+    assert eval_environment_reference_datetime("core") == CORE_EVAL_REFERENCE_DATETIME
+    assert eval_environment_reference_datetime("demo") is None
+    assert eval_environment_reference_datetime(None) is None
 
 
-def test_eval_fixture_operation_reminder_for_misdirection() -> None:
-    reminder = eval_fixture_operation_reminder("misdirection")
+@pytest.mark.parametrize("environment", ["core", "misdirection"])
+def test_eval_environment_guidance_supplies_clock_without_coaching_tool_paths(environment) -> None:
+    reminder = eval_environment_guidance(environment)
     assert reminder is not None
-    assert "load_wiki" in reminder
-    assert "read_file" in reminder
-    assert eval_fixture_operation_reminder("demo") is None
-
-
-def test_eval_fixture_operation_reminder_for_core() -> None:
-    reminder = eval_fixture_operation_reminder("core")
-    assert reminder is not None
-    assert "delete_task" in reminder
-    assert "update_record" in reminder
-    assert "2026-07-15" in reminder
-    assert "morning, afternoon" in reminder
-    assert "get_company_filings_sec" in reminder
-    assert eval_fixture_operation_reminder("demo") is None
+    assert "2026-07-15T12:00:00Z" in reminder
+    assert "user's timezone" in reminder
+    root = Path(__file__).resolve().parents[3]
+    data = json.loads((root / "eval_environments" / environment / "ENVIRONMENT.json").read_text())
+    assert all(interaction["tool"] not in reminder for interaction in data["interactions"])
+    assert eval_environment_guidance("demo") is None

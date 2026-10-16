@@ -363,13 +363,15 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
     database, commit = _database(before_agent)
     database.update_agent_configuration_in_session.return_value = before_agent
     get_tool_assignments = AsyncMock(
-        return_value={_AGENT_ID: SimpleNamespace(tool_ids=("existing-tool",))},
+        side_effect=[
+            {_AGENT_ID: SimpleNamespace(tool_ids=("existing-tool",))},
+            {_AGENT_ID: SimpleNamespace(tool_ids=(_TOOL_ID, "required-tool"))},
+        ],
     )
     validate_tools = AsyncMock(return_value=[_TOOL_ID])
     validate_kbs = AsyncMock(side_effect=[[_KB_ID], [_KB_ID]])
     validate_skills = AsyncMock(return_value=[_SKILL_ID])
     validate_artifacts = AsyncMock(return_value=[_ARTIFACT_ID])
-    resolve_snapshot = AsyncMock(return_value=([_TOOL_ID, "required-tool"], True))
     invalidate = AsyncMock()
     audit = AsyncMock()
     monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
@@ -379,7 +381,6 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
     monkeypatch.setattr(edit_settings_module, "validate_knowledge_base_ids", validate_kbs)
     monkeypatch.setattr(edit_settings_module, "validate_skill_ids", validate_skills)
     monkeypatch.setattr(edit_settings_module, "validate_artifact_ids", validate_artifacts)
-    monkeypatch.setattr(edit_settings_module, "resolve_agent_tool_snapshot", resolve_snapshot)
     monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", invalidate)
     monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
 
@@ -400,22 +401,16 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
         {"path": "resources.skillIds", "value": [_SKILL_ID]},
         {"path": "resources.artifactIds", "value": [_ARTIFACT_ID]},
     ]
-    get_tool_assignments.assert_awaited_once_with(database, [_AGENT_ID])
-    database.get_knowledge_bases.assert_awaited_once_with(_AGENT_ID)
-    database.get_skills.assert_awaited_once_with(_AGENT_ID)
-    database.get_artifacts.assert_awaited_once_with(_AGENT_ID)
-    validate_tools.assert_awaited_once()
-    assert validate_kbs.await_count == 2
-    validate_skills.assert_awaited_once()
-    validate_artifacts.assert_awaited_once()
-    resolve_snapshot.assert_awaited_once()
+    assert get_tool_assignments.await_count == 2
+    assert database.get_knowledge_bases.await_count == 2
+    assert database.get_skills.await_count == 2
+    assert database.get_artifacts.await_count == 2
     database.update_agent_configuration_in_session.assert_awaited_once()
     assert database.update_agent_configuration_in_session.await_args.kwargs == {
-        "tool_ids": [_TOOL_ID, "required-tool"],
+        "tool_ids": [_TOOL_ID],
         "kb_ids": [_KB_ID],
         "skill_ids": [_SKILL_ID],
         "artifact_ids": [_ARTIFACT_ID],
-        "preserve_existing_tool_sources": True,
     }
     commit.assert_awaited_once()
     invalidate.assert_awaited_once_with(_AGENT_ID, tools=True)
@@ -440,9 +435,6 @@ async def test_single_resource_change_does_not_load_or_validate_unselected_resou
     monkeypatch.setattr(edit_settings_module, "validate_knowledge_base_ids", validate_kbs)
     monkeypatch.setattr(edit_settings_module, "validate_skill_ids", validate_skills)
     monkeypatch.setattr(edit_settings_module, "validate_artifact_ids", validate_artifacts)
-    monkeypatch.setattr(
-        edit_settings_module, "resolve_agent_tool_snapshot", AsyncMock(return_value=([_TOOL_ID], False))
-    )
     monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", AsyncMock())
     monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", AsyncMock())
 
@@ -452,7 +444,7 @@ async def test_single_resource_change_does_not_load_or_validate_unselected_resou
         runtime=_authenticated_runtime(agent_id=_AGENT_ID),
     )
 
-    get_tool_assignments.assert_awaited_once()
+    assert get_tool_assignments.await_count == 2
     validate_tools.assert_awaited_once()
     database.get_knowledge_bases.assert_not_awaited()
     database.get_skills.assert_not_awaited()

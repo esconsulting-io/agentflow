@@ -8,7 +8,7 @@ import pytest
 
 from framework.batch import processor
 from framework.batch.job_store import BatchJobOwnership
-from framework.evals.context import active_fixture_set, fixture_scope
+from framework.evals.context import active_eval_environment, eval_environment_scope
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_progress_follow_up, goal_progress_jobs
 from framework.services.goal_service import GoalService
@@ -87,14 +87,14 @@ async def test_enqueue_goal_progress_follow_up_creates_one_versioned_job(
     )
 
 
-async def test_eval_goal_progress_job_preserves_fixture_context(
+async def test_eval_goal_progress_job_preserves_eval_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     create_job = AsyncMock()
     monkeypatch.setattr(goal_progress_jobs, "create_job", create_job)
     monkeypatch.setattr(goal_progress_jobs, "get_current_tenant", lambda: "tenant_a")
 
-    with fixture_scope("core"):
+    with eval_environment_scope("core"):
         await goal_progress_jobs.enqueue_goal_progress_follow_up(
             snapshot=_snapshot(),
             reason_key="reopened",
@@ -102,7 +102,7 @@ async def test_eval_goal_progress_job_preserves_fixture_context(
         )
 
     metadata = create_job.await_args.args[3]
-    assert metadata.config["eval_fixture_set"] == "core"
+    assert metadata.config["eval_environment"] == "core"
 
     async def _run_progress(
         snapshot: GoalSnapshot,
@@ -110,7 +110,7 @@ async def test_eval_goal_progress_job_preserves_fixture_context(
         reason_key: str,
         run_user_id: str,
     ) -> GoalSnapshot:
-        assert active_fixture_set() == "core"
+        assert active_eval_environment() == "core"
         assert reason_key == "reopened"
         assert run_user_id == _USER_ID
         return snapshot
@@ -135,10 +135,10 @@ async def test_eval_goal_progress_job_preserves_fixture_context(
         goal_version=4,
         reason_key="reopened",
         user_id=_USER_ID,
-        eval_fixture_set=metadata.config["eval_fixture_set"],
+        eval_environment=metadata.config["eval_environment"],
     )
 
-    assert active_fixture_set() is None
+    assert active_eval_environment() is None
 
 
 async def test_process_goal_progress_follow_up_job_runs_reassessment(

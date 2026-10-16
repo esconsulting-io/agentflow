@@ -59,7 +59,11 @@ from framework.integrations.availability import (
     get_tool_integration_availability,
 )
 from framework.integrations.tool_dependencies import integration_dependency_payload
-from framework.llm.model_registry import apply_llm_config_update, background_reasoning_for_model
+from framework.llm.model_registry import (
+    apply_llm_config_update,
+    background_reasoning_for_model,
+    require_tenant_owned_system_agent_llm_config_update,
+)
 from framework.mcp.service import McpService
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import AgentInfo
@@ -75,7 +79,6 @@ from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
 from framework.services.admin_audit_log_service import record_audit_event
-from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
@@ -1088,15 +1091,25 @@ async def _apply_agent_config_updates(
     if existing_agent is None:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    if existing_agent.is_system_agent and not is_main_agent(existing_agent):
-        allowed_system_fields = {
-            "enable_reflection",
-            "max_reflection_attempts",
-            "reflection_model",
-            "reflection_criteria",
-        }
-        if config_update.model_fields_set - allowed_system_fields:
-            raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
+    if existing_agent.is_system_agent:
+        if not is_main_agent(existing_agent):
+            allowed_system_fields = {
+                "enable_reflection",
+                "max_reflection_attempts",
+                "reflection_model",
+                "reflection_criteria",
+                "llm_config",
+            }
+            if config_update.model_fields_set - allowed_system_fields:
+                raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
+        if config_update.llm_config is not None:
+            try:
+                require_tenant_owned_system_agent_llm_config_update(
+                    existing_agent.llm_config,
+                    config_update.llm_config,
+                )
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     mention_type_keys_was_set = "mention_type_keys" in config_update.model_fields_set
     prompt_chips_was_set = "prompt_chips" in config_update.model_fields_set
@@ -1176,8 +1189,6 @@ async def _apply_agent_config_updates(
         updates["metadata"] = current_metadata
 
     async with db.async_session_factory() as session:
-        resolved_tool_ids: list[str] | None = None
-        preserve_existing_tool_sources = False
         if new_kb_ids is not None:
             try:
                 new_kb_ids = await validate_knowledge_base_ids(
@@ -1189,35 +1200,18 @@ async def _apply_agent_config_updates(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        # Resolve the tool snapshot inside the write transaction, under the agent
-        # advisory lock, so a resource attach committed concurrently is observed
-        # here instead of being clobbered by a stale desired list.
-        try:
-            if tool_resource_fields:
-                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
-                    session,
-                    agent_id,
-                    requested_tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
-                    requested_kb_ids=new_kb_ids if "kb_ids" in resource_fields else None,
-                    requested_skill_ids=new_skill_ids if "skill_ids" in resource_fields else None,
-                    requested_artifact_ids=new_artifact_ids if "artifact_ids" in resource_fields else None,
-                )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
         try:
             tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
             updated_agent = await db.update_agent_configuration_in_session(
                 session,
                 agent_id,
                 updates,
-                tool_ids=resolved_tool_ids,
+                tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
                 kb_ids=new_kb_ids,
                 skill_ids=new_skill_ids,
                 artifact_ids=new_artifact_ids,
                 guardrail_ids=new_guardrail_ids,
                 tool_approval_overrides=tool_approval_overrides,
-                preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
         except (InvalidToolAssignmentsError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

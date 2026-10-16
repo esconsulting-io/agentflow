@@ -148,12 +148,24 @@ class ArtifactDefault:
     export_formats: frozenset[ArtifactExportFormat] = field(default_factory=frozenset)
     default_export_format: ArtifactExportFormat | None = None
     new_agent_order: int | None = None
+    required_tools: tuple[str, ...] = ()
+    required_skills: tuple[str, ...] = ()
     # Synchronous, artifact-owned transform from a cached tool result into the
     # artifact's canonical content shape. Cache lookup remains middleware-owned.
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None
+
     # XML attributes explicitly declared as part of the artifact content
     # contract. Other tag attributes remain transport metadata.
     content_attributes: frozenset[str] = field(default_factory=frozenset)
+
+    def __post_init__(self) -> None:
+        from framework.skills.validation import validate_skill_name, validate_skill_required_tools
+
+        validate_skill_required_tools(list(self.required_tools))
+        for name in self.required_skills:
+            validate_skill_name(name)
+        if len(set(self.required_skills)) != len(self.required_skills):
+            raise ValueError("Artifact required_skills cannot contain duplicates")
 
     @property
     def id(self) -> str:
@@ -260,9 +272,7 @@ def default_artifact_ids_for_new_agents() -> list[str]:
 
 
 def get_artifact_default(name: str) -> ArtifactDefault | None:
-    """Return the code-owned default for an artifact type, loading discoveries if needed."""
-    if name not in _DEFAULTS:
-        load_artifact_defaults()
+    """Read the code-owned defaults registered during startup discovery."""
     return _DEFAULTS.get(name)
 
 

@@ -273,8 +273,8 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
             request_context=None,
         )
 
-    register_mock.assert_awaited_once_with("sub_call_invalid_model")
-    deregister_mock.assert_awaited_once_with("sub_call_invalid_model")
+    register_mock.assert_awaited_once_with("sub_agent_job_invalid_model")
+    deregister_mock.assert_awaited_once_with("sub_agent_job_invalid_model")
     assert sub_agent.called is False
 
 
@@ -385,8 +385,8 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
             runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
-    register_mock.assert_awaited_once_with("tool_call_cancel")
-    deregister_mock.assert_awaited_once_with("tool_call_cancel")
+    register_mock.assert_awaited_once_with("tool_job_cancelled")
+    deregister_mock.assert_awaited_once_with("tool_job_cancelled")
     assert tool.kwargs is not None
     assert tool.kwargs["cancellation_token"] is cancellation_token
     mark_cancelled.assert_awaited_once_with("tool_job_cancelled", "Operation cancelled by user request")
@@ -437,8 +437,8 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
             request_context=None,
         )
 
-    register_mock.assert_awaited_once_with("sub_call_cancel")
-    deregister_mock.assert_awaited_once_with("sub_call_cancel")
+    register_mock.assert_awaited_once_with("sub_agent_job_cancelled")
+    deregister_mock.assert_awaited_once_with("sub_agent_job_cancelled")
     assert sub_agent.kwargs is not None
     assert sub_agent.kwargs["cancellation_token"] is cancellation_token
     mark_cancelled.assert_awaited_once_with("sub_agent_job_cancelled", "Operation cancelled by user request")
@@ -486,4 +486,4 @@ async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
     mark_cancelled.assert_not_awaited()
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
-    deregister_mock.assert_awaited_once_with("tool_call_scheduler_cancelled")
+    deregister_mock.assert_awaited_once_with("tool_job_scheduler_cancelled")

@@ -205,6 +205,13 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {"model": _AGENT_LLM.mod
 
 # ============ CONCURRENCY DEFAULTS ============
 DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
+# Work items (a candidate turn and then its judge turns) one evaluation job keeps in flight; the
+# worker claims the next item as each finishes. Concurrent provider calls stay bounded per process
+# by LLM_CONCURRENCY_LIMIT and every call is still admitted against the user, tenant and run budgets.
+EVALUATION_CANDIDATE_CONCURRENCY_LIMIT = _positive_int_env("EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", "8")
+# Wall-clock limit on one evaluation candidate or judge chat, including delegated sub-agents.
+# On expiry the harness cancels the chat and records the attempt as ``evaluation_timeout``.
+AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS = _positive_int_env("AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS", "600")
 
 # ============ TOOL THREADPOOL SIZING ============
 # Blocking sync tools run on threads so they don't pin the event loop. They
@@ -348,6 +355,13 @@ AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS = _positive_int_env(
     "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
     "1000",
 )
+# How long a dispatched call whose charge is still unknown keeps its budget
+# hold. After this the hold is released with an audited expiry; the call stays
+# unknown and a late provider receipt still settles it.
+AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS = _positive_int_env(
+    "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
+    "24",
+)
 
 # ============ LEGACY CATALOG MAINTENANCE ============
 # Retained for offline verification and historical snapshot maintenance.
@@ -472,7 +486,11 @@ DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
 
 # ============ AGENT EXECUTION DEFAULTS ============
-DEFAULT_MAX_TURNS = 10
+# Per-run tool-calling turn budget for agents that do not set their own. The
+# agents.max_turns server default, tenant bootstrap, sub-agent service, and
+# agent-catalog upsert all reference this constant (migration 0249 moved
+# persisted rows from the previous default of 10).
+DEFAULT_MAX_TURNS = 20
 TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches
@@ -860,6 +878,8 @@ __all__ = [
     "LLMConfig",
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
+    "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT",
+    "AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS",
     "TOOL_THREADPOOL_MAX_WORKERS",
     "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",
@@ -874,6 +894,7 @@ __all__ = [
     "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
     "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
     "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
+    "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",

@@ -80,6 +80,7 @@ from framework.database.base import (
     CONVERSATION_RUN_OPEN_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+    EXPERIMENT_ORIGIN_TYPE,
     ConversationData,
     ConversationGrantData,
     ConversationMarkerData,
@@ -94,7 +95,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
-from framework.evals.context import fixture_scope
+from framework.evals.context import eval_environment_scope
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
@@ -112,9 +113,13 @@ from framework.guardrails.review import (
 )
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
 from framework.services.access_control_service import require_conversation_access
-from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
+from framework.services.agent_lab_conversations import (
+    contains_agent_lab_metadata,
+    is_agent_lab_candidate_conversation,
+)
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -342,6 +347,8 @@ class ConversationCreateRequest(BaseModel):
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
         if v == AGENT_LAB_ORIGIN_TYPE:
             raise ValueError("'origin_type' is reserved for Agent Lab endpoints")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'origin_type' is reserved for internal experiments")
         # Agent Lab-owned metadata keys are rejected for metadata and origin_metadata below.
         return v
 
@@ -2197,6 +2204,9 @@ async def list_all_conversations(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if agent_id is not None:
         await get_agent_by_id(agent_id)
+    effective_exclude_origin_type = (
+        exclude_origin_type if origin_type is not None or exclude_origin_type is not None else EXPERIMENT_ORIGIN_TYPE
+    )
     context_ref_filter = _conversation_context_ref_filter(
         ref_system=context_ref_system,
         ref_type=context_ref_type,
@@ -2213,7 +2223,7 @@ async def list_all_conversations(
         "feedback": feedback,
         "origin_type": origin_type,
         "context_ref_filter": context_ref_filter,
-        "exclude_origin_type": exclude_origin_type,
+        "exclude_origin_type": effective_exclude_origin_type,
         "attention_status": attention_status,
         "attention_user_id": current_user.user_id,
         "access_level": access_level,
@@ -2315,7 +2325,11 @@ async def count_conversation_inbox(
             agent_id=agent_id,
             origin_type=origin_type,
             context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
+            exclude_origin_type=(
+                exclude_origin_type
+                if origin_type is not None or exclude_origin_type is not None
+                else EXPERIMENT_ORIGIN_TYPE
+            ),
             attention_user_id=current_user.user_id,
             access_level=access_level,
             unread=unread,
@@ -2345,7 +2359,7 @@ async def search_conversations(
         search_text,
         limit=limit,
         user_id=current_user.user_id,
-        exclude_origin_type=exclude_origin_type,
+        exclude_origin_type=exclude_origin_type or EXPERIMENT_ORIGIN_TYPE,
         attention_user_id=current_user.user_id,
     )
     return ConversationSearchResponse(
@@ -2608,9 +2622,9 @@ async def start_conversation_goal(
     payload: GoalStartRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-    eval_fixture_set: Annotated[
+    eval_environment: Annotated[
         Literal["demo", "core", "misdirection"] | None,
-        Header(alias="X-AgentFlow-Eval-Fixture-Set"),
+        Header(alias="X-AgentFlow-Eval-Environment"),
     ] = None,
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
@@ -2625,11 +2639,11 @@ async def start_conversation_goal(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
     if not conversation.agent_id:
         raise HTTPException(status_code=400, detail="Conversation goal start requires an agent.")
-    if eval_fixture_set is not None:
+    if eval_environment is not None:
         require_scoped_machine_principal(
             current_user,
             required_scope=MACHINE_EVAL_CHAT_SCOPE,
-            detail="Fixture-backed goal seed requires a machine eval principal.",
+            detail="Eval-backed goal seed requires a machine eval principal.",
         )
 
     try:
@@ -2648,7 +2662,7 @@ async def start_conversation_goal(
     except GoalServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if eval_fixture_set is None:
+    if eval_environment is None:
         fire_and_forget(
             _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
             description="generate conversation title",
@@ -2656,7 +2670,7 @@ async def start_conversation_goal(
         )
 
     try:
-        if eval_fixture_set is None:
+        if eval_environment is None:
             await create_and_enqueue_goal_start_follow_up(
                 snapshot=snapshot,
                 user_id=current_user.user_id,
@@ -2670,7 +2684,7 @@ async def start_conversation_goal(
             )
             if run.root_call_id is None:
                 raise RuntimeError("Goal start driver run is missing its root call id.")
-            with fixture_scope(eval_fixture_set):
+            with eval_environment_scope(eval_environment):
                 result = await run_goal_start_follow_up(
                     snapshot,
                     conversation_run_id=run.id,
@@ -2692,7 +2706,7 @@ async def start_conversation_goal(
         )
         if failure_snapshot is not None:
             snapshot = failure_snapshot
-        if eval_fixture_set is not None:
+        if eval_environment is not None:
             raise
 
     return await _goal_overview_for_snapshot(
@@ -3623,7 +3637,12 @@ async def get_conversation_context_usage_detail(
     call_id: str = Path(..., description="The assistant execution call ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationContextUsageDetailResponse:
-    """Return raw Agent Lab context detail for a single assistant response."""
+    """Return raw captured context detail for a single assistant response.
+
+    Agent Lab candidate conversations remain addressable by their ownership
+    contract. Ordinary conversations must prove that the
+    execution was explicitly captured with ``request.debug``.
+    """
     await require_conversation_access(
         conversation_id,
         current_user.user_id,
@@ -3631,10 +3650,11 @@ async def get_conversation_context_usage_detail(
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found")
-    if not is_agent_lab_child_conversation(conversation):
+    is_agent_lab_candidate = is_agent_lab_candidate_conversation(conversation)
+    if getattr(conversation, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE and not is_agent_lab_candidate:
         raise HTTPException(
             status_code=404,
-            detail=f"Conversation '{conversation_id}' is not an Agent Lab lane",
+            detail=f"Conversation '{conversation_id}' is not an Agent Lab candidate conversation",
         )
 
     db = await get_database()
@@ -3644,6 +3664,11 @@ async def get_conversation_context_usage_detail(
         raise HTTPException(status_code=404, detail=f"Context usage for call {call_id} not found")
 
     custom_metrics = metric.custom_metrics or {}
+    if not is_agent_lab_candidate and custom_metrics.get(DEBUG_CAPTURE_METRIC_KEY) is not True:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Context usage for call {call_id} was not captured in debug mode",
+        )
     summary = public_context_usage_from_metrics(custom_metrics)
     detail = context_usage_detail_from_metrics(custom_metrics)
     if summary is None or detail is None:
@@ -3813,6 +3838,7 @@ async def get_all_conversation_titles(current_user: AuthenticatedPrincipal = Dep
         user_id=current_user.user_id,
         limit=1000,
         offset=0,
+        exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
     )
 
     # Return as dict keyed by conversation_id
@@ -3847,6 +3873,7 @@ async def list_conversations(
         limit=fetch_limit,
         offset=offset,
         agent_id=agent_id,
+        exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
         attention_status=attention_status,
         attention_user_id=current_user.user_id,
     )
@@ -3858,6 +3885,7 @@ async def list_conversations(
         total = await ConversationService.count_conversations(
             user_id=current_user.user_id,
             agent_id=agent_id,
+            exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
             attention_status=attention_status,
             attention_user_id=current_user.user_id,
         )

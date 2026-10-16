@@ -43,7 +43,10 @@ async def test_renders_catalog_when_load_skill_bound() -> None:
     set_tools(["load_skill"])
 
     async def _list_skills(*, db, agent_id, scope):  # noqa: ARG001
-        return [Skill(id="s1", name="brand", description="Brand guidance.", body="Brand body.")]
+        return [
+            Skill(id="s1", name="brand", description="Brand <guidance> & assets.", body="Full brand instructions."),
+            Skill(id="s2", name="report-preparation", description="Prepare reports.", body="Full report instructions."),
+        ]
 
     with (
         patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
@@ -52,11 +55,18 @@ async def test_renders_catalog_when_load_skill_bound() -> None:
         rendered = await available_skills_prompt.render()
 
     catalog = ElementTree.fromstring(rendered)
+    assert catalog.text == "\n\n  "
+    assert list(catalog)[-1].tail == "\n\n"
     assert catalog.tag == "available_skills"
-    assert catalog.findtext("skill/name") == "brand"
-    assert catalog.findtext("skill/description") == "Brand guidance."
+    entries = catalog.findall("skill")
+    assert [(entry.findtext("name"), entry.findtext("description")) for entry in entries] == [
+        ("brand", "Brand <guidance> & assets."),
+        ("report-preparation", "Prepare reports."),
+    ]
+    assert "\n\n" in entries[0].tail
     assert catalog.find(".//id") is None
-    assert "s1" not in rendered
+    assert "Full brand instructions." not in rendered
+    assert "Full report instructions." not in rendered
 
 
 @pytest.mark.asyncio

@@ -33,6 +33,8 @@ class PodcastEpisodeContent(BaseModel):
 
 @artifact(
     artifact_type="podcast_episode",
+    required_tools=("create_podcast_episode",),
+    required_skills=("podcast-production",),
     label="Podcast Episode",
     icon="waveform-lines",
     default_status="Ready",

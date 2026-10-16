@@ -119,19 +119,19 @@ class TestWrapPromptBlock:
         # Pipeline-rendered blocks emit "  outstanding: 7" with intentional
         # two-space indentation; wrapping must not strip those spaces.
         body = "  outstanding: 7\n  overdue: 2"
-        assert wrap_prompt_block("demo", body) == "<demo>\n  outstanding: 7\n  overdue: 2\n</demo>"
+        assert wrap_prompt_block("demo", body) == "<demo>\n\n  outstanding: 7\n  overdue: 2\n\n</demo>"
 
     def test_normalizes_surrounding_newlines(self):
         # Triple-quoted strings and Jinja templates often produce stray
         # leading/trailing newlines — those should be cleaned up.
-        assert wrap_prompt_block("demo", "\n\nhello\n\n") == "<demo>\nhello\n</demo>"
+        assert wrap_prompt_block("demo", "\n\nhello\n\n") == "<demo>\n\nhello\n\n</demo>"
 
     def test_strips_crlf_line_endings(self):
         # Templates pasted from Windows / CRLF sources have body bodies with
         # trailing \r\n; the wrapper must strip the carriage return so it
         # never leaks into the rendered prompt.
         wrapped = wrap_prompt_block("demo", "\r\nhello\r\n")
-        assert wrapped == "<demo>\nhello\n</demo>"
+        assert wrapped == "<demo>\n\nhello\n\n</demo>"
         assert "\r" not in wrapped
 
     def test_strips_extraneous_surrounding_whitespace_when_already_wrapped(self):
@@ -144,15 +144,15 @@ class TestWrapPromptBlock:
 
     def test_wraps_body_with_sibling_sections(self):
         body = "<name>x</name>\n<other>y</other>"
-        assert wrap_prompt_block("name", body) == "<name>\n<name>x</name>\n<other>y</other>\n</name>"
+        assert wrap_prompt_block("name", body) == "<name>\n\n<name>x</name>\n<other>y</other>\n\n</name>"
 
     def test_strips_trailing_whitespace_from_unwrapped_body(self):
         """Non-pipeline builders that emit trailing whitespace get it cleaned before wrap."""
-        assert wrap_prompt_block("name", "data\t\t\n") == "<name>\ndata\n</name>"
+        assert wrap_prompt_block("name", "data\t\t\n") == "<name>\n\ndata\n\n</name>"
 
     def test_strips_trailing_whitespace_with_leading_indent_preserved(self):
         """Asymmetric strip: leading indent preserved, trailing whitespace cleaned."""
-        assert wrap_prompt_block("name", "  outstanding: 7  \n") == "<name>\n  outstanding: 7\n</name>"
+        assert wrap_prompt_block("name", "  outstanding: 7  \n") == "<name>\n\n  outstanding: 7\n\n</name>"
 
 
 class TestControlFlowSignals:

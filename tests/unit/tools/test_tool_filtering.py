@@ -219,6 +219,9 @@ class TestAgentSelectedToolResolution:
     def _register_goal_mode_tool(self) -> None:
         self._register_tool("wait_until", "goal-tool-123", runtime_visibility="goal_mode")
 
+    def _register_direct_only_tool(self) -> None:
+        self._register_tool("direct_service_tool", "direct-tool-123", runtime_visibility="direct_only")
+
     @pytest.mark.asyncio
     async def test_user_scoped_mcp_projection_filters_llm_tool_definitions(
         self, monkeypatch: pytest.MonkeyPatch
@@ -403,18 +406,35 @@ class TestAgentSelectedToolResolution:
 
         assert "wait_until" in self.agent._tool_names_from_definitions(tools)
 
-    def test_fixture_mode_hides_tools_without_fixture_or_live_execution(self):
+    @pytest.mark.parametrize("goal_mode_active", [False, True])
+    def test_direct_only_tools_are_hidden_from_model_in_all_runtime_modes(self, goal_mode_active: bool) -> None:
+        self._register_direct_only_tool()
+
+        tools = self.agent._resolve_selected_tool_definitions(
+            None,
+            request_context=RuntimeContext(goal_mode_active=goal_mode_active),
+        )
+
+        assert "direct_service_tool" not in self.agent._tool_names_from_definitions(tools)
+
+    def test_selected_direct_only_tool_is_not_resolvable_for_model_execution(self) -> None:
+        self._register_direct_only_tool()
+
+        assert self.agent.resolve_selected_tool_names(["direct_service_tool"]) == set()
+
+    def test_fixture_mode_keeps_unmocked_tools_available_for_live_execution(self):
         self._register_tool("unavailable_tool", "unavailable-tool-id")
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_fixture_set="core"),
+            request_context=RuntimeContext(eval_environment="core"),
         )
 
         assert self.agent._tool_names_from_definitions(tools) == {
             "search_web",
             "send_slack_message",
             "list_tasks",
+            "unavailable_tool",
         }
 
     def test_fixture_mode_keeps_delegated_agents_in_the_catalog(self):
@@ -423,7 +443,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_fixture_set="core"),
+            request_context=RuntimeContext(eval_environment="core"),
         )
 
         assert "RecordsAgent" in self.agent._tool_names_from_definitions(tools)

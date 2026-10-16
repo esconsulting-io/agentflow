@@ -1,4 +1,4 @@
-"""Preserve exact Bedrock Converse billing evidence dropped by LiteLLM."""
+"""Preserve exact Bedrock Converse and Anthropic stream billing evidence dropped by LiteLLM."""
 
 from __future__ import annotations
 
@@ -199,6 +199,16 @@ def install_bedrock_exact_usage_adapter() -> None:
             if getattr(usage, "cache_details", None) is not None or getattr(usage, "service_tier", None) is not None:
                 _copy_bedrock_evidence(usage, transformed)
                 break
+        # Anthropic reports the 5m/1h cache-write split only on message_start;
+        # the merge keeps the last chunk's (message_delta) prompt details.
+        merged_details = transformed.prompt_tokens_details
+        if merged_details is not None and getattr(merged_details, "cache_creation_token_details", None) is None:
+            for chunk in chunks:
+                details = getattr(_usage_from_chunk(chunk), "prompt_tokens_details", None)
+                split = getattr(details, "cache_creation_token_details", None)
+                if split is not None:
+                    setattr(merged_details, "cache_creation_token_details", split)  # noqa: B010
+                    break
         return transformed
 
     setattr(transform_usage, _ADAPTER_MARKER, True)

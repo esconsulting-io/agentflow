@@ -210,19 +210,24 @@ def start_llm_span(
     if not callable(factory):
         return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
 
-    kwargs = {
-        "name": name,
-        "ml_app": ml_app,
-        "model_name": model_name,
-        "model_provider": model_provider,
-        "input_data": input_data,
-        "output_data": output_data,
-        "metadata": metadata,
-        "metrics": metrics,
-        "tags": tags,
-    }
-    cm, span = _enter_context_manager(factory, kwargs)
-    return LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
+    # ``LLMObs.llm()`` accepts only span identity; payload fields are
+    # annotations. Passing them to the factory raises ``TypeError``, which
+    # ``_enter_context_manager`` turns into a no-op span, so no framework LLM
+    # span was ever exported.
+    cm, span = _enter_context_manager(
+        factory,
+        {"name": name, "ml_app": ml_app, "model_name": model_name, "model_provider": model_provider},
+    )
+    handle = LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
+    if any(value is not None for value in (input_data, output_data, metadata, metrics, tags)):
+        handle.annotate(
+            input_data=input_data,
+            output_data=output_data,
+            metadata=metadata,
+            metrics=metrics,
+            tags=tags,
+        )
+    return handle
 
 
 @contextlib.contextmanager
@@ -721,16 +726,22 @@ def build_metrics(
     *,
     input_tokens: int,
     output_tokens: int,
+    reasoning_tokens: int,
     total_cost: float | None,
     input_cost: float | None = None,
     output_cost: float | None = None,
     time_to_first_token: float | None = None,
 ) -> dict[str, float]:
-    """Build a compact metrics payload for Datadog LLMObs annotations."""
+    """Build a compact metrics payload for Datadog LLMObs annotations.
+
+    ``reasoning_tokens`` is the provider-reported share of ``output_tokens``
+    spent on hidden reasoning; it is reported, never added to the total.
+    """
     metrics: dict[str, float] = {
         "input_tokens": float(input_tokens),
         "output_tokens": float(output_tokens),
         "total_tokens": float(input_tokens + output_tokens),
+        "reasoning_tokens": float(reasoning_tokens),
     }
     if time_to_first_token is not None:
         metrics["time_to_first_token"] = float(time_to_first_token)

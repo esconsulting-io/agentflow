@@ -26,7 +26,12 @@ from framework.batch.background_follow_up import (
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, is_execution_request_part_type
+from framework.observability.metrics import safe_increment
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
+    is_execution_request_part_type,
+)
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -44,6 +49,7 @@ ASYNC_JOB_OPERATIONS = {
     "goal_turn_review",
     "goal_timer",
     "agent_lab_recommendation",
+    "evaluation_run",
 }
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "submission_unknown"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
@@ -323,9 +329,21 @@ class _StaleAsyncRecoveryCandidate:
     started_at: datetime
     metadata: dict[str, Any]
     config: dict[str, Any]
-    item_rows: list[Any]
+    item_count: int
+    last_item_processed_at: datetime | None
+    response_item_rows: list[Any]
     status: str | None
     error: str | None
+
+    def execution_call(self) -> tuple[str, str] | None:
+        """Return ``(tool_call_id, request part id)`` for a job whose execution row lives in a conversation."""
+        tool_call_id = self.config.get("tool_call_id")
+        conversation_id = self.config.get("conversation_id")
+        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+            return None
+        if not isinstance(conversation_id, str) or not conversation_id:
+            return None
+        return tool_call_id.strip(), build_execution_part_id(conversation_id, tool_call_id.strip())
 
 
 def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
@@ -342,20 +360,20 @@ SUB_AGENT_ASYNC_JOB_ID_PREFIX = "sub_agent"
 TOOL_ASYNC_JOB_ID_PREFIX = "tool"
 
 
-def async_job_id(job_id_prefix: str, tool_call_id: str) -> str:
+def async_job_id(job_id_prefix: str, conversation_id: str, tool_call_id: str) -> str:
     """Compose the deterministic background job id for a non-blocking dispatch.
 
-    The job id is derived purely from the dispatch role prefix and the
-    originating ``tool_call_id`` so the dispatcher, the resume path, and a
-    running child (which knows its own ``call_id``) all resolve the same row
-    without a lookup table.
+    The job id is the dispatch role prefix plus the call's request-row id, so the dispatcher, the resume path, root
+    cancellation, and a running child (which knows its conversation and its own ``call_id``) all resolve the same row
+    without a lookup table. Providers repeat tool-call ids across conversations, so the id is scoped by conversation
+    exactly like ``build_execution_part_id``. It is also the job's cancellation-registry handle.
     """
-    return f"{job_id_prefix}_{tool_call_id}"
+    return f"{job_id_prefix}_{build_execution_part_id(conversation_id, tool_call_id)}"
 
 
-def sub_agent_async_job_id(tool_call_id: str) -> str:
-    """Resolve a running sub-agent's own background job id from its call id."""
-    return async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, tool_call_id)
+def sub_agent_async_job_id(conversation_id: str, tool_call_id: str) -> str:
+    """Resolve a running sub-agent's own background job id from its conversation and call id."""
+    return async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, conversation_id, tool_call_id)
 
 
 def public_async_job_status(value: Any, *, default: str = "unknown") -> str:
@@ -754,14 +772,22 @@ async def _attach_request_payload(session, job: dict[str, Any]) -> dict[str, Any
     return job
 
 
-async def get_pending_items(job_id: str, limit: int | None = None) -> list[PendingJobItem]:
-    """Fetch items that still need execution for a resumable batch job."""
+async def get_pending_items(
+    job_id: str, limit: int | None = None, *, after_index: int | None = None
+) -> list[PendingJobItem]:
+    """Fetch items that still need execution for a resumable batch job.
+
+    ``after_index`` skips items at or below that index, which a worker has already taken in index order.
+    """
     db = await get_database()
     async with db.async_session_factory() as session:
         limit_clause = "LIMIT :limit" if limit is not None else ""
+        after_clause = "AND item_index > :after_index" if after_index is not None else ""
         params: dict[str, Any] = {"job_id": job_id}
         if limit is not None:
             params["limit"] = limit
+        if after_index is not None:
+            params["after_index"] = after_index
         result = await session.execute(
             sa.text(
                 f"""
@@ -769,6 +795,7 @@ async def get_pending_items(job_id: str, limit: int | None = None) -> list[Pendi
                 FROM batch_job_items
                 WHERE job_id = :job_id
                   AND status IN ('pending', 'processing')
+                  {after_clause}
                 ORDER BY item_index
                 {limit_clause}
                 """
@@ -846,42 +873,66 @@ async def mark_processing(job_id: str) -> BatchJobOwnership | None:
     async with db.async_session_factory() as session:
         ownership = await _claim_job_in_session(session, job_id)
         await session.commit()
+        if ownership is None:
+            safe_increment("batch.job.claim_not_acquired", include_tenant=False)
         return ownership
+
+
+async def fail_queued_job_if_generation_in_session(
+    session: Any, *, job_id: str, claim_generation: int, error: str
+) -> bool:
+    """Fail a queued job generation and its unfinished items in the caller's transaction."""
+    if type(claim_generation) is not int or claim_generation < 0:
+        raise ValueError("claim_generation must be non-negative")
+    now = datetime.now(timezone.utc)
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET status = 'failed',
+                processed_items = total_items,
+                error = :error,
+                completed_at = :now,
+                claim_token = NULL,
+                claim_started_at = NULL,
+                claim_owner_id = NULL,
+                lease_expires_at = NULL,
+                heartbeat_at = NULL
+            WHERE id = :job_id
+              AND status = 'queued'
+              AND claim_generation = :claim_generation
+            """
+        ),
+        {"job_id": job_id, "claim_generation": claim_generation, "error": error, "now": now},
+    )
+    if (result.rowcount or 0) == 0:
+        return False
+    await session.execute(
+        sa.text(
+            """
+            UPDATE batch_job_items
+            SET status = 'failed',
+                error = :error,
+                processed_at = :now
+            WHERE job_id = :job_id
+              AND status IN ('pending', 'processing')
+            """
+        ),
+        {"job_id": job_id, "error": error, "now": now},
+    )
+    return True
 
 
 async def fail_queued_job_if_generation(*, job_id: str, claim_generation: int, error: str) -> bool:
     """Fail only the queued generation observed by a dispatching worker."""
-    if type(claim_generation) is not int or claim_generation < 0:
-        raise ValueError("claim_generation must be non-negative")
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET status = 'failed',
-                    processed_items = total_items,
-                    error = :error,
-                    completed_at = :now,
-                    claim_token = NULL,
-                    claim_started_at = NULL,
-                    claim_owner_id = NULL,
-                    lease_expires_at = NULL,
-                    heartbeat_at = NULL
-                WHERE id = :job_id
-                  AND status = 'queued'
-                  AND claim_generation = :claim_generation
-                """
-            ),
-            {
-                "job_id": job_id,
-                "claim_generation": claim_generation,
-                "error": error,
-                "now": datetime.now(timezone.utc),
-            },
+    async with db.async_session_factory() as session, session.begin():
+        return await fail_queued_job_if_generation_in_session(
+            session,
+            job_id=job_id,
+            claim_generation=claim_generation,
+            error=error,
         )
-        await session.commit()
-        return (result.rowcount or 0) > 0
 
 
 async def fail_unfinished_job_if_stale(
@@ -1081,30 +1132,52 @@ async def mark_async_job_terminal_in_session(
     return _owned_mutation_applied(result, ownership, f"terminal:{status}")
 
 
+async def mark_failed_in_session(session: Any, ownership: BatchJobOwnership, error: str) -> bool:
+    """Fail a processing job and its unfinished items in the caller's transaction."""
+    now = datetime.now(timezone.utc)
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET status = 'failed',
+                processed_items = total_items,
+                error = :error,
+                completed_at = :now,
+                claim_token = NULL,
+                claim_started_at = NULL,
+                claim_owner_id = NULL,
+                lease_expires_at = NULL,
+                heartbeat_at = NULL
+            WHERE id = :job_id
+              AND status = 'processing'
+              AND claim_token = :claim_token
+            """
+        ),
+        {**_ownership_params(ownership), "error": error, "now": now},
+    )
+    if not _owned_mutation_applied(result, ownership, "fail"):
+        return False
+    await session.execute(
+        sa.text(
+            """
+            UPDATE batch_job_items
+            SET status = 'failed',
+                error = :error,
+                processed_at = :now
+            WHERE job_id = :job_id
+              AND status IN ('pending', 'processing')
+            """
+        ),
+        {"job_id": ownership.job_id, "error": error, "now": now},
+    )
+    return True
+
+
 async def mark_failed(ownership: BatchJobOwnership, error: str) -> bool:
     """Mark job as failed when still processing."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET status = 'failed',
-                    error = :error,
-                    completed_at = :now,
-                    claim_token = NULL,
-                    claim_started_at = NULL,
-                    lease_expires_at = NULL,
-                    heartbeat_at = NULL
-                WHERE id = :job_id
-                  AND status = 'processing'
-                  AND claim_token = :claim_token
-                """
-            ),
-            {**_ownership_params(ownership), "error": error, "now": datetime.now(timezone.utc)},
-        )
-        await session.commit()
-        return _owned_mutation_applied(result, ownership, "fail")
+    async with db.async_session_factory() as session, session.begin():
+        return await mark_failed_in_session(session, ownership, error)
 
 
 async def retry_processing_job(
@@ -1626,84 +1699,81 @@ async def cancel_provider_batch_poll(
             raise
 
 
+async def mark_cancelled_in_session(session: Any, job_id: str, reason: str | None = None) -> bool:
+    """Cancel a job and its unfinished items inside the caller's transaction."""
+    now = datetime.now(timezone.utc)
+    cancel_reason = reason or "Operation cancelled by user request"
+    status_result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET status = 'cancelled',
+                error = :error,
+                completed_at = :now,
+                claim_token = NULL,
+                claim_started_at = NULL,
+                lease_expires_at = NULL,
+                heartbeat_at = NULL,
+                provider_poll_token = NULL,
+                provider_poll_started_at = NULL,
+                provider_poll_owner_id = NULL,
+                provider_poll_lease_expires_at = NULL,
+                provider_poll_heartbeat_at = NULL,
+                abandonment_reason = 'cancelled'
+            WHERE id = :job_id
+              AND status IN ('queued', 'processing', 'submitted')
+            """
+        ),
+        {"job_id": job_id, "error": cancel_reason, "now": now},
+    )
+    if (status_result.rowcount or 0) == 0:
+        return False
+
+    await session.execute(
+        sa.text(
+            """
+            UPDATE batch_job_items
+            SET status = 'cancelled',
+                error = :error,
+                processed_at = :now
+            WHERE job_id = :job_id
+              AND status IN ('pending', 'processing')
+            """
+        ),
+        {"job_id": job_id, "error": cancel_reason, "now": now},
+    )
+
+    processed_result = await session.execute(
+        sa.text(
+            """
+            SELECT COUNT(*) AS processed_count
+            FROM batch_job_items
+            WHERE job_id = :job_id
+              AND status <> 'pending'
+            """
+        ),
+        {"job_id": job_id},
+    )
+    processed_count = int(processed_result.scalar() or 0)
+
+    await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET processed_items = :processed
+            WHERE id = :job_id
+            """
+        ),
+        {"job_id": job_id, "processed": processed_count},
+    )
+    return True
+
+
 async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
     """Mark job cancelled and cancel any pending items."""
     db = await get_database()
-    now = datetime.now(timezone.utc)
-    cancel_reason = reason or "Operation cancelled by user request"
-    async with db.async_session_factory() as session:
-        try:
-            status_result = await session.execute(
-                sa.text(
-                    """
-                    UPDATE batch_jobs
-                    SET status = 'cancelled',
-                        error = :error,
-                        completed_at = :now,
-                        claim_token = NULL,
-                        claim_started_at = NULL,
-                        lease_expires_at = NULL,
-                        heartbeat_at = NULL,
-                        provider_poll_token = NULL,
-                        provider_poll_started_at = NULL,
-                        provider_poll_owner_id = NULL,
-                        provider_poll_lease_expires_at = NULL,
-                        provider_poll_heartbeat_at = NULL,
-                        abandonment_reason = 'cancelled'
-                    WHERE id = :job_id
-                      AND status IN ('queued', 'processing', 'submitted')
-                    """
-                ),
-                {"job_id": job_id, "error": cancel_reason, "now": now},
-            )
-
-            if (status_result.rowcount or 0) == 0:
-                await session.commit()
-                return False
-
-            await session.execute(
-                sa.text(
-                    """
-                    UPDATE batch_job_items
-                    SET status = 'cancelled',
-                        error = :error,
-                        processed_at = :now
-                    WHERE job_id = :job_id
-                      AND status IN ('pending', 'processing')
-                    """
-                ),
-                {"job_id": job_id, "error": cancel_reason, "now": now},
-            )
-
-            processed_result = await session.execute(
-                sa.text(
-                    """
-                    SELECT COUNT(*) AS processed_count
-                    FROM batch_job_items
-                    WHERE job_id = :job_id
-                      AND status <> 'pending'
-                    """
-                ),
-                {"job_id": job_id},
-            )
-            processed_count = int(processed_result.scalar() or 0)
-
-            await session.execute(
-                sa.text(
-                    """
-                    UPDATE batch_jobs
-                    SET processed_items = :processed
-                    WHERE id = :job_id
-                    """
-                ),
-                {"job_id": job_id, "processed": processed_count},
-            )
-
-            await session.commit()
-            return True
-        except Exception:
-            await session.rollback()
-            raise
+    async with db.async_session_factory() as session, session.begin():
+        return await mark_cancelled_in_session(session, job_id, reason)
 
 
 async def _write_results_in_session(session: Any, job_id: str, results: list[dict[str, Any]]) -> None:
@@ -2456,32 +2526,15 @@ def _recovered_background_result(status: str, item_rows: list[Any], error: str |
     return {"error_message": message, "error_type": "RecoveredStaleAsyncJob"}
 
 
-def _recovered_completion_instant(item_rows: list[Any]) -> datetime | None:
-    """Return when the crashed worker actually stopped, or ``None`` if unrecorded.
-
-    Every writer that moves a ``batch_job_items`` row to a terminal status
-    stamps ``processed_at`` in the same UPDATE, and it is the worker's own
-    clock at the moment it recorded the outcome — not the sweep's. That is the
-    honest end of the work. The sweep runs whenever the lease happens to
-    expire, up to 900s later, so dating the row with sweep time inflates
-    ``duration_ms`` by an arbitrary slice of the lease.
-
-    ``None`` means no item carries the instant. The caller must not invent one.
-    """
-    processed_ats = [item_row.processed_at for item_row in item_rows if isinstance(item_row.processed_at, datetime)]
-    if not processed_ats:
-        return None
-    return max(processed_ats)
-
-
-def _classify_stale_async_items(item_rows: list[Any]) -> tuple[str | None, str | None]:
-    """Return the terminal job state implied by persisted items, or requeue."""
-    item_statuses = [str(item_row.status) for item_row in item_rows]
-    if item_statuses and all(status == "completed" for status in item_statuses):
+def _classify_stale_async_items(
+    *, item_count: int, all_completed: bool | None, any_failed: bool | None, any_cancelled: bool | None
+) -> tuple[str | None, str | None]:
+    """Classify persisted item state without loading every row into memory."""
+    if item_count and all_completed:
         return "completed", None
-    if any(status == "failed" for status in item_statuses):
+    if any_failed:
         return "failed", "Recovered stale async job with failed item state"
-    if any(status == "cancelled" for status in item_statuses):
+    if any_cancelled:
         return "cancelled", "Recovered stale async job with cancelled item state"
     return None, None
 
@@ -2527,22 +2580,25 @@ async def recover_stale_async_jobs(
                 return 0
 
             stale_job_ids = [str(row.id) for row in stale_jobs]
-            item_result = await session.execute(
+            summary_result = await session.execute(
                 sa.text(
                     """
-                    SELECT job_id, status, result, error, processed_at
+                    SELECT job_id,
+                           COUNT(*) AS item_count,
+                           BOOL_AND(status = 'completed') AS all_completed,
+                           BOOL_OR(status = 'failed') AS any_failed,
+                           BOOL_OR(status = 'cancelled') AS any_cancelled,
+                           MAX(processed_at) AS last_item_processed_at
                     FROM batch_job_items
                     WHERE job_id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
-                    ORDER BY job_id, item_index
+                    GROUP BY job_id
                     """
                 ),
                 {"job_ids": stale_job_ids},
             )
-            item_rows_by_job_id: dict[str, list[Any]] = {job_id: [] for job_id in stale_job_ids}
-            for item_row in item_result.fetchall():
-                item_rows_by_job_id.setdefault(str(item_row.job_id), []).append(item_row)
-
-            candidates: list[_StaleAsyncRecoveryCandidate] = []
+            item_summaries = {str(summary.job_id): summary for summary in summary_result.fetchall()}
+            parsed_jobs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+            response_job_ids: list[str] = []
             for row in stale_jobs:
                 metadata = row.metadata
                 if isinstance(metadata, str):
@@ -2565,8 +2621,42 @@ async def recover_stale_async_jobs(
                     continue
 
                 job_id = str(row.id)
-                item_records = item_rows_by_job_id[job_id]
-                status, error = _classify_stale_async_items(item_records)
+                parsed_jobs[job_id] = (metadata, config)
+                tool_call_id = config.get("tool_call_id")
+                if isinstance(tool_call_id, str) and tool_call_id.strip():
+                    response_job_ids.append(job_id)
+
+            item_rows_by_job_id: dict[str, list[Any]] = {job_id: [] for job_id in response_job_ids}
+            if response_job_ids:
+                item_result = await session.execute(
+                    sa.text(
+                        """
+                        SELECT job_id, status, result, error, processed_at
+                        FROM batch_job_items
+                        WHERE job_id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
+                        ORDER BY job_id, item_index
+                        """
+                    ),
+                    {"job_ids": response_job_ids},
+                )
+                for item_row in item_result.fetchall():
+                    item_rows_by_job_id[str(item_row.job_id)].append(item_row)
+
+            candidates: list[_StaleAsyncRecoveryCandidate] = []
+            for row in stale_jobs:
+                job_id = str(row.id)
+                parsed_job = parsed_jobs.get(job_id)
+                if parsed_job is None:
+                    continue
+                metadata, config = parsed_job
+                summary = item_summaries.get(job_id)
+                item_count = int(summary.item_count) if summary is not None else 0
+                status, error = _classify_stale_async_items(
+                    item_count=item_count,
+                    all_completed=summary.all_completed if summary is not None else None,
+                    any_failed=summary.any_failed if summary is not None else None,
+                    any_cancelled=summary.any_cancelled if summary is not None else None,
+                )
                 candidates.append(
                     _StaleAsyncRecoveryCandidate(
                         job_id=job_id,
@@ -2574,7 +2664,9 @@ async def recover_stale_async_jobs(
                         started_at=row.started_at,
                         metadata=metadata,
                         config=config,
-                        item_rows=item_records,
+                        item_count=item_count,
+                        last_item_processed_at=(summary.last_item_processed_at if summary is not None else None),
+                        response_item_rows=item_rows_by_job_id.get(job_id, []),
                         status=status,
                         error=error,
                     )
@@ -2636,11 +2728,10 @@ async def recover_stale_async_jobs(
                     )
                     requeued_part_ids = sorted(
                         {
-                            tool_call_id.strip()
+                            execution_call[1]
                             for candidate in requeue_candidates
                             if candidate.job_id in requeued_job_ids
-                            and isinstance((tool_call_id := candidate.config.get("tool_call_id")), str)
-                            and tool_call_id.strip()
+                            and (execution_call := candidate.execution_call()) is not None
                         }
                     )
                     if requeued_part_ids:
@@ -2687,7 +2778,7 @@ async def recover_stale_async_jobs(
                         "job_ids": [candidate.job_id for candidate in terminal_candidates],
                         "statuses": [candidate.status for candidate in terminal_candidates],
                         "processed_items": [
-                            candidate.total_items or len(candidate.item_rows) for candidate in terminal_candidates
+                            candidate.total_items or candidate.item_count for candidate in terminal_candidates
                         ],
                         "errors": [candidate.error for candidate in terminal_candidates],
                         "completed_at": now,
@@ -2701,11 +2792,10 @@ async def recover_stale_async_jobs(
 
             terminal_part_ids = sorted(
                 {
-                    tool_call_id.strip()
+                    execution_call[1]
                     for candidate in terminal_candidates
                     if candidate.job_id in terminal_job_ids
-                    and isinstance((tool_call_id := candidate.config.get("tool_call_id")), str)
-                    and tool_call_id.strip()
+                    and (execution_call := candidate.execution_call()) is not None
                 }
             )
             request_rows_by_id: dict[str, Any] = {}
@@ -2728,11 +2818,11 @@ async def recover_stale_async_jobs(
                 if candidate.job_id not in terminal_job_ids:
                     continue
                 recovered += 1
-                tool_call_id = candidate.config.get("tool_call_id")
-                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                execution_call = candidate.execution_call()
+                if execution_call is None:
                     continue
-                part_id = tool_call_id.strip()
-                recorded_completion_instant = _recovered_completion_instant(candidate.item_rows)
+                tool_call_id, part_id = execution_call
+                recorded_completion_instant = candidate.last_item_processed_at
                 request_row = request_rows_by_id.get(part_id)
                 if request_row and is_execution_request_part_type(request_row.part_type):
                     request_conversation_id = request_row.conversation_id
@@ -2745,7 +2835,9 @@ async def recover_stale_async_jobs(
                     status = candidate.status
                     if status is None:
                         raise AssertionError("Terminal recovery candidate is missing a terminal status")
-                    background_result = _recovered_background_result(status, candidate.item_rows, candidate.error)
+                    background_result = _recovered_background_result(
+                        status, candidate.response_item_rows, candidate.error
+                    )
                     output_data = background_result_output_data(background_result)
                     error_info = None if status in {"completed", "cancelled"} else output_data
                     recovery_extra_metadata = background_result_extra_metadata(background_result)
@@ -2794,7 +2886,7 @@ async def recover_stale_async_jobs(
                             conversation_id=request_conversation_id,
                             role=role,
                             tool_name=request_row.tool_name,
-                            tool_call_id=part_id,
+                            tool_call_id=tool_call_id,
                             success=status == "completed",
                             result=background_result,
                             trigger_display=trigger_display,

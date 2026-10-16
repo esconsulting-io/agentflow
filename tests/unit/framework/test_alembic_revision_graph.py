@@ -18,6 +18,9 @@ _DEPLOYED_TIP_REVISION = "0210_snapshot_capture_reason"
 _EXACT_COST_REVISION = "0211_exact_provider_cost_precision"
 _EXECUTION_CHARGE_REVISION = "0212_execution_charges"
 _BYO_PRICING_AUTHORIZATION_REVISION = "0213_byo_pricing_authorization"
+_LEGACY_AGENT_RUN_REVISION = "0214_agent_run_conversation_origin"
+_ATTEMPT_PRICE_SNAPSHOTS_REVISION = "0215_attempt_price_snapshots"
+_DAILY_USAGE_REPORTING_REVISION = "0216_daily_usage_reporting"
 _DEPLOYED_REVISION_IDS = (
     "0223_merge_recovery_reconciliation",
     "0223_maintenance_workload_budget",
@@ -109,6 +112,26 @@ def test_deployed_maintenance_revision_remains_immutable() -> None:
     assert "ON llm_usage_events (tenant_name, agent_name, created_at DESC)" in source
     assert '_WORKLOAD_INDEX_PREDICATE = "agent_name IS NOT NULL AND agent_id IS NULL"' in source
     assert "WHERE {_WORKLOAD_INDEX_PREDICATE}" in source
+
+
+def test_legacy_agent_run_revision_rejoins_the_current_migration_line() -> None:
+    """Old tenant databases must reach current schema without manual stamping."""
+    script = _script_directory()
+    compatibility = script.get_revision(_LEGACY_AGENT_RUN_REVISION)
+    daily_usage = script.get_revision(_DAILY_USAGE_REPORTING_REVISION)
+
+    assert compatibility.down_revision == "0214_budget_change_audit"
+    assert set(daily_usage.down_revision) == {
+        "0215_attempt_price_snapshots",
+        _LEGACY_AGENT_RUN_REVISION,
+    }
+
+    upgrades = [
+        step.revision.revision for step in script._upgrade_revs(script.get_current_head(), _LEGACY_AGENT_RUN_REVISION)
+    ]
+    assert upgrades[:2] == [_ATTEMPT_PRICE_SNAPSHOTS_REVISION, _DAILY_USAGE_REPORTING_REVISION]
+    assert "0220_funder_recovery" in upgrades
+    assert upgrades[-1] == script.get_current_head()
 
 
 def test_maintenance_schema_is_removed_by_a_forward_revision() -> None:

@@ -3,7 +3,7 @@ persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
 
@@ -42,6 +42,7 @@ from framework.context.tool_context import (
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
+    EXPERIMENT_ORIGIN_TYPE,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     WORKFLOW_CHAT_ORIGIN_TYPE,
     AttachmentLinkingError,
@@ -49,8 +50,8 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
-from framework.evals.context import fixture_prompt_catalog_scope
-from framework.evals.reference import fixture_reference_datetime
+from framework.evals.context import eval_environment_prompt_catalog_scope
+from framework.evals.reference import eval_environment_now, eval_environment_timezone
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
@@ -103,6 +104,7 @@ from framework.services.conversation_service import (
 )
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import as_utc_naive
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -293,7 +295,8 @@ async def _warm_sub_agent_prompt_blocks(
     parent_agent: Any,
     db_prompt_blocks: list[dict[str, Any]],
     *,
-    eval_fixture_set: str | None,
+    eval_environment: str | None,
+    is_evaluation: bool = False,
 ) -> None:
     """Warm the prompt-block registry for this agent's sub-agents.
 
@@ -332,7 +335,8 @@ async def _warm_sub_agent_prompt_blocks(
                 preload_only=True,
                 label=f"sub_agent_prompt_block_warm:{sub_agent.name}",
                 db_prompt_blocks=db_prompt_blocks,
-                eval_fixture_set=eval_fixture_set,
+                eval_environment=eval_environment,
+                is_evaluation=is_evaluation,
             )
 
     # ``return_exceptions`` so one sub-agent with a broken prompt-block contract
@@ -354,7 +358,8 @@ async def _build_prompt_block_sources_for_agent(
     preload_only: bool,
     label: str,
     db_prompt_blocks: list[dict[str, Any]] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
+    is_evaluation: bool = False,
 ) -> tuple[Any, list[dict[str, Any]]]:
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
@@ -380,7 +385,7 @@ async def _build_prompt_block_sources_for_agent(
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
-        with fixture_prompt_catalog_scope(eval_fixture_set):
+        with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
             return await _with_timeout(
                 build_registered_prompt_blocks(agent.name, **build_kwargs),
                 _GATHER_TIMEOUT_CONTEXT_BLOCKS,
@@ -447,7 +452,7 @@ async def _persist_user_message(
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
-    started_at: datetime | None = None,
+    started_at: datetime,
 ) -> ConversationPartData:
     """Persist the raw user message and link attachments."""
     try:
@@ -457,6 +462,7 @@ async def _persist_user_message(
             "seq": seq,
             "part_id": message_id,
             "root_call_id": root_call_id,
+            "started_at": started_at,
         }
         if user_turn_metadata is not None:
             add_message_kwargs["enrichment_data"] = user_turn_metadata
@@ -466,9 +472,6 @@ async def _persist_user_message(
             add_message_kwargs["turn_input"] = turn_input
         if attachment_ids:
             add_message_kwargs["attachment_ids"] = attachment_ids
-        if started_at is not None:
-            add_message_kwargs["started_at"] = started_at
-
         return await ConversationService.add_user_message_part(**add_message_kwargs)
     except IntegrityError as e:
         db_sqlstate = sqlstate(e)
@@ -549,6 +552,7 @@ async def _persist_user_message(
                 extra_metadata=reference_metadata,
                 turn_input=turn_input,
                 attachment_ids=remaining_attachment_ids or None,
+                started_at=started_at,
             )
 
         logger.error(
@@ -579,24 +583,23 @@ async def _reserve_seq_and_persist_user_message(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
     reserved_seq_task: asyncio.Task[int] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
 ) -> tuple[int, datetime | None]:
     """Reserve sequence range and persist the user message + link attachments.
 
     Both the seq reservation and the DB write are awaited to guarantee the
     message is persisted before the agent starts processing.
 
-    Under an eval fixture set the row is stamped with the fixture's frozen
+    Under an eval environment the row is stamped with the environment's frozen
     reference moment instead of the wall clock. The agent's clock is not
-    supposed to move during a fixture run, and freezing it here -- at the one
+    supposed to move during an environment run, and freezing it here -- at the one
     place the value is written -- is what makes the live turn and every later
     rebuild of it render the identical ``<sent_at/>`` anchor. Freezing it at
     read time instead would give the live turn the frozen moment and the
     rebuilt turn the stored wall clock, which is a guaranteed prefix break on
     the very next request.
     """
-    frozen_started_at = fixture_reference_datetime(eval_fixture_set)
-    started_at = frozen_started_at.astimezone(timezone.utc).replace(tzinfo=None) if frozen_started_at else None
+    started_at = as_utc_naive(eval_environment_now(eval_environment))
     if reserved_seq_task is not None:
         initial_seq = await reserved_seq_task
     else:
@@ -961,7 +964,9 @@ def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None
 # ``USER_VISIBLE_CHAT_ORIGIN_TYPES``), so ``workflow_chat`` appears in both sets
 # for different reasons: it is user-visible (gets a title) yet its autonomous
 # kickoff turn is machine-authored (no memory write by default).
-_MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES = frozenset({SYSTEM_CHAT_ORIGIN_TYPE, WORKFLOW_CHAT_ORIGIN_TYPE})
+_MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES = frozenset(
+    {SYSTEM_CHAT_ORIGIN_TYPE, WORKFLOW_CHAT_ORIGIN_TYPE, EXPERIMENT_ORIGIN_TYPE}
+)
 
 
 def _should_auto_title(origin_type: str | None) -> bool:
@@ -1346,12 +1351,13 @@ async def _prepare_agent_chat_run(
     log_label: str = "agent",
     preflight_started_at: float | None = None,
     preflight_timings_ms: Mapping[str, float] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
+    is_evaluation = eval_environment is not None or origin_type == EXPERIMENT_ORIGIN_TYPE
     model_message = request.message
     conversation_metadata = conversation.metadata if isinstance(getattr(conversation, "metadata", None), dict) else {}
     set_conversation_id(conversation_id)
@@ -1606,22 +1612,25 @@ async def _prepare_agent_chat_run(
         if memory_policy is not None and memory_policy.conversation_auto_recall
         else None
     )
-    user_profile_task = create_preparation_task(
-        "user_profile",
-        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, None, timeout_label("user_profile")),
+    user_profile_task = (
+        create_preparation_task(
+            "user_profile",
+            _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, None, timeout_label("user_profile")),
+        )
+        if not is_evaluation
+        else None
     )
     pre_llm_tasks = [
         history_task,
         file_contents_task,
         context_refs_task,
         kb_search_task,
-        user_profile_task,
     ]
     # Gathered for cancel-drain safety, but their results are read back from the
     # task handles (below) rather than positionally — a skipped recall is absent
     # from this list, not a ``None`` placeholder.
     handle_read_tasks = [
-        *(task for task in (archival_recall_task, conversation_recall_task) if task is not None),
+        *(task for task in (archival_recall_task, conversation_recall_task, user_profile_task) if task is not None),
         active_goal_task,
     ]
     all_db_prompt_blocks_task = create_preparation_task(
@@ -1634,7 +1643,7 @@ async def _prepare_agent_chat_run(
     )
     prompt_configs_task = create_preparation_task(
         "prompt_configs",
-        _load_prompt_configs(current_user.user_id),
+        _load_prompt_configs(None if is_evaluation else current_user.user_id),
     )
 
     async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[dict[str, Any]]]:
@@ -1647,7 +1656,8 @@ async def _prepare_agent_chat_run(
             preload_only=False,
             label=timeout_label("prompt_blocks"),
             db_prompt_blocks=loaded_db_prompt_blocks,
-            eval_fixture_set=eval_fixture_set,
+            eval_environment=eval_environment,
+            is_evaluation=is_evaluation,
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
@@ -1664,16 +1674,18 @@ async def _prepare_agent_chat_run(
         file_contents,
         context_resolution,
         kb_search,
-        user_profile,
         prompt_configs,
         all_db_prompt_blocks,
         prompt_block_sources,
         _reserved_seq,
     ) = gathered[: len(fixed_tasks)]
+    user_profile = user_profile_task.result() if user_profile_task is not None else None
     archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
     fire_and_forget(
-        _warm_sub_agent_prompt_blocks(agent, all_db_prompt_blocks, eval_fixture_set=eval_fixture_set),  # type: ignore[arg-type]
+        _warm_sub_agent_prompt_blocks(
+            agent, all_db_prompt_blocks, eval_environment=eval_environment, is_evaluation=is_evaluation
+        ),  # type: ignore[arg-type]
         description="sub_agent_prompt_block_warm",
     )
 
@@ -1685,7 +1697,7 @@ async def _prepare_agent_chat_run(
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     automated_turn = _resolve_automated_turn(request, conversation_origin_type)
-    schedule_memory = not automated_turn
+    schedule_memory = not automated_turn and not is_evaluation
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
     snapshot_metadata = _conversation_start_prompt_snapshot_metadata(
         conversation_metadata=conversation_metadata,
@@ -1715,12 +1727,6 @@ async def _prepare_agent_chat_run(
                 message="Part of the agent's configured system prompt could not be loaded for this turn.",
             )
         )
-    context_snapshot_map = build_context_snapshot_map(
-        agent,
-        request_agent_id,
-        context_blocks_snapshot,
-    )
-
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
 
@@ -1759,12 +1765,18 @@ async def _prepare_agent_chat_run(
     request_context = _build_request_context(
         current_user=current_user,
         user_settings=user_settings,
-        client_timezone=request.client_timezone,
+        client_timezone=eval_environment_timezone(eval_environment) if is_evaluation else request.client_timezone,
         user_profile=user_profile,
         prompt_configs=prompt_configs,
         session_context=request.session_context,
     )
     record_preparation_timing("build_request_context", step_start)
+    if is_evaluation:
+        from framework.evals.actor import eval_actor_email, eval_actor_name
+
+        request_context.user_name = eval_actor_name()
+        request_context.user_email = eval_actor_email()
+        request_context.user_company = None
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
@@ -1776,11 +1788,11 @@ async def _prepare_agent_chat_run(
     )
     request_context.origin_type = conversation_origin_type
     request_context.history_windowed = history_windowed
-    request_context.eval_fixture_set = eval_fixture_set
-    if eval_fixture_set is not None:
-        from framework.evals.reference import eval_fixture_operation_reminder
+    request_context.eval_environment = eval_environment
+    if eval_environment is not None:
+        from framework.evals.reference import eval_environment_guidance
 
-        reminder = eval_fixture_operation_reminder(eval_fixture_set)
+        reminder = eval_environment_guidance(eval_environment)
         if reminder is not None:
             request_context.add_user_prompt_blocks(reminders=[reminder])
     response_preference_overrides = {
@@ -1794,7 +1806,13 @@ async def _prepare_agent_chat_run(
         request_context.set_memory_policy(request.memory_policy.model_dump())
     if archival_recall_matches:
         request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
-    raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    raw_prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
+    if is_evaluation:
+        raw_prompt_block_overrides = {
+            name: override
+            for name, override in raw_prompt_block_overrides.items()
+            if prompt_block_registry.is_evaluation_enabled(name)
+        }
     prompt_block_overrides = render_prompt_block_templates(
         raw_prompt_block_overrides,
         agent_name=agent.name,
@@ -1804,6 +1822,12 @@ async def _prepare_agent_chat_run(
         for block_name, override in prompt_block_overrides.items():
             if override.get("type") == "dynamic" and isinstance(override.get("content"), str):
                 context_blocks_snapshot[block_name] = override["content"]
+        if is_evaluation:
+            context_blocks_snapshot = {
+                name: body
+                for name, body in context_blocks_snapshot.items()
+                if prompt_block_registry.is_evaluation_enabled(name)
+            }
     if raw_prompt_block_overrides:
         # The context carries RAW template bodies: each consuming agent
         # (this root agent here, sub-agents in ``_prepare_request_context``)
@@ -1860,7 +1884,7 @@ async def _prepare_agent_chat_run(
     # Snapshot for the _prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
     request_context.set_db_prompt_block_rows(all_db_prompt_blocks)
-    request_context.set_context_snapshots(context_snapshot_map)
+    request_context.set_context_snapshots(build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot))
 
     step_start = time.perf_counter()
     initial_seq, user_turn_started_at = await _reserve_seq_and_persist_user_message(
@@ -1873,7 +1897,7 @@ async def _prepare_agent_chat_run(
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
         reserved_seq_task=seq_reservation_task,
-        eval_fixture_set=request_context.eval_fixture_set,
+        eval_environment=request_context.eval_environment,
     )
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)

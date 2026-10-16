@@ -253,6 +253,7 @@ def tool(
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
+    argument_validator: Callable[[dict[str, Any]], object] | None = None,
 ) -> Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]: ...
 
 
@@ -286,6 +287,7 @@ def tool(
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
+    argument_validator: Callable[[dict[str, Any]], object] | None = None,
 ) -> DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]:
     """
     Decorator to create a Tool from a function.
@@ -310,7 +312,7 @@ def tool(
         timeout: Per-tool execution timeout in seconds (overrides DEFAULT_EXECUTABLE_TIMEOUT).
         auth: Optional execution auth contract ("user", "service", or "internal").
         supports_async: Whether to expose the framework-owned blocking control for background execution.
-        runtime_visibility: Whether the tool is always visible or only visible in goal-mode runs.
+        runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so
             an agent with no sub-agents is never offered it.
         require_approval: Whether tool requires user approval before execution.
@@ -322,6 +324,8 @@ def tool(
             are promoted to users in the timeline.
         show_in_timeline: Whether this tool's container appears in the timeline.
         cache: Whether result caching is disabled, size-thresholded, or unconditional.
+        argument_validator: Pure pre-I/O argument check the tool body runs first. Eval-environment mocks run it in
+            place of the body, so a mocked call rejects arguments with the live tool's own error.
     Returns:
         DecoratedToolFunction
 
@@ -455,6 +459,7 @@ def tool(
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             tool_instance.configure_runtime_visibility(runtime_visibility)
             tool_instance.requires_sub_agents = requires_sub_agents
+            tool_instance.argument_validator = argument_validator
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -499,6 +504,7 @@ def tool(
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,
+                argument_validator=argument_validator,
                 strict_runtime_contract=True,
                 **retry_kwargs,
                 **tool_extra_kwargs,

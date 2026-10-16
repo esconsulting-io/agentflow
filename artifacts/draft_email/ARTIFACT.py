@@ -33,7 +33,8 @@ class DraftEmailContent(BaseModel):
     display_mode="panel",
     description=(
         "An email draft the user can review, edit, and send. Emit <draft_email> "
-        "when the user wants to compose, reply to, or send an email. Use grounded "
+        "when the user asks for a draft or message to review. When the user explicitly asks to send or reply "
+        "and supplies the message, use an available email action tool and its approval flow. Use grounded "
         "recipient and message context, and infer the sender's natural sign-off "
         "using canonical Name from <current_user> when reliable. Never emit a signature placeholder "
         "such as [Your Name]. In an interactive flow, ask for the user's standard "

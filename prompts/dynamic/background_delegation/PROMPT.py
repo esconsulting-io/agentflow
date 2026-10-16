@@ -62,12 +62,13 @@ _CANCEL_GUIDANCE = (
 async def render(ctx: PromptContext | None = None) -> str:
     if not (get_tenant_id() and get_user_id() and get_internal_api_token()):
         raise PromptBlockEmpty()
-    from framework.registry import tool_registry
-
     ctx = ctx or PromptContext.current(agent_name="MainAgent")
-    effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
-    if _DELEGATION_TOOL not in effective_tool_names:
-        raise PromptBlockEmpty()
+    if ctx.available_tool_names is None:
+        from framework.registry import tool_registry
+
+        effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
+        if _DELEGATION_TOOL not in effective_tool_names:
+            raise PromptBlockEmpty()
     if not tools_enabled(_DELEGATION_TOOL):
         raise SkipPromptBlockCache("", reason=f"{_DELEGATION_TOOL} unavailable")
     parts = [_BASE_GUIDANCE]

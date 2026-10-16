@@ -63,6 +63,7 @@ class AgentLabEvidenceSnapshot(BaseModel):
     source_assistant_part_id: str = Field(max_length=128)
     source_assistant_call_id: str | None = Field(default=None, max_length=128)
     current_agent_config: dict[str, Any]
+    evaluation_context: dict[str, Any] | None = None
     source_trace: dict[str, Any]
     observed_request_snapshot: dict[str, Any] | None = None
     user_feedback: AgentLabFeedback

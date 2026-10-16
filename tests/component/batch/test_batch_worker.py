@@ -1,14 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.asgi import app
+from app.endpoints import evals
+from app.endpoints.shared import set_agent_registry
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agents.shared_registry import get_agent_registry
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.job_store import SubmittedProviderJobClaim
 from framework.batch.provider_batches import ProviderBatchError
+from framework.budget import budget_context_scope, get_current_budget_context, tenant_budget_context
+from framework.context.tool_context import get_auth_principal
+from framework.database.connection import get_current_tenant
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -20,6 +29,7 @@ from framework.workers.batch_worker import (
     BatchJobWorker,
     SingleBatchJobWorker,
     _build_arg_parser,
+    _run_single_batch_job,
     batch_worker_poll_interval_seconds,
 )
 from tests.fixtures.batch_jobs import make_provider_poll_ownership
@@ -36,6 +46,14 @@ def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
     assert batch_worker_poll_interval_seconds() == 0.25
 
 
+@pytest.mark.parametrize("value", ["0", "0.05", "nan", "inf", "not-a-number"])
+def test_batch_worker_rejects_invalid_poll_intervals(monkeypatch, value: str):
+    monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", value)
+
+    with pytest.raises(ValueError, match="finite number greater than or equal to 0.1"):
+        batch_worker_poll_interval_seconds()
+
+
 def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
     monkeypatch.delenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", raising=False)
     args = _build_arg_parser().parse_args([])
@@ -47,7 +65,6 @@ def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
 @pytest.mark.asyncio
 async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
     worker = BatchJobWorker(tenant="tenant_a")
-
     with (
         patch(
             "framework.workers.batch_worker.recover_stale_batch_jobs",
@@ -99,7 +116,10 @@ async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation()
             new=AsyncMock(side_effect=_reconcile),
         ),
         patch("framework.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
-        patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=[{"id": "job_1"}])),
+        patch(
+            "framework.workers.batch_worker.get_pending_jobs",
+            new=AsyncMock(return_value=[{"id": "job_1", "created_at": datetime.now(timezone.utc)}]),
+        ),
         patch.object(worker, "_process_job", new=AsyncMock(side_effect=_process_job)),
     ):
         await worker.poll()
@@ -397,34 +417,145 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["kb_refresh", "kb_reindex"])
-async def test_batch_worker_dispatches_kb_index_jobs_with_bounded_background_ownership(operation):
+async def test_batch_worker_passes_eval_budget_without_hydrating_work_items(monkeypatch):
     worker = BatchJobWorker(tenant="tenant_a")
-    job_id = f"{operation}_job_123"
     job = {
-        "id": job_id,
+        "id": "evaluation_job_123",
         "created_by_user_id": "auth0|user_123",
         "metadata": {
-            "operation": operation,
-            "config": {"kb_id": "00000000-0000-0000-0000-000000000001", "force": True},
+            "operation": "evaluation_run",
+            "config": {"run_id": "eval_123", "principal": {"user_id": "auth0|user_123"}},
+            "budget_context": {"provider": "syncly"},
         },
     }
+    dispatched: dict[str, object] = {}
+    process_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(evals, "process_evaluation_run_job", process_mock)
+
+    def capture_dispatch(**kwargs):
+        dispatched.update(kwargs)
+        return True
+
+    monkeypatch.setattr(worker, "_dispatch_background_job", capture_dispatch)
+
+    await worker._process_job(job)
+    await dispatched["awaitable_factory"]()
+
+    assert dispatched["operation"] == "evaluation_run"
+    process_mock.assert_awaited_once_with(
+        job_id="evaluation_job_123",
+        request_payload={"run_id": "eval_123", "principal": {"user_id": "auth0|user_123"}},
+        budget_context={"provider": "syncly"},
+        tenant_id="tenant_a",
+        user_id="auth0|user_123",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generation_is_current", [True, False])
+async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypatch, generation_is_current):
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "evaluation_job_456",
+        "claim_generation": 7,
+        "created_by_user_id": "auth0|user_123",
+        "metadata": {
+            "operation": "evaluation_run",
+            "config": {"run_id": "eval_456", "principal": {"user_id": "auth0|user_123"}},
+            "budget_context": {"provider": "syncly"},
+        },
+    }
+    process_mock = AsyncMock(side_effect=ValueError("invalid persisted payload"))
+    fail_run_mock = AsyncMock(return_value=generation_is_current)
+    monkeypatch.setattr(evals, "process_evaluation_run_job", process_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "fail_run", fail_run_mock)
 
     with patch(
-        "framework.workers.batch_worker.process_kb_index_job",
-        new=AsyncMock(return_value=None),
-    ) as process_index_mock:
+        "framework.workers.batch_worker.fail_queued_job_if_generation",
+        new=AsyncMock(),
+    ) as fail_queued_mock:
         await worker._process_job(job)
         await asyncio.sleep(0)
+        await worker._async_job_tasks[job["id"]]
 
-    process_index_mock.assert_awaited_once_with(
-        job_id=job_id,
-        request_payload={"kb_id": "00000000-0000-0000-0000-000000000001", "force": True},
-        tenant_id="tenant_a",
-        operation=operation,
-    )
-    assert job_id in worker._async_job_tasks
+    fail_queued_mock.assert_not_awaited()
+    fail_run_mock.assert_awaited_once()
+    assert fail_run_mock.await_args.kwargs == {
+        "run_id": "eval_456",
+        "job_id": "evaluation_job_456",
+        "error": "invalid persisted payload",
+        "failed_claim_generation": 7,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["kb_ingest", "kb_refresh", "kb_reindex"])
+async def test_kb_jobs_inherit_saved_funding_without_leaking_into_worker(monkeypatch, operation):
+    from framework.batch import processor
+
+    worker = BatchJobWorker(tenant="tenant_a")
+    funding = tenant_budget_context("tenant_a")
+    ambient = tenant_budget_context("unrelated_tenant")
+    observed = []
+
+    async def ingest(**kwargs):
+        observed.append((get_current_budget_context(), get_auth_principal().tenant_name, kwargs))
+
+    if operation == "kb_ingest":
+        monkeypatch.setattr(processor, "process_kb_ingest_job", ingest)
+    else:
+        monkeypatch.setattr("framework.workers.batch_worker.process_kb_index_job", ingest)
+    job = {
+        "id": f"{operation}_funded",
+        "metadata": {
+            "operation": operation,
+            "config": {"kb_id": "00000000-0000-0000-0000-000000000001"},
+            "budget_context": funding.model_dump(mode="json", by_alias=True),
+        },
+    }
+    with budget_context_scope(ambient):
+        await worker._process_job(job)
+        assert get_current_budget_context() == ambient
+        await worker._async_job_tasks[job["id"]]
+        assert get_current_budget_context() == ambient
+
+    assert observed == [
+        (
+            funding,
+            "tenant_a",
+            {
+                "job_id": job["id"],
+                "request_payload": job["metadata"]["config"],
+                "tenant_id": "tenant_a",
+                **({"operation": operation} if operation != "kb_ingest" else {}),
+            },
+        )
+    ]
     worker._reap_finished_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget_context", [None, {"provider": "untrusted"}])
+async def test_kb_ingest_rejects_missing_or_invalid_funding_before_dispatch(monkeypatch, budget_context):
+    from framework.batch import processor
+
+    worker = BatchJobWorker(tenant="tenant_a")
+    ingest = AsyncMock()
+    monkeypatch.setattr(processor, "process_kb_ingest_job", ingest)
+    fail_job = AsyncMock(return_value=True)
+    monkeypatch.setattr("framework.workers.batch_worker.fail_queued_job_if_generation", fail_job)
+    job = {
+        "id": "kb_ingest_unfunded",
+        "metadata": {"operation": "kb_ingest", "config": {"kb_id": "kb_a"}, "budget_context": budget_context},
+    }
+
+    await worker._process_job(job)
+
+    ingest.assert_not_awaited()
+    assert not worker._async_job_tasks
+    fail_job.assert_awaited_once()
+    assert fail_job.await_args.kwargs["job_id"] == job["id"]
+    assert fail_job.await_args.kwargs["error"] == "KB indexing job has no valid trusted budget context"
 
 
 @pytest.mark.asyncio
@@ -718,19 +849,41 @@ async def test_batch_worker_shutdown_cancels_background_tasks():
 
 
 @pytest.mark.asyncio
-async def test_single_batch_worker_loads_status_without_hydrating_items():
+async def test_single_batch_worker_starts_app_runtime_before_evaluation_job(monkeypatch):
     worker = SingleBatchJobWorker(tenant="tenant_a", job_id="job_123")
+    registry = object()
     job = {
         "id": "job_123",
         "created_by_user_id": "auth0|user_123",
-        "metadata": {"operation": "run", "config": {"operation": "run"}},
+        "claim_generation": 0,
+        "metadata": {"operation": "evaluation_run", "config": {"run_id": "eval_123"}},
     }
+    finished = asyncio.Event()
+
+    async def process_evaluation_job(**_kwargs):
+        assert get_agent_registry() is registry
+        assert get_current_tenant() == "tenant_a"
+        finished.set()
+
+    @asynccontextmanager
+    async def app_lifespan(_app):
+        set_agent_registry(registry)
+        try:
+            yield
+        finally:
+            set_agent_registry(None)
+
+    monkeypatch.setattr(evals, "process_evaluation_run_job", process_evaluation_job)
+    monkeypatch.setattr(app.router, "lifespan_context", app_lifespan)
 
     with (
         patch("framework.batch.job_store.get_status", new=AsyncMock(return_value=job)) as get_status_mock,
-        patch("framework.workers.batch_worker.BatchJobWorker._process_job", new=AsyncMock()) as process_job_mock,
+        patch(
+            "framework.workers.batch_worker.get_batch_job_background_capacity",
+            return_value=BatchJobBackgroundCapacity(1),
+        ),
     ):
-        await worker.run()
+        await _run_single_batch_job(worker)
 
     get_status_mock.assert_awaited_once_with("job_123")
-    process_job_mock.assert_awaited_once_with(job)
+    assert finished.is_set()

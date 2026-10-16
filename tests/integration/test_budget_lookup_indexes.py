@@ -248,11 +248,11 @@ async def test_user_admission_scales_with_settled_history(monkeypatch):
 
             class CheckedSession:
                 async def scalar(self, statement, params):
-                    assert "llm_usage" not in str(statement)
-                    checked.append(True)
+                    checked.append(str(statement))
                     return await session.scalar(statement, params)
 
                 async def execute(self, statement, params):
+                    checked.append(str(statement))
                     return await session.execute(statement, params)
 
             funding = AttemptFundingEvidence(
@@ -263,7 +263,8 @@ async def test_user_admission_scales_with_settled_history(monkeypatch):
                 principal_type="human",
             )
             assert await user_cap_in_session(CheckedSession(), funding=funding) == 1
-            assert checked == [True]
+            assert any("user_budget_config" in statement for statement in checked)
+            assert all("llm_usage" not in statement for statement in checked)
 
 
 async def test_cutoff_failure_after_indexes_can_retry_without_partial_cohort(monkeypatch):

@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
+from framework.budget import tenant_budget_context
 from framework.knowledge import refresh
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -383,6 +384,7 @@ async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: 
         kb=kb,
         user_id="user-a",
         tenant_id="tenant-a",
+        budget_context=tenant_budget_context("tenant-a"),
     )
 
     assert submission.job_id == "existing-job"
@@ -470,3 +472,26 @@ async def test_failed_status_response_is_redacted(monkeypatch: pytest.MonkeyPatc
     assert response.error is not None
     assert "plain-secret" not in response.error.message
     assert "Bearer [REDACTED]" in response.error.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["refresh", "reindex"])
+async def test_index_submit_without_funding_creates_no_job(monkeypatch, operation) -> None:
+    kb = _FakeWebsiteKB()
+    authorize = AsyncMock(return_value=kb)
+    submit = AsyncMock()
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", authorize)
+    monkeypatch.setattr(refresh_endpoint, f"submit_{operation}_job", submit)
+    principal = _auth_user("tenant-a").model_copy(update={"runtime_budget_context": None})
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(refresh_endpoint, f"{operation}_knowledge_base")(
+            request=Request({"type": "http", "headers": []}), id=UUID(kb.id), current_user=principal
+        )
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == {
+        "code": "budget_context_unavailable",
+        "message": "Trusted budget context is required for index updates",
+    }
+    authorize.assert_awaited_once()
+    assert authorize.await_args.kwargs["write"] is True
+    submit.assert_not_awaited()

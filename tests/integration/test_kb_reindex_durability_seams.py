@@ -21,6 +21,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.budget import tenant_budget_context
 from framework.database.connection import get_async_session, set_current_tenant
 from framework.knowledge import refresh
 
@@ -50,7 +51,9 @@ async def test_index_job_resubmission_survives_terminal_jobs() -> None:
     the submit path against it for real, so any durable per-KB key regression
     fails here with the UniqueViolation the live campaign hit."""
     kb = SimpleNamespace(id=str(uuid.uuid4()), source_type="file", source_paths=["knowledge_bases/x/a.txt"])
-    first = await refresh.submit_reindex_job(kb=kb, user_id="integration-seams", tenant_id=TENANT)
+    first = await refresh.submit_reindex_job(
+        kb=kb, user_id="integration-seams", tenant_id=TENANT, budget_context=tenant_budget_context(TENANT)
+    )
     job_ids = [first.job_id]
     try:
         assert first.status == "queued"
@@ -61,7 +64,9 @@ async def test_index_job_resubmission_survives_terminal_jobs() -> None:
             )
             await session.commit()
 
-        second = await refresh.submit_reindex_job(kb=kb, user_id="integration-seams", tenant_id=TENANT)
+        second = await refresh.submit_reindex_job(
+            kb=kb, user_id="integration-seams", tenant_id=TENANT, budget_context=tenant_budget_context(TENANT)
+        )
         job_ids.append(second.job_id)
         assert second.job_id != first.job_id
         assert second.status == "queued"

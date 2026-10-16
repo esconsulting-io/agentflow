@@ -7,7 +7,6 @@ from typing import Any
 
 from framework.batch.job_store import (
     JobMetadata,
-    async_job_id,
     create_job,
     fail_unfinished_job_if_stale,
     get_status,
@@ -16,6 +15,8 @@ from framework.batch.job_store import (
     mark_processing,
     run_with_processing_lease,
 )
+from framework.budget.context import BudgetContext, budget_context_scope
+from framework.context.tool_context import service_principal_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
@@ -23,7 +24,7 @@ from framework.models.agent_lab_recommendations import (
     AgentLabStoredProposal,
 )
 from framework.security.redaction import redact_text
-from framework.services.agent_lab_conversations import agent_lab_uses_legacy_target_format
+from framework.services.agent_lab_conversations import is_agent_lab_session_conversation
 from framework.services.agent_lab_recommendations import agent_lab_auto_state, update_agent_lab_auto_state
 from framework.services.conversation_service import ConversationService
 
@@ -33,7 +34,7 @@ logger = get_logger()
 
 
 def recommendation_job_id(attempt_id: str) -> str:
-    return async_job_id(RECOMMENDATION_OPERATION, attempt_id)
+    return f"{RECOMMENDATION_OPERATION}_{attempt_id}"
 
 
 async def remove_agent_lab_recommendation_evidence(session_id: str, evidence_part_id: str, job_id: str) -> None:
@@ -65,6 +66,7 @@ async def enqueue_agent_lab_recommendation(
     evidence_part_id: str,
     user_id: str,
     tenant_id: str,
+    budget_context: BudgetContext,
 ) -> str:
     job_id = recommendation_job_id(attempt_id)
     await create_job(
@@ -79,6 +81,7 @@ async def enqueue_agent_lab_recommendation(
         ],
         JobMetadata(
             operation=RECOMMENDATION_OPERATION,
+            budget_context=budget_context.model_dump(mode="json", by_alias=True),
             tenant_id=tenant_id,
             idempotency_key=f"{RECOMMENDATION_OPERATION}:{attempt_id}",
             config={
@@ -96,6 +99,7 @@ async def process_agent_lab_recommendation_job(
     job_id: str,
     request_payload: dict[str, Any],
     tenant_id: str,
+    budget_context: dict[str, Any] | None = None,
 ) -> None:
     """Run one recommendation attempt and publish only if its attempt is current."""
     ownership = await mark_processing(job_id)
@@ -126,9 +130,8 @@ async def process_agent_lab_recommendation_job(
         conversation = await ConversationService.get_conversation(session_id)
         if conversation is None:
             raise ValueError("Agent Lab session not found")
-        if agent_lab_uses_legacy_target_format(conversation):
-            await mark_completed(ownership)
-            return
+        if not is_agent_lab_session_conversation(conversation):
+            raise ValueError("Agent Lab experiment not found")
         auto = agent_lab_auto_state(conversation)
         if auto.attempt is None or auto.attempt.id != attempt_id or auto.attempt.job_id != job_id:
             await mark_completed(ownership)
@@ -143,20 +146,21 @@ async def process_agent_lab_recommendation_job(
 
         from framework.services.agent_lab_recommendations import recommend_agent_lab_configurations
 
-        result: AgentLabRecommendationResult = await asyncio.wait_for(
-            run_with_processing_lease(
-                recommend_agent_lab_configurations(snapshot, tenant_id=tenant_id),
-                ownership,
-            ),
-            timeout=RECOMMENDATION_TIMEOUT_SECONDS,
-        )
+        funding = BudgetContext.model_validate(budget_context)
+        with service_principal_context(tenant_id), budget_context_scope(funding):
+            result: AgentLabRecommendationResult = await asyncio.wait_for(
+                run_with_processing_lease(
+                    recommend_agent_lab_configurations(snapshot, tenant_id=tenant_id),
+                    ownership,
+                ),
+                timeout=RECOMMENDATION_TIMEOUT_SECONDS,
+            )
 
         latest = await ConversationService.get_conversation(session_id)
         if latest is None:
             raise ValueError("Agent Lab session not found after recommendation")
-        if agent_lab_uses_legacy_target_format(latest):
-            await mark_completed(ownership)
-            return
+        if not is_agent_lab_session_conversation(latest):
+            raise ValueError("Agent Lab experiment no longer exists")
         latest_auto = agent_lab_auto_state(latest)
         if latest_auto.attempt is None or latest_auto.attempt.id != attempt_id:
             await mark_completed(ownership)
@@ -212,7 +216,7 @@ async def _finalize_failed_recommendation(
 
 async def _fail_attempt(session_id: str, attempt_id: str, error: str) -> None:
     conversation = await ConversationService.get_conversation(session_id)
-    if conversation is None or agent_lab_uses_legacy_target_format(conversation):
+    if conversation is None or not is_agent_lab_session_conversation(conversation):
         return
     auto = agent_lab_auto_state(conversation)
     if auto.attempt is None or auto.attempt.id != attempt_id:

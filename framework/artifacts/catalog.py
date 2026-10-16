@@ -15,6 +15,7 @@ from typing import Any
 
 from sqlalchemy import text as sa_text
 
+from framework.artifacts.defaults import get_artifact_default
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
@@ -59,6 +60,16 @@ class Artifact:
     created_by_user_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @property
+    def required_tools(self) -> tuple[str, ...]:
+        default = get_artifact_default(self.name)
+        return default.required_tools if default is not None else ()
+
+    @property
+    def required_skills(self) -> tuple[str, ...]:
+        default = get_artifact_default(self.name)
+        return default.required_skills if default is not None else ()
 
     @property
     def inline_title(self) -> str:

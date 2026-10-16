@@ -15,6 +15,7 @@ EXPECTED_CORE_AGENTS = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
     "ModelCouncilAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
+    "EvaluationJudgeAgent": "e1a1f5f0-7f30-4d2b-8fc6-2b8c8e0d1b2a",
     "SlackAgent": "67029aec-da5c-4895-8855-0bb6a725c503",
     "DefaultSubAgent": "bb51bde8-27ee-42fe-bf31-477315067b8f",
 }

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context.tool_context import ensure_request_cache
-from framework.evals.context import fixture_eval_tool_catalog_scope
+from framework.evals.context import eval_environment_tool_catalog_scope
 from framework.exceptions import ToolError
 from framework.integrations import availability
 from framework.integrations.availability import (
@@ -30,7 +30,7 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationFieldStatus,
     IntegrationStatus,
 )
-from framework.tools.integration_dependencies import ToolIntegrationDependency
+from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -395,27 +395,44 @@ async def test_filter_required_integration_tools_honors_declared_capabilities(
     assert [tool.name for tool in filtered] == ["send_slack_message"]
 
 
-async def test_filter_required_integration_tools_keeps_all_tools_under_fixture_scope(
+async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    checked_dependencies: list[ToolIntegrationDependency] = []
+
+    async def unavailable(dependency: ToolIntegrationDependency, *, tenant_id: str | None = None):
+        _ = tenant_id
+        checked_dependencies.append(dependency)
+        return ToolIntegrationDependencyAvailability(
+            provider_id=dependency.provider_id,
+            required=dependency.required,
+            capability=dependency.capability,
+            visibility=dependency.visibility,
+            configured=False,
+            available=False,
+            source="none",
+            missing_fields=(),
+            fields=(),
+        )
+
+    monkeypatch.setattr(availability, "get_integration_dependency_availability", unavailable)
     tools = [
         SimpleNamespace(
-            name="send_slack_message",
-            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),),
+            name="load_wiki",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="query"),),
         ),
         SimpleNamespace(
             name="search_slack_messages",
-            integration_dependencies=(
-                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
-            ),
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="query"),),
         ),
     ]
 
-    with fixture_eval_tool_catalog_scope("core"):
+    with eval_environment_tool_catalog_scope("demo"):
         filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
-    assert [tool.name for tool in filtered] == ["send_slack_message", "search_slack_messages"]
+    assert [tool.name for tool in filtered] == ["load_wiki"]
+    assert len(checked_dependencies) == 1
 
 
 async def test_get_tool_integration_availability_returns_per_capability_details(

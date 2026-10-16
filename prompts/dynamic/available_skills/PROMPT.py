@@ -28,6 +28,7 @@ def _skills_scope_key() -> str:
     scope_key=_skills_scope_key,
     configurable=True,
     cache_scope="tenant",
+    supports_evaluation=True,
 )
 async def render() -> str:
     if not tools_enabled("load_skill"):

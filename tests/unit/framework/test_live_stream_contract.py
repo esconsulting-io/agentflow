@@ -12,11 +12,11 @@ from framework.tools.progress import (
     validate_live_stream_content_type,
 )
 
-FIXTURE_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "live_stream_contract.json"
+ENVIRONMENT_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "live_stream_contract.json"
 
 
 def test_live_stream_contract_fixture_uses_supported_content_types() -> None:
-    contract = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    contract = json.loads(ENVIRONMENT_PATH.read_text(encoding="utf-8"))
     live_deltas = [
         event
         for event in contract["events"]

@@ -15,9 +15,11 @@ import json
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
 from framework.workers import scheduled_job_worker
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -80,10 +82,29 @@ async def _delete_jobs(db, *job_ids: UUID) -> None:
         await session.commit()
 
 
+@pytest_asyncio.fixture
+async def fresh_reporting_tenant(processing_tenant):
+    """A reporting occurrence must not collide with system jobs seeded by a preceding funded test."""
+    tenant = f"reporting-test-{uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    assert await provisioner.create_database(tenant)
+    try:
+        await provisioner.run_migrations(tenant)
+        async with tenant_context(tenant):
+            yield tenant
+    finally:
+        entry = _tenant_database_registry.detach_for_testing(tenant)
+        if entry is not None:
+            await entry.close()
+        result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+        assert result.database_dropped
+
+
 @pytest.mark.asyncio
 async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_other_jobs(
-    processing_tenant, monkeypatch
+    fresh_reporting_tenant, monkeypatch
 ):
+    processing_tenant = fresh_reporting_tenant
     from framework.billing import usage_summary
     from scripts.run_reporting_worker import run
 

@@ -61,9 +61,9 @@ def test_route_prompt_blocks_wraps_and_groups_by_message_and_reminder_tag():
         ]
     )
 
-    assert groups.sorted_system() == ["<system_hint>\nBe concise\n</system_hint>"]
-    assert groups.sorted_user_prefixes() == ["<selected_account>\nAcme Corp\n</selected_account>"]
-    assert groups.sorted_user_reminders() == ["<datetime>\nToday\n</datetime>"]
+    assert groups.sorted_system() == ["<system_hint>\n\nBe concise\n\n</system_hint>"]
+    assert groups.sorted_user_prefixes() == ["<selected_account>\n\nAcme Corp\n\n</selected_account>"]
+    assert groups.sorted_user_reminders() == ["<datetime>\n\nToday\n\n</datetime>"]
 
 
 def test_route_prompt_blocks_rejects_blank_body_and_avoids_double_wrapping():
@@ -651,7 +651,7 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
 
     assert persisted == {
         "kind": "text",
-        "content": "<selected_account>\nAcme Corp\n</selected_account>\n\nWhat should I do next?",
+        "content": "<selected_account>\n\nAcme Corp\n\n</selected_account>\n\nWhat should I do next?",
     }
     assert "tenant_guidance" not in persisted["content"]
     assert "current_notice" not in persisted["content"]

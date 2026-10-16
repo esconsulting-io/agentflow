@@ -245,6 +245,7 @@ async def _submitted_job_response(
         status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_409_CONFLICT: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": KnowledgeBaseRefreshApiError},
     },
 )
 async def refresh_knowledge_base(
@@ -259,11 +260,18 @@ async def refresh_knowledge_base(
     # KB is distinct from a missing refresh job and must not be reported as
     # the latter to clients.
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_job_error("budget_context_unavailable", "Trusted budget context is required for index updates"),
+        )
     try:
         submission = await submit_refresh_job(
             kb=kb,
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
+            budget_context=budget_context,
         )
     except IndexJobConflictError as exc:
         raise HTTPException(
@@ -291,6 +299,7 @@ async def refresh_knowledge_base(
         status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_409_CONFLICT: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": KnowledgeBaseRefreshApiError},
     },
 )
 async def reindex_knowledge_base(
@@ -301,11 +310,18 @@ async def reindex_knowledge_base(
     """Re-chunk and re-embed every stored source file with the KB's current settings."""
     kb_id = str(id)
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_job_error("budget_context_unavailable", "Trusted budget context is required for index updates"),
+        )
     try:
         submission = await submit_reindex_job(
             kb=kb,
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
+            budget_context=budget_context,
         )
     except IndexJobConflictError as exc:
         raise HTTPException(

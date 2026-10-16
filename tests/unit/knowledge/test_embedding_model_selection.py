@@ -43,6 +43,20 @@ def test_kb_cache_fingerprint_uses_its_prepared_model_snapshot() -> None:
     assert build_kb_cache_fingerprint(concurrent) == build_kb_cache_fingerprint(expected)
 
 
+@pytest.mark.parametrize("source_type", ["file", "website", "url"])
+def test_chunk_configuration_fingerprint_separates_file_membership_from_crawl_sources(source_type: str) -> None:
+    kb = _kb_with_effective_embedding_model("openai/text-embedding-3-small")
+    kb.source_type = source_type
+    kb.source_paths = ["original.md"] if source_type == "file" else ["https://docs.example.com/original"]
+    original = build_kb_cache_fingerprint(kb)
+    kb.source_paths = ["replacement.md"] if source_type == "file" else ["https://docs.example.com/replacement"]
+
+    if source_type == "file":
+        assert build_kb_cache_fingerprint(kb) == original
+    else:
+        assert build_kb_cache_fingerprint(kb) != original
+
+
 def test_explicit_embedding_model_is_persisted_and_pinned() -> None:
     kb = KnowledgeBase(
         name="embedding-model-selection",

@@ -1,0 +1,390 @@
+"""How long a dispatched call holds budget, on disposable PostgreSQL and real Redis.
+
+A hold is the call's admission estimate. It must be replaced by the settled charge
+when the call settles, released at $0 when the provider provably refused the call,
+and bounded in time when the charge stays unknown. Provider responses come from a
+local HTTP server driven through real LiteLLM, or from a recorded OpenRouter reply.
+"""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import json
+from pathlib import Path
+import uuid
+
+from aiohttp import web
+import litellm
+import pytest
+import sqlalchemy as sa
+
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt, record_provider_dispatch_unknown
+from framework.budget import funder_runtime
+from framework.budget.funder_admission import admit_prepared_attempt
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.funder_delivery import deliver_funder_events, expire_unknown_holds
+from framework.budget.funder_rebuild import rebuild_funder
+from framework.budget.funder_reconciliation import reconcile_funder
+from framework.budget.user_redis import UserCounter, UserRedisCounter
+from framework.llm import litellm_service as llm
+from framework.workers import funder_recovery_worker as worker
+from tests.integration.test_durable_attempt_evidence import record
+from tests.integration.test_funder_recovery import expire_operator_lease, recovery_stack
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+GENERATION = json.loads(
+    (Path(__file__).parents[1] / "fixtures/provider_responses/openrouter_generation_lookup.json").read_text()
+)
+DAY = 24 * 3600
+
+
+async def admitted(sessions, authority, fence, context, *, model="openai/gpt-5.4-mini", age=timedelta(0)):
+    """A human call that passed real funder + user admission, dispatched ``age`` ago."""
+    now = datetime.now(timezone.utc)
+    provider = model.split("/", 1)[0]
+    snapshot = AttemptPriceSnapshot(
+        provider=provider,
+        model_name=model,
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="qa-captured-card",
+        source_reference=str(uuid.uuid4()),
+        source_version="1",
+        source_effective_at=now,
+        source_digest="a" * 64,
+        request_dimensions={},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal(1000000),
+                unit_price=Decimal(1),
+                rate_entry_id=str(uuid.uuid4()),
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal("1"),
+    )
+    attempt = await arm_provider_dispatch_attempt(
+        tenant_id="es268-disposable",
+        usage_event_key=uuid.uuid4().hex,
+        budget_reservation_release=None,
+        now=now - age,
+        dispatch_evidence={
+            "funding": AttemptFundingEvidence(
+                tenant_id="es268-disposable", captured_at=now, context=context, user_id="qa", principal_type="human"
+            ).model_dump(mode="json", by_alias=True),
+            "provider": provider,
+            "model_name": model,
+            "requested_model_name": model,
+            "resolved_model_name": model,
+            "operation": "chat_completion",
+            "installation_id": None,
+            "billing_scope_id": "local-development",
+            "credential_version_id": "local-development",
+            "principal_type": "human",
+            "request_digest": "b" * 64,
+            "price_snapshot": snapshot.to_payload(),
+        },
+    )
+    assert await admit_prepared_attempt(sessions, authority, attempt, fence)
+    return attempt
+
+
+async def exposure(authority, fence):
+    funder = await authority.read(fence)
+    _, user_settled, user_reserved = await UserRedisCounter(authority.redis).read(
+        UserCounter(fence.shard, fence.period_start, "qa")
+    )
+    return funder.settled_usd, funder.reserved_usd, funder.active_attempts, user_settled, user_reserved
+
+
+async def phases(sessions):
+    async with sessions() as session:
+        return (await session.scalars(sa.text("SELECT phase FROM provider_attempt_evidence ORDER BY created_at"))).all()
+
+
+async def test_settled_call_replaces_its_hold_before_returning_and_worker_replay_never_double_counts(monkeypatch):
+    """Defect: a settled call kept its full hold until the next delivery poll (~60 s), so a
+    stalled delivery worker exhausted caps with holds for calls that had already settled."""
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        attempts = [await admitted(sessions, authority, fence, context) for _ in range(5)]
+        assert await exposure(authority, fence) == (0, 5, 5, 0, 5)
+
+        # No delivery worker runs: each settlement alone must swap hold for charge.
+        await asyncio.gather(*(record(attempt) for attempt in attempts[:4]))
+        assert await exposure(authority, fence) == (Decimal("1.00"), 1, 1, Decimal("1.00"), 1)
+
+        # The process loses the Redis reply after applying it: the committed event
+        # stays unacknowledged, and the restarted worker's replay changes nothing.
+        settle = authority.settle
+
+        async def lost_reply(*args):
+            await settle(*args)
+            raise AuthorityUnavailable("injected lost reply after Redis commit")
+
+        monkeypatch.setattr(authority, "settle", lost_reply)
+        await record(attempts[4])
+        monkeypatch.setattr(authority, "settle", settle)
+        assert await exposure(authority, fence) == (Decimal("1.25"), 0, 0, Decimal("1.00"), 1)
+        async with sessions() as session:
+            await session.execute(sa.text("UPDATE funder_delivery_events SET next_retry_at=now()"))
+            await session.commit()
+        counts = await asyncio.gather(
+            *(deliver_funder_events(sessions, authority, tenant_id="es268-disposable") for _ in range(2))
+        )
+        assert sorted(counts) == [0, 1]
+        assert await exposure(authority, fence) == (Decimal("1.25"), 0, 0, Decimal("1.25"), 0)
+        async with sessions() as session:
+            acknowledged = await session.execute(
+                sa.text("SELECT count(delivered_generation), count(*) FROM funder_delivery_events")
+            )
+        assert acknowledged.one() == (5, 5)
+        assert await reconcile_funder(sessions, authority, fence) == "matched"
+
+
+@asynccontextmanager
+async def provider_server():
+    """Answer each request with the scripted response of the current case."""
+    script: dict = {}
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        await request.read()
+        kind, value = script["response"]
+        if kind == "status":
+            return web.json_response({"error": {"message": "scripted", "code": value}}, status=value)
+        if kind == "hang":
+            await asyncio.sleep(value)
+            return web.json_response({})
+        stream = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+        await stream.prepare(request)
+        chunk = {"id": "gen-1", "object": "chat.completion.chunk", "created": 1, "model": "m"}
+        if kind == "stream_error_after_text":
+            delta = {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]}
+            await stream.write(f"data: {json.dumps(delta)}\n\n".encode())
+        error = {**chunk, "error": {"code": value, "message": "upstream"}, "choices": [{"index": 0, "delta": {}}]}
+        await stream.write(f"data: {json.dumps(error)}\n\ndata: [DONE]\n\n".encode())
+        return stream
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    try:
+        yield script, f"http://127.0.0.1:{port}"
+    finally:
+        await runner.cleanup()
+
+
+async def provider_error(base_url: str, model: str, *, stream: bool) -> BaseException:
+    """Drive real LiteLLM the way chat dispatch does: open, then read the stream."""
+    with pytest.raises(Exception) as caught:  # noqa: PT011 - the exception is the evidence under test
+        response = await litellm.acompletion(
+            model=model,
+            messages=[{"role": "user", "content": "hi"}],
+            stream=stream,
+            api_base=base_url,
+            api_key="sk-test",
+            num_retries=0,
+            timeout=1,
+            max_tokens=8,
+        )
+        if stream:
+            async for _chunk in response:
+                pass
+    return caught.value
+
+
+# Every row names the provider response and whether it proves nothing was charged.
+PROVIDER_RESPONSES = [
+    ("openrouter/deepseek/deepseek-v4-flash", False, ("status", 404), "rejected"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 400), "rejected"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 401), "rejected"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 402), "rejected"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 403), "rejected"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 413), "rejected"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 422), "rejected"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 429), "rejected"),
+    ("openai/gpt-5.4-mini", False, ("status", 404), "rejected"),
+    ("anthropic/claude-sonnet-4-5", True, ("status", 404), "rejected"),
+    ("gemini/gemini-2.5-flash", True, ("status", 429), "rejected"),
+    # LiteLLM labels an OpenAI HTTP 500 as BadRequestError: the class is not evidence.
+    ("openai/gpt-4o-mini", True, ("status", 500), "unknown"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 408), "unknown"),
+    ("openrouter/deepseek/deepseek-v4-flash", False, ("status", 502), "unknown"),
+    ("anthropic/claude-sonnet-4-5", True, ("status", 529), "unknown"),
+    # The same 400 code inside an accepted stream arrives after the provider took the call.
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("stream_error", 400), "unknown"),
+    ("openrouter/deepseek/deepseek-v4-flash", True, ("stream_error_after_text", 400), "unknown"),
+    ("openrouter/deepseek/deepseek-v4-flash", False, ("hang", 3), "unknown"),
+]
+
+
+async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero(monkeypatch):
+    """Defect: every provider error after dispatch except AuthenticationError (e.g. a 404
+    model-not-found) kept its hold for the rest of the month; and trusting LiteLLM's class
+    names would release calls the provider may have billed (5xx, errors inside a stream)."""
+    async with (
+        recovery_stack(monkeypatch) as (sessions, _, context, fence, authority),
+        provider_server() as (script, base_url),
+    ):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        outcomes = []
+        for model, stream, response, _expected in PROVIDER_RESPONSES:
+            script["response"] = response
+            error = await provider_error(base_url, model, stream=stream)
+            attempt = await admitted(sessions, authority, fence, context)
+            before = (await authority.read(fence)).reserved_usd
+            await llm._record_failed_provider_attempt(
+                tenant_id=attempt.tenant_id,
+                context=None,
+                model="openai/gpt-5.4-mini",
+                usage_event_key=attempt.usage_event_key,
+                duration_ms=10,
+                error_type=type(error).__name__,
+                operation="chat_completion",
+                stream=stream,
+                reasoning_effort=None,
+                provider_started=True,
+                no_spend_proven=llm.provider_rejection_proves_no_spend(error),
+                provider_request_id=None,
+                budget_reservations=None,
+                provider_dispatch_attempt=attempt,
+            )
+            async with sessions() as session:
+                phase = await session.scalar(
+                    sa.text("SELECT phase FROM provider_attempt_evidence WHERE attempt_id=:id"),
+                    {"id": attempt.attempt_id},
+                )
+            released = before - (await authority.read(fence)).reserved_usd
+            outcomes.append((model, stream, response, phase, released))
+        assert outcomes == [
+            (model, stream, response, expected, Decimal(1) if expected == "rejected" else 0)
+            for model, stream, response, expected in PROVIDER_RESPONSES
+        ]
+        state = await authority.read(fence)
+        assert (state.settled_usd, state.reserved_usd) == (0, 7)
+
+
+async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_second_release(monkeypatch):
+    """Defect: an unknown charge held budget for the rest of the month. Expiry must release
+    the hold exactly once, keep the call reported as unknown, and still accept its receipt."""
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        old = await admitted(sessions, authority, fence, context, age=timedelta(hours=25))
+        recent = await admitted(sessions, authority, fence, context)
+        for attempt in (old, recent):
+            await record_provider_dispatch_unknown(attempt, reason="APIConnectionError")
+        assert await exposure(authority, fence) == (0, 2, 2, 0, 2)
+
+        # Competing recovery-lane runs with the configured 24 h window expire it once.
+        worker._authority.set(authority)
+        runs = await asyncio.gather(*(worker._recover("es268-disposable", {}) for _ in range(3)))
+        assert sum(run["unknown_holds_expired"] for run in runs) == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
+        assert await expire_unknown_holds(sessions, tenant_id="es268-disposable", hold_seconds=DAY) == 0
+        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
+        assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
+        assert await phases(sessions) == ["unknown", "unknown"]
+        async with sessions() as session:
+            audit = (
+                await session.execute(
+                    sa.text("SELECT attempt_id::text, budget_charge_usd FROM funder_delivery_events WHERE kind=:kind"),
+                    {"kind": "expire"},
+                )
+            ).all()
+        assert audit == [(old.attempt_id, 0)]
+        assert await reconcile_funder(sessions, authority, fence) == "matched"
+        # A rebuild from durable evidence reproduces the expired exposure.
+        await expire_operator_lease(sessions)
+        fence = await rebuild_funder(sessions, authority, fence, actor="qa", reason="replay an expired hold")
+        assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
+
+        # The provider's receipt arrives after expiry: the ledger settles the call
+        # and only the charge moves; the already-released hold is not subtracted again.
+        await record(old)
+        assert await exposure(authority, fence) == (Decimal("0.25"), 1, 1, Decimal("0.25"), 1)
+        assert await phases(sessions) == ["settled", "unknown"]
+        assert await reconcile_funder(sessions, authority, fence) == "matched"
+
+
+async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(monkeypatch):
+    """Defect: an OpenRouter call that lost its cost receipt stayed unknown although
+    OpenRouter records the exact cost of every generation, even after its hold expired."""
+    generation_id = GENERATION["data"]["id"]
+    requests = []
+
+    async def generation(request: web.Request) -> web.Response:
+        requests.append((request.query.get("id"), request.headers.get("Authorization")))
+        if request.query.get("id") != generation_id:
+            return web.json_response({"error": {"message": "Generation not found", "code": 404}}, status=404)
+        return web.Response(text=json.dumps(GENERATION), content_type="application/json")
+
+    app = web.Application()
+    app.router.add_get("/api/v1/generation", generation)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    base_url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/api/v1"  # type: ignore[union-attr]
+
+    from framework.budget.unknown_holds import settle_unknown_from_openrouter
+    from framework.services import tenant_llm_service
+
+    async def credentials(tenant_id, model, **_):
+        assert (tenant_id, model) == ("es268-disposable", "openrouter/deepseek/deepseek-v4-flash")
+        return tenant_llm_service.ResolvedLiteLLMCredentials(
+            params={"api_key": "sk-or-test", "base_url": base_url}, credential_version_id="local-development"
+        )
+
+    monkeypatch.setattr(tenant_llm_service, "resolve_tenant_litellm_credentials", credentials)
+    try:
+        async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+            monkeypatch.setattr(funder_runtime, "_authority", authority)
+            model = "openrouter/deepseek/deepseek-v4-flash"
+            found = await admitted(sessions, authority, fence, context, model=model, age=timedelta(hours=25))
+            missing = await admitted(sessions, authority, fence, context, model=model)
+            found.observe_provider_generation(generation_id)
+            missing.observe_provider_generation("gen-never-recorded")
+            for attempt in (found, missing):
+                await record_provider_dispatch_unknown(attempt, reason="ProviderCostReceiptMissingError")
+            assert await expire_unknown_holds(sessions, tenant_id="es268-disposable", hold_seconds=DAY) == 1
+            assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
+            assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
+
+            assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="es268-disposable") == 1
+            # A still-missing generation is not asked for again inside its retry interval.
+            assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="es268-disposable") == 0
+            assert sorted(requests) == [
+                (generation_id, "Bearer sk-or-test"),
+                ("gen-never-recorded", "Bearer sk-or-test"),
+            ]
+            charge = Decimal("0.00001291")
+            assert await exposure(authority, fence) == (charge, 1, 1, charge, 1)
+            assert await phases(sessions) == ["settled", "unknown"]
+            async with sessions() as session:
+                payload = await session.scalar(sa.text("SELECT payload FROM persistence_outbox"))
+            event = LlmUsageOutboxPayload.decode(payload)
+            assert (event.usage_event_key, event.total_cost_usd, event.success, event.error_type) == (
+                found.usage_event_key,
+                charge,
+                False,
+                "ProviderCostReceiptMissingError",
+            )
+            assert event.execution_charge is not None
+            assert (event.execution_charge.source, event.execution_charge.source_reference) == (
+                "provider_receipt",
+                generation_id,
+            )
+            assert await reconcile_funder(sessions, authority, fence) == "matched"
+    finally:
+        await runner.cleanup()

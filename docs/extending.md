@@ -11,6 +11,7 @@ prompts/dynamic/<name>/PROMPT.py     # dynamic prompt block (@prompt_block async
 artifacts/<type>/ARTIFACT.py         # structured output the LLM emits (@artifact fn)
 skills/<name>/SKILL.md               # on-demand playbook loaded by the agent
 knowledge_bases/<name>/KB.yaml       # code-managed KB template or seed recipe
+eval_question_sets/<name>.json       # read-only, extension-shipped eval questions and expected answers
 ```
 
 Folder name = canonical identifier. Template folders (`prompts/static/_template/`,
@@ -130,6 +131,18 @@ What stays manual (by design — domain business logic):
 - HTTP handler implementation for user-initiated actions remains code-owned; `backend_action_routes` only publishes the route metadata clients use.
 - Export formats may be declared only when the core attachment tool already has a materializer for that artifact shape; the declaration is policy, not an arbitrary file-conversion hook.
 - Frontend UI rendering.
+
+## Publishing a shared evaluation question set
+
+Put scenario JSON under `content/eval_question_sets/` and declare each set in the extension descriptor with an
+explicit name and optional eval environment. These sets are shared read-only defaults; user-created sets remain
+private to their owner in the tenant database. The environment controls which tools are mocked. Tools not defined
+there execute their real implementation.
+
+Only standalone questions with expected answers are imported. Multi-turn scenarios are not flattened into unrelated
+questions. At run creation, question text, expected answers, and the environment binding are copied into the run's
+question rows, so later changes to packaged data do not rewrite existing results. Do not include tenant data in
+extension content.
 
 ## Adding a skill
 
@@ -516,7 +529,7 @@ Supported extension capabilities are:
 | Installation platform-model policy | `register_extension_platform_model_policy(...)` with code-owned specs and exact platform replacements |
 | UI streaming tags | `register_extension_streaming_tags(...)` with each extension-owned tag declared as buffered or unbuffered |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
-| Deterministic eval fixture packs | `register_eval_fixture_set(EvalFixtureSetContribution(...))` in `register()` |
+| Deterministic eval environments | `register_eval_environment(EvalEnvironmentContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
 
@@ -556,9 +569,9 @@ startup. Use this seam only for installation-level platform credentials. Do not
 remove direct IDs from the generic registry or use it to constrain tenant BYO
 credentials.
 
-### Extension eval fixture packs
+### Extension eval environments
 
-Extensions can package named deterministic fixture worlds without adding their
+Extensions can package named deterministic eval environments without adding their
 identifiers to the internal eval endpoint or local dashboard runner. Register
 the pack from the extension's explicit callback:
 
@@ -566,21 +579,21 @@ the pack from the extension's explicit callback:
 from pathlib import Path
 
 from framework.extensions import (
-    EvalFixtureDataset,
-    EvalFixtureSetContribution,
-    register_eval_fixture_set,
+    EvalEnvironmentDataset,
+    EvalEnvironmentContribution,
+    register_eval_environment,
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 
 
 def register() -> None:
-    register_eval_fixture_set(
-        EvalFixtureSetContribution(
+    register_eval_environment(
+        EvalEnvironmentContribution(
             name="customer",
-            fixture_root=PACKAGE_ROOT / "eval_fixtures" / "customer",
+            environment_root=PACKAGE_ROOT / "eval_environments" / "customer",
             datasets=(
-                EvalFixtureDataset(
+                EvalEnvironmentDataset(
                     id="customer_smoke",
                     scenario_file=PACKAGE_ROOT / "eval_datasets" / "customer_smoke.json",
                 ),
@@ -589,28 +602,34 @@ def register() -> None:
     )
 ```
 
-`fixture_root` is an absolute packaged directory containing `world.v1.json`.
+`environment_root` is an absolute packaged directory containing `ENVIRONMENT.json`.
 Dataset ids are optional aliases used by the local runner; a scenario file is
-optional when the dashboard remains the scenario source. Fixture-set names and
+optional when the dashboard remains the scenario source. Eval-environment names and
 dataset ids are globally unique, and duplicates fail deterministically.
 
-Customer-specific packs may additionally provide typed hooks for fixture-key
-resolution, reference clock/prompt guidance, live-versus-fixture tool policy,
-and provider-neutral external-operation dispatch. Hooks run in the eval process
-only, must be deterministic and bounded, and must not perform remote I/O. The
-external-operation hook returns `None` when it does not own an operation. Keep
-the descriptor module side-effect-free: migration discovery imports descriptors
-but never invokes `register()`, so it cannot install fixture packs or execute
-their hooks.
+Customer-specific packs may additionally provide typed hooks for environment-key
+resolution and reference clock/prompt guidance. Keep these hooks deterministic
+and bounded. The descriptor module must remain side-effect-free: migration
+discovery imports descriptors but never invokes `register()`, so it cannot
+install eval environments or execute their hooks.
 
-Fixture-backed tool calls fail closed when a world does not define the requested
-tool; they never fall through to the concrete implementation. This matters for
-conversation tools: `read_conversation` reads an authorized production
-conversation by ID, while fixture worlds may return synthetic IDs from
-`search_past_conversations`. Do not classify `read_conversation` as an
-always-live fixture tool. A fixture pack that needs deterministic drill-down
-must add an explicit `read_conversation` interaction with synthetic content;
-otherwise the unknown-tool error is the intended contract.
+An environment interaction mocks only the exact tool name it declares. An
+environment may also list `live_tools`: the unmocked tools and sub-agents that
+may execute live inside it. Any other unmocked tool call or sub-agent delegation
+then fails as a tool error that names the related tools the environment does
+answer, and nothing live runs. Without `live_tools`, every other registered tool
+follows its ordinary AgentFlow implementation, including its usual credentials,
+permissions, approvals, provider calls, and side effects. That mode is not an
+egress sandbox: an eval that calls a real tool may make paid provider requests
+or change external data. Add an interaction for a tool only when the eval should
+replace that tool's real implementation with controlled environment data.
+
+A format 2 interaction marked `"no_match": "empty"` answers a call to its tool
+when no other interaction does, including a call whose query matched a rule that
+is scoped to other arguments (optionally narrowed with `match_arguments`, such as
+`{"action": "search"}`). Declare it on search and list tools with the tool's
+empty result. Leave it off exact lookups and writes, so a wrong id or argument
+stays an `EVAL_ENVIRONMENT_ARGUMENT_MISMATCH`.
 
 ### Extension database migrations
 

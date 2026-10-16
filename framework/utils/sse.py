@@ -26,6 +26,7 @@ from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, Art
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
@@ -189,6 +190,8 @@ def _primary_custom_metric_metadata(custom_metrics: Any) -> dict[str, Any]:
     context_usage = public_context_usage_from_metrics(custom_metrics)
     if context_usage is not None:
         metadata["primary_context_usage"] = context_usage
+    if custom_metrics.get(DEBUG_CAPTURE_METRIC_KEY) is True:
+        metadata[DEBUG_CAPTURE_METRIC_KEY] = True
     return metadata
 
 

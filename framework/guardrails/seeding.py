@@ -53,21 +53,17 @@ async def seed_default_guardrails_for_agent(
         default_definitions = tuple(
             definition for definition in load_guardrail_definitions() if definition.assigned_by_default
         )
-        for definition in default_definitions:
-            await db.assign_guardrail_if_absent_in_session(session, agent_id, definition.id)
+        await db.assign_guardrails_if_absent_in_session(session, agent_id, [item.id for item in default_definitions])
         return len(default_definitions)
 
     selected = set(guardrail_ids)
     await db.validate_guardrail_assignments_in_session(session, agent_id, list(guardrail_ids))
-    for guardrail_id in guardrail_ids:
-        await db.assign_guardrail_if_absent_in_session(session, agent_id, guardrail_id)
-    for definition in load_guardrail_definitions():
-        if definition.id not in selected:
-            await db.assign_guardrail_if_absent_in_session(
-                session,
-                agent_id,
-                definition.id,
-                is_active=False,
-                assignment_source=USER_ASSIGNMENT_SOURCE,
-            )
+    await db.assign_guardrails_if_absent_in_session(session, agent_id, list(guardrail_ids))
+    await db.assign_guardrails_if_absent_in_session(
+        session,
+        agent_id,
+        [definition.id for definition in load_guardrail_definitions() if definition.id not in selected],
+        is_active=False,
+        assignment_source=USER_ASSIGNMENT_SOURCE,
+    )
     return len(guardrail_ids)

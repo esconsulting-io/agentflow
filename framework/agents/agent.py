@@ -81,7 +81,7 @@ from framework.context.tool_context import (
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
-from framework.evals.live_tools import is_fixture_tool_usable
+from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -110,7 +110,7 @@ from framework.llm.litellm_service import (
 from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningEffortValue,
-    configured_llm_reasoning,
+    agent_turn_reasoning,
     normalize_supported_model_id,
 )
 from framework.llm.response_formats import (
@@ -124,6 +124,7 @@ from framework.models.agent_models import AgentConfig, ReflectionResult
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
+    RESULT_SEGMENT_DISCARD_KEY,
     Event,
     EventMetadata,
     EventType,
@@ -142,7 +143,7 @@ from framework.prompts.context_aggregation import defer_next_attached_document
 from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
-from framework.services.artifact_service import artifact_creator_part_id
+from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
@@ -160,7 +161,11 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
+from framework.tools.tool import (
+    TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
+    TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
+    Tool,
+)
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
@@ -1405,7 +1410,7 @@ class Agent(PromptMixin, Executable):
     ) -> list[dict[str, Any]]:
         from framework.extensions.contributions import extension_contribution_registry
 
-        fixture_set = request_context.eval_fixture_set if request_context is not None else None
+        eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
         # A delegated child that runs in the background, or for a caller that
         # cannot answer prompts, has no user to ask. A blocking in-process child
@@ -1435,18 +1440,15 @@ class Agent(PromptMixin, Executable):
                 extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
                 continue
-            if fixture_set is not None:
-                if tool is None:
-                    continue
-                if tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) and not is_fixture_tool_usable(
-                    tool_name, fixture_set=fixture_set
-                ):
-                    continue
+            if eval_environment is not None and tool is None:
+                continue
             if not executable_is_enabled_by_runtime_decisions(
                 resource_decisions,
                 executable=tool,
                 resource_name=tool_name,
             ):
+                continue
+            if getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY:
                 continue
             if (
                 not goal_mode_active
@@ -1687,16 +1689,16 @@ class Agent(PromptMixin, Executable):
             llm_config["temperature"] = params.temperature
         if params.max_tokens is not None:
             llm_config["max_tokens"] = params.max_tokens
-        # AgentConfig still accepts the legacy ``reasoning_effort`` key at its
-        # authoring/read boundary. Convert it once before the run state is built
-        # so the execution pipeline has one semantic reasoning contract. The
+        # The request's reasoning applies to the agent the caller runs: the
+        # chat agent of a user turn, never its delegated children (they receive
+        # only an explicit tool value). Without one, the agent's configured
+        # intent wins, else the effective model's catalog default. The
         # prompt-cache pre-warm resolves the same helper so it warms the prefix
         # this turn reads.
-        configured_reasoning = configured_llm_reasoning(llm_config)
-        if params.reasoning is not None:
-            llm_config["reasoning"] = params.reasoning
-        elif configured_reasoning is not None:
-            llm_config["reasoning"] = configured_reasoning
+        turn_model = resolved_tenant_model.model if resolved_tenant_model is not None else llm_config["model"]
+        llm_config["reasoning"] = (
+            params.reasoning if params.reasoning is not None else agent_turn_reasoning(llm_config, turn_model)
+        )
         llm_config.pop("reasoning_effort", None)
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")
@@ -1786,6 +1788,8 @@ class Agent(PromptMixin, Executable):
                 return None
 
         def _schedule_context_usage_snapshot() -> None:
+            if not context.persist_trace_phases:
+                return
             task = fire_and_forget(
                 _build_context_usage_snapshot(
                     messages=create_response_kwargs["messages"],
@@ -2038,7 +2042,7 @@ class Agent(PromptMixin, Executable):
             _persist_aborted_phase(prepare_stream_phase, exc)
             raise
         open_stream_result = {"attempts": 0}
-        # Debug / agent-lab streams deliver open-window diagnostics live so the
+        # Debug streams deliver open-window diagnostics live so the
         # provider-connect window is not silent. The default path keeps the inline
         # await (those events are filtered at the SSE boundary anyway) and never
         # registers a channel, so it pays no extra cost.
@@ -3790,10 +3794,10 @@ class Agent(PromptMixin, Executable):
         ):
             # Resolve the catalog once. ``_prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
-            # the fields the runtime tool filter reads -- ``eval_fixture_set``,
-            # ``goal_mode_active``, ``agent_invocation_mode`` and ``interactive_client`` -- round-trip
-            # through ``RuntimeContext.copy()`` unchanged, so re-resolving
-            # afterwards reproduced this exact list over the full catalog every turn.
+            # the two fields the runtime tool filter reads --
+            # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
+            # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
+            # reproduced this exact list over the full catalog every turn.
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
             visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
                 cached_tools,
@@ -3991,12 +3995,12 @@ class Agent(PromptMixin, Executable):
         user_message: dict[str, Any] = {"role": MessageRole.USER, "content": history_user_content}
         # Time reaches the model only through ``<sent_at/>`` anchors, so this
         # message is always stamped -- there is no trailing datetime block left
-        # to cover a run whose trigger was never persisted. The wall clock is
-        # read here, once for the whole run, and is used only when no persisted
-        # part timestamp applies.
+        # to cover a run whose trigger was never persisted. The conversation
+        # clock is read here, once for the whole run, and is used only when no
+        # persisted part timestamp applies.
         user_message[USER_TURN_STARTED_AT_KEY] = resolve_user_turn_started_at(
             user_turn_started_at,
-            utc_now_aware(),
+            eval_environment_now(request_context.eval_environment),
         )
         context.conversation_history.append(user_message)
 
@@ -4753,16 +4757,7 @@ class Agent(PromptMixin, Executable):
                         "turn": ts.turn,
                     },
                 )
-                failed_part_id = context.assistant_message_state_part_id
-                if failed_part_id == attempt_start_assistant_part_id:
-                    failed_part_id = None
-                if failed_part_id:
-                    try:
-                        await ExecutionService.supersede_assistant_message_state(failed_part_id)
-                    except Exception as cleanup_exc:  # noqa: BLE001 — retry cleanup must not mask the stream error
-                        _record_context_error(context, "Agent.supersede retried stream failure row", cleanup_exc)
-                    context.assistant_message_state_part_id = None
-                    context.assistant_message_state = None
+                await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
 
                 # ``ts.turn`` was incremented before the LLM call. A retried
                 # stream made no client-visible progress, so reuse the same
@@ -4783,6 +4778,34 @@ class Agent(PromptMixin, Executable):
                     error_type=type(exc).__name__,
                 ):
                     yield retry_event, None
+                yield None, TurnOutcome.CONTINUE
+                return
+            except ArtifactPresentationContractError as exc:
+                # The model presented an artifact the run cannot resolve. Like a
+                # rejected final candidate, the reply is discarded and the model
+                # gets the error as feedback — once; a second violation fails.
+                if ts.artifact_contract_repaired:
+                    raise
+                ts.artifact_contract_repaired = True
+                await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
+                ts.refund_empty_response_turn()
+                context.conversation_history.append(
+                    _active_turn_system_message(
+                        f"Your reply was not delivered: {exc} Create the artifact with its tool before "
+                        "presenting it, or remove the reference, and reply again."
+                    )
+                )
+                yield (
+                    self._turn_status_event(
+                        context,
+                        {
+                            "status": "repairing_artifact_contract",
+                            "error_type": type(exc).__name__,
+                            RESULT_SEGMENT_DISCARD_KEY: context.call_id,
+                        },
+                    ),
+                    None,
+                )
                 yield None, TurnOutcome.CONTINUE
                 return
         if turn_result is None:
@@ -5002,6 +5025,19 @@ class Agent(PromptMixin, Executable):
             ),
             TurnOutcome.FAIL,
         )
+
+    @staticmethod
+    async def _supersede_failed_attempt_row(context: ExecutionContext, attempt_start_part_id: str | None) -> None:
+        """Retire the durable text row a failed, about-to-be-retried attempt wrote."""
+        failed_part_id = context.assistant_message_state_part_id
+        if not failed_part_id or failed_part_id == attempt_start_part_id:
+            return
+        try:
+            await ExecutionService.supersede_assistant_message_state(failed_part_id)
+        except Exception as cleanup_exc:  # noqa: BLE001 — retry cleanup must not mask the original failure
+            _record_context_error(context, "Agent.supersede retried attempt row", cleanup_exc)
+        context.assistant_message_state_part_id = None
+        context.assistant_message_state = None
 
     def _append_turn_budget_warning_message(
         self,
@@ -5415,6 +5451,33 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[tuple[Event | None, _FinalCandidateAssessment | None]]:
         """Run every blocking final-response check before a draft is published."""
         if response_format is not None:
+            if turn_result.finish_reason == "length":
+                self._record_final_finish_reason(context, turn_result.finish_reason)
+                await self._discard_candidate_response(
+                    context=context,
+                    run_state=run_state,
+                    turn_result=turn_result,
+                    reflection_rejected=False,
+                )
+                yield (
+                    None,
+                    _FinalCandidateAssessment(
+                        terminal_event=Event.error(
+                            call_id=context.call_id,
+                            error_message=(
+                                "The model reached its output token limit before the structured response completed. "
+                                "Increase the output token limit or reduce reasoning effort before retrying."
+                            ),
+                            error_type="ResponseOutputLimitExceeded",
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            seq=context.next_seq(),
+                            metadata=context.metadata,
+                        ),
+                        response_guardrail_attempts=response_guardrail_attempts,
+                    ),
+                )
+                return
             try:
                 validate_response(turn_result.content, response_format)
             except ResponseFormatValidationError as exc:

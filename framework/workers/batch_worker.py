@@ -12,10 +12,14 @@ Or deployed as an ECS task with TENANT environment override.
 import argparse
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
+from functools import partial
 import json
+import math
 import os
 import time
 from typing import Any
+
+from pydantic import ValidationError
 
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import (
@@ -40,10 +44,14 @@ from framework.batch.processor import (
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
+from framework.budget.context import BudgetContext, budget_context_scope
+from framework.context.tool_context import service_principal_context
 from framework.llm.model_registry import is_initial_catalog_refresh_complete, is_model_catalog_ready
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
+from framework.security.redaction import redact_text
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
+from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.base import PollingWorker, TenantWorker
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
@@ -70,10 +78,11 @@ def _positive_float_env(name: str, default: float) -> float:
         return default
     try:
         parsed = float(value)
-    except ValueError:
-        logger.warning(f"Ignoring invalid numeric value for {name}: {value!r}")
-        return default
-    return max(0.1, parsed)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1") from exc
+    if not math.isfinite(parsed) or parsed < 0.1:
+        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1")
+    return parsed
 
 
 def batch_worker_poll_interval_seconds() -> float:
@@ -139,14 +148,23 @@ class BatchJobWorker(PollingWorker):
                     extra={"job_id": jid, "error": str(task.exception())},
                 )
 
-    async def _mark_dispatch_failed(self, job_id: str, error: str, claim_generation: int = 0) -> None:
+    async def _mark_dispatch_failed(
+        self,
+        job_id: str,
+        error: str,
+        claim_generation: int = 0,
+        on_preclaim_failure: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> None:
         try:
-            failed = await fail_queued_job_if_generation(
-                job_id=job_id,
-                claim_generation=claim_generation,
-                error=error,
-            )
-        except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
+            if on_preclaim_failure is None:
+                failed = await fail_queued_job_if_generation(
+                    job_id=job_id,
+                    claim_generation=claim_generation,
+                    error=error,
+                )
+            else:
+                failed = await on_preclaim_failure(error)
+        except Exception as exc:  # noqa: BLE001 — terminal recovery must be best-effort and observable.
             logger.error(
                 "Failed to terminalize queued batch job after dispatch failure",
                 exc_info=True,
@@ -164,7 +182,7 @@ class BatchJobWorker(PollingWorker):
             return
         if not failed:
             logger.info(
-                "Skipped stale batch dispatch failure after job state advanced",
+                "Skipped batch dispatch failure because the queued job generation changed",
                 event="batch_job_preclaim_failure_stale",
                 data={
                     "job_id": job_id,
@@ -179,6 +197,7 @@ class BatchJobWorker(PollingWorker):
         operation: str,
         awaitable_factory: Callable[[], Awaitable[Any]],
         claim_generation: int = 0,
+        on_preclaim_failure: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         try:
             await awaitable_factory()
@@ -198,7 +217,7 @@ class BatchJobWorker(PollingWorker):
                 },
                 exc_info=True,
             )
-            await self._mark_dispatch_failed(job_id, str(exc), claim_generation)
+            await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)
         # A processor normally owns terminal state after ``mark_processing``.
         # If it raises before claiming, however, the row is still queued and the
         # next poll would dispatch it forever. Best-effort terminalization is
@@ -218,7 +237,7 @@ class BatchJobWorker(PollingWorker):
                 },
                 exc_info=True,
             )
-            await self._mark_dispatch_failed(job_id, str(exc), claim_generation)
+            await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)
 
     def _dispatch_background_job(
         self,
@@ -228,6 +247,7 @@ class BatchJobWorker(PollingWorker):
         task_name: str,
         awaitable_factory: Callable[[], Awaitable[Any]],
         claim_generation: int = 0,
+        on_preclaim_failure: Callable[[str], Awaitable[bool]] | None = None,
     ) -> bool:
         existing_task = self._async_job_tasks.get(job_id)
         if existing_task is not None and not existing_task.done():
@@ -240,7 +260,13 @@ class BatchJobWorker(PollingWorker):
 
         runner: Coroutine[Any, Any, None] | None = None
         try:
-            runner = self._run_background_job(job_id, operation, awaitable_factory, claim_generation)
+            runner = self._run_background_job(
+                job_id,
+                operation,
+                awaitable_factory,
+                claim_generation,
+                on_preclaim_failure,
+            )
             task = asyncio.create_task(
                 runner,
                 name=task_name,
@@ -285,8 +311,14 @@ class BatchJobWorker(PollingWorker):
         try:
             self._reap_finished_tasks()
 
-            await recover_stale_batch_jobs(tenant_id=self.tenant)
+            recovered_batch_jobs = await recover_stale_batch_jobs(tenant_id=self.tenant)
             recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
+            if recovered_batch_jobs or recovered_jobs:
+                _metrics.increment(
+                    "worker.batch.stale_jobs_recovered",
+                    value=recovered_batch_jobs + recovered_jobs,
+                    tags=tags,
+                )
             if recovered_jobs:
                 logger.warning(
                     "Recovered stale async batch jobs",
@@ -312,6 +344,12 @@ class BatchJobWorker(PollingWorker):
             pending_jobs = await get_pending_jobs(tenant_id=self.tenant, include_request_payload=False)
 
             if pending_jobs:
+                oldest_created_at = min(job["created_at"] for job in pending_jobs)
+                _metrics.histogram(
+                    "worker.batch.oldest_queue_age_ms",
+                    max(0.0, (utc_now_aware() - oldest_created_at).total_seconds() * 1000.0),
+                    tags=tags,
+                )
                 logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
                 for job in pending_jobs:
                     await self._process_job(job)
@@ -368,27 +406,63 @@ class BatchJobWorker(PollingWorker):
                 logger.warning(f"Failed to parse job metadata as JSON: {e}", extra={"job_id": job_id})
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
 
+        on_preclaim_failure: Callable[[str], Awaitable[bool]] | None = None
         try:
             claim_generation = job.get("claim_generation", 0)
             if type(claim_generation) is not int or claim_generation < 0:
                 raise ValueError("Batch job claim_generation must be a non-negative integer")
+            if operation == "evaluation_run":
+                config = metadata.get("config") if isinstance(metadata, dict) else None
+                run_id = config.get("run_id") if isinstance(config, dict) else None
+                if isinstance(run_id, str):
+
+                    async def fail_evaluation_run(error: str) -> bool:
+                        from framework.services.evaluation_run_service import EvaluationRunService
+
+                        return await EvaluationRunService.fail_run(
+                            run_id=run_id,
+                            job_id=job_id,
+                            error=redact_text(error, max_chars=500),
+                            failed_claim_generation=claim_generation,
+                        )
+
+                    on_preclaim_failure = fail_evaluation_run
             request_payload = _request_payload_from_job(job, metadata if isinstance(metadata, dict) else None)
-            if operation == "kb_ingest":
+            if operation in ("kb_ingest", "kb_refresh", "kb_reindex"):
                 from framework.batch.processor import process_kb_ingest_job
 
-                dispatched = self._dispatch_background_job(
-                    job_id=job_id,
-                    claim_generation=claim_generation,
-                    operation="kb_ingest",
-                    task_name=f"kb_ingest_{job_id}",
-                    awaitable_factory=lambda: process_kb_ingest_job(
-                        job_id=job_id,
-                        request_payload=request_payload,
-                        tenant_id=self.tenant,
-                    ),
+                kb_processor = (
+                    process_kb_ingest_job
+                    if operation == "kb_ingest"
+                    else partial(process_kb_index_job, operation=operation)
                 )
+                try:
+                    budget_context = BudgetContext.model_validate(
+                        metadata.get("budget_context") if isinstance(metadata, dict) else None
+                    )
+                except ValidationError:
+                    await self._mark_dispatch_failed(
+                        job_id, "KB indexing job has no valid trusted budget context", claim_generation
+                    )
+                    return
+                # The task inherits these ContextVars when created; the poll loop does not retain them.
+                with service_principal_context(self.tenant), budget_context_scope(budget_context):
+                    dispatched = self._dispatch_background_job(
+                        job_id=job_id,
+                        claim_generation=claim_generation,
+                        operation=operation,
+                        task_name=f"{operation}_{job_id}",
+                        awaitable_factory=lambda: kb_processor(
+                            job_id=job_id,
+                            request_payload=request_payload,
+                            tenant_id=self.tenant,
+                        ),
+                    )
                 if dispatched:
-                    logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
+                    logger.info(
+                        "Dispatched funded KB job",
+                        data={"job_id": job_id, "operation": operation, "tenant": self.tenant},
+                    )
             elif operation == "kb_create":
                 if not isinstance(request_payload.get("operation_id"), str):
                     raise ValueError("KB creation job is missing operation_id")
@@ -413,24 +487,6 @@ class BatchJobWorker(PollingWorker):
                 )
                 if dispatched:
                     logger.info("Dispatched KB creation job", extra={"job_id": job_id, "tenant": self.tenant})
-            elif operation in ("kb_refresh", "kb_reindex"):
-                dispatched = self._dispatch_background_job(
-                    job_id=job_id,
-                    claim_generation=claim_generation,
-                    operation=operation,
-                    task_name=f"{operation}_{job_id}",
-                    awaitable_factory=lambda: process_kb_index_job(
-                        job_id=job_id,
-                        request_payload=request_payload,
-                        tenant_id=self.tenant,
-                        operation=operation,
-                    ),
-                )
-                if dispatched:
-                    logger.info(
-                        "Dispatched KB index job",
-                        extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
-                    )
             elif operation == "system_kb_reindex":
                 from framework.knowledge.system_kb_reindex_job import process_system_kb_reindex_job
 
@@ -465,12 +521,37 @@ class BatchJobWorker(PollingWorker):
                         job_id=job_id,
                         request_payload=request_payload,
                         tenant_id=self.tenant,
+                        budget_context=(metadata.get("budget_context") if isinstance(metadata, dict) else None),
                     ),
                 )
                 if dispatched:
                     logger.info(
                         "Dispatched Agent Lab recommendation job",
                         extra={"job_id": job_id, "tenant": self.tenant},
+                    )
+            elif operation == "evaluation_run":
+                from app.endpoints.evals import process_evaluation_run_job
+
+                run_id = request_payload.get("run_id")
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    claim_generation=claim_generation,
+                    operation=operation,
+                    task_name=f"evaluation_run_{job_id}",
+                    on_preclaim_failure=on_preclaim_failure,
+                    awaitable_factory=lambda: process_evaluation_run_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        budget_context=(metadata.get("budget_context") if isinstance(metadata, dict) else None),
+                        tenant_id=self.tenant,
+                        user_id=job.get("created_by_user_id"),
+                    ),
+                )
+                if dispatched:
+                    logger.info(
+                        "Dispatched evaluation run",
+                        event="evaluation_run_dispatched",
+                        data={"job_id": job_id, "tenant": self.tenant},
                     )
             elif operation in ASYNC_JOB_OPERATIONS:
                 async_request_payload = dict(request_payload)
@@ -538,7 +619,7 @@ class BatchJobWorker(PollingWorker):
                 extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc)},
             )
             _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:error"])
-            await self._mark_dispatch_failed(job_id, str(exc), claim_generation)
+            await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)
 
     async def _poll_provider_job(self, claim: SubmittedProviderJobClaim) -> None:
         job = claim.job
@@ -567,6 +648,7 @@ class SingleBatchJobWorker(TenantWorker):
     Usage:
         export TENANT=acme-corp
         export JOB_ID=job-12345
+        export WORKER_MODE=web
         uv run python -m framework.workers.batch_worker --single
     """
 
@@ -597,6 +679,8 @@ class SingleBatchJobWorker(TenantWorker):
         # Process using the same logic as BatchJobWorker
         worker = BatchJobWorker(tenant=self.tenant)
         await worker._process_job(job)
+        if task := worker._async_job_tasks.get(self.job_id):
+            await task
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -614,6 +698,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+async def _run_single_batch_job(worker: SingleBatchJobWorker) -> None:
+    """Run a one-shot job with the same runtime initialization as the API."""
+    from app.asgi import app
+    from framework.database.connection import tenant_context
+
+    async with app.router.lifespan_context(app), tenant_context(worker.tenant):
+        await worker.start()
+
+
 # CLI entry point
 if __name__ == "__main__":
     parser = _build_arg_parser()
@@ -621,12 +714,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.single:
-        worker = SingleBatchJobWorker()
+        asyncio.run(_run_single_batch_job(SingleBatchJobWorker()))
     else:
         worker = BatchJobWorker()
         if args.max_iterations:
             worker.max_iterations = args.max_iterations
         if args.poll_interval:
             worker.poll_interval = args.poll_interval
-
-    worker.run_sync()
+        worker.run_sync()

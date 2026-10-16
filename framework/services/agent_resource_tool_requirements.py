@@ -5,11 +5,8 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
-from framework.skills.validation import validate_skill_required_tools
-from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, SKILL_LOADER_TOOL_NAME
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 
@@ -26,10 +23,8 @@ async def _current_resource_ids_in_session(
             SELECT
                 ARRAY(
                     SELECT at.tool_id::text FROM agent_tools at
-                    JOIN tools t ON t.id = at.tool_id
                     WHERE at.agent_id = :agent_id
                       AND at.is_active = true
-                      AND t.is_active = true
                 ) AS tool_ids,
                 ARRAY(
                     SELECT knowledge_base_id::text FROM agent_knowledge_bases
@@ -50,123 +45,6 @@ async def _current_resource_ids_in_session(
     return list(row.tool_ids), list(row.kb_ids), list(row.skill_ids), list(row.artifact_ids)
 
 
-async def _expand_required_tool_ids_in_session(
-    session: AsyncSession,
-    *,
-    tool_ids: list[str],
-    kb_ids: list[str],
-    skill_ids: list[str],
-    artifact_ids: list[str],
-) -> list[str]:
-    """Add exact active tool IDs required by the proposed resource set."""
-    required_names: list[str] = []
-    if kb_ids:
-        required_names.extend(KB_CAPABILITY_TOOL_NAMES)
-    if skill_ids:
-        required_names.append(SKILL_LOADER_TOOL_NAME)
-    if artifact_ids:
-        required_names.append(ARTIFACT_LOADER_TOOL_NAME)
-
-    if skill_ids:
-        # ``enabled`` is runtime visibility, not referential integrity: an assigned
-        # skill still requires its tools even while catalog-disabled, so requirements
-        # follow assignment (``is_active``) and ignore the ``enabled`` flag.
-        skill_rows = await session.execute(
-            text("""
-                SELECT required_tools
-                FROM skills
-                WHERE id::text = ANY(CAST(:skill_ids AS text[])) AND is_active = true
-            """),
-            {"skill_ids": skill_ids},
-        )
-        for row in skill_rows.fetchall():
-            required_names.extend(validate_skill_required_tools(row.required_tools))
-
-    ordered_names = list(dict.fromkeys(required_names))
-    if not ordered_names:
-        return list(tool_ids)
-
-    tool_rows = await session.execute(
-        text("SELECT id::text, name FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) AND is_active = true"),
-        {"tool_names": ordered_names},
-    )
-    ids_by_name = {row.name: row.id for row in tool_rows.fetchall()}
-
-    missing = [name for name in ordered_names if name not in ids_by_name]
-    if missing:
-        raise ValueError(f"Required tools are missing or inactive: {', '.join(missing)}")
-
-    expanded = list(tool_ids)
-    selected_ids = set(expanded)
-    for name in ordered_names:
-        # KB convergence owns implicit capability rows; explicit ids are already in ``expanded``.
-        if kb_ids and name in KB_CAPABILITY_TOOL_NAMES:
-            continue
-        tool_id = ids_by_name[name]
-        if tool_id not in selected_ids:
-            expanded.append(tool_id)
-            selected_ids.add(tool_id)
-    return expanded
-
-
-async def expand_required_tool_ids(
-    db: Any,
-    *,
-    tool_ids: list[str],
-    kb_ids: list[str],
-    skill_ids: list[str],
-    artifact_ids: list[str],
-) -> list[str]:
-    """Add exact active tool IDs required by the proposed resource set."""
-    async with db.async_session_factory() as session:
-        return await _expand_required_tool_ids_in_session(
-            session,
-            tool_ids=tool_ids,
-            kb_ids=kb_ids,
-            skill_ids=skill_ids,
-            artifact_ids=artifact_ids,
-        )
-
-
-async def resolve_agent_tool_snapshot(
-    session: AsyncSession,
-    agent_id: str,
-    *,
-    requested_tool_ids: list[str] | None,
-    requested_kb_ids: list[str] | None,
-    requested_skill_ids: list[str] | None,
-    requested_artifact_ids: list[str] | None,
-) -> tuple[list[str], bool]:
-    """Resolve the exact tool snapshot for a partial resource update.
-
-    ``None`` means the field was not part of the request (keep the current
-    assignment); a list (even empty) replaces it. The current snapshot is read
-    and required tools are expanded inside the caller's transaction, after
-    taking the agent advisory lock, so a resource attach committed concurrently
-    (e.g. a skill attach that converges its required tools) is observed here
-    instead of being clobbered by a stale desired list.
-
-    Returns ``(expanded_tool_ids, preserve_sources)`` where ``preserve_sources``
-    is True when tools were not explicitly requested, so the assignment writer
-    keeps existing provenance rather than stamping the snapshot as user-owned.
-    """
-    await acquire_locks(session, [agent_lock_key(agent_id)])
-    current_tool_ids, current_kb_ids, current_skill_ids, current_artifact_ids = await _current_resource_ids_in_session(
-        session, agent_id
-    )
-    expansion_kb_ids = []
-    if requested_tool_ids is not None:
-        expansion_kb_ids = requested_kb_ids if requested_kb_ids is not None else current_kb_ids
-    expanded = await _expand_required_tool_ids_in_session(
-        session,
-        tool_ids=requested_tool_ids if requested_tool_ids is not None else current_tool_ids,
-        kb_ids=expansion_kb_ids,
-        skill_ids=requested_skill_ids if requested_skill_ids is not None else current_skill_ids,
-        artifact_ids=requested_artifact_ids if requested_artifact_ids is not None else current_artifact_ids,
-    )
-    return expanded, requested_tool_ids is None
-
-
 def _with_resource_id(current_ids: list[str], resource_id: str) -> list[str]:
     if resource_id in current_ids:
         return current_ids
@@ -183,7 +61,7 @@ async def attach_agent_resource_with_required_tools(
     """Atomically attach one resource and converge its required tools."""
     async with db.async_session_factory() as session:
         await acquire_locks(session, [agent_lock_key(agent_id)])
-        tool_ids, kb_ids, skill_ids, artifact_ids = await _current_resource_ids_in_session(session, agent_id)
+        _tool_ids, kb_ids, skill_ids, _artifact_ids = await _current_resource_ids_in_session(session, agent_id)
         proposed_kb_ids = _with_resource_id(kb_ids, resource_id) if resource_type == "knowledge_base" else kb_ids
         if resource_type == "knowledge_base":
             proposed_kb_ids = await validate_knowledge_base_ids(
@@ -194,25 +72,9 @@ async def attach_agent_resource_with_required_tools(
                 lock_for_assignment=True,
             )
         proposed_skill_ids = _with_resource_id(skill_ids, resource_id) if resource_type == "skill" else skill_ids
-        proposed_artifact_ids = (
-            _with_resource_id(artifact_ids, resource_id) if resource_type == "artifact" else artifact_ids
-        )
-        expanded_tool_ids = await _expand_required_tool_ids_in_session(
-            session,
-            tool_ids=tool_ids,
-            kb_ids=proposed_kb_ids,
-            skill_ids=proposed_skill_ids,
-            artifact_ids=proposed_artifact_ids,
-        )
-
-        # KB capability convergence owns its assignment marker and respects a
-        # durable user disable, so do not pre-create those rows as user-owned.
-        # Skill/artifact requirements have no separate lifecycle owner and are
-        # therefore added through the preserve-source snapshot path.
         await db.replace_agent_assignments_in_session(
             session,
             agent_id,
-            tool_ids=None if resource_type == "knowledge_base" else expanded_tool_ids,
             kb_ids=proposed_kb_ids if resource_type == "knowledge_base" else None,
             skill_ids=proposed_skill_ids if resource_type == "skill" else None,
             artifact_ids=[resource_id] if resource_type == "artifact" else None,

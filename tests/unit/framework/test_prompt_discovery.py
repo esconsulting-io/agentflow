@@ -287,7 +287,7 @@ def test_skip_existing_keeps_first_registered_block(tmp_path: Path):
 
     assert result.count == 0
     assert result.errors == {}
-    assert prompt_block_registry.render_block_sync("collision") == "<collision>\nFramework body.\n</collision>"
+    assert prompt_block_registry.render_block_sync("collision") == "<collision>\n\nFramework body.\n\n</collision>"
 
 
 def test_skip_existing_only_skips_blocks_registered_before_this_root(tmp_path: Path):
@@ -358,5 +358,5 @@ def test_skip_existing_restores_existing_block_when_dynamic_prompt_alias_collide
     assert str(folder) in result.errors
     assert (
         prompt_block_registry.render_block_sync("framework_block")
-        == "<framework_block>\nFramework body.\n</framework_block>"
+        == "<framework_block>\n\nFramework body.\n\n</framework_block>"
     )

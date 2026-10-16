@@ -89,7 +89,6 @@ from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
 from framework.services import agent_chat_runtime
-from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
 from framework.services.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     require_active_sub_agent_relationships,
@@ -101,6 +100,7 @@ from framework.services.agent_tool_assignment_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     terminal_outcome_from_metadata,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
@@ -201,7 +201,7 @@ async def _complete_direct_tool_execution_part(
         # worker on exponential backoff, so letting the handler stamp its own
         # clock folds that lag into the row's ``duration_ms``.
         payload = {
-            "part_id": call_id,
+            "part_id": build_execution_part_id(conversation_id, call_id),
             "output_data": output_data,
             "error_info": error_info if status == "failed" else None,
             "status": status,
@@ -521,11 +521,9 @@ async def run_tool_directly(
                 )
             ).conversation
             conversation_id = conversation.id
-            # Opt-in debug capture only: Agent Lab child lanes keep phase rows
-            # for waterfall debugging, and any request may opt in via debug. The
-            # same flag gates LLM request snapshots via the request-scoped
-            # contextvar the run task inherits.
-            persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+            # The same explicit debug flag gates phase rows and LLM request
+            # snapshots via the request-scoped contextvar the run task inherits.
+            persist_trace_phases = request.debug
             request_debug_capture.set(persist_trace_phases)
             lifecycle.runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
@@ -795,6 +793,7 @@ async def run_sub_agent_directly(
         if requested_conversation_id is None and origin_id is not None:
             resolve_result = await _resolve_origin_conversation_before_sync(
                 current_user=current_user,
+                owner_user_id=current_user.user_id,
                 agent_id=sub_agent_db_id,
                 title="New Conversation",
                 metadata=conv_metadata,
@@ -831,9 +830,9 @@ async def run_sub_agent_directly(
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
-        # Opt-in debug capture only (Agent Lab child lane or request.debug); the
-        # flag also gates LLM request snapshots via the inherited contextvar.
-        persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+        # The explicit debug flag gates phase rows and LLM request snapshots via
+        # the inherited request-scoped contextvar.
+        persist_trace_phases = request.debug
         request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
 

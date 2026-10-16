@@ -26,6 +26,7 @@ from framework.prompts.resource_catalogs import render_artifact_catalog
     scope_key=make_scope_key(get_artifacts),
     configurable=True,
     cache_scope="tenant",
+    supports_evaluation=True,
 )
 async def render() -> str:
     return await render_catalog_block(

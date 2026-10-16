@@ -6,11 +6,12 @@ from contextvars import ContextVar
 from typing import Any
 
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
-from framework.budget.funder_delivery import deliver_funder_events, recover_funder_reservations
+from framework.budget.funder_delivery import deliver_funder_events, expire_unknown_holds, recover_funder_reservations
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
 from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
+from framework.budget.unknown_holds import settle_unknown_from_openrouter
 from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
@@ -22,13 +23,25 @@ _authority: ContextVar[FunderRedisAuthority] = ContextVar("funder_recovery_autho
 
 
 async def _recover(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    from config import settings as config
+
     count = await recover_funder_reservations(get_async_session, tenant_id=tenant_id)
+    expired = await expire_unknown_holds(
+        get_async_session, tenant_id=tenant_id, hold_seconds=config.AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS * 3600
+    )
+    resolved = await settle_unknown_from_openrouter(get_async_session, _authority.get().redis, tenant_id=tenant_id)
     policies = await deliver_due_policy_changes(get_async_session, _authority.get())
-    return {"unknown_retained": count, "policy_changes": policies}
+    return {
+        "unknown_retained": count,
+        "unknown_settled_from_provider": resolved,
+        "unknown_holds_expired": expired,
+        "policy_changes": policies,
+    }
 
 
 async def _deliver(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     await _users(tenant_id, only_missing=True)
+    await _runs(tenant_id, only_missing=True)
     count = await deliver_funder_events(get_async_session, _authority.get(), tenant_id=tenant_id)
     return {"delivered": count}
 
@@ -99,8 +112,39 @@ async def _users(tenant_id: str, *, only_missing: bool = False) -> bool:
         return False
 
 
+async def _runs(tenant_id: str, *, only_missing: bool = False) -> bool:
+    from config import settings as config
+    from framework.budget.identity import TenantShardIdentity
+    from framework.budget.run_budget import RunCounter, RunRedisCounter
+    from framework.budget.user_reconciliation import reconcile_runs
+
+    shard = TenantShardIdentity.from_tenant_database(
+        environment=config.settings.ENVIRONMENT,
+        tenant_database=tenant_id,
+    )
+    counter = RunCounter(shard, "baseline")
+    try:
+        if only_missing:
+            try:
+                await RunRedisCounter(_authority.get().redis).read(counter)
+                if not await _authority.get().redis.hget(counter.prefix + ":recovery", "requested"):
+                    return True
+            except AuthorityUnavailable:
+                pass
+        return await reconcile_runs(get_async_session, _authority.get(), tenant_id=tenant_id, shard=shard)
+    except Exception:
+        logger.error(
+            "Run Redis recovery unavailable; funder recovery continues",
+            event="run_budget_redis_reconciliation_unavailable",
+            data={"tenant_id": tenant_id},
+            exc_info=True,
+        )
+        return False
+
+
 async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     users = await _users(_tenant_id)
+    runs = await _runs(_tenant_id)
     try:
         async with asyncio.timeout(10):
             enrollment = await reconcile_missing_tenant_budget(get_async_session, _authority.get())
@@ -114,6 +158,7 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
     return {
         "enrollment": enrollment,
         "users": users,
+        "runs": runs,
         "rollover": rollover,
         "reconciliation": await reconcile_due_funders(get_async_session, _authority.get()),
     }

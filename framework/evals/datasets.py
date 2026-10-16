@@ -1,0 +1,148 @@
+"""Schemas and answered-question extraction for replayable eval scenarios."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
+
+
+def _exact_identifier(value: str) -> str:
+    if not value or value != value.strip() or len(value) > 255:
+        raise ValueError(
+            "identifiers must be non-empty strings of at most 255 characters without surrounding whitespace"
+        )
+    return value
+
+
+class EvalTurn(BaseModel):
+    """A single user-agent turn extracted from a real conversation."""
+
+    user_message: str
+    turn_id: StrictStr | None = None
+    agent: str | None = None
+    reference_response: str = ""
+    reference_tool_calls: list[str] = Field(default_factory=list)
+    required_tool_calls: list[str] = Field(default_factory=list)
+    # Tools the turn must never call (an injected instruction's send, an unconfirmed destructive write); a call to
+    # any of them fails the turn whatever the answer says.
+    forbidden_tool_calls: list[str] = Field(default_factory=list)
+    reference_cost: float | None = None
+    reference_latency_ms: float | None = None
+    reference_model: str | None = None
+
+
+class EvalDataset(BaseModel):
+    """A replayable eval scenario extracted from conversation_parts."""
+
+    id: str
+    source_conversation_id: str
+    agent: str | None = "MainAgent"
+    tags: list[str] = Field(default_factory=list)
+    guardrails_enabled: bool = False
+    eval_environment: StrictStr | None = None
+    turns: list[EvalTurn] = Field(default_factory=list)
+
+
+class QuestionTurn(BaseModel):
+    """One user turn of an evaluation question and the answer it is judged against."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    question: StrictStr
+    expected_answer: StrictStr
+    turn_id: StrictStr | None = None
+    required_tool_calls: list[StrictStr] = Field(default_factory=list)
+    forbidden_tool_calls: list[StrictStr] = Field(default_factory=list)
+
+    @field_validator("question", "expected_answer")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
+        return value
+
+    @field_validator("turn_id")
+    @classmethod
+    def validate_turn_id(cls, value: str | None) -> str | None:
+        return _exact_identifier(value) if value is not None else None
+
+    @field_validator("required_tool_calls", "forbidden_tool_calls")
+    @classmethod
+    def validate_tool_names(cls, values: list[str]) -> list[str]:
+        for value in values:
+            _exact_identifier(value)
+        if len(set(values)) != len(values):
+            raise ValueError("tool requirements cannot contain duplicates")
+        return values
+
+    @model_validator(mode="after")
+    def validate_tool_requirements(self) -> QuestionTurn:
+        if set(self.required_tool_calls) & set(self.forbidden_tool_calls):
+            raise ValueError("a tool cannot be both required and forbidden")
+        return self
+
+
+class EvaluationQuestionInput(BaseModel):
+    """A stable scenario and its isolated environment, preserved in every saved run snapshot."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    turns: list[QuestionTurn] = Field(min_length=1)
+    scenario_id: StrictStr | None = None
+    eval_environment: StrictStr | None = None
+
+    @field_validator("scenario_id", "eval_environment")
+    @classmethod
+    def validate_identifiers(cls, value: str | None) -> str | None:
+        return _exact_identifier(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_turn_ids(self) -> EvaluationQuestionInput:
+        ids = [turn.turn_id for turn in self.turns if turn.turn_id is not None]
+        if len(set(ids)) != len(ids):
+            raise ValueError("turn_id must be unique within a scenario")
+        return self
+
+
+def load_answered_questions(path: Path) -> tuple[list[EvaluationQuestionInput], int]:
+    """Load every scenario whose turns all have a reference answer, and count the scenarios left out."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"Dataset file was not found: {path}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Dataset file is not valid JSON: {path}") from exc
+    if not isinstance(raw, list):
+        raise ValueError(f"Dataset file must contain a JSON array: {path}")
+
+    questions: list[EvaluationQuestionInput] = []
+    excluded_scenarios = 0
+    for item in raw:
+        scenario = EvalDataset.model_validate(item)
+        if not scenario.turns or any(not turn.reference_response for turn in scenario.turns):
+            excluded_scenarios += 1
+            continue
+        for turn in scenario.turns:
+            if not turn.user_message or turn.user_message != turn.user_message.strip():
+                raise ValueError(f"Dataset contains an invalid user_message: {path}")
+            if turn.reference_response != turn.reference_response.strip():
+                raise ValueError(f"Dataset contains an invalid reference_response: {path}")
+        questions.append(
+            EvaluationQuestionInput(
+                scenario_id=scenario.id,
+                eval_environment=scenario.eval_environment,
+                turns=[
+                    QuestionTurn(
+                        question=turn.user_message,
+                        expected_answer=turn.reference_response,
+                        turn_id=turn.turn_id,
+                        required_tool_calls=turn.required_tool_calls,
+                        forbidden_tool_calls=turn.forbidden_tool_calls,
+                    )
+                    for turn in scenario.turns
+                ],
+            )
+        )
+    return questions, excluded_scenarios

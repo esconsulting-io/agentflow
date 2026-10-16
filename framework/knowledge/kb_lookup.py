@@ -40,9 +40,7 @@ _load_gates: dict[tuple[str, str], _LoadGate] = {}
 @asynccontextmanager
 async def _single_flight_kb_load(kb_id: str) -> AsyncIterator[None]:
     """Serialize one KB's hydration without blocking other tenants or KBs."""
-    from framework.database.connection import get_current_tenant
-
-    key = (get_current_tenant() or "_default", kb_id)
+    key = (kb_registry._tenant_key(), kb_id)
     gate = _load_gates.setdefault(key, _LoadGate())
     gate.users += 1
     try:
@@ -86,23 +84,36 @@ async def _resolve_record(
     runtime or let mutations proceed before their required source load completed.
     """
     kb_id = str(record.id)
+    from framework.evals.knowledge import knowledge_base_is_selected, resolve_knowledge_source
+
+    if not knowledge_base_is_selected(kb_id):
+        return None
+    source = await resolve_knowledge_source(kb_id)
     cached = kb_registry.get_by_id(kb_id)
+    if cached is not None and source is not None and cached._eval_source != source:
+        raise ValueError("eval knowledge source changed inside its generation")
     if cached is not None and not _is_stale(cached, record) and _runtime_is_ready(cached, load_source=load_source):
         return cached
 
     async with _single_flight_kb_load(kb_id):
         cached = kb_registry.get_by_id(kb_id)
+        if cached is not None and source is not None and cached._eval_source != source:
+            raise ValueError("eval knowledge source changed inside its generation")
         if cached is not None and not _is_stale(cached, record):
             if not _runtime_is_ready(cached, load_source=load_source):
                 await cached.initialize(load_source=load_source)
             return cached
 
         try:
-            kb = await KnowledgeBase.load_from_database(
-                kb_id,
-                include_unavailable=include_unavailable,
-            )
+            if source is None:
+                kb = await KnowledgeBase.load_from_database(kb_id, include_unavailable=include_unavailable)
+            else:
+                kb = await KnowledgeBase.load_from_database(
+                    kb_id, include_unavailable=include_unavailable, eval_source=source
+                )
         except Exception as e:  # noqa: BLE001 — keep serving the old instance on refresh failures
+            if source is not None:
+                raise
             if cached is not None and _runtime_is_ready(cached, load_source=load_source):
                 logger.warning(f"Failed to refresh stale KB {kb_id}; using cached instance: {e}")
                 return cached
@@ -121,6 +132,8 @@ async def _resolve_record(
                     await kb_registry.replace_runtime(cached, kb)
             except Exception as e:  # noqa: BLE001 — preserve the still-serving cached instance if refresh init fails
                 await _close_kb(kb)
+                if source is not None:
+                    raise
                 if _runtime_is_ready(cached, load_source=load_source):
                     logger.warning(f"Failed to initialize refreshed KB {kb_id}; using cached instance: {e}")
                     return cached

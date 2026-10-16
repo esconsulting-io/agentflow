@@ -2,7 +2,7 @@
 
 The public assistant metadata surface gets only the compact summary returned by
 ``public_context_usage_from_metrics``. Raw item text stays in the private detail
-payload and is exposed only through the debug-gated Agent Lab lane endpoint.
+payload and is exposed only through the debug-gated Agent Lab candidate endpoint.
 """
 
 from __future__ import annotations

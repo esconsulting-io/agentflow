@@ -673,7 +673,7 @@ class _NoScopedOverrides:
         return None
 
 
-class _FixtureBindingService:
+class _EvalBindingService:
     def __init__(self, owner_by_kb_id: dict[str, dict[str, str]]) -> None:
         self._bindings: dict[tuple[str, str, str], list[ScopedResourceBinding]] = {}
         for kb_id, owner in owner_by_kb_id.items():
@@ -741,15 +741,15 @@ class _FixtureBindingService:
 def _fixture_effective_service(owner_by_kb_id: dict[str, dict[str, str]]) -> ScopedConfigEffectiveService:
     return ScopedConfigEffectiveService(
         override_service=_NoScopedOverrides(),
-        resource_binding_service=_FixtureBindingService(owner_by_kb_id),
+        resource_binding_service=_EvalBindingService(owner_by_kb_id),
     )
 
 
-def _install_fixture_scope_services(
+def _install_eval_environment_scope_services(
     monkeypatch: pytest.MonkeyPatch,
     owner_by_kb_id: dict[str, dict[str, str]],
 ) -> ScopedConfigEffectiveService:
-    binding_service = _FixtureBindingService(owner_by_kb_id)
+    binding_service = _EvalBindingService(owner_by_kb_id)
 
     async def list_bindings(
         _self,
@@ -808,7 +808,7 @@ async def _assert_downtown_owns_local_not_airport(
     airport_owner = next(
         policy["owner"] for policy in isolation["policies"] if policy["marker"] == "ACCOUNT_AIRPORT_YELLOW"
     )
-    service = _install_fixture_scope_services(
+    service = _install_eval_environment_scope_services(
         monkeypatch,
         owner_by_kb_id={
             downtown_kb_id: downtown_owner,

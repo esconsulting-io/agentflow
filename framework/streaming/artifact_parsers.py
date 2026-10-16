@@ -465,6 +465,25 @@ def _parse_json_payload(raw_payload: str, *, partial: bool = False) -> dict[str,
 
 _XML_FIELD_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)(?:\s[^>]*)?>([\s\S]*?)</\1>")
 _INLINE_MARKUP_TAGS = frozenset({"cite", "mention", "badge"})
+_CDATA_OPEN = "<![CDATA["
+_CDATA_CLOSE = "]]>"
+
+
+def _unwrap_cdata(raw: str, *, key: str) -> str:
+    """Return the text a ``<![CDATA[...]]>`` section holds, or ``raw`` when it is not one.
+
+    Models sometimes wrap a field's text in a CDATA section. expat unwraps it
+    on the xmltodict path, so this raw-text path must too or the wrapper is
+    stored as part of the field (a draft_email body that begins with the
+    literal ``<![CDATA[``). A section that opens but does not close exactly
+    once at the end is malformed and rejected rather than guessed at.
+    """
+    if not raw.startswith(_CDATA_OPEN):
+        return raw
+    inner = raw[len(_CDATA_OPEN) :]
+    if not inner.endswith(_CDATA_CLOSE) or _CDATA_CLOSE in inner[: -len(_CDATA_CLOSE)]:
+        raise ValueError(f"<{key}> holds a malformed CDATA section")
+    return inner[: -len(_CDATA_CLOSE)].strip()
 
 
 def _looks_like_email_body(text: str) -> bool:
@@ -486,6 +505,7 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
     and boolean-looking fields retain their original string type.
 
     Inline UI markup (``cite``, ``mention``, ``badge``) is not a field.
+    A value wrapped in a CDATA section is stored as the text inside it.
     Duplicate keys are last-wins, except ``body`` keeps a sendable email
     over a later notes stub.
     """
@@ -497,7 +517,7 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
         key = m.group(1)
         if key in _INLINE_MARKUP_TAGS:
             continue
-        raw = m.group(2).strip()
+        raw = _unwrap_cdata(m.group(2).strip(), key=key)
         if not raw:
             continue
         existing = fields.get(key)

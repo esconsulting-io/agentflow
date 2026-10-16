@@ -4,16 +4,24 @@ import asyncio
 from datetime import datetime
 import time
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 
 from config import settings as config
 from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
+from framework.budget.funder_delivery import (
+    SessionFactory,
+    bounded_session,
+    deliver_funder_events,
+    fence_from_row,
+    require_tenant,
+)
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.registry import DEFAULT_PROVIDER_ID
 
 _authority: FunderRedisAuthority | None = None
 _pool_owner: Any = None
@@ -46,10 +54,73 @@ class AuthorityInitializing(AuthorityUnavailable):
     """A first-use owner may still be publishing this pool's initial balance."""
 
 
+def require_funding_provider(*, tenant: str, recorded: str | None, context: BudgetContext) -> None:
+    """Never fund an extension-funded tenant from the core default implicitly.
+
+    A tenant whose extension stopped registering its primary context resolves
+    the core context. Admission stays closed until an administrator explicitly
+    re-enrolls the tenant (``claim_funding_provider(explicit=True)``).
+    """
+    if context.provider != DEFAULT_PROVIDER_ID or recorded is None or recorded == DEFAULT_PROVIDER_ID:
+        return
+    get_logger().error(
+        "Budget funder provider is no longer registered; admission refused until an administrator re-enrolls",
+        event="budget.funder_provider_missing",
+        data={"tenant_name": tenant, "missing_provider": recorded, "resolved_provider": context.provider},
+    )
+    raise AuthorityUnavailable(
+        f"Budget funder provider {recorded!r} is not registered; an administrator must re-enroll the budget"
+    )
+
+
+async def claim_funding_provider(session: Any, *, tenant: str, context: BudgetContext, explicit: bool) -> None:
+    """Record the tenant's funding provider in the caller's transaction.
+
+    Any provider may claim an unrecorded tenant and an extension may replace
+    another provider. Only an explicit re-enrollment may replace an extension
+    with the core default. An unchanged provider is read, never locked, so
+    first use of distinct pools does not serialize on this tenant row.
+    """
+    select = sa.text("SELECT provider FROM budget_funding_provider WHERE tenant_name=:tenant")
+    recorded = await session.scalar(select, {"tenant": tenant})
+    if recorded != context.provider and (explicit or recorded is None or context.provider != DEFAULT_PROVIDER_ID):
+        # A concurrent extension claim wins over an implicit core claim; re-read it.
+        recorded = await session.scalar(
+            sa.text("""
+            INSERT INTO budget_funding_provider AS f(tenant_name, provider) VALUES(:tenant, :provider)
+            ON CONFLICT (tenant_name) DO UPDATE SET provider=EXCLUDED.provider, recorded_at=now()
+                WHERE :explicit OR EXCLUDED.provider<>:core
+            RETURNING provider
+        """),
+            {"tenant": tenant, "provider": context.provider, "explicit": explicit, "core": DEFAULT_PROVIDER_ID},
+        ) or await session.scalar(select, {"tenant": tenant})
+    require_funding_provider(tenant=tenant, recorded=recorded, context=context)
+
+
 def runtime_authority() -> FunderRedisAuthority:
     if _authority is None:
         raise AuthorityUnavailable("Redis admission pool is not ready; provider dispatch is disabled")
     return _authority
+
+
+async def deliver_committed_outcome(sessions: SessionFactory, *, tenant_id: str, attempt_id: uuid.UUID) -> None:
+    """Replace this attempt's hold with its just-committed outcome before the call returns.
+
+    The committed delivery event stays the source of truth: this only claims it
+    early through the same idempotent claim/ack protocol the scheduled lane
+    uses. Any failure leaves the event unacknowledged for that lane to apply.
+    """
+    if _authority is None:
+        return
+    try:
+        await deliver_funder_events(sessions, _authority, tenant_id=tenant_id, attempt_id=attempt_id)
+    except Exception:  # noqa: BLE001 - the outcome is durable; the scheduled lane owns recovery
+        get_logger().warning(
+            "Immediate budget outcome delivery unavailable; the scheduled delivery lane will apply it",
+            event="funder_immediate_delivery_unavailable",
+            data={"tenant_id": tenant_id, "attempt_id": str(attempt_id)},
+            exc_info=True,
+        )
 
 
 async def start_funder_runtime() -> None:
@@ -104,10 +175,13 @@ async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext
             (
                 await session.execute(
                     sa.text("""
-            SELECT tenant_name, environment, shard_key, subject_key, period_start,
-                generation, policy_digest, cap_usd, status, epoch, policy_template_id, has_cap_override,
-                (lease_token IS NULL AND NOT legacy_dirty AND lease_until > now()) AS first_use_pending
-            FROM funder_authorities WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period
+            SELECT (SELECT provider FROM budget_funding_provider WHERE tenant_name=:tenant) AS funding_provider,
+                a.tenant_name, a.environment, a.shard_key, a.subject_key, a.period_start,
+                a.generation, a.policy_digest, a.cap_usd, a.status, a.epoch, a.policy_template_id,
+                a.has_cap_override,
+                (a.lease_token IS NULL AND NOT a.legacy_dirty AND a.lease_until > now()) AS first_use_pending
+            FROM (SELECT 1) AS lookup LEFT JOIN funder_authorities a
+                ON a.tenant_name=:tenant AND a.subject_key=:subject AND a.period_start=:period
         """),
                     {
                         "tenant": tenant,
@@ -117,9 +191,10 @@ async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext
                 )
             )
             .mappings()
-            .one_or_none()
+            .one()
         )
-    if row is None:
+    require_funding_provider(tenant=tenant, recorded=row["funding_provider"], context=context)
+    if row["subject_key"] is None:
         raise AuthorityNotEnrolled(
             "No budget authority is enrolled for the current month; activation is required before dispatch"
         )

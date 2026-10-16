@@ -99,7 +99,7 @@ from framework.database.connection import (
     set_current_tenant,
     validate_tenant_name,
 )
-from framework.evals.context import optional_fixture_scope
+from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import (
@@ -141,6 +141,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     terminal_outcome_from_metadata,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
@@ -1774,9 +1775,9 @@ async def process_async_job(
             goal_version = request_payload.get("goal_version")
             if isinstance(goal_version, bool) or not isinstance(goal_version, int) or goal_version <= 0:
                 raise ValueError("goal_version must be a positive integer")
-            eval_fixture_set = request_payload.get("eval_fixture_set")
-            if eval_fixture_set is not None:
-                eval_fixture_set = require_non_empty_str(eval_fixture_set, "eval_fixture_set")
+            eval_environment = request_payload.get("eval_environment")
+            if eval_environment is not None:
+                eval_environment = require_non_empty_str(eval_environment, "eval_environment")
             wake_reason = request_payload.get("wake_reason")
             wake_payload = request_payload.get("wake_payload")
             if (wake_reason is None) != (wake_payload is None):
@@ -1797,7 +1798,7 @@ async def process_async_job(
                 goal_version=goal_version,
                 reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
                 user_id=resolved_user_id,
-                eval_fixture_set=eval_fixture_set,
+                eval_environment=eval_environment,
                 wake_reason=wake_reason,
                 wake_payload=wake_payload,
             )
@@ -2204,7 +2205,7 @@ async def process_goal_progress_follow_up_job(
     goal_version: int,
     reason_key: str,
     user_id: str,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
     wake_reason: str | None = None,
     wake_payload: dict[str, Any] | None = None,
 ) -> None:
@@ -2245,7 +2246,7 @@ async def process_goal_progress_follow_up_job(
         ):
             raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
 
-        with optional_fixture_scope(eval_fixture_set):
+        with optional_eval_environment_scope(eval_environment):
             handled_snapshot = await run_goal_progress_follow_up(
                 snapshot,
                 reason_key=reason_key,
@@ -3583,6 +3584,7 @@ async def _finalize_background_job(
                 )
         return
 
+    request_part_id = build_execution_part_id(conversation_id, tool_call_id)
     display_label = None
     try:
         db = await get_database()
@@ -3598,8 +3600,7 @@ async def _finalize_background_job(
         )
         return
     try:
-        parts = await db.get_parts_by_call_id(tool_call_id)
-        request_part = next((p for p in parts if p.id == tool_call_id), None)
+        request_part = await db.get_conversation_part(request_part_id)
         if request_part:
             display_metadata = request_part.display_metadata or {}
             display_label = display_metadata.get("label") or display_metadata.get("display_name")
@@ -3637,7 +3638,7 @@ async def _finalize_background_job(
                     await session.rollback()
                 else:
                     completed_part = await ExecutionService.complete_execution_part(
-                        part_id=tool_call_id,
+                        part_id=request_part_id,
                         output_data=output_data,
                         error_info=output_data if terminal_status == "failed" else None,
                         status=terminal_status,
@@ -3739,13 +3740,13 @@ async def _execute_background_job(
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
                 await runner.aclose()
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         return
     if ownership is None:
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
                 await runner.aclose()
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         logger.info(
             f"Skipping background {role} job because job is not queued",
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
@@ -3756,7 +3757,10 @@ async def _execute_background_job(
         # runner, so this is when the work begins. The request row's
         # ``started_at`` is still queue-entry time from dispatch; leaving it
         # there makes ``duration_ms`` the queue wait plus the work.
-        await ExecutionService.begin_queued_execution_part(tool_call_id, started_at=utc_now_naive())
+        if conversation_id:
+            await ExecutionService.begin_queued_execution_part(
+                build_execution_part_id(conversation_id, tool_call_id), started_at=utc_now_naive()
+            )
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)
@@ -3855,7 +3859,7 @@ async def _execute_background_job(
                     terminal_status=background_terminal_status,
                 )
         finally:
-            await deregister_call(tool_call_id)
+            await deregister_call(job_id)
 
 
 async def process_sub_agent_job(
@@ -3894,7 +3898,7 @@ async def process_sub_agent_job(
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
-    cancellation_token = await register_call(tool_call_id)
+    cancellation_token = await register_call(job_id)
     try:
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
@@ -3971,7 +3975,7 @@ async def process_sub_agent_job(
 
                 runner = _guarded_runner()
     except Exception:
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         raise
     await _execute_background_job(
         job_id=job_id,
@@ -4006,7 +4010,7 @@ async def process_tool_job(
     expected_tool_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
-    cancellation_token = await register_call(tool_call_id)
+    cancellation_token = await register_call(job_id)
     try:
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
@@ -4043,7 +4047,7 @@ async def process_tool_job(
             )
         runner = tool_obj.run(**run_kwargs)
     except Exception:
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         raise
     await _execute_background_job(
         job_id=job_id,

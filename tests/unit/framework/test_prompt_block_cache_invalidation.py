@@ -211,9 +211,9 @@ async def test_build_blocks_preserves_registration_order_across_cached_and_built
 
     assert list(result) == ["first", "second", "third"]
     assert result == {
-        "first": "<first>\nfirst-built\n</first>",
+        "first": "<first>\n\nfirst-built\n\n</first>",
         "second": "<second>\nsecond-cached\n</second>",
-        "third": "<third>\nthird-built\n</third>",
+        "third": "<third>\n\nthird-built\n\n</third>",
     }
 
 
@@ -236,18 +236,18 @@ async def test_expired_prompt_block_serves_stale_and_refreshes_in_background(mon
     reg._register(PromptBlockRegistration(name="slow", agents=["Agent"], builder=slow_builder, ttl=1))
     stale_ts = time.monotonic() - 1
     key = _cache_key("tenant-a:user-1:Agent:slow")
-    reg._cache[key] = ("<slow>\nstale\n</slow>", stale_ts, stale_ts)
+    reg._cache[key] = ("<slow>\n\nstale\n\n</slow>", stale_ts, stale_ts)
 
     result = await asyncio.wait_for(reg.build_blocks("Agent"), timeout=0.1)
 
-    assert result == {"slow": "<slow>\nstale\n</slow>"}
+    assert result == {"slow": "<slow>\n\nstale\n\n</slow>"}
     await asyncio.wait_for(refresh_started.wait(), timeout=1)
     assert calls == 1
     assert len(reg._refresh_tasks) == 1
     allow_refresh.set()
 
     async def _wait_for_refreshed_cache() -> None:
-        while reg._cache[key][0] != "<slow>\nfresh\n</slow>" or reg._refresh_tasks:
+        while reg._cache[key][0] != "<slow>\n\nfresh\n\n</slow>" or reg._refresh_tasks:
             await asyncio.sleep(0)
 
     await asyncio.wait_for(_wait_for_refreshed_cache(), timeout=1)
@@ -272,9 +272,9 @@ async def test_explicit_prompt_block_invalidation_cancels_inflight_stale_refresh
     reg._register(PromptBlockRegistration(name="slow", agents=["Agent"], builder=slow_builder, ttl=1))
     stale_ts = time.monotonic() - 1
     key = _cache_key("tenant-a:user-1:Agent:slow")
-    reg._cache[key] = ("<slow>\nstale\n</slow>", stale_ts, stale_ts)
+    reg._cache[key] = ("<slow>\n\nstale\n\n</slow>", stale_ts, stale_ts)
 
-    assert await asyncio.wait_for(reg.build_blocks("Agent"), timeout=0.1) == {"slow": "<slow>\nstale\n</slow>"}
+    assert await asyncio.wait_for(reg.build_blocks("Agent"), timeout=0.1) == {"slow": "<slow>\n\nstale\n\n</slow>"}
     await asyncio.wait_for(refresh_started.wait(), timeout=1)
     refresh_task = reg._refresh_tasks[key]
 
@@ -292,7 +292,7 @@ async def test_explicit_prompt_block_invalidation_cancels_inflight_stale_refresh
     allow_refresh.set()
     result = await asyncio.wait_for(reg.build_blocks("Agent"), timeout=1)
 
-    assert result == {"slow": "<slow>\nfresh\n</slow>"}
+    assert result == {"slow": "<slow>\n\nfresh\n\n</slow>"}
     assert calls == 2
 
 
@@ -311,14 +311,14 @@ async def test_explicit_prompt_block_invalidation_does_not_serve_stale(monkeypat
     reg._register(PromptBlockRegistration(name="slow", agents=["Agent"], builder=builder, ttl=1))
     stale_ts = time.monotonic() - 1
     key = _cache_key("tenant-a:user-1:Agent:slow")
-    reg._cache[key] = ("<slow>\nstale\n</slow>", stale_ts, stale_ts)
+    reg._cache[key] = ("<slow>\n\nstale\n\n</slow>", stale_ts, stale_ts)
 
     reg.invalidate_block_cache("slow", tenant_id="tenant-a")
     result = await reg.build_blocks("Agent")
 
-    assert result == {"slow": "<slow>\nfresh\n</slow>"}
+    assert result == {"slow": "<slow>\n\nfresh\n\n</slow>"}
     assert calls == 1
-    assert reg._cache[key][0] == "<slow>\nfresh\n</slow>"
+    assert reg._cache[key][0] == "<slow>\n\nfresh\n\n</slow>"
 
 
 @pytest.mark.asyncio
@@ -337,8 +337,8 @@ async def test_skip_prompt_block_cache_signal_returns_content_without_writing_ca
     first = await reg.build_blocks("Agent")
     second = await reg.build_blocks("Agent")
 
-    assert first == {"transient": "<transient>\ndegraded content\n</transient>"}
-    assert second == {"transient": "<transient>\ndegraded content\n</transient>"}
+    assert first == {"transient": "<transient>\n\ndegraded content\n\n</transient>"}
+    assert second == {"transient": "<transient>\n\ndegraded content\n\n</transient>"}
     assert calls == 2
     assert _cache_key("tenant-a:user-1:Agent:transient") not in reg._cache
 
@@ -366,8 +366,8 @@ async def test_real_time_blocks_are_not_cached():
     first = await reg.build_blocks("Agent")
     second = await reg.build_blocks("Agent")
 
-    assert first == {"turn_context": "<turn_context>\nvalue-1\n</turn_context>"}
-    assert second == {"turn_context": "<turn_context>\nvalue-2\n</turn_context>"}
+    assert first == {"turn_context": "<turn_context>\n\nvalue-1\n\n</turn_context>"}
+    assert second == {"turn_context": "<turn_context>\n\nvalue-2\n\n</turn_context>"}
     assert _cache_key("tenant-a:user-1:Agent:turn_context") not in reg._cache
 
 
@@ -452,32 +452,6 @@ async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_multi_section_block_is_wrapped_with_canonical_block_tag():
-    reg = _fresh_registry()
-    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
-
-    async def memory_builder() -> str:
-        return "<user_memory>\nUser facts\n</user_memory>\n<agent_memory>\nAgent facts\n</agent_memory>"
-
-    reg._register(PromptBlockRegistration(name="user_memory", agents=["Agent"], builder=memory_builder, ttl=300))
-
-    result = await reg.build_blocks("Agent")
-
-    assert result == {
-        "user_memory": (
-            "<user_memory>\n"
-            "<user_memory>\n"
-            "User facts\n"
-            "</user_memory>\n"
-            "<agent_memory>\n"
-            "Agent facts\n"
-            "</agent_memory>\n"
-            "</user_memory>"
-        ),
-    }
-
-
-@pytest.mark.asyncio
 async def test_shared_agent_cache_scope_reuses_cached_build_across_agents(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
@@ -502,8 +476,8 @@ async def test_shared_agent_cache_scope_reuses_cached_build_across_agents(monkey
     first = await reg.build_blocks("Agent")
     second = await reg.build_blocks("OtherAgent")
 
-    assert first == {"shared_context": "<shared_context>\nvalue-1\n</shared_context>"}
-    assert second == {"shared_context": "<shared_context>\nvalue-1\n</shared_context>"}
+    assert first == {"shared_context": "<shared_context>\n\nvalue-1\n\n</shared_context>"}
+    assert second == {"shared_context": "<shared_context>\n\nvalue-1\n\n</shared_context>"}
     assert calls == 1
     assert _cache_key("tenant-a:user-1:_:shared_context") in reg._cache
     assert _cache_key("tenant-a:user-1:Agent:shared_context") not in reg._cache
@@ -534,8 +508,8 @@ async def test_default_agent_cache_scope_stays_agent_specific(monkeypatch: pytes
     first = await reg.build_blocks("Agent")
     second = await reg.build_blocks("OtherAgent")
 
-    assert first == {"agent_context": "<agent_context>\nvalue-1\n</agent_context>"}
-    assert second == {"agent_context": "<agent_context>\nvalue-2\n</agent_context>"}
+    assert first == {"agent_context": "<agent_context>\n\nvalue-1\n\n</agent_context>"}
+    assert second == {"agent_context": "<agent_context>\n\nvalue-2\n\n</agent_context>"}
     assert calls == 2
     assert _cache_key("tenant-a:user-1:Agent:agent_context") in reg._cache
     assert _cache_key("tenant-a:user-1:OtherAgent:agent_context") in reg._cache
@@ -565,8 +539,8 @@ async def test_metadata_overrides_control_dynamic_cache_and_targeting():
     first = await reg.build_blocks("Agent", metadata_overrides=overrides)
     second = await reg.build_blocks("Agent", metadata_overrides=overrides)
 
-    assert first == {"shared_context": "<shared_context>\nvalue-1\n</shared_context>"}
-    assert second == {"shared_context": "<shared_context>\nvalue-2\n</shared_context>"}
+    assert first == {"shared_context": "<shared_context>\n\nvalue-1\n\n</shared_context>"}
+    assert second == {"shared_context": "<shared_context>\n\nvalue-2\n\n</shared_context>"}
     assert _cache_key("tenant-a:user-1:Agent:shared_context") not in reg._cache
 
 
@@ -603,7 +577,7 @@ async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides
 
     assert list(result) == ["built_context", "cached_context"]
     assert result == {
-        "built_context": "<built_context>\nbuilt\n</built_context>",
+        "built_context": "<built_context>\n\nbuilt\n\n</built_context>",
         "cached_context": "<cached_context>\ncached\n</cached_context>",
     }
 

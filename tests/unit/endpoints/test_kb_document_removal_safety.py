@@ -174,6 +174,26 @@ async def test_document_upload_stages_under_tenant_and_kb_identity(monkeypatch) 
     save_uploaded_files.assert_awaited_once_with(files, tenant="test", kb_id=_KB_ID)
     upload_kb_file.assert_awaited_once_with(kb_id=_KB_ID, local_file_path=saved_path)
     assert result["files_queued"] == 1
+    assert create_job.await_args.kwargs["metadata"].budget_context == _principal().runtime_budget_context.model_dump(
+        mode="json", by_alias=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_document_upload_without_funding_does_not_stage_files(monkeypatch) -> None:
+    from framework.utils import file_utils
+
+    monkeypatch.setattr(documents_module, "get_authorized_kb_from_database", AsyncMock(return_value=object()))
+    stage_files = AsyncMock()
+    monkeypatch.setattr(file_utils, "save_uploaded_files", stage_files)
+    principal = _principal().model_copy(update={"runtime_budget_context": None})
+
+    with pytest.raises(HTTPException) as exc:
+        await documents_module.upload_kb_documents(request=object(), id=_KB_ID, files=[], current_user=principal)
+
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "Trusted budget context is required for document ingestion"
+    stage_files.assert_not_awaited()
 
 
 @pytest.mark.asyncio
