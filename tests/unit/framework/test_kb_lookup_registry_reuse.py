@@ -717,3 +717,22 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
     ]
     assert cache_metric_tags.count(["model:openai/text-embedding-3-small", "outcome:hit"]) == 1
     assert cache_metric_tags.count(["model:openai/text-embedding-3-small", "outcome:miss"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespace", [None, "eval:lease:1"])
+async def test_selected_eval_source_failure_is_not_reported_as_empty_catalog(monkeypatch, namespace):
+    """A bound source outage is an error, not a successful empty retrieval catalog."""
+    from framework.exceptions import ToolError
+
+    error = ToolError("source unavailable", tool_name="retrieval", error_type="SOURCE_UNAVAILABLE")
+    rows = [_record("kb-id", "Knowledge", datetime.now(timezone.utc))]
+    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_Db(rows)))
+    monkeypatch.setattr("framework.evals.knowledge.resolve_knowledge_source", AsyncMock(side_effect=error))
+    monkeypatch.setattr("framework.evals.knowledge.knowledge_cache_namespace", lambda: namespace)
+    if namespace is None:
+        assert await kb_lookup.list_knowledge_bases() == []
+    else:
+        with pytest.raises(ToolError) as raised:
+            await kb_lookup.list_knowledge_bases()
+        assert raised.value is error

@@ -380,6 +380,10 @@ async def list_knowledge_bases(
     kbs = []
     for record, result in zip(kb_records, results, strict=True):
         if isinstance(result, Exception):
+            from framework.evals.knowledge import knowledge_cache_namespace
+
+            if knowledge_cache_namespace() is not None:
+                raise result
             logger.warning(f"Failed to load KB {record.id} ({record.name}): {result}")
         elif result:
             kbs.append(result)
