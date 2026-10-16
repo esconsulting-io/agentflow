@@ -1100,7 +1100,12 @@ async def test_candidate_staging_retains_one_lease_across_turns_and_terminal_wai
     assert chat_mock.await_count == (0 if failure == "enter" else 2)
     outcome = candidate_record.await_args.kwargs["outcome"]
     assert outcome.status == ("completed" if failure is None else "failed")
-    assert outcome.failed_turn == (0 if failure == "enter" else 2) if failure else outcome.candidate_answer == "42"
+    if failure:
+        # Preparation failure prevents the first turn; zero violates the persisted one-based contract.
+        assert outcome.failed_turn == (1 if failure == "enter" else 2)
+    else:
+        assert outcome.failed_turn is None
+        assert outcome.candidate_answer == "42"
 
 
 def test_eval_run_rejects_reasoning_the_model_cannot_support_before_queueing(monkeypatch) -> None:

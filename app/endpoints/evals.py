@@ -1598,7 +1598,7 @@ async def _execute_evaluation_run(
             chat_running = False
             armed_turns: list[list[ProviderDispatchAttempt]] = []
             turn_answers: list[str] = []
-            turn = 0
+            turn = 1
             deadline: asyncio.Timeout | None = None
             try:
                 preparation = (
