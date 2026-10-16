@@ -259,10 +259,12 @@ async def load_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBas
         return await KnowledgeBase.load_from_database_by_name(
             kb_id,
             include_unavailable=True,
+            metadata_only=True,
         )
     return await KnowledgeBase.load_from_database(
         kb_id,
         include_unavailable=True,
+        metadata_only=True,
     )
 
 

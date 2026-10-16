@@ -2101,6 +2101,7 @@ class KnowledgeBase:
         include_unavailable: bool = False,
         include_inactive: bool = False,
         eval_source: "EvalEnvironmentKnowledgeSource | None" = None,
+        metadata_only: bool = False,
     ) -> Optional["KnowledgeBase"]:
         """Load KB from PostgreSQL by UUID.
 
@@ -2114,7 +2115,8 @@ class KnowledgeBase:
 
             if not knowledge_base_is_selected(kb_id):
                 return None
-            eval_source = await resolve_knowledge_source(kb_id)
+            if not metadata_only:
+                eval_source = await resolve_knowledge_source(kb_id)
 
         async with db.async_session_factory() as session:
             query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
@@ -2200,6 +2202,7 @@ class KnowledgeBase:
         *,
         include_unavailable: bool = False,
         owner_scope: ScopeRef | None = None,
+        metadata_only: bool = False,
     ) -> Optional["KnowledgeBase"]:
         """Load KB from PostgreSQL by name within one owner boundary."""
         db = await get_database()
@@ -2233,6 +2236,7 @@ class KnowledgeBase:
             return await cls.load_from_database(
                 str(record.id),
                 include_unavailable=include_unavailable,
+                metadata_only=metadata_only,
             )
 
     async def list_documents(
