@@ -261,3 +261,20 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
     assert 'Input rules require: ["discount_percent", "price"]' in middleware.generation_feedback
     assert 'Function requires: ["price"]' in middleware.generation_feedback
     assert storage[0]["art_discount"].content == calculator
+
+
+@pytest.mark.asyncio
+async def test_nonstreaming_persistence_value_error_is_not_model_repair_feedback(monkeypatch):
+    failure = ValueError("private storage policy failure")
+    save = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(ArtifactService, "create_artifact_with_context", save)
+    middleware = ArtifactMiddleware("conv_failure", "msg_failure", allowed_artifact_types={"draft_artifact_renderer"})
+    source = '@surface draft catalog=basic\n@root\n<Text id="title">Example</Text>'
+    content = {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}}
+
+    with pytest.raises(ValueError) as caught:
+        await middleware.process_chunk(f"<draft_artifact_renderer>{json.dumps(content)}</draft_artifact_renderer>")
+
+    assert caught.value is failure
+    assert middleware.generation_feedback is None
+    save.assert_awaited_once()

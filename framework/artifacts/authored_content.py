@@ -14,6 +14,10 @@ ATTACHMENT_CARRIER_TYPES = frozenset({"draft_email", "draft_slack_message", "dra
 MAX_ARTIFACT_ATTACHMENTS = 100
 
 
+class AuthoredArtifactValidationError(ValueError):
+    """Generated artifact syntax or attachment inputs need correction by the author."""
+
+
 def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
     """Fill draft_email fields that may be omitted while the agent is composing."""
     coalesced = dict(content)
@@ -72,7 +76,9 @@ class AuthoredArtifactContent:
             return content
 
         if len(attachments) > MAX_ARTIFACT_ATTACHMENTS:
-            raise ValueError(f"An artifact can contain at most {MAX_ARTIFACT_ATTACHMENTS} attachments")
+            raise AuthoredArtifactValidationError(
+                f"An artifact can contain at most {MAX_ARTIFACT_ATTACHMENTS} attachments"
+            )
         attachments = await self._auto_materialize_art_id_attachments(attachments, artifact_type)
 
         # Look up conversation attachments to get file metadata.
@@ -159,15 +165,21 @@ class AuthoredArtifactContent:
                 continue
 
             if art_id != art_id.strip():
-                raise ValueError(f"{carrier_type} attachment art_id must not contain surrounding whitespace")
+                raise AuthoredArtifactValidationError(
+                    f"{carrier_type} attachment art_id must not contain surrounding whitespace"
+                )
             cleaned_art_id = art_id
             if not ARTIFACT_ID_PATTERN.fullmatch(cleaned_art_id):
-                raise ValueError(f"{carrier_type} attachment art_id has invalid format")
+                raise AuthoredArtifactValidationError(f"{carrier_type} attachment art_id has invalid format")
             fmt = att.get("format") or await self._infer_format_from_art_id(cleaned_art_id, carrier_type)
             if not fmt:
-                raise ValueError(f"{carrier_type} attachment art_id '{cleaned_art_id}' has no resolvable format")
+                raise AuthoredArtifactValidationError(
+                    f"{carrier_type} attachment art_id '{cleaned_art_id}' has no resolvable format"
+                )
             if not isinstance(fmt, str) or fmt != fmt.strip():
-                raise ValueError(f"{carrier_type} attachment format must be a non-empty string without whitespace")
+                raise AuthoredArtifactValidationError(
+                    f"{carrier_type} attachment format must be a non-empty string without whitespace"
+                )
 
             if not tenant_id:
                 raise RuntimeError(f"{carrier_type} attachment auto-materialize requires tenant context")

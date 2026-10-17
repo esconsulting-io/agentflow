@@ -35,7 +35,8 @@ from framework.utils.sse import event_to_base_dict, event_to_public_dict
 pytestmark = pytest.mark.unit
 
 
-def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback():
+@pytest.mark.parametrize("category", [None, "internal_error", "unexpected_category", "provider_unknown", []])
+def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback(category):
     event = Event.error(
         call_id="tool_failure",
         root_call_id="root_failure",
@@ -44,6 +45,8 @@ def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback():
         details={"traceback": "private diagnostic"},
     )
 
+    if category is not None:
+        event.content["error_category"] = category
     public = event_to_public_dict(event)
 
     assert public["content"] == {

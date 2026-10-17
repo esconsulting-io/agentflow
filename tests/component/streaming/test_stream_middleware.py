@@ -3005,10 +3005,10 @@ class TestArtifactWorkflowHardeningRegression:
         # Clean content must pass through untouched.
         middleware._raise_if_parse_error("report", {"content": "# ok"})
 
-    async def test_unparseable_artifact_close_emits_terminal_error_not_raw_xml(self, middleware, monkeypatch):
-        # Drive a streaming artifact whose final payload fails to parse. Pristine
-        # es/main silently emitted the raw ``tag_xml`` (SPA hangs on the loading
-        # state forever); the fix marks it terminal-error so the SPA recovers.
+    async def test_unparseable_artifact_close_returns_private_repair_feedback_not_raw_xml(
+        self, middleware, monkeypatch
+    ):
+        # Parse failures must end the partial row and go back to the agent privately.
         captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_bad_parse")
 
         def _explode(artifact_type, xml, *, partial=False):
@@ -3020,10 +3020,12 @@ class TestArtifactWorkflowHardeningRegression:
         out = "".join([await middleware.process_chunk(c) for c in full]) + await middleware.flush()
 
         assert middleware.in_tag is False
-        assert 'stream_status="error"' in out
-        assert 'failure_reason="artifact_content_invalid"' in out
-        assert "broken" not in out
-        assert "<report>" not in out
+        assert out == (
+            '<artifact-marker type="report" id="art_bad_parse" '
+            'stream_status="in_progress" has_renderable_payload="false" />'
+        )
+        assert middleware.generation_feedback is not None
+        assert "Failed to parse report artifact" in middleware.generation_feedback
         assert any(s["state"].get("stream_status") == "error" for s in captured["state_updates"])
 
     async def test_partial_open_with_attrs_inside_code_fence_is_not_buffered(self, middleware):
