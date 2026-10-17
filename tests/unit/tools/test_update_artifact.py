@@ -1,5 +1,6 @@
 """Only a persisted, scoped artifact revision may produce a save confirmation."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,7 @@ from framework.context.tool_context import clear_context
 from framework.database.base import ArtifactContentConflict, ArtifactData
 from framework.exceptions import ToolError
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tools.internal.update_artifact import update_artifact
 
@@ -162,3 +164,61 @@ async def test_signed_artifact_policy_denial_cannot_be_bypassed_by_an_assigned_t
         _ = [event async for event in update_artifact(current.id, "0" * 64, {}, runtime=runtime)]
     assert error.value.error_type == "ArtifactNotEditable"
     storage.save.assert_not_awaited()
+
+
+async def test_generated_preparation_failure_is_structured_and_never_saved(revision):
+    artifact_type = "draft_email"
+    current, storage, runtime = revision
+    current.artifact_type = artifact_type
+    current.content = deepcopy(MINIMAL_CONTENT_BY_TYPE[artifact_type])
+    storage.catalog.return_value = [SimpleNamespace(id="generated-type", name=artifact_type)]
+    persist = storage.save
+    content = deepcopy(MINIMAL_CONTENT_BY_TYPE[artifact_type])
+    content["attachments"] = [{"art_id": " art_invalid"}]
+    emitted = []
+    with pytest.raises(ToolError) as error:
+        async for event in update_artifact(current.id, canonical_json_hash(current.content), content, runtime=runtime):
+            emitted.append(event)
+    assert error.value.error_type == "ArtifactContentInvalid"
+    assert error.value.is_retryable is False
+    assert error.value.message.startswith("Artifact content is invalid. Correct these fields before retrying:")
+    assert emitted == []
+    persist.assert_not_awaited()
+
+
+async def test_generated_revision_materializes_artifact_attachments_before_confirming_save(revision, monkeypatch):
+    current, storage, runtime = revision
+    current.artifact_type = "draft_email"
+    current.content = deepcopy(MINIMAL_CONTENT_BY_TYPE["draft_email"])
+    storage.catalog.return_value = [SimpleNamespace(id="email-type", name="draft_email")]
+    set_full_context_fixture(tenant_id="qa", user_id="writer", bearer_token=None)
+    file = {
+        "file_id": "b977d8c2-720e-4dd3-bc87-01307a5a848b",
+        "name": "Evidence.pdf",
+        "content_type": "application/pdf",
+        "size": 3,
+    }
+    export = AsyncMock(return_value=file)
+    monkeypatch.setattr("tools.attachments.save_as_file.materialize_artifact_attachment", export)
+    monkeypatch.setattr(
+        "framework.artifacts.authored_content.search_attachment_files",
+        AsyncMock(
+            return_value=[
+                {"file_id": file["file_id"], "original_name": file["name"], "file_size": 3, "file_type": ".pdf"}
+            ]
+        ),
+    )
+    content = {**current.content, "attachments": [{"art_id": "art_evidence", "format": "pdf"}]}
+    result = [
+        event
+        async for event in update_artifact(current.id, canonical_json_hash(current.content), content, runtime=runtime)
+    ]
+    from framework.artifacts.specs import normalize_artifact_content
+
+    persisted = storage.save.await_args.args[1]
+    assert normalize_artifact_content("draft_email", persisted)["attachments"] == [{**file, "type": ".pdf"}]
+    export.assert_awaited_once_with(
+        artifact_id="art_evidence", fmt="pdf", conversation_id=current.conversation_id, tenant="qa"
+    )
+    assert result[-1]["saved"] is True
+    assert result[-1]["artifact_ids"] == [current.id]

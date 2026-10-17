@@ -1,5 +1,6 @@
 """A real saved identity is available only after an authorized artifact creation succeeds."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,7 @@ from framework.context.tool_context import clear_context
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tools.internal import create_artifact as module
 
@@ -133,4 +135,23 @@ async def test_signed_policy_can_deny_creation_of_an_assigned_type(creation):
     with pytest.raises(ToolError) as error:
         _ = [event async for event in module.create_artifact("report", saved.content, runtime=runtime)]
     assert error.value.error_type == "ArtifactNotCreatable"
+    persist.assert_not_awaited()
+
+
+async def test_generated_preparation_failure_is_structured_and_never_saved(creation):
+    artifact_type = "draft_email"
+    saved, _db, catalog, persist, runtime = creation
+    saved.artifact_type = artifact_type
+    saved.content = deepcopy(MINIMAL_CONTENT_BY_TYPE[artifact_type])
+    catalog.return_value = [SimpleNamespace(id="generated-type", name=artifact_type)]
+    content = deepcopy(MINIMAL_CONTENT_BY_TYPE[artifact_type])
+    content["attachments"] = [{"art_id": " art_invalid"}]
+    emitted = []
+    with pytest.raises(ToolError) as error:
+        async for event in module.create_artifact(artifact_type, content, runtime=runtime):
+            emitted.append(event)
+    assert error.value.error_type == "ArtifactContentInvalid"
+    assert error.value.is_retryable is False
+    assert error.value.message.startswith("Artifact content is invalid. Correct these fields before retrying:")
+    assert emitted == []
     persist.assert_not_awaited()

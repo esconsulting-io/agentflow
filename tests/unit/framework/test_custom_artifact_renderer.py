@@ -234,6 +234,15 @@ def test_timeline_definition_and_runtime_accept_explicit_ordered_events(empty_ex
         validate_custom_artifact_runtime_data(
             example, {"label": "Updated milestones", "events": events}, mdx_source=source
         )
+    with pytest.raises(ValueError, match="binding must resolve to an array"):
+        validate_custom_artifact_runtime_data(example, {**example, "events": json.dumps([event])}, mdx_source=source)
+    with pytest.raises(ValidationError, match="binding must resolve to an array"):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": source, "catalog_id": "basic"},
+                "example_data": {**example, "events": json.dumps([event])},
+            }
+        )
     for content, message in [
         ({"label": 1, "events": []}, "must be a string"),
         ({"label": "Review", "events": [{**event, "href": "https://example.com"}]}, "unsupported fields"),
@@ -246,7 +255,7 @@ def test_timeline_definition_and_runtime_accept_explicit_ordered_events(empty_ex
 @pytest.mark.parametrize(
     ("events", "message"),
     [
-        (None, "must be an array"),
+        (None, "binding must resolve to an array"),
         ([{"title": "Missing identity"}], "require id and title"),
         ([{"id": 1, "title": "Numeric identity"}], "nonempty string"),
         ([{"id": "review", "title": " "}], "nonempty string"),
@@ -963,6 +972,7 @@ def test_chart_series_reject_ambiguous_or_unbounded_metadata(metadata: str, mess
     ("component", "attribute", "row"),
     [
         ("Map", "markers", {"lat": 0, "lng": 0}),
+        ("Kanban", "rows", {"id": "one", "title": "Review", "column": "todo"}),
         (
             "Calendar",
             "rows",
@@ -973,9 +983,11 @@ def test_chart_series_reject_ambiguous_or_unbounded_metadata(metadata: str, mess
 def test_bound_component_arrays_require_array_data_and_accept_literal_attributes(
     component: str, attribute: str, row: dict
 ) -> None:
-    label = ' label="Schedule"' if component == "Calendar" else ""
+    label = ' label="Schedule"' if component != "Map" else ""
+    columns = ' columns=\'[{"id":"todo","title":"To do"}]\'' if component == "Kanban" else ""
     source = (
-        f"@surface bound-array catalog=basic\n@root\n<{component} id=\"root\"{label} {attribute}='{{{{/rows}}}}' />"
+        f"@surface bound-array catalog=basic\n@root\n"
+        f"<{component} id=\"root\"{label}{columns} {attribute}='{{{{/rows}}}}' />"
     )
     validate_custom_artifact_component_data(source, {"rows": [row]})
     with pytest.raises(ValueError, match="binding must resolve to an array"):
