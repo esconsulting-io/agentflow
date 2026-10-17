@@ -785,6 +785,7 @@ def test_chart_series_reject_ambiguous_or_unbounded_metadata(metadata: str, mess
     ("component", "attribute", "row"),
     [
         ("Map", "markers", {"lat": 0, "lng": 0}),
+        ("Kanban", "rows", {"id": "one", "title": "Review", "column": "todo"}),
         (
             "Calendar",
             "rows",
@@ -795,9 +796,11 @@ def test_chart_series_reject_ambiguous_or_unbounded_metadata(metadata: str, mess
 def test_bound_component_arrays_require_array_data_and_accept_literal_attributes(
     component: str, attribute: str, row: dict
 ) -> None:
-    label = ' label="Schedule"' if component == "Calendar" else ""
+    label = ' label="Schedule"' if component != "Map" else ""
+    columns = ' columns=\'[{"id":"todo","title":"To do"}]\'' if component == "Kanban" else ""
     source = (
-        f"@surface bound-array catalog=basic\n@root\n<{component} id=\"root\"{label} {attribute}='{{{{/rows}}}}' />"
+        f"@surface bound-array catalog=basic\n@root\n"
+        f"<{component} id=\"root\"{label}{columns} {attribute}='{{{{/rows}}}}' />"
     )
     validate_custom_artifact_component_data(source, {"rows": [row]})
     with pytest.raises(ValueError, match="binding must resolve to an array"):
