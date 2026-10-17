@@ -1436,20 +1436,21 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
         status="failed",
         error_info={
             "error_type": "RuntimeError",
-            "error_message": "sse construction failed",
+            "error_message": "We couldn't complete your request. Please try again.",
             "error_source": "agentflow",
             "error_category": "internal_error",
             "retryable": True,
             "request_id": ANY,
         },
     )
+    assert resp.json()["detail"] == "We couldn't complete your request. Please try again."
     persist_error.assert_awaited_once_with(
         "c_sub_stream_fail",
         error_type="RuntimeError",
         error_message="sse construction failed",
         error_info={
             "error_type": "RuntimeError",
-            "error_message": "sse construction failed",
+            "error_message": "We couldn't complete your request. Please try again.",
             "error_source": "agentflow",
             "error_category": "internal_error",
             "retryable": True,
@@ -2971,8 +2972,10 @@ async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_re
     events = resp.json()["events"]
     assert any(event.get("type") == "approval_required" for event in events)
     error_events = [event for event in events if event.get("type") == "error"]
-    assert error_events, "the post-approval authority failure must surface as a tool error"
-    assert any("gated_tool" in str(event.get("content")) for event in error_events)
+    assert len(error_events) == 1
+    assert error_events[0]["content"]["error_type"] == "AgentToolAuthorityError"
+    assert error_events[0]["content"]["error_category"] == "internal_error"
+    assert error_events[0]["content"]["error_message"] == "We couldn't complete your request. Please try again."
     assert authority_check.await_count == 2
     assert not executed
 
@@ -3064,12 +3067,20 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     finish_run.assert_awaited_once_with(
         run_id="run-tool-stream-fail",
         status="failed",
-        error_info={"error_type": "RuntimeError", "error_message": "sse construction failed"},
+        error_info={
+            "error_type": "RuntimeError",
+            "error_message": "We couldn't complete your request. Please try again.",
+            "error_source": "agentflow",
+            "error_category": "internal_error",
+            "retryable": True,
+            "request_id": ANY,
+        },
     )
+    assert resp.json()["detail"] == "We couldn't complete your request. Please try again."
 
 
 @pytest.mark.asyncio
-async def test_tool_run_http_exception_finalizes_conversation_run_with_real_detail(test_registry, monkeypatch):
+async def test_tool_run_http_exception_finalizes_with_controlled_error_copy(test_registry, monkeypatch):
     from framework.tools.tool import Tool
 
     def http_error_tool() -> dict:
@@ -3105,7 +3116,7 @@ async def test_tool_run_http_exception_finalizes_conversation_run_with_real_deta
     assert finish_run.await_args.kwargs["status"] == "failed"
     error_info = finish_run.await_args.kwargs["error_info"]
     assert error_info["error_type"] == "HTTPException"
-    assert error_info["error_message"] == "seq unavailable"
+    assert error_info["error_message"] == "We couldn't complete your request. Please try again."
     assert error_info["error_category"] == "internal_error"
     assert error_info["request_id"].startswith("tool_")
 
