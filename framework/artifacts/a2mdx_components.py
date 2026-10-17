@@ -281,7 +281,11 @@ def _tone(value: JsonValue, name: str) -> None:
 
 def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
     _string(_resolve(attributes["label"], data), "Timeline.label")
-    rows = _array(_resolve(attributes["rows"], data), "Timeline.rows")
+    rows = _array(
+        _resolve(attributes["rows"], data),
+        "Timeline.rows",
+        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+    )
     if len(rows) > 100:
         raise ValueError("Timeline.rows cannot contain more than 100 rows")
     ids: set[str] = set()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from pydantic import JsonValue, ValidationError
 import pytest
 
@@ -45,6 +47,15 @@ def test_timeline_definition_and_runtime_accept_explicit_ordered_events(empty_ex
         validate_custom_artifact_runtime_data(
             example, {"label": "Updated milestones", "events": events}, mdx_source=source
         )
+    with pytest.raises(ValueError, match="binding must resolve to an array"):
+        validate_custom_artifact_runtime_data(example, {**example, "events": json.dumps([event])}, mdx_source=source)
+    with pytest.raises(ValidationError, match="binding must resolve to an array"):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": source, "catalog_id": "basic"},
+                "example_data": {**example, "events": json.dumps([event])},
+            }
+        )
     for content, message in [
         ({"label": 1, "events": []}, "must be a string"),
         ({"label": "Review", "events": [{**event, "href": "https://example.com"}]}, "unsupported fields"),
@@ -57,7 +68,7 @@ def test_timeline_definition_and_runtime_accept_explicit_ordered_events(empty_ex
 @pytest.mark.parametrize(
     ("events", "message"),
     [
-        (None, "must be an array"),
+        (None, "binding must resolve to an array"),
         ([{"title": "Missing identity"}], "require id and title"),
         ([{"id": 1, "title": "Numeric identity"}], "nonempty string"),
         ([{"id": "review", "title": " "}], "nonempty string"),
