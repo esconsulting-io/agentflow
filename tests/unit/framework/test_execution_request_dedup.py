@@ -3005,13 +3005,17 @@ async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_internal_eval_chat_skips_title_generation_and_memory_side_effects(monkeypatch):
+@pytest.mark.parametrize("eval_environment", [None, "core"])
+async def test_internal_eval_chat_skips_title_generation_and_memory_side_effects(monkeypatch, eval_environment):
     """Eval conversations keep explicit labels and never seed ordinary user memory."""
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     _patch_automated_in_progress_response(monkeypatch, exec_mod)
     scheduled: list[str] = []
+    create_conversation = AsyncMock(side_effect=exec_mod._resolve_or_create_conversation)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", create_conversation)
+    experiment_id = str(uuid4())
 
     def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
         scheduled.append(description)
@@ -3027,7 +3031,8 @@ async def test_internal_eval_chat_skips_title_generation_and_memory_side_effects
         id="AnyAgent",
         current_user=TEST_USER,
         credentials=None,
-        experiment_id=str(uuid4()),
+        experiment_id=experiment_id,
+        eval_environment=eval_environment,
     )
 
     _assert_non_stream_response(
@@ -3040,6 +3045,14 @@ async def test_internal_eval_chat_skips_title_generation_and_memory_side_effects
     exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
     assert scheduled == ["in-progress non-stream chat execution conv-lock"]
     schedule_memory_mock.assert_not_called()
+    create_conversation.assert_awaited_once()
+    created = create_conversation.await_args.kwargs
+    assert created["origin_type"] == "experiment"
+    assert created["origin_id"] == experiment_id
+    expected_origin_metadata = {"surface": "internal_eval"}
+    if eval_environment is not None:
+        expected_origin_metadata["eval_environment"] = eval_environment
+    assert created["origin_metadata"] == expected_origin_metadata
 
 
 @pytest.mark.asyncio

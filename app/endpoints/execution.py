@@ -2715,6 +2715,17 @@ async def _apply_root_agent_selection_for_turn(
     return conversation
 
 
+def _chat_experiment_origin_override(
+    experiment_id: str | None, eval_environment: str | None
+) -> tuple[str, str, dict[str, Any]] | None:
+    if experiment_id is None:
+        return None
+    metadata: dict[str, Any] = {"surface": "internal_eval"}
+    if eval_environment is not None:
+        metadata["eval_environment"] = eval_environment
+    return EXPERIMENT_ORIGIN_TYPE, experiment_id, metadata
+
+
 async def _chat_with_agent_impl(
     *,
     request: BaseAgentRequest,
@@ -2883,18 +2894,7 @@ async def _chat_with_agent_impl(
             request,
             default_origin_type="user_chat",
             default_surface="playground",
-            origin_override=(
-                (
-                    EXPERIMENT_ORIGIN_TYPE,
-                    experiment_id,
-                    {
-                        "surface": "internal_eval",
-                        **({"eval_environment": eval_environment} if eval_environment is not None else {}),
-                    },
-                )
-                if experiment_id is not None
-                else None
-            ),
+            origin_override=_chat_experiment_origin_override(experiment_id, eval_environment),
         )
         tool_preflight = _ToolPreflightState()
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.

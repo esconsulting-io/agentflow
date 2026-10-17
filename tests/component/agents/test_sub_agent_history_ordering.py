@@ -384,7 +384,7 @@ class TestInitialSeqPropagation:
                 _record_delegated_query,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -510,7 +510,7 @@ class TestInitialSeqPropagation:
                 _record_delegated_query,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -722,7 +722,7 @@ class TestInitialSeqPropagation:
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -845,7 +845,7 @@ class TestInitialSeqPropagation:
                 _record_delegated_query,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1084,7 +1084,7 @@ class TestScopedHistoryCaching:
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1165,7 +1165,7 @@ class TestScopedHistoryCaching:
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1238,7 +1238,7 @@ class TestScopedHistoryCaching:
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1290,7 +1290,7 @@ class TestScopedHistoryCaching:
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                "framework.agents.tool_executor.enqueue_outbox",
                 new_callable=AsyncMock,
                 return_value=None,
             ),

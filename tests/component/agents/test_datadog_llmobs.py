@@ -558,7 +558,7 @@ async def test_tool_executor_llmobs_close_failure_does_not_wedge_completion():
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
     ):
 
         async def _collect_events() -> list[Event]:
@@ -746,7 +746,7 @@ async def test_tool_executor_sub_agent_uses_agent_span_kind():
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
         patch("framework.services.execution_service.ExecutionService.record_delegated_query", new=AsyncMock()),
         patch(
             "framework.services.conversation_service.ConversationService.get_sub_agent_history",
@@ -808,7 +808,7 @@ async def test_tool_executor_regular_tool_uses_tool_span_kind():
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
     ):
         _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
 
