@@ -61,11 +61,41 @@ def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback(ca
     assert event.content["details"] == {"traceback": "private diagnostic"}
 
 
-def test_public_projection_preserves_classification_from_exception_context():
-    event = Event.error(call_id="provider_failure", error_type="APIError", error_message="Provider failed")
-    event.content.update(error_category="provider_rate_limit", error_source="provider", retryable=True)
+@pytest.mark.parametrize(
+    ("error_type", "category"), [("APIError", "provider_rate_limit"), ("ToolError", "tool_failure")]
+)
+def test_public_projection_preserves_classification_without_private_diagnostics(error_type, category):
+    message = "private tool database diagnostic" if category == "tool_failure" else "Please try again."
+    event = Event.error(call_id="provider_failure", error_type=error_type, error_message=message)
+    event.content.update(
+        error_category=category,
+        error_source="provider" if category == "provider_rate_limit" else "tool",
+        retryable=True,
+        provider="example-provider",
+        model="example-model",
+        retry_after_seconds=30,
+        tool_name="lookup",
+        details={"traceback": "private diagnostic"},
+        inputs={"query": "private tool input"},
+        internal_debug={"host": "private.internal"},
+    )
 
-    assert event_to_public_dict(event)["content"] == event.content
+    assert event_to_public_dict(event)["content"] == {
+        "error_type": error_type,
+        "error_message": (
+            "The tool couldn't complete the request. Please try again." if category == "tool_failure" else message
+        ),
+        "error_category": category,
+        "error_source": "provider" if category == "provider_rate_limit" else "tool",
+        "retryable": True,
+        "provider": "example-provider",
+        "model": "example-model",
+        "retry_after_seconds": 30,
+        "tool_name": "lookup",
+    }
+    assert event.content["details"] == {"traceback": "private diagnostic"}
+    assert event.content["inputs"] == {"query": "private tool input"}
+    assert event.content["error_message"] == message
 
 
 def test_event_rejects_non_event_type() -> None:
