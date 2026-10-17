@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator
 
 from framework.content_frontmatter import parse_frontmatter_text
 from framework.content_layout import split_order_prefix
+from framework.skills.frontmatter import SKILL_CONTENT_FIELDS, validate_skill_frontmatter
 from framework.skills.validation import (
     MAX_DESCRIPTION_LENGTH,
     MAX_SKILL_BODY_LENGTH,
@@ -19,8 +20,6 @@ from framework.skills.validation import (
     validate_skill_required_tools,
     validate_skill_tags,
 )
-
-IMPORT_FRONTMATTER_FIELDS = frozenset({"name", "description", "tags"})
 
 
 class SkillDraftContent(BaseModel):
@@ -34,6 +33,12 @@ class SkillDraftContent(BaseModel):
     tags: list[str] = Field(default_factory=list)
     required_tools: list[str] = Field(default_factory=list)
     files: dict[str, StrictStr] = Field(default_factory=dict)
+    frontmatter: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("frontmatter", mode="before")
+    @classmethod
+    def _validate_frontmatter(cls, value: object) -> dict[str, JsonValue]:
+        return validate_skill_frontmatter(value)
 
     @field_validator("name")
     @classmethod
@@ -89,11 +94,9 @@ def parse_skill_import(files: dict[str, str]) -> SkillDraftContent:
             raise ValueError("Every uploaded file must belong to the same skill directory")
 
     metadata, raw_body = parse_frontmatter_text(files[skill_md_path], source_name=skill_path.name)
-    extras = sorted(set(metadata) - IMPORT_FRONTMATTER_FIELDS)
-    if extras:
-        raise ValueError(
-            f"Unsupported uploaded frontmatter fields: {extras}. Allowed: {sorted(IMPORT_FRONTMATTER_FIELDS)}."
-        )
+    frontmatter = validate_skill_frontmatter(
+        {key: value for key, value in metadata.items() if key not in SKILL_CONTENT_FIELDS}
+    )
 
     has_frontmatter_name = "name" in metadata
     frontmatter_name = metadata.get("name")
@@ -129,7 +132,9 @@ def parse_skill_import(files: dict[str, str]) -> SkillDraftContent:
         description=description,
         body=raw_body.strip(),
         tags=tags,
+        required_tools=validate_skill_required_tools(metadata.get("required_tools", [])),
         files=support_files,
+        frontmatter=frontmatter,
     )
 
 

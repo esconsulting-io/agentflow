@@ -106,6 +106,25 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
         assert replaced.revision == 2
         assert replaced.tool_bindings == ((tool_name, agent_b),)
 
+        metadata = {
+            "tenant_id": "custom-api-test",
+            "integration_id": integration_id,
+            "display_name": "Orders API",
+            "description": "Orders API",
+            "base_url": "https://api.example.com/v1",
+            "auth_header_name": "X-API-Key",
+            "user_id": "auth0|custom-api-test",
+        }
+        unchanged = await service.update_integration(expected_revision=2, **metadata)
+        assert unchanged is not None and unchanged.test_path == "/health"
+        updated = await service.update_integration(expected_revision=3, test_path="/ready", **metadata)
+        assert updated is not None and updated.test_path == "/ready"
+        assert updated.test_method == "HEAD"
+        with pytest.raises(ValueError):
+            await service.update_integration(expected_revision=4, test_path="//other.example/health", **metadata)
+        cleared = await service.update_integration(expected_revision=4, test_path=None, **metadata)
+        assert cleared is not None and cleared.test_path is None and cleared.revision == 5
+
         async with database.async_session_factory() as session:
             assignments = (
                 await session.execute(

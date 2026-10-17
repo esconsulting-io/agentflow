@@ -13,9 +13,15 @@ import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
+import json
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import litellm
+from openai import AsyncOpenAI
 import pytest
 
 from framework.llm.litellm_service import (
@@ -678,7 +684,8 @@ async def test_partial_stream_records_a_flagged_ceiling_for_the_tokens_produced(
 
     async def _fake_stream():
         yield SimpleNamespace(
-            model="openai/gpt-5.4",
+            model="gpt-5.4-2026-03-05",
+            id="chatcmpl-partial-evidence",
             usage=SimpleNamespace(prompt_tokens=40, completion_tokens=12),
             choices=[SimpleNamespace(delta=SimpleNamespace(content="par"))],
         )
@@ -712,6 +719,8 @@ async def test_partial_stream_records_a_flagged_ceiling_for_the_tokens_produced(
     assert charge.source == "estimated_ceiling"
     assert charge.total > 0
     assert recorded["total_cost_usd"] == charge.total
+    assert recorded["metadata"]["provider_response_model"] == "gpt-5.4-2026-03-05"
+    assert recorded["metadata"]["provider_response_id"] == "chatcmpl-partial-evidence"
 
 
 @pytest.mark.asyncio
@@ -720,7 +729,7 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
 
     async def _fake_stream():
         yield SimpleNamespace(
-            model="openai/gpt-5.4-nano",
+            model="gpt-5.4-nano-2026-03-17",
             choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))],
             _hidden_params={"additional_headers": {"llm_provider-x-litellm-response-cost": "0.0007000000000000000001"}},
         )
@@ -729,6 +738,7 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     service._capture_responses_terminal_metadata(
         SimpleNamespace(
             id="resp-123",
+            model="gpt-5.4-nano-2026-03-17",
             usage=SimpleNamespace(
                 input_tokens=100,
                 output_tokens=20,
@@ -764,6 +774,8 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     assert payload["pricing_basis"]["cost_source"] == "provider_reported_total"
     assert payload["pricing_basis"]["provider_reported_cost_source"] == "response_header"
     assert payload["reasoning_tokens"] == 4
+    assert payload["metadata"]["provider_response_model"] == "gpt-5.4-nano-2026-03-17"
+    assert payload["metadata"]["provider_response_id"] == "resp-123"
     component_total = sum(
         (
             Decimal(str(payload[field]))
@@ -1332,106 +1344,67 @@ async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(ser
 
 
 # ---------------------------------------------------------------------------
-# 7. JSON response_format prepends guardrail system message
+# 7. Native response_format dispatch
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_json_response_format_prepends_guardrail():
-    """When response_format is json_object, a guardrail system message is prepended."""
-    from framework.llm.litellm_service import LiteLLMService
+@pytest.mark.parametrize("model", ["openai/gpt-5.4-mini", "openrouter/openai/gpt-5.4-mini"])
+@pytest.mark.parametrize("format_type", ["json_object", "json_schema"])
+async def test_response_format_reaches_dispatch_and_requires_compatible_openrouter_endpoints(
+    service, model, format_type
+):
+    import litellm
 
-    messages = [{"role": "user", "content": "give me json"}]
+    from framework.llm.response_formats import strict_json_schema
 
-    svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/gpt-5.4"
-    svc.request_timeout = 60
-    svc.enable_token_counting = True
-    svc.enable_cost_tracking = True
-    svc.enable_overhead_monitoring = False
-    svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
-
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="{}", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
-    )
-
-    with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-    ):
-        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
-        await svc.create_chat_completion(
-            messages=messages,
-            model="openai/gpt-5.4",
-            temperature=0.7,
-            stream=False,
-            response_format={"type": "json_object"},
-        )
-
-    call_kwargs = mock_litellm.acompletion.call_args
-    passed_messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
-    assert passed_messages[0]["role"] == "system"
-    assert "JSON" in passed_messages[0]["content"]
-    assert passed_messages[1]["role"] == "user"
-
-
-@pytest.mark.asyncio
-async def test_json_response_format_preserves_first_anthropic_system_cache_slot(service):
-    messages = [
-        {"role": "system", "content": "durable tenant prompt"},
-        {"role": "user", "content": "give me json"},
-    ]
     service.enable_cost_tracking = False
-
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="{}", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    response_format = (
+        {"type": "json_object"}
+        if format_type == "json_object"
+        else strict_json_schema("answer", properties={"answer": {"type": "string"}})
     )
+    extra_body = {"provider": {"order": ["OpenAI"], "require_parameters": False}}
+
+    async def stop_at_provider(**_kwargs):
+        raise ValueError("wire boundary reached")
 
     with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
+        _optb_boundary(stop_at_provider) as boundary,
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=_resolved_credentials({"extra_body": extra_body})),
+        ),
+        pytest.raises(ValueError, match="wire boundary reached"),
     ):
-        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        boundary.get_supported_openai_params.side_effect = litellm.get_supported_openai_params
         await service.create_chat_completion(
-            messages=messages,
-            model="anthropic/claude-sonnet-4-5-20250929",
-            temperature=0.7,
+            messages=[{"role": "user", "content": "Give me letters A, B, C."}],
+            model=model,
+            temperature=1,
+            response_format=response_format,
             stream=False,
-            response_format={"type": "json_object"},
         )
 
-    call_kwargs = mock_litellm.acompletion.call_args
-    passed_messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
-    assert passed_messages[0]["role"] == "system"
-    assert passed_messages[1]["role"] == "system"
-    assert "JSON" in passed_messages[1]["content"]
-    assert passed_messages[2]["role"] == "user"
+    sent = boundary.acompletion.await_args.kwargs
+    assert sent["model"] == model
+    assert sent["response_format"] == response_format
+    assert sent["messages"][-1] == {"role": "user", "content": "Give me letters A, B, C."}
+    if format_type == "json_object":
+        assert sent["messages"][0] == {"role": "system", "content": "Return exactly one JSON object."}
+    assert "tools" not in sent
+    assert sent["extra_body"]["provider"] == {
+        "order": ["OpenAI"],
+        "require_parameters": model.startswith("openrouter/"),
+    }
+    assert extra_body["provider"]["require_parameters"] is False
 
 
 @pytest.mark.asyncio
 async def test_json_schema_response_format_rejects_unsupported_model(service):
     service.enable_cost_tracking = False
     with (
-        pytest.raises(ValueError, match="does not support strict json_schema response_format"),
+        pytest.raises(ValueError, match="does not support strict JSON Schema responses"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="deepseek/deepseek-chat")),
@@ -1495,6 +1468,8 @@ async def _chat_completion_request(
     *,
     supported_params: list[str] | None = None,
     top_p: float | None = 0.8,
+    reasoning_effort: str = "none",
+    **request_params: Any,
 ) -> tuple[dict, list[tuple[str, list[str] | None]]]:
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -1545,10 +1520,127 @@ async def _chat_completion_request(
             top_p=top_p,
             frequency_penalty=0.5,
             seed=123,
-            reasoning_effort="none",
+            reasoning_effort=reasoning_effort,
+            **request_params,
         )
 
     return mock_litellm.acompletion.call_args.kwargs, safe_increment_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["openai/gpt-6-astra", "openai/gpt-6.1-sol", "openai/gpt-6-luna", "openai/gpt-5.4"])
+async def test_openai_reasoning_completion_preserves_native_limits_and_effort(service, model):
+    """Helpers must send native reasoning controls even before LiteLLM recognizes a release."""
+    request, _ = await _chat_completion_request(
+        service,
+        model,
+        supported_params=litellm.get_supported_openai_params(model=model),
+        top_p=None,
+        reasoning_effort="low",
+        max_tokens=100,
+        verbosity="low",
+    )
+    assert "max_tokens" not in request
+    assert request["max_completion_tokens"] == 100
+    wire_requests = []
+
+    def respond(http_request):
+        wire_requests.append(json.loads(http_request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": model.split("/", 1)[1],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="test-only", http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    ) as client:
+        await litellm.acompletion(
+            model=model,
+            client=client,
+            messages=request["messages"],
+            max_completion_tokens=request["max_completion_tokens"],
+            reasoning_effort=request["reasoning_effort"],
+            extra_body=request["extra_body"],
+            allowed_openai_params=request["allowed_openai_params"],
+            drop_params=True,
+            num_retries=0,
+        )
+    assert len(wire_requests) == 1
+    assert wire_requests[0]["max_completion_tokens"] == 100
+    assert "max_tokens" not in wire_requests[0]
+    assert wire_requests[0]["reasoning_effort"] == "low"
+    assert wire_requests[0]["verbosity"] == "low"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("gemini/gemini-3.8-flash", "low"),
+        ("gemini/gemini-3.8-flash", "medium"),
+        ("gemini/gemini-3.5-flash-lite", "minimal"),
+        ("xai/grok-4.7", "low"),
+    ],
+)
+async def test_new_direct_models_preserve_reasoning_when_remote_model_map_is_unavailable(
+    service, monkeypatch, model, effort
+):
+    """An unavailable metadata download must not silently replace the user's reasoning choice with provider defaults."""
+    service.enable_cost_tracking = False
+    backup_map = json.loads(Path(litellm.__file__).with_name("model_prices_and_context_window_backup.json").read_text())
+    monkeypatch.setattr(litellm, "model_cost", backup_map)
+    request, _ = await _chat_completion_request(
+        service,
+        model,
+        supported_params=litellm.get_supported_openai_params(model=model),
+        top_p=None,
+        reasoning_effort=effort,
+    )
+    if model.startswith("gemini/"):
+        response_body = {
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11},
+            "modelVersion": model.split("/", 1)[1],
+        }
+    else:
+        response_body = {
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 0,
+            "model": model.split("/", 1)[1],
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+        }
+    provider_response = httpx.Response(
+        200, request=httpx.Request("POST", "https://provider.invalid"), json=response_body
+    )
+    with patch(
+        "litellm.llms.custom_httpx.http_handler.AsyncHTTPHandler.post", new=AsyncMock(return_value=provider_response)
+    ) as post:
+        await litellm.acompletion(
+            model=model,
+            api_key="test-only",
+            messages=request["messages"],
+            reasoning_effort=request["reasoning_effort"],
+            allowed_openai_params=request.get("allowed_openai_params", []),
+            drop_params=True,
+            num_retries=0,
+        )
+    wire_body = post.call_args.kwargs["json" if model.startswith("gemini/") else "data"]
+    if isinstance(wire_body, str):
+        wire_body = json.loads(wire_body)
+    if model.startswith("gemini/"):
+        assert wire_body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == effort
+        assert "reasoning_effort" not in wire_body["generationConfig"]
+    else:
+        assert wire_body["reasoning_effort"] == effort
 
 
 @pytest.mark.asyncio
@@ -1988,7 +2080,32 @@ async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_
 
 
 @pytest.mark.asyncio
-async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
+@pytest.mark.parametrize(
+    ("model", "effort", "native_thinking"),
+    [
+        ("anthropic/claude-opus-4-8", "medium", {"type": "adaptive"}),
+        ("anthropic/claude-fable-5-1", "max", {"type": "adaptive"}),
+        ("anthropic/claude-opus-5-5", "medium", {"type": "adaptive"}),
+        ("anthropic/claude-sonnet-5-5", "xhigh", {"type": "adaptive"}),
+        ("anthropic/claude-haiku-5-5", "low", {"type": "adaptive"}),
+        ("anthropic/claude-haiku-5-5", "none", {"type": "disabled"}),
+    ],
+)
+async def test_anthropic_adaptive_thinking_mechanism_is_observable(
+    service, monkeypatch, model, effort, native_thinking
+):
+    backup_map = json.loads(Path(litellm.__file__).with_name("model_prices_and_context_window_backup.json").read_text())
+    monkeypatch.setattr(litellm, "model_cost", backup_map)
+    monkeypatch.setattr(litellm, "anthropic_models", set(litellm.anthropic_models))
+    schema = {
+        "type": "object",
+        "properties": {"reply": {"type": "string"}},
+        "required": ["reply"],
+        "additionalProperties": False,
+    }
+    expected_output_config = {"format": {"type": "json_schema", "schema": schema}}
+    if effort != "none":
+        expected_output_config["effort"] = effort
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
@@ -2007,7 +2124,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-opus-4-8")),
+            new=AsyncMock(return_value=SimpleNamespace(model=model)),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -2018,6 +2135,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
     ):
+        mock_litellm.register_model.side_effect = litellm.register_model
         mock_litellm.get_supported_openai_params.return_value = [
             "stream",
             "reasoning_effort",
@@ -2025,11 +2143,12 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
-            model="anthropic/claude-opus-4-8",
+            model=model,
             temperature=0.3,
             top_p=0.8,
             stream=False,
-            reasoning_effort="medium",
+            reasoning_effort=effort,
+            response_format={"type": "json_schema", "json_schema": {"name": "reply", "schema": schema, "strict": True}},
         )
 
     call_kwargs = mock_litellm.acompletion.call_args.kwargs
@@ -2037,6 +2156,49 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
     tag_values = [call.kwargs.get("tags", {}) for call in mock_annotate_llmobs_span.call_args_list]
     assert "temperature" not in call_kwargs
     assert "top_p" not in call_kwargs
+    assert "reasoning_effort" not in call_kwargs
+    assert "response_format" not in call_kwargs
+    assert call_kwargs["thinking"] == native_thinking
+    assert call_kwargs["output_config"] == expected_output_config
+
+    # Keep the real pinned adapter in the proof: its model map does not know
+    # these IDs yet, and passing native controls inside extra_body loses them.
+    provider_response = httpx.Response(
+        200,
+        request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+        json={
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "model": model.split("/", 1)[1],
+            "content": [{"type": "text", "text": "hi"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 1},
+        },
+    )
+    with patch(
+        "litellm.llms.custom_httpx.http_handler.AsyncHTTPHandler.post", new=AsyncMock(return_value=provider_response)
+    ) as post:
+        await litellm.acompletion(
+            model=model,
+            api_key="test-only",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            thinking=call_kwargs["thinking"],
+            output_config=call_kwargs["output_config"],
+            drop_params=True,
+            num_retries=0,
+        )
+    wire_body = post.call_args.kwargs["json"]
+    if isinstance(wire_body, str):
+        wire_body = json.loads(wire_body)
+    assert wire_body["thinking"] == native_thinking
+    assert wire_body["output_config"] == expected_output_config
+    assert "tools" not in wire_body
+    assert "tool_choice" not in wire_body
+    if effort == "none":
+        assert "llm.thinking_mechanism" not in mock_start_span.call_args.kwargs["tags"]
+        return
     assert mock_start_span.call_args.kwargs["tags"]["llm.thinking_mechanism"] == "adaptive"
     assert mock_start_span.call_args.kwargs["tags"]["llm.omitted_sampling_params"] == "temperature,top_p"
     assert mock_start_span.call_args.kwargs["tags"]["llm.sampling_omission_reason"] == "model_capability"
@@ -2518,11 +2680,14 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
 
 
 @pytest.mark.asyncio
-async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_canonical_model(service):
+@pytest.mark.parametrize("response_model", ["gpt-5.4-mini-2026-03-17", None])
+async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_canonical_model(service, response_model):
     """Provider-style dated OpenAI model IDs should pass pricing preflight and group usage canonically."""
     from framework.utils.async_tasks import drain_background_tasks
 
     fake_response = SimpleNamespace(
+        model=response_model,
+        id="chatcmpl-snapshot-evidence",
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=1000),
     )
@@ -2579,6 +2744,11 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
     assert payload["provider"] == "openai"
     assert Decimal(payload["total_cost_usd"]) == Decimal("0.005250")
     assert payload["pricing_basis"]["model_name"] == "openai/gpt-5.4-mini"
+    assert payload["metadata"]["provider_response_id"] == "chatcmpl-snapshot-evidence"
+    if response_model is None:
+        assert "provider_response_model" not in payload["metadata"]
+    else:
+        assert payload["metadata"]["provider_response_model"] == response_model
 
 
 @pytest.mark.asyncio

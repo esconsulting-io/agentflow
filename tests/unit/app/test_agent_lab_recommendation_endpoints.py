@@ -561,10 +561,21 @@ async def test_top_p_recommendation_override_rejects_models_without_support(monk
 
 
 @pytest.mark.asyncio
-async def test_model_recommendation_override_is_tenant_validated_and_canonicalized(monkeypatch):
+@pytest.mark.parametrize("format_type", ["json_object", "json_schema"])
+async def test_model_recommendation_override_preserves_inherited_format_when_tenant_validated(monkeypatch, format_type):
+    from framework.llm.response_formats import strict_json_schema
+
+    response_format = (
+        {"type": "json_object"}
+        if format_type == "json_object"
+        else strict_json_schema("answer", {"answer": {"type": "string"}}, ["answer"])
+    )
+
     class FakeDb:
         async def get_agent(self, _agent_id):
-            return SimpleNamespace(llm_config={"model": "openai/gpt-5.4", "temperature": 0.2})
+            return SimpleNamespace(
+                llm_config={"model": "openai/gpt-5.4", "temperature": 0.2, "response_format": response_format}
+            )
 
         async def list_db_skills(self):
             return []
@@ -580,21 +591,22 @@ async def test_model_recommendation_override_is_tenant_validated_and_canonicaliz
 
     async def resolve_model(*args, **kwargs):
         assert kwargs["allow_fallback"] is False
-        return SimpleNamespace(model="provider/canonical-model")
+        assert kwargs["require_json_object"] is (format_type == "json_object")
+        assert kwargs["require_json_schema"] is (format_type == "json_schema")
+        return SimpleNamespace(model="openai/gpt-5.4-mini")
 
     monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
-    monkeypatch.setattr(agent_lab, "build_llm_config", lambda config, **_kwargs: config)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
 
     resolved = await agent_lab._resolve_agent_lab_effective_config(
-        AgentLabEffectiveConfig(runtime_overrides={"model": "openai/gpt-5.4"}),
+        AgentLabEffectiveConfig(runtime_overrides={"model": "openai/gpt-5.4", "response_format": None}),
         db=FakeDb(),
         agent_id="agent-1",
         tenant_id="tenant-1",
     )
 
-    assert resolved.runtime_overrides["model"] == "provider/canonical-model"
+    assert resolved.runtime_overrides["model"] == "openai/gpt-5.4-mini"
 
 
 @pytest.mark.asyncio

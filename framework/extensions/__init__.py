@@ -32,6 +32,7 @@ from framework.extensions.budget_context import (
     resolve_budget_primary_context,
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
+    snapshot_budget_policy_defaults,
 )
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
@@ -279,6 +280,7 @@ __all__ = [
     "register_scoped_budget_funding_resolver",
     "ScopedBudgetFundingDefinition",
     "get_budget_policy_template_default",
+    "snapshot_budget_policy_defaults",
     "resolve_budget_context",
     "resolve_budget_primary_context",
     "resolve_budget_reporting_entitlement",

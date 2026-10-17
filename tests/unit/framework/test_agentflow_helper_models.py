@@ -129,17 +129,33 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
         TenantLLMService._validate_helper_models(drifted)
 
 
-def test_follow_up_suggestions_are_off_when_the_assignment_cannot_return_strict_json() -> None:
+@pytest.mark.parametrize(
+    ("helper", "model", "available"),
+    [
+        (AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS, "openai/gpt-5.4-mini", True),
+        (AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS, "anthropic/claude-haiku-4-5-20251001", False),
+        (AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS, "openrouter/poolside/laguna-s-2.1", False),
+        (AgentFlowLLMHelper.CONVERSATION_TOPICS, "anthropic/claude-haiku-4-5-20251001", True),
+        (AgentFlowLLMHelper.CONVERSATION_TOPICS, "openrouter/poolside/laguna-s-2.1", False),
+    ],
+)
+def test_helper_assignment_requires_the_format_its_provider_request_uses(
+    helper: AgentFlowLLMHelper, model: str, available: bool
+) -> None:
     helper_models = default_agentflow_helper_models()
-    helper_models[AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS] = "openrouter/poolside/laguna-s-2.1"
+    helper_models[helper] = model
 
     resolved = TenantLLMService.helper_model_for_policy(
-        _policy("openrouter/poolside/laguna-s-2.1"),
+        _policy(model),
         helper_models,
-        AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+        helper,
     )
 
-    assert resolved is None
+    if available:
+        assert resolved is not None
+        assert resolved.model == model
+    else:
+        assert resolved is None
 
 
 @pytest.mark.parametrize(

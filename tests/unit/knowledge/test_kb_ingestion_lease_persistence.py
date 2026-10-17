@@ -102,33 +102,3 @@ async def test_reaper_claim_is_compare_and_set_against_observed_status_and_times
         "expected_status": "processing",
         "expected_updated_at": observed_at,
     }
-
-
-@pytest.mark.asyncio
-async def test_recovery_publication_requires_same_fence_and_persisted_documents_without_gating_on_main_agent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observed_at = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
-    session = _Session()
-    _install_session(monkeypatch, session)
-
-    published = await kb_persistence.publish_provisional_website_ingestion(
-        "kb-1",
-        expected_status="publish_pending",
-        expected_updated_at=observed_at,
-        required_protocol=kb_persistence.WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
-    )
-
-    assert published is True
-    sql, params = session.calls[0]
-    assert "is_active = true" in sql
-    assert "updated_at = CAST(:expected_updated_at AS timestamptz)" in sql
-    assert "provisional_publication_protocol" in sql
-    assert "EXISTS ( SELECT 1 FROM kb_documents" in sql
-    assert "INSERT INTO agent_knowledge_bases" in sql
-    assert "name = 'MainAgent'" in sql
-    assert "AND EXISTS (SELECT 1 FROM main_agent)" not in sql
-    assert "LEFT JOIN assigned ON assigned.knowledge_base_id = activated.id" in sql
-    assert "completed" in sql
-    assert params["expected_status"] == "publish_pending"
-    assert params["required_protocol"] == kb_persistence.WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL

@@ -643,8 +643,16 @@ async def test_higher_explicit_reasoning_survives_a_tiny_output_cap():
 
 
 @pytest.mark.asyncio
-async def test_create_response_maps_response_format_and_verbosity_to_text_param():
+@pytest.mark.parametrize("previous_response_id", [None, "resp_prior_text"])
+async def test_create_response_maps_json_mode_and_instructs_json_with_or_without_chaining(previous_response_id):
     svc = _make_service()
+    messages = [{"role": "user", "content": "hi"}]
+    if previous_response_id is not None:
+        messages = [
+            {"role": "user", "content": "Earlier prompt"},
+            {"role": "assistant", "content": "Earlier reply"},
+            *messages,
+        ]
 
     captured_params: dict = {}
     response_format = {"type": "json_object"}
@@ -652,16 +660,21 @@ async def test_create_response_maps_response_format_and_verbosity_to_text_param(
 
     with _patched_response_call(captured_params):
         await svc.create_response(
-            messages=[{"role": "user", "content": "hi"}],
+            messages=messages,
             model="openai/gpt-5.4",
             temperature=1.0,
             stream=True,
             context=context,
             response_format=response_format,
             verbosity="low",
+            response_metadata={"previous_response_id": previous_response_id},
         )
 
     assert captured_params["text"] == {"format": response_format, "verbosity": "low"}
+    assert captured_params["input"] == [
+        {"role": "developer", "content": "Return exactly one JSON object."},
+        {"role": "user", "content": "hi"},
+    ]
 
 
 @pytest.mark.asyncio
@@ -1090,7 +1103,8 @@ async def test_create_chat_completion_forwards_supported_verbosity():
             verbosity="high",
         )
 
-    assert captured_kwargs.get("verbosity") == "high"
+    # The pinned adapter drops top-level verbosity; extra_body preserves it on the wire.
+    assert captured_kwargs["extra_body"]["verbosity"] == "high"
 
 
 @pytest.mark.asyncio

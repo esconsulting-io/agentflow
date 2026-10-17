@@ -9,19 +9,10 @@ import time
 from typing import Annotated, Any, Literal, TypeAlias, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Security
 from fastapi.responses import JSONResponse
 import litellm
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictBool,
-    ValidationError,
-    field_validator,
-    model_serializer,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_serializer, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -46,10 +37,10 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.billing.provider_billing_identity import byo_billing_scope_id
+from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
-    LLMGenerationConfig,
     ReasoningConfig,
     ReasoningEffortValue,
     background_reasoning_for_model,
@@ -69,12 +60,13 @@ from framework.llm.model_registry import (
     supports_top_p,
     supports_vision,
 )
+from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL, RERANK_MODEL_NAMES, SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.provider_model_access import (
     PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     ProviderCredentialValidationError,
     ProviderModelAccess,
-    resolve_provider_model_access,
+    resolve_scope_provider_access,
     validate_candidate_provider_credentials,
 )
 from framework.llm.response_formats import strict_json_schema
@@ -92,7 +84,6 @@ from framework.services.bedrock_llm import (
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
-    BedrockModelDiscoveryError,
     validate_bedrock_auth_mode,
     validate_bedrock_region,
     validate_bedrock_secret_value,
@@ -103,7 +94,6 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.services.tenant_llm_service import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
-    TenantLLMService,
     TenantModelPolicyError,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
@@ -124,31 +114,6 @@ internal_router = APIRouter(
     prefix="/internal/llm",
     tags=["llm"],
 )
-
-
-class GenerationConfigValidationRequest(BaseModel):
-    """A batch of framework-owned generation configurations to validate."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    configs: list[dict[str, Any]] = Field(min_length=1, max_length=100)
-
-
-class GenerationConfigValidationError(BaseModel):
-    """One exact config path rejected by the canonical model registry."""
-
-    index: int = Field(ge=0)
-    path: str = Field(min_length=1)
-    message: str = Field(min_length=1)
-
-
-class GenerationConfigValidationResponse(BaseModel):
-    """The result of validating every config in a request."""
-
-    valid: bool
-    errors: list[GenerationConfigValidationError]
-
-
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
@@ -1042,58 +1007,6 @@ class LLMModelOptionsResponse(BaseModel):
     byo_credential_models: list[LLMModelOption]
 
 
-async def _resolve_scope_provider_access(
-    service: TenantLLMService,
-    *,
-    tenant_id: str,
-    model_ids: list[str],
-    credential_mode: Literal["platform", "byo"],
-) -> dict[str, ProviderModelAccess]:
-    access = await resolve_provider_model_access(
-        tenant_id=tenant_id,
-        model_ids=model_ids,
-        credential_mode=credential_mode,
-        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-    )
-    bedrock_model_ids = [
-        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
-    ]
-    if not bedrock_model_ids:
-        return access
-    try:
-        accessible_ids = await service.get_bedrock_accessible_model_ids(
-            tenant_id,
-            model_ids=bedrock_model_ids,
-            credential_mode=credential_mode,
-            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-        )
-    except (BedrockModelDiscoveryError, RuntimeError, ValueError):
-        access.update(
-            {
-                model_id: ProviderModelAccess(
-                    accessible=None,
-                    reason="Bedrock access could not be verified for this exact inference target.",
-                )
-                for model_id in bedrock_model_ids
-            }
-        )
-        return access
-    access.update(
-        {
-            model_id: ProviderModelAccess(
-                accessible=model_id in accessible_ids,
-                reason=(
-                    None
-                    if model_id in accessible_ids
-                    else "Bedrock did not list this exact inference target for the resolved credentials and region."
-                ),
-            )
-            for model_id in bedrock_model_ids
-        }
-    )
-    return access
-
-
 class TestAPIKeyRequest(BaseModel):
     """Request to test API key validity"""
 
@@ -1129,6 +1042,7 @@ def _require_supported_llm_provider(provider: str) -> None:
 def _api_key_provider_options() -> list[APIKeyProviderOption]:
     llm_provider_names = {
         "anthropic": "Anthropic",
+        "cohere": "Cohere",
         "bedrock": "Amazon Bedrock",
         "google": "Google Gemini",
         "openai": "OpenAI",
@@ -1200,7 +1114,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     ]
     credential_mode: Literal["platform", "byo"] = policy.mode
     candidate_model_ids = [option.id for option in candidate_options]
-    provider_access_by_model = await _resolve_scope_provider_access(
+    provider_access_by_model = await resolve_scope_provider_access(
         tenant_service,
         tenant_id=tenant_id,
         model_ids=candidate_model_ids,
@@ -1265,7 +1179,7 @@ def _model_option_from_id(
 ) -> LLMModelOption:
     provider = get_model_provider(model_id, default="unknown")
     spec = get_model_spec(model_id)
-    name = spec.name if spec else model_id.split("/", 1)[-1]
+    name = spec.name if spec else RERANK_MODEL_NAMES.get(model_id, model_id.split("/", 1)[-1])
     availability = resolve_model_access_availability(
         model_id,
         provider_access=provider_access,
@@ -1327,8 +1241,33 @@ async def _model_options_for_tenant(
     tenant_id: str,
     *,
     refresh_bedrock: bool = False,
+    category: Literal["rerank"] | None = None,
 ) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
     service = get_tenant_llm_service()
+    if category == "rerank":
+        # A rerank picker needs only its operation's credential probe. Unrelated
+        # Bedrock discovery must not prevent editing this search-only setting.
+        model_ids = sorted(SUPPORTED_RERANK_MODEL_IDS)
+        policy = await service.get_model_policy(tenant_id)
+        access = await provider_model_access.resolve_provider_model_access(
+            tenant_id=tenant_id,
+            model_ids=model_ids,
+            credential_mode="active",
+            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+        )
+        options = []
+        for model_id in model_ids:
+            option = _annotate_model_access(
+                _model_option_from_id(model_id),
+                provider_access=access.get(model_id),
+                require_provider_access=True,
+            )
+            if not policy.is_model_enabled(model_id):
+                option = option.model_copy(
+                    update={"available": False, "availability_reason": "This rerank model is disabled or not allowed."}
+                )
+            options.append(option)
+        return options, []
     supported_model_ids = get_supported_byo_model_ids()
     if refresh_bedrock:
         discovered_model_ids = {
@@ -1351,6 +1290,7 @@ async def _model_options_for_tenant(
         for model_id in credential_candidates
         if (
             model_id in SUPPORTED_EMBEDDING_MODEL_IDS
+            or model_id in SUPPORTED_RERANK_MODEL_IDS
             or is_model_catalog_candidate(model_id)
             or is_catalog_model(model_id)
             or model_id in discovered_model_ids
@@ -1358,7 +1298,12 @@ async def _model_options_for_tenant(
         and (get_model_category(model_id) != "embedding" or model_id in SUPPORTED_EMBEDDING_MODEL_IDS)
         and (get_model_category(model_id) != "chat" or supports_tools(model_id))
     }
-    agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_model_access_catalog_ids()]
+    agentflow_catalog_models = [
+        _model_option_from_id(model_id)
+        for model_id in dict.fromkeys(
+            [*get_model_access_catalog_ids(), *SUPPORTED_EMBEDDING_MODEL_IDS, *sorted(SUPPORTED_RERANK_MODEL_IDS)]
+        )
+    ]
     byo_credential_models = [
         _model_option_from_id(model_id) for model_id in sorted(credential_model_ids, key=display_order)
     ]
@@ -1368,13 +1313,13 @@ async def _model_options_for_tenant(
         platform_access_by_model,
         byo_access_by_model,
     ) = await asyncio.gather(
-        _resolve_scope_provider_access(
+        resolve_scope_provider_access(
             service,
             tenant_id=tenant_id,
             model_ids=platform_model_ids,
             credential_mode="platform",
         ),
-        _resolve_scope_provider_access(
+        resolve_scope_provider_access(
             service,
             tenant_id=tenant_id,
             model_ids=byo_model_ids,
@@ -1386,6 +1331,7 @@ async def _model_options_for_tenant(
             _annotate_model_access(
                 option,
                 provider_access=platform_access_by_model.get(option.id),
+                require_provider_access=option.category in {"embedding", "rerank"},
             )
             for option in agentflow_catalog_models
         ],
@@ -1393,6 +1339,7 @@ async def _model_options_for_tenant(
             _annotate_model_access(
                 option,
                 provider_access=byo_access_by_model.get(option.id),
+                require_provider_access=option.category in {"embedding", "rerank"},
             )
             for option in byo_credential_models
         ],
@@ -1438,6 +1385,7 @@ def _model_test_plan(
     if provider == BEDROCK_PROVIDER_ID:
         supported &= set(additional_supported_model_ids or ())
     test_models = {
+        "cohere": DEFAULT_RERANKER_MODEL,
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251001",
         "google": "gemini/gemini-2.5-flash",
@@ -1752,8 +1700,9 @@ async def set_llm_reflection_default(
 
 @router.get("/config/model-options", response_model=LLMModelOptionsResponse)
 async def get_llm_model_options(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
     refresh: bool = False,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    category: Annotated[Literal["rerank"] | None, Query()] = None,
 ):
     """Return the AgentFlow chat catalog plus non-chat BYO credential models."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -1762,6 +1711,7 @@ async def get_llm_model_options(
         catalog_options, credential_options = await _model_options_for_tenant(
             current_user.tenant_name,
             refresh_bedrock=refresh,
+            category=category,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1904,40 +1854,3 @@ async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipa
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to resolve API key") from e
-
-
-@internal_router.post(
-    "/config/validate",
-    response_model=GenerationConfigValidationResponse,
-)
-async def validate_generation_configs(
-    request: GenerationConfigValidationRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
-) -> GenerationConfigValidationResponse:
-    """Validate workflow generation settings against the canonical model registry.
-
-    This endpoint intentionally performs no provider call and does not resolve
-    tenant credentials. It gives workflow owners one strict validation seam for
-    model capabilities before they persist an immutable workflow definition.
-    """
-    require_scoped_machine_principal(
-        current_user,
-        required_scope=MACHINE_AGENT_CHAT_SCOPE,
-        detail="This endpoint requires a machine principal.",
-    )
-
-    errors: list[GenerationConfigValidationError] = []
-    for index, config in enumerate(request.configs):
-        try:
-            LLMGenerationConfig.model_validate(config)
-        except ValidationError as exc:
-            for error in exc.errors():
-                location = ".".join(str(part) for part in error["loc"])
-                errors.append(
-                    GenerationConfigValidationError(
-                        index=index,
-                        path=location or "config",
-                        message=str(error["msg"]),
-                    )
-                )
-    return GenerationConfigValidationResponse(valid=not errors, errors=errors)

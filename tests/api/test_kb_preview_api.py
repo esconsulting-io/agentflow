@@ -1,4 +1,6 @@
 import io
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import zipfile
 
 from fastapi.testclient import TestClient  # type: ignore
@@ -7,6 +9,7 @@ import pytest
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import set_current_tenant
+from framework.services import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 # Mark all tests in this module
@@ -46,20 +49,32 @@ def _zip_bytes(name: str, content: str) -> bytes:
     return mem.getvalue()
 
 
-def test_preview_with_plain_files():
+def test_preview_with_plain_files_does_not_dispatch_automatic_model_suggestions(monkeypatch: pytest.MonkeyPatch):
+    model_call = AsyncMock(return_value=SimpleNamespace(choices=[]))
+    original_get = ServiceRegistry.get
+
+    def get_service(name, service_type=None):
+        if name == "llm_service":
+            return SimpleNamespace(create_chat_completion=model_call)
+        return original_get(name, service_type)
+
+    monkeypatch.setattr(ServiceRegistry, "get", get_service)
     files = [
         ("files", ("doc1.txt", b"Hello world\nThis is a test document.", "text/plain")),
         ("files", ("doc2.md", b"# Title\n\nSome content here.", "text/markdown")),
     ]
     data = {
         "chunk_size": "500",
-        "chunk_overlap": "50",
+        "overlap_percentage": "0.10",
         "chunking_strategy": "recursive",
+        "enable_llm_enrichment": "false",
     }
     resp = client.post("/api/v1/knowledge-bases/preview", files=files, data=data)
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert "suggestions" in body
+    model_call.assert_not_awaited()
+    assert body["suggestions"]["kb_description"] is None
+    assert body["suggestions"]["metadata_suggestions"] == []
     assert "supported_strategies" in body["preview"]
     assert isinstance(body["preview"]["supported_strategies"], list)
     assert body["preview"]["metrics"] == {

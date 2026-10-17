@@ -79,6 +79,9 @@ _PROVIDER_BATCH_DISCOUNT_MULTIPLIERS: dict[str, Decimal] = {
     "openai": Decimal("0.5"),
 }
 _OPENAI_LONG_CONTEXT_SERVICE_TIERS: dict[str, frozenset[str]] = {
+    "openai/gpt-6-astra": frozenset({"default", "auto", "standard", "flex", "batch"}),
+    "openai/gpt-6.1-sol": frozenset({"default", "auto", "standard", "flex", "batch"}),
+    "openai/gpt-6-luna": frozenset({"default", "auto", "standard", "flex", "batch"}),
     "openai/gpt-5.6-sol": frozenset({"default", "auto", "standard", "batch"}),
     "openai/gpt-5.6-terra": frozenset({"default", "auto", "standard", "batch"}),
     "openai/gpt-5.6-luna": frozenset({"default", "auto", "standard", "batch"}),

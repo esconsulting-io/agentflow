@@ -9,6 +9,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.decorators.agent import agent
 from framework.models.agent_models import AgentConfig
 from framework.services import ServiceRegistry
 from tests.utils.unified_test_utils import TestServiceFactory
@@ -48,6 +49,43 @@ class TestAgentInitialization:
         config = AgentConfig(name="MainAgent")
         agent = Agent(config=config)
         assert agent.name == "MainAgent"
+
+
+@pytest.mark.parametrize(
+    ("model", "response_format", "supported"),
+    [
+        ("openai/gpt-5.4-mini", {"type": "json_object"}, True),
+        ("anthropic/claude-sonnet-4-6", {"type": "json_object"}, False),
+        (
+            "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "answer",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {"answer": {"type": "string"}},
+                        "required": ["answer"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            False,
+        ),
+    ],
+)
+def test_main_agent_definition_enforces_response_format(model, response_format, supported):
+    class FormatAgent(Agent):
+        pass
+
+    configure = agent(name="FormatAgent", llm_config={"model": model, "response_format": response_format})
+    if supported:
+        configured = configure(FormatAgent)
+        assert configured._agent_config.llm_config["response_format"] == response_format
+    else:
+        with pytest.raises(ValueError, match="does not support"):
+            configure(FormatAgent)
 
 
 class TestAgentSubAgentManagement:

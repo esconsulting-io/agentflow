@@ -218,6 +218,9 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
             full_url = urljoin(base_url, href)
             parsed = urlparse(full_url)
+            # Cloudflare decodes these email links inline; they are not crawlable content pages.
+            if parsed.path == "/cdn-cgi/l/email-protection":
+                continue
             clean_url = parsed._replace(fragment="", query="").geturl()
             if clean_url in seen:
                 continue
