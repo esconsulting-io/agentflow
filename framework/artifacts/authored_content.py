@@ -168,24 +168,26 @@ class AuthoredArtifactContent:
                 raise AuthoredArtifactValidationError(
                     f"{carrier_type} attachment art_id must not contain surrounding whitespace"
                 )
-            cleaned_art_id = art_id
-            if not ARTIFACT_ID_PATTERN.fullmatch(cleaned_art_id):
+            if not ARTIFACT_ID_PATTERN.fullmatch(art_id):
                 raise AuthoredArtifactValidationError(f"{carrier_type} attachment art_id has invalid format")
-            fmt = att.get("format") or await self._infer_format_from_art_id(cleaned_art_id, carrier_type)
-            if not fmt:
-                raise AuthoredArtifactValidationError(
-                    f"{carrier_type} attachment art_id '{cleaned_art_id}' has no resolvable format"
-                )
-            if not isinstance(fmt, str) or fmt != fmt.strip():
-                raise AuthoredArtifactValidationError(
-                    f"{carrier_type} attachment format must be a non-empty string without whitespace"
-                )
+            if "format" in att:
+                fmt = att["format"]
+                if not isinstance(fmt, str) or not fmt or fmt != fmt.strip():
+                    raise AuthoredArtifactValidationError(
+                        f"{carrier_type} attachment format must be a non-empty string without whitespace"
+                    )
+            else:
+                fmt = await self._infer_format_from_art_id(art_id)
+                if fmt is None:
+                    raise AuthoredArtifactValidationError(
+                        f"{carrier_type} attachment art_id '{art_id}' has no resolvable format"
+                    )
 
             if not tenant_id:
                 raise RuntimeError(f"{carrier_type} attachment auto-materialize requires tenant context")
 
             materialized = await materialize_artifact_attachment(
-                artifact_id=cleaned_art_id,
+                artifact_id=art_id,
                 fmt=fmt,
                 conversation_id=self.conversation_id,
                 tenant=tenant_id,
@@ -198,7 +200,7 @@ class AuthoredArtifactContent:
 
         return resolved
 
-    async def _infer_format_from_art_id(self, art_id: str, carrier_type: str) -> str | None:
+    async def _infer_format_from_art_id(self, art_id: str) -> str | None:
         """Look up an artifact's type and return its canonical default format.
 
         Memoised across the stream so multiple draft artifacts that reference
@@ -206,7 +208,6 @@ class AuthoredArtifactContent:
         """
         from tools.attachments.save_as_file import infer_default_format
 
-        _ = carrier_type
         if not hasattr(self, "_art_id_format_cache"):
             self._art_id_format_cache: dict[str, str | None] = {}
         cache = self._art_id_format_cache

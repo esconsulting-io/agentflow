@@ -70,6 +70,13 @@ from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
+_GENERATED_ARTIFACT_ERRORS = (
+    ArtifactContentValidationError,
+    ArtifactContentPermissionError,
+    AuthoredArtifactValidationError,
+    ToolDraftGenerationError,
+)
+
 
 _EXPIRED_CACHE_MSG = (
     "\n\n*The cached data ({cache_id}) is no longer available. "
@@ -1484,12 +1491,7 @@ class ArtifactMiddleware:
                         output = artifact_ref
                     else:
                         output = await self._create_or_update_artifact(tag_xml)
-                except (
-                    ArtifactContentValidationError,
-                    ArtifactContentPermissionError,
-                    AuthoredArtifactValidationError,
-                    ToolDraftGenerationError,
-                ) as exc:
+                except _GENERATED_ARTIFACT_ERRORS as exc:
                     logger.warning(
                         "Generated artifact rejected before presentation",
                         event="artifact.generation.validation_failed",
@@ -2210,10 +2212,12 @@ class ArtifactMiddleware:
                     synthetic = f"{synthetic}{close}"
                 try:
                     output = await self._create_or_update_artifact(synthetic)
-                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
-                    logger.error(f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason}): {exc}")
-                    if isinstance(exc, ValueError):
-                        return await self._reject_generated_artifact(exc, synthetic)
+                except _GENERATED_ARTIFACT_ERRORS as exc:
+                    return await self._reject_generated_artifact(exc, synthetic)
+                except (ValueError, TypeError, RuntimeError, SQLAlchemyError):
+                    logger.error(
+                        f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason})", exc_info=True
+                    )
                     raise
             else:
                 output = error_marker
