@@ -1,6 +1,6 @@
 """Tests for the generalized draft-attachment auto-materializer.
 
-The artifact middleware applies the same ``{art_id: ...}`` resolution + metadata
+The artifact preparer applies the same ``{art_id: ...}`` resolution + metadata
 enrichment to every draft type that carries an ``attachments`` field
 (``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``). The
 ``draft_email``-specific behavior is exercised in
@@ -16,14 +16,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.authored_content import AuthoredArtifactContent
 from framework.artifacts.defaults import load_artifact_defaults
 from framework.artifacts.specs import normalize_artifact_content
 from framework.context.tool_context import set_tenant_context
 from framework.database.base import ArtifactData
-from framework.streaming.artifact_middleware import (
-    _ATTACHMENT_CARRIER_TYPES,
-    ArtifactMiddleware,
-)
 from framework.streaming.artifact_parsers import parse_artifact_xml
 from tools.attachments import save_as_file as save_as_file_module
 
@@ -54,16 +51,15 @@ def _artifact(
 
 
 @pytest.fixture
-def middleware() -> ArtifactMiddleware:
-    return ArtifactMiddleware(
+def preparer() -> AuthoredArtifactContent:
+    return AuthoredArtifactContent(
         conversation_id="conv_auto_attach",
-        message_id="msg_auto_attach",
     )
 
 
 @pytest.fixture(autouse=True)
 def _tenant_ctx() -> None:
-    """Drive the middleware through the same context var stack production uses."""
+    """Drive the preparer through the same context var stack production uses."""
     set_tenant_context(tenant_id="tenant-auto-attach")
 
 
@@ -75,14 +71,9 @@ def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.search_attachment_files",
+        "framework.artifacts.authored_content.search_attachment_files",
         _empty_search,
     )
-
-
-async def test_attachment_carrier_set_contains_all_three_draft_types() -> None:
-    """The carrier-set is the single gate the middleware checks; keep it explicit."""
-    assert frozenset({"draft_email", "draft_slack_message", "draft_meeting_invite"}) == _ATTACHMENT_CARRIER_TYPES
 
 
 @pytest.mark.parametrize(
@@ -101,14 +92,14 @@ async def test_attachment_carrier_set_contains_all_three_draft_types() -> None:
     ],
 )
 async def test_structured_attachment_xml_reaches_canonical_content_validation(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
     artifact_type: str,
     xml_content: str,
 ) -> None:
     parsed = parse_artifact_xml(artifact_type, xml_content)
 
-    enriched = await middleware._enrich_attachment_carrying_content(artifact_type, parsed)
+    enriched = await preparer.prepare(artifact_type, parsed)
     normalized = normalize_artifact_content(artifact_type, enriched)
 
     assert normalized["attachments"][0]["file_id"] == "file-1"
@@ -129,12 +120,12 @@ async def test_structured_attachment_xml_reaches_canonical_content_validation(
     ],
 )
 async def test_unresolved_filename_fallback_remains_a_valid_draft_attachment(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
     artifact_type: str,
     content: dict[str, Any],
 ) -> None:
-    enriched = await middleware._enrich_attachment_carrying_content(artifact_type, content)
+    enriched = await preparer.prepare(artifact_type, content)
 
     normalized = normalize_artifact_content(artifact_type, enriched)
 
@@ -165,12 +156,12 @@ async def test_unresolved_filename_fallback_remains_a_valid_draft_attachment(
     ],
 )
 async def test_structured_unresolved_attachment_reaches_content_validation(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
     artifact_type: str,
     content: dict[str, Any],
 ) -> None:
-    enriched = await middleware._enrich_attachment_carrying_content(artifact_type, content)
+    enriched = await preparer.prepare(artifact_type, content)
 
     normalized = normalize_artifact_content(artifact_type, enriched)
 
@@ -179,7 +170,7 @@ async def test_structured_unresolved_attachment_reaches_content_validation(
 
 
 async def test_draft_slack_message_auto_materializes_art_id(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """``draft_slack_message`` resolves a bare ``art_id`` the same way ``draft_email`` does."""
@@ -200,11 +191,11 @@ async def test_draft_slack_message_auto_materializes_art_id(
             new=AsyncMock(side_effect=_fake_materialize),
         ),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
+        enriched = await preparer.prepare(
             "draft_slack_message",
             {"attachments": [{"art_id": "art_report_slack"}]},
         )
@@ -218,7 +209,7 @@ async def test_draft_slack_message_auto_materializes_art_id(
 
 
 async def test_draft_meeting_invite_auto_materializes_art_id(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """``draft_meeting_invite`` resolves a bare ``art_id`` the same way ``draft_email`` does."""
@@ -239,11 +230,11 @@ async def test_draft_meeting_invite_auto_materializes_art_id(
             new=AsyncMock(side_effect=_fake_materialize),
         ),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
+        enriched = await preparer.prepare(
             "draft_meeting_invite",
             {"attachments": [{"art_id": "art_magazine_meeting"}]},
         )
@@ -257,7 +248,7 @@ async def test_draft_meeting_invite_auto_materializes_art_id(
 
 
 async def test_draft_slack_message_fails_on_materialization_failure(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """Materializer failure for a slack draft aborts the artifact save."""
@@ -267,19 +258,19 @@ async def test_draft_slack_message_fails_on_materialization_failure(
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=boom),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(RuntimeError, match="S3 down"),
     ):
-        await middleware._enrich_attachment_carrying_content(
+        await preparer.prepare(
             "draft_slack_message",
             {"attachments": [{"art_id": "art_dead_slack"}]},
         )
 
 
 async def test_draft_meeting_invite_fails_on_materialization_failure(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """Materializer failure for a meeting draft aborts the artifact save."""
@@ -289,12 +280,12 @@ async def test_draft_meeting_invite_fails_on_materialization_failure(
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=boom),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(RuntimeError, match="S3 down"),
     ):
-        await middleware._enrich_attachment_carrying_content(
+        await preparer.prepare(
             "draft_meeting_invite",
             {"attachments": [{"art_id": "art_dead_meeting"}]},
         )
@@ -305,7 +296,7 @@ async def test_draft_meeting_invite_fails_on_materialization_failure(
     ["draft_email", "draft_slack_message", "draft_meeting_invite"],
 )
 async def test_lookup_failed_event_uses_carrier_type(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
     carrier_type: str,
 ) -> None:
@@ -314,12 +305,12 @@ async def test_lookup_failed_event_uses_carrier_type(
 
     with (
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=boom,
         ),
         pytest.raises(RuntimeError, match="DB blip"),
     ):
-        await middleware._enrich_attachment_carrying_content(
+        await preparer.prepare(
             carrier_type,
             {"attachments": [{"art_id": f"art_lookup_{carrier_type}"}]},
         )
@@ -330,7 +321,7 @@ async def test_lookup_failed_event_uses_carrier_type(
     ["draft_email", "draft_slack_message", "draft_meeting_invite"],
 )
 async def test_cross_conversation_art_id_attachment_fails_before_materialization(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
     carrier_type: str,
 ) -> None:
@@ -345,12 +336,12 @@ async def test_cross_conversation_art_id_attachment_fails_before_materialization
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(ValueError, match="no resolvable format"),
     ):
-        await middleware._enrich_attachment_carrying_content(
+        await preparer.prepare(
             carrier_type,
             {"attachments": [{"art_id": f"art_cross_conversation_{carrier_type}"}]},
         )
@@ -359,19 +350,19 @@ async def test_cross_conversation_art_id_attachment_fails_before_materialization
 
 
 async def test_malformed_art_id_attachment_fails_before_lookup(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     get_artifact = AsyncMock()
 
     with (
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=get_artifact,
         ),
         pytest.raises(ValueError, match="invalid format"),
     ):
-        await middleware._enrich_attachment_carrying_content(
+        await preparer.prepare(
             "draft_email",
             {"attachments": [{"art_id": "not an artifact id"}]},
         )
@@ -379,15 +370,25 @@ async def test_malformed_art_id_attachment_fails_before_lookup(
     get_artifact.assert_not_awaited()
 
 
-async def test_non_attachment_carrying_artifact_is_not_routed_through_middleware() -> None:
-    """A draft type without ``attachments`` (e.g. ``draft_task``) is excluded from the carrier set,
-    so the streaming pipeline never invokes the enrichment helper at all.
+@pytest.mark.parametrize("count", [100, 101])
+async def test_attachment_limit_is_checked_before_lookup_or_materialization(preparer, count):
+    content = {"attachments": [{"file_id": f"file-{i}", "name": f"evidence-{i}.pdf"} for i in range(count)]}
+    with patch(
+        "framework.artifacts.authored_content.search_attachment_files", new=AsyncMock(return_value=[])
+    ) as search:
+        if count == 101:
+            with pytest.raises(ValueError, match="at most 100 attachments"):
+                await preparer.prepare("draft_email", content)
+            search.assert_not_awaited()
+        else:
+            prepared = await preparer.prepare("draft_email", content)
+            assert len(prepared["attachments"]) == 100
+            search.assert_awaited_once_with(conversation_id="conv_auto_attach", limit=100)
 
-    The carrier-set gate is the single source of truth for which drafts get
-    enriched. ``draft_task`` / ``draft_plan`` / ``automation`` are
-    intentionally absent so their content is never mutated by the attachment
-    pipeline.
-    """
-    assert "draft_task" not in _ATTACHMENT_CARRIER_TYPES
-    assert "draft_plan" not in _ATTACHMENT_CARRIER_TYPES
-    assert "automation" not in _ATTACHMENT_CARRIER_TYPES
+
+@pytest.mark.parametrize("artifact_type", ["report", "draft_plan", "custom_qa_type"])
+async def test_non_carrier_fields_are_preserved_without_attachment_io(preparer, artifact_type):
+    content = {"attachments": [{"art_id": "art_literal_data"}]}
+    with patch("framework.artifacts.authored_content.search_attachment_files", new=AsyncMock()) as search:
+        assert await preparer.prepare(artifact_type, content) == content
+        search.assert_not_awaited()

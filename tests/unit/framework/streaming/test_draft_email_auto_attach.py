@@ -1,8 +1,8 @@
 """Tests for the draft_email ``{art_id: ...}`` auto-materializer.
 
-The artifact middleware splices in ``file_id``/``name``/``size``/``content_type``
+The artifact preparer splices in ``file_id``/``name``/``size``/``content_type``
 when the agent passes a bare ``art_id`` reference. This frees the LLM from having
-to chain ``save_as_file`` → ``draft_email``: the middleware does it on its behalf,
+to chain ``save_as_file`` → ``draft_email``: the preparer does it on its behalf,
 and it fails loudly when a structured artifact reference cannot be resolved.
 """
 
@@ -14,9 +14,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.authored_content import AuthoredArtifactContent
 from framework.context.tool_context import set_tenant_context
 from framework.database.base import ArtifactData
-from framework.streaming.artifact_middleware import ArtifactMiddleware
 from tools.attachments import save_as_file as save_as_file_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -44,35 +44,34 @@ def _artifact(
 
 
 @pytest.fixture
-def middleware() -> ArtifactMiddleware:
-    return ArtifactMiddleware(
+def preparer() -> AuthoredArtifactContent:
+    return AuthoredArtifactContent(
         conversation_id="conv_auto_attach",
-        message_id="msg_auto_attach",
     )
 
 
 @pytest.fixture(autouse=True)
 def _tenant_ctx() -> None:
-    """Drive the middleware through the same context var stack production uses."""
+    """Drive the preparer through the same context var stack production uses."""
     set_tenant_context(tenant_id="tenant-auto-attach")
 
 
 @pytest.fixture
 def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The middleware's second enrichment step queries existing conversation
+    """The preparer's second enrichment step queries existing conversation
     uploads — stub it out so tests don't need the attachment DB."""
 
     async def _empty_search(**_kwargs: Any) -> list[dict[str, Any]]:
         return []
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.search_attachment_files",
+        "framework.artifacts.authored_content.search_attachment_files",
         _empty_search,
     )
 
 
 async def test_auto_materializes_bare_art_id_attachment(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """``attachments=[{art_id: art_xxx}]`` (no file_id) is materialized inline."""
@@ -91,13 +90,11 @@ async def test_auto_materializes_bare_art_id_attachment(
             save_as_file_module, "materialize_artifact_attachment", new=AsyncMock(side_effect=_fake_materialize)
         ),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
-            "draft_email", {"attachments": [{"art_id": "art_magazine_auto"}]}
-        )
+        enriched = await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_magazine_auto"}]})
 
     [att] = enriched["attachments"]
     assert att["file_id"] == "file-auto-1"
@@ -109,7 +106,7 @@ async def test_auto_materializes_bare_art_id_attachment(
 
 
 async def test_auto_materialize_respects_caller_supplied_format(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """When the agent specifies ``format``, the inference DB lookup is skipped."""
@@ -125,11 +122,9 @@ async def test_auto_materialize_respects_caller_supplied_format(
 
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=spy),
-        patch("framework.streaming.artifact_middleware.ArtifactService.get_artifact", new=lookup_spy),
+        patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup_spy),
     ):
-        await middleware._enrich_attachment_carrying_content(
-            "draft_email", {"attachments": [{"art_id": "art_report_auto", "format": "pdf"}]}
-        )
+        await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_report_auto", "format": "pdf"}]})
 
     spy.assert_awaited_once()
     awaited_kwargs = spy.await_args.kwargs
@@ -139,7 +134,7 @@ async def test_auto_materialize_respects_caller_supplied_format(
 
 
 async def test_auto_materialize_skips_when_file_id_already_present(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """If the agent already exported the artifact, leave the attachment alone."""
@@ -148,9 +143,9 @@ async def test_auto_materialize_skips_when_file_id_already_present(
 
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=untouched),
-        patch("framework.streaming.artifact_middleware.ArtifactService.get_artifact", new=lookup),
+        patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
+        enriched = await preparer.prepare(
             "draft_email",
             {"attachments": [{"art_id": "art_x", "format": "html", "file_id": "file-already", "name": "Done.html"}]},
         )
@@ -162,7 +157,7 @@ async def test_auto_materialize_skips_when_file_id_already_present(
 
 
 async def test_auto_materialize_fails_on_materialization_failure(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """Materializer failure aborts the draft artifact save instead of dropping the attachment."""
@@ -172,19 +167,19 @@ async def test_auto_materialize_fails_on_materialization_failure(
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=boom),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(RuntimeError, match="S3 down"),
     ):
-        await middleware._enrich_attachment_carrying_content(
+        await preparer.prepare(
             "draft_email",
             {"attachments": [{"art_id": "art_dead"}]},
         )
 
 
 async def test_auto_materialize_warns_when_format_unresolvable(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """Unknown artifact_type with no caller-supplied format aborts artifact finalization."""
@@ -194,12 +189,12 @@ async def test_auto_materialize_warns_when_format_unresolvable(
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize_spy),
         patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            "framework.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(ValueError, match="no resolvable format"),
     ):
-        await middleware._enrich_attachment_carrying_content(
+        await preparer.prepare(
             "draft_email",
             {"attachments": [{"art_id": "art_unknown"}]},
         )
@@ -208,7 +203,7 @@ async def test_auto_materialize_warns_when_format_unresolvable(
 
 
 async def test_auto_materialize_caches_artifact_lookup_across_drafts(
-    middleware: ArtifactMiddleware,
+    preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
 ) -> None:
     """Two draft_email artifacts referencing the same art_id should only hit
@@ -226,10 +221,10 @@ async def test_auto_materialize_caches_artifact_lookup_across_drafts(
 
     with (
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
-        patch("framework.streaming.artifact_middleware.ArtifactService.get_artifact", new=lookup),
+        patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
     ):
-        await middleware._enrich_attachment_carrying_content("draft_email", {"attachments": [{"art_id": "art_shared"}]})
-        await middleware._enrich_attachment_carrying_content("draft_email", {"attachments": [{"art_id": "art_shared"}]})
+        await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_shared"}]})
+        await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_shared"}]})
 
     assert lookup.await_count == 1
     assert materialize.await_count == 2

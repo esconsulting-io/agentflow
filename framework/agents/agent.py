@@ -66,7 +66,7 @@ from framework.agents.trace_phases import (
     trace_phase_events_from_exception,
 )
 from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifact_names, list_artifacts
-from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
+from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
@@ -197,6 +197,7 @@ _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
 _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
+_GENERATED_CONTENT_FAILURE_MESSAGE = "I couldn't create a valid result after trying to correct it. Please try again."
 _TURN_STREAM_MAX_RETRIES = 2
 _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS = 5.0
 _RETRYABLE_TURN_STREAM_EXCEPTIONS = (*LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS, StreamIdleTimeout)
@@ -502,6 +503,7 @@ class _FinalCandidateAssessment:
     feedback: str | None = None
     response_guardrail_attempts: int = 0
     reflection_rejected: bool = False
+    generation_rejected: bool = False
 
 
 def _is_client_visible_content_delta(event: Event) -> bool:
@@ -527,14 +529,31 @@ def _response_format_validation_error_event(
     context: ExecutionContext,
     error: ResponseFormatValidationError,
 ) -> Event:
+    logger.warning(
+        "Generated response did not satisfy its output contract",
+        event="agent.response_format.repair_exhausted",
+        data={"call_id": context.call_id, "reason": redact_text(str(error), max_chars=4096)},
+    )
     return Event.error(
         call_id=context.call_id,
-        error_message=f"The final response did not satisfy response_format: {error}",
+        error_message="The agent couldn't produce the requested response format after trying to correct it.",
         error_type="ResponseFormatValidationError",
         parent_call_id=context.parent_call_id,
         root_call_id=context.root_call_id,
         seq=context.next_seq(),
         metadata=context.metadata,
+    )
+
+
+def _generated_content_validation_error_event(context: ExecutionContext) -> Event:
+    return Event.error(
+        call_id=context.call_id,
+        error_message=_GENERATED_CONTENT_FAILURE_MESSAGE,
+        error_type="GeneratedContentValidationError",
+        parent_call_id=context.parent_call_id,
+        root_call_id=context.root_call_id,
+        metadata=context.metadata,
+        seq=context.next_seq(),
     )
 
 
@@ -1668,6 +1687,14 @@ class Agent(PromptMixin, Executable):
             without mutating ``history``.
             """
             finalized = list(history)
+            artifact_history_facts: list[dict[str, str]] = []
+            for index, message in enumerate(finalized):
+                content = message.get("content")
+                if message.get("role") == MessageRole.ASSISTANT and isinstance(content, str):
+                    projected, facts = project_artifact_history(content)
+                    artifact_history_facts.extend(facts)
+                    if projected != content:
+                        finalized[index] = {**message, "content": projected}
             if system_messages and (
                 not finalized
                 or (
@@ -1676,6 +1703,27 @@ class Agent(PromptMixin, Executable):
                 )
             ):
                 finalized[0:0] = system_messages
+            if artifact_history_facts:
+                context_index = next(
+                    (i for i, message in enumerate(finalized) if message.get("role") != MessageRole.SYSTEM),
+                    len(finalized),
+                )
+                finalized.insert(
+                    context_index,
+                    {
+                        "role": MessageRole.SYSTEM,
+                        "content": (
+                            "<artifact_presentation_history>\n"
+                            "Read-only presentation facts from earlier assistant messages, in history order. "
+                            "These are historical states, not proof of a new save. "
+                            "Use read_artifact for current content. "
+                            "Do not copy these diagnostics into replies; "
+                            "present artifacts with an exact artifact ref.\n"
+                            + json.dumps(artifact_history_facts, ensure_ascii=False)
+                            + "\n</artifact_presentation_history>"
+                        ),
+                    },
+                )
             return self._inject_runtime_context_into_messages(
                 messages=finalized,
                 request_context=request_context,
@@ -2368,27 +2416,12 @@ class Agent(PromptMixin, Executable):
                                         0.0,
                                         time.perf_counter() - artifact_processing_started,
                                     )
-                            except (ValueError, TypeError, RuntimeError) as middleware_exc:
-                                logger.warning("Artifact middleware failed, falling back to raw content", exc_info=True)
-                                # Three rescue outcomes — each path keeps the user from losing visible tokens:
-                                #   rescue raises  → emit raw chunk
-                                #   rescue → text  → already includes this chunk inside the synthesised close tag;
-                                #                    appending raw would double-emit and break downstream parsers
-                                #   rescue → ""    → middleware drained earlier; current chunk is legit raw content
-                                try:
-                                    artifact_processing_started = time.perf_counter()
-                                    try:
-                                        rescue_output = await artifact_middleware.rescue_on_exception(middleware_exc)
-                                    finally:
-                                        agent_artifact_processing_seconds += max(
-                                            0.0,
-                                            time.perf_counter() - artifact_processing_started,
-                                        )
-                                except (ValueError, TypeError, RuntimeError):
-                                    logger.warning("Artifact middleware rescue failed", exc_info=True)
-                                    rescue_output = delta.content
-                                artifact_middleware = None
-                                processed_content = rescue_output if rescue_output else delta.content
+                            except (ValueError, TypeError, RuntimeError):
+                                # Validation feedback is handled by the middleware. An unexpected
+                                # processing failure must terminate through the structured error path;
+                                # replaying its chunk would publish rejected XML or exception text.
+                                logger.error("Artifact stream processing failed", exc_info=True)
+                                raise
                             if processed_content:  # may be empty while middleware buffers a tag
                                 async for processed_event in _emit_processed_artifact_content(processed_content):
                                     yield processed_event, None
@@ -2568,7 +2601,11 @@ class Agent(PromptMixin, Executable):
                 )
 
             reasoning_summary = completed_summary or reasoning_content_buffer or None
-            chainable_response = bool(processed_buffer or tool_calls_list)
+            chainable_response = bool(
+                processed_buffer
+                or tool_calls_list
+                or (artifact_middleware_ref is not None and artifact_middleware_ref.generation_feedback)
+            )
 
             stream_diagnostic_fields = _trace_diagnostic_fields(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
             stream_diagnostics = None
@@ -2679,6 +2716,9 @@ class Agent(PromptMixin, Executable):
                         ),
                         stream_diagnostics=stream_diagnostics,
                         turn_completion_phase=completion_phase,
+                        generation_feedback=(
+                            artifact_middleware_ref.generation_feedback if artifact_middleware_ref else None
+                        ),
                     ),
                 )
                 if completion_phase is not None:
@@ -2921,6 +2961,7 @@ class Agent(PromptMixin, Executable):
         turn_reasoning_items: dict[str, Any] | None = None
         turn_streamed_artifact_ids: list[str] = []
         turn_stream_diagnostics: dict[str, Any] | None = None
+        turn_generation_feedback: str | None = None
         turn_completion_phase: TracePhase | None = None
         durable_text_part_id: str | None = None
         durable_finalized = False
@@ -3188,6 +3229,7 @@ class Agent(PromptMixin, Executable):
                         turn_finish_reason = payload.finish_reason
                         turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
                         turn_stream_diagnostics = payload.stream_diagnostics
+                        turn_generation_feedback = payload.generation_feedback
                         break
                     if event is None:
                         raise LLMProtocolError("Chat stream item must include an event or terminal payload")
@@ -3338,6 +3380,7 @@ class Agent(PromptMixin, Executable):
                 reasoning_items=turn_reasoning_items,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
                 stream_diagnostics=turn_stream_diagnostics,
+                generation_feedback=turn_generation_feedback,
                 turn_completion_phase=turn_completion_phase,
             ),
         )
@@ -4771,7 +4814,7 @@ class Agent(PromptMixin, Executable):
                 # ``ts.turn`` was incremented before the LLM call. A retried
                 # stream made no client-visible progress, so reuse the same
                 # budget slot on the next loop iteration.
-                ts.refund_empty_response_turn()
+                ts.refund_unproductive_turn()
                 backoff_seconds = 0.5 * ts.turn_stream_retries
                 async for retry_event in self._emit_turn_retry_backoff(
                     context=context,
@@ -4812,6 +4855,39 @@ class Agent(PromptMixin, Executable):
         if turn_result.tool_calls or turn_result.content:
             ts.empty_response_retries = 0
             ts.turn_stream_retries = 0
+
+        if turn_result.generation_feedback is not None:
+            if turn_completion_phase is not None:
+                end = turn_completion_phase.end_event(context)
+                queue_trace_phase_persistence(context, end)
+                yield end, None
+                turn_completion_phase = None
+            logger.warning(
+                "Generated artifact requires model correction",
+                event="agent.artifact_validation_repair",
+                data={"attempt": ts.generation_repair_attempts + 1, "call_id": context.call_id},
+            )
+            if not ts.grant_generation_repair():
+                yield _generated_content_validation_error_event(context), TurnOutcome.FAIL
+                return
+            context.conversation_history.append(
+                _active_turn_system_message(
+                    "The previous generated artifact failed validation. Correct it using the "
+                    "private feedback below before presenting a result."
+                )
+            )
+            context.conversation_history.append(
+                {
+                    "role": MessageRole.USER,
+                    "content": turn_result.generation_feedback,
+                    ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
+                }
+            )
+            if not turn_result.tool_calls:
+                # A bounded validation repair reuses the failed turn's budget slot.
+                ts.refund_unproductive_turn()
+                yield None, TurnOutcome.CONTINUE
+                return
 
         if turn_result.tool_calls:
             if turn_completion_phase is not None:
@@ -4872,18 +4948,20 @@ class Agent(PromptMixin, Executable):
                 yield assessment.terminal_event, TurnOutcome.FAIL
                 return
             if assessment.feedback is not None:
-                if response_guardrails:
+                if response_guardrails or assessment.generation_rejected:
                     # A trailing assistant draft becomes a completion prefix on providers such as Anthropic.
                     context.conversation_history.append(
                         {
                             "role": MessageRole.USER,
-                            "content": "Rewrite this rejected draft according to the guardrail feedback:\n"
+                            "content": "Rewrite this rejected draft according to the validation feedback:\n"
                             + turn_result.content,
                             ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
                         }
                     )
                 context.conversation_history.append(_active_turn_system_message(assessment.feedback))
-                if assessment.reflection_rejected:
+                if assessment.generation_rejected:
+                    ts.refund_unproductive_turn()
+                elif assessment.reflection_rejected:
                     run_state.turn_budget.grant_reflection_extension()
                 else:
                     run_state.turn_budget.grant_response_guardrail_extension()
@@ -4972,7 +5050,7 @@ class Agent(PromptMixin, Executable):
             # increment back: the next loop iteration re-increments to the
             # same number and the retry reuses this budget slot instead of
             # silently consuming one of the user's ``max_turns``.
-            ts.refund_empty_response_turn()
+            ts.refund_unproductive_turn()
             backoff_seconds = _empty_response_retry_backoff(ts.empty_response_retries)
             async for retry_event in self._emit_turn_retry_backoff(
                 context=context,
@@ -5428,6 +5506,18 @@ class Agent(PromptMixin, Executable):
                     turn_result=turn_result,
                     reflection_rejected=False,
                 )
+                if run_state.turn_state.grant_generation_repair():
+                    yield (
+                        None,
+                        _FinalCandidateAssessment(
+                            feedback="The previous response failed its output format. Correct it. Return only "
+                            "the requested format. Do not repeat the error or claim success. Validation issues:\n"
+                            + redact_text(str(exc), max_chars=4096),
+                            generation_rejected=True,
+                            response_guardrail_attempts=response_guardrail_attempts,
+                        ),
+                    )
+                    return
                 yield (
                     None,
                     _FinalCandidateAssessment(
@@ -6024,6 +6114,7 @@ class Agent(PromptMixin, Executable):
                 + _EMPTY_RESPONSE_MAX_RETRIES
                 + run_state.max_response_guardrail_retries
                 + remaining_reflection_attempts
+                + run_state.turn_state.generation_repairs_remaining
             )
             for _forced_attempt in range(total_attempts):
                 will_reflect = (
@@ -6057,6 +6148,18 @@ class Agent(PromptMixin, Executable):
                 if forced_result is None:
                     raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
                 self._record_turn_finish_reason(context, forced_result.finish_reason)
+                if forced_result.generation_feedback is not None:
+                    if not run_state.turn_state.grant_generation_repair():
+                        yield _generated_content_validation_error_event(context)
+                        return
+                    repair_message = {
+                        "role": MessageRole.USER,
+                        "content": forced_result.generation_feedback,
+                        ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
+                    }
+                    context.conversation_history.append(repair_message)
+                    temporary_messages.append(repair_message)
+                    continue
                 if forced_result.tool_calls:
                     self._record_forced_final_dropped_tool_calls(context, forced_result.tool_calls)
                 if forced_result.content:
@@ -6085,10 +6188,10 @@ class Agent(PromptMixin, Executable):
                         yield assessment.terminal_event
                         return
                     if assessment.feedback is not None:
-                        if response_guardrails:
+                        if response_guardrails or assessment.generation_rejected:
                             rejected_message = {
                                 "role": MessageRole.USER,
-                                "content": "Rewrite this rejected draft according to the guardrail feedback:\n"
+                                "content": "Rewrite this rejected draft according to the validation feedback:\n"
                                 + forced_result.content,
                                 ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
                             }

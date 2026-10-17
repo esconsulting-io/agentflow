@@ -3286,9 +3286,11 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     assert events[0]["type"] == "stream_accepted"
     assert events[-1]["type"] == "error"
     assert events[-1]["content"]["error_type"] == "HTTPException"
-    assert "conversation run tracking could not start" in events[-1]["content"]["error_message"]
+    assert events[-1]["content"]["error_message"] == "We couldn't complete your request. Please try again."
+    assert events[-1]["content"]["error_category"] == "internal_error"
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     persist_error_mock.assert_awaited_once()
+    assert persist_error_mock.await_args.args[2] == events[-1]["content"]["error_message"]
 
 
 @pytest.mark.asyncio

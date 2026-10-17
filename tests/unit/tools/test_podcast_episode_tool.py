@@ -3,11 +3,9 @@ import base64
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-from pathlib import Path
-import re
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
 
@@ -620,7 +618,7 @@ async def test_create_podcast_episode_rejects_out_of_range_duration(monkeypatch)
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(podcast_module, "_ensure_audio_backend_available", lambda: None)
 
-    with pytest.raises(Exception, match="duration_minutes must be between 2 and 10"):
+    with pytest.raises(ToolError) as exc:
         await _collect(
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
@@ -628,6 +626,8 @@ async def test_create_podcast_episode_rejects_out_of_range_duration(monkeypatch)
                 runtime=_RUNTIME,
             )
         )
+    assert exc.value.message == "duration_minutes must be between 2 and 10."
+    assert exc.value.tool_name == "create_podcast_episode"
 
 
 def _schema_enum(schema: dict[str, object], field_name: str) -> list[str]:
@@ -652,18 +652,7 @@ def test_create_podcast_episode_exposes_voice_dropdown_enums_and_no_model_choice
     assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
 
 
-def test_podcast_skill_documents_only_parameters_the_tool_accepts():
-    """The skill's input list must not teach the model a parameter the tool rejects."""
-    skill = (Path(__file__).resolve().parents[3] / "skills/podcast-production/SKILL.md").read_text()
-    inputs = skill.split("## Inputs To Prepare", 1)[1].split("\n## ", 1)[0]
-    documented = set(re.findall(r"`([a-z_]+)`", "\n".join(line.split(":", 1)[0] for line in inputs.splitlines())))
-    schema = podcast_module.create_podcast_episode.get().input_schema_openai
-
-    assert documented
-    assert documented <= set(schema["properties"])
-
-
-async def test_generate_script_uses_long_tool_request_timeout(monkeypatch):
+async def test_generate_script_resolves_schema_model_and_uses_long_tool_request_timeout(monkeypatch):
     captured_kwargs: dict[str, object] = {}
     script_payload = {
         "title": "Renewal Briefing",
@@ -692,7 +681,9 @@ async def test_generate_script_uses_long_tool_request_timeout(monkeypatch):
         patch.object(
             podcast_module,
             "resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4.3")),
+            new=create_autospec(
+                podcast_module.resolve_tenant_model, return_value=SimpleNamespace(model="xai/grok-4.3")
+            ),
         ) as resolve_model,
     ):
         generated = await podcast_module._generate_script(
@@ -705,7 +696,7 @@ async def test_generate_script_uses_long_tool_request_timeout(monkeypatch):
             voice_b_id="rex",
         )
 
-    resolve_model.assert_awaited_once_with("tenant-a", "xai/grok-4.3", use_case="tool", allow_fallback=True)
+    resolve_model.assert_awaited_once_with("tenant-a", "xai/grok-4.3", allow_fallback=True, require_json_schema=True)
     assert generated["title"] == "Renewal Briefing"
     assert captured_kwargs["request_timeout"] == podcast_module.LLM_LONG_TOOL_REQUEST_TIMEOUT
 

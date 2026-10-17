@@ -1021,6 +1021,50 @@ class TestStreamingArtifacts:
             message_id="msg_test_456",
         )
 
+    @pytest.mark.asyncio
+    async def test_non_streaming_revision_publishes_saved_content_to_open_panels(self, middleware, monkeypatch):
+        type_name = "saved_renderer_fixture"
+        _register_test_artifact(type_name, supports_streaming=False)
+        existing = SimpleNamespace(
+            id="art_delivery_123",
+            conversation_id="conv_test_123",
+            artifact_type=type_name,
+            content={"completion": 0.37},
+            state={"stream_status": "complete"},
+        )
+
+        async def get_artifact(artifact_id):
+            assert artifact_id == existing.id
+            return existing
+
+        async def persist_revision(**kwargs):
+            existing.content = kwargs["content"]
+            existing.state = {**existing.state, **kwargs["state"]}
+            return existing
+
+        monkeypatch.setattr(ArtifactService, "get_artifact", get_artifact)
+        monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", persist_revision)
+        try:
+            await middleware.process_chunk(
+                f'<{type_name} id="{existing.id}">{{"completion":1,"state":"awaiting sign-off"}}</{type_name}>'
+            )
+            assert existing.content == {"completion": 1, "state": "awaiting sign-off"}
+            updates = middleware.drain_live_stream_payloads()
+            assert len(updates) == 1
+            assert {
+                key: updates[0][key]
+                for key in ("type", "artifact_id", "artifact_type", "conversation_id", "content", "state")
+            } == {
+                "type": "artifact_result_delta",
+                "artifact_id": existing.id,
+                "artifact_type": type_name,
+                "conversation_id": "conv_test_123",
+                "content": existing.content,
+                "state": {"stream_status": "complete"},
+            }
+        finally:
+            _unregister_test_artifact(type_name)
+
     def test_stream_status_transition_guard_rejects_regression(self, middleware):
         middleware.tag_type = "draft_plan"
         middleware.active_artifact_id = "art_guard_123"

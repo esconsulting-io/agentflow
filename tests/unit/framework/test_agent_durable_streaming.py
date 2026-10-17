@@ -1230,6 +1230,7 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
 
         def __init__(self, *_args, **_kwargs):
             self._buffer = ""
+            self.generation_feedback = None
 
         async def process_chunk(self, content: str) -> str:
             self._buffer += content
@@ -2343,3 +2344,149 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
     with pytest.raises(GeneratorExit):
         async for _event, _result in agent._process_chat_turn(context):
             pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_or_stops_without_exposing_error(
+    monkeypatch, repair_succeeds
+):
+    import json
+
+    from framework.artifacts.specs import normalize_artifact_content
+
+    bad = {
+        "mdx": {"source": "@surface repair catalog=basic\n@root\n<Text>Repair me</Text>", "catalog_id": "basic"},
+        "example_data": {},
+    }
+    good = {**bad, "mdx": {**bad["mdx"], "source": bad["mdx"]["source"].replace("<Text>", '<Text id="repaired">')}}
+    requests = []
+    saved = []
+
+    async def create_response(**kwargs):
+        requests.append([dict(message) for message in kwargs["messages"]])
+        content = good if repair_succeeds and len(requests) > 1 else bad
+
+        async def stream():
+            yield _content_chunk(f"<draft_artifact_renderer>{json.dumps(content)}</draft_artifact_renderer>")
+            yield _content_chunk("Ready to save!" if content is bad else "")
+
+        return stream()
+
+    async def save(**kwargs):
+        content = normalize_artifact_content(kwargs["artifact_type"], kwargs["content"])
+        saved.append(content)
+        return SimpleNamespace(id="art_repaired", artifact_type="draft_artifact_renderer", content=content, state={})
+
+    monkeypatch.setattr("framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context", save)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    agent = Agent(name="RepairAgent", llm_service=SimpleNamespace(create_response=create_response))
+    monkeypatch.setattr(agent, "_record_agent_reasoning_segment_safe", AsyncMock())
+    monkeypatch.setattr(agent, "_complete_or_record_turn_text", AsyncMock())
+    context = ExecutionContext(
+        call_id="call_repair",
+        root_call_id="call_repair",
+        conversation_id="conv_repair",
+        conversation_history=[{"role": "user", "content": "Create the region dashboard."}],
+    )
+    run_state = _run_state_for_finish_reason()
+    run_state.allowed_artifact_types = {"draft_artifact_renderer"}
+    events = []
+    outcome = None
+    for _attempt in range(4):
+        async for event, result in agent._run_turn(
+            context=context, run_state=run_state, conversation_part_ids_appended_as_continuations=set()
+        ):
+            if event is not None:
+                events.append(event)
+            if result is not None:
+                outcome = result
+        if outcome != TurnOutcome.CONTINUE:
+            break
+    assert outcome == (TurnOutcome.COMPLETED if repair_succeeds else TurnOutcome.FAIL)
+    assert len(requests) == (2 if repair_succeeds else 3)
+    private_feedback = "\n".join(str(message.get("content", "")) for message in requests[1])
+    assert "must declare a valid stable id" in private_feedback
+    visible = "\n".join(str(event.content) for event in events if event.type in {EventType.DELTA, EventType.ERROR})
+    assert "must declare a valid stable id" not in visible
+    assert "Failed to persist" not in visible
+    assert "Ready to save!" not in visible
+    assert "<draft_artifact_renderer>" not in visible
+    if repair_succeeds:
+        assert saved == [good]
+        assert '<artifact-marker type="draft_artifact_renderer" id="art_repaired"' in visible
+    else:
+        assert saved == []
+        errors = [event for event in events if event.type == EventType.ERROR]
+        assert [event.content["error_type"] for event in errors] == ["GeneratedContentValidationError"]
+        assert errors[0].content["error_message"] == (
+            "I couldn't create a valid result after trying to correct it. Please try again."
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revision", [False, True])
+async def test_streaming_validation_failure_ends_partial_state_and_gives_agent_the_same_id_to_repair(
+    monkeypatch, revision
+):
+    from framework.artifacts.specs import ArtifactContentValidationError, normalize_artifact_content
+
+    with pytest.raises(ArtifactContentValidationError) as invalid:
+        normalize_artifact_content("report", {"content": None})
+    captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_repair_stream")
+    if revision:
+        artifact = SimpleNamespace(id="art_repair_stream", content={"title": "Saved", "content": "Keep this"})
+
+        async def reusable_artifact(*_args, **_kwargs):
+            return artifact, False
+
+        async def update_state(*, artifact_id, state):
+            captured["states"].append(state)
+            artifact.state = state
+            return artifact
+
+        monkeypatch.setattr(ArtifactMiddleware, "_get_reusable_artifact", reusable_artifact)
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state", update_state
+        )
+
+    async def stream():
+        async for chunk in _persistence_failure_stream():
+            if revision:
+                chunk.choices[0].delta.content = chunk.choices[0].delta.content.replace(
+                    "<report>", '<report id="art_repair_stream">'
+                )
+            yield chunk
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        AsyncMock(side_effect=invalid.value),
+    )
+    agent = Agent(
+        name="StreamingRepairAgent",
+        llm_service=SimpleNamespace(create_response=AsyncMock(return_value=stream())),
+    )
+    context = ExecutionContext(
+        call_id="call_repair_stream", root_call_id="call_repair_stream", conversation_id="conv_repair_stream"
+    )
+    items = [
+        item async for item in agent.chat(messages=[{"role": "user", "content": "Draft a report."}], context=context)
+    ]
+    payload = next(payload for _event, payload in items if payload is not None)
+    assert captured["states"][-1]["stream_status"] == "error"
+    assert captured["states"][-1]["failure_reason"] == ("revision_failed" if revision else "artifact_content_invalid")
+    if revision:
+        assert artifact.content == {"title": "Saved", "content": "Keep this"}
+        assert captured["states"][-1]["revision_failure_reason"] == "artifact_content_invalid"
+    assert "art_repair_stream" in payload.generation_feedback
+    assert "Revise that same ID" in payload.generation_feedback
+    assert "after the draft" not in payload.final_response
+    assert "Validation issues" not in payload.final_response
+    assert "Failed to persist" not in payload.final_response
+    assert all(
+        event.content.get("state", {}).get("stream_status") != "error"
+        for event, _payload in items
+        if event is not None and isinstance(event.content, dict)
+    )

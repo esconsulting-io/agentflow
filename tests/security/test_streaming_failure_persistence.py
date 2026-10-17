@@ -25,8 +25,8 @@ This file pins the four user-visible properties of that contract end-to-
 end against a real Postgres tenant pair so a regression in either layer
 gets caught at the contract level the user actually cares about:
 
-1. The ``Event.error`` SSE frame carries the original ``error_type`` /
-   ``error_message`` (not coerced to "Something went wrong").
+1. The ``Event.error`` SSE frame retains the original machine ``error_type``
+   with controlled user-facing copy; raw diagnostics stay in persisted metadata.
 2. ``conversation_parts`` ends up with exactly one assistant text row
    carrying the partial assistant text.
 3. That row's ``extra_metadata`` carries ``is_error=True`` plus matching
@@ -249,10 +249,8 @@ async def _drive_failing_chat(tenant: str, *, conversation_id: str) -> list[Even
 class TestStreamingFailurePersistence:
     """Pin the four user-visible properties of the mid-stream-failure fix."""
 
-    async def test_sse_error_event_carries_original_error(self, isolated_tenants: tuple[str, str]):
-        """Assertion #1: the ``Event.error`` SSE frame must surface the
-        original ``error_type`` / ``error_message`` (not the generic
-        "Something went wrong" placeholder)."""
+    async def test_sse_error_event_projects_internal_diagnostics(self, isolated_tenants: tuple[str, str]):
+        """The public frame identifies the failure without exposing raw internal text."""
         tenant_a, _ = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
         await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
@@ -270,10 +268,9 @@ class TestStreamingFailurePersistence:
             f"Error event lost the original error_type. Got {error.content.get('error_type')!r}, "
             f"expected {_FAILURE_TYPE!r}. Full content: {error.content!r}"
         )
-        assert error.content.get("error_message") == _FAILURE_MESSAGE, (
-            f"Error event lost the original error_message. Got {error.content.get('error_message')!r}, "
-            f"expected {_FAILURE_MESSAGE!r}."
-        )
+        assert error.content["error_category"] == "internal_error"
+        assert error.content["error_message"] == "We couldn't complete your request. Please try again."
+        assert _FAILURE_MESSAGE not in str(error.content)
 
     async def test_partial_segment_persisted_with_streamed_content(self, isolated_tenants: tuple[str, str]):
         """Assertion #2: ``conversation_parts`` must contain a partial

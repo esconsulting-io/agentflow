@@ -497,8 +497,8 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
         key = m.group(1)
         if key in _INLINE_MARKUP_TAGS:
             continue
-        raw = m.group(2).strip()
-        if not raw:
+        raw = m.group(2)
+        if not raw.strip():
             continue
         existing = fields.get(key)
         if (
@@ -603,14 +603,6 @@ def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any
         if value not in (None, ""):
             result[key] = value
     return result
-
-
-def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
-    """Fill draft_email fields that may be omitted while the agent is composing."""
-    coalesced = dict(content)
-    if coalesced.get("to") in (None, ""):
-        coalesced["to"] = ""
-    return coalesced
 
 
 def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = False) -> dict[str, Any]:
