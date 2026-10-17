@@ -1,7 +1,10 @@
 # A2MDX capability review
 
-This is the working capability inventory for the artifact-quality effort. Component availability does not imply
-that its full authoring, persistence, rendering, accessibility, and export journey has passed live verification.
+This document records the artifact capability inventory and dated live QA checkpoints. Dated sections preserve
+what was known at the time; their local test counts and CI status are historical. See the
+[active PR review index](https://github.com/esconsulting-io/agentflow/pull/1836) for current delivery verification.
+Component availability does not imply that its full authoring, persistence, rendering, accessibility, and export
+journey has passed live verification.
 
 ## Authoring boundary
 
@@ -59,9 +62,10 @@ payloads; those payloads do not establish coordinates and are not silently geoco
   explicit data and provider contracts.
 - Continue preview evidence across artifact families. Semantic headings, image-fit control, and multi-row sample datasets
   are implemented; existing saved examples retain their original data rather than acquiring invented sample rows.
-- Extend the saved artifact data-shape contract for optional per-row fields and union schemas. Calendar and Map use their explicit bounded row contracts, including optional fields. Other runtime rows
-  must match the keys and types selected in its representative example, even when the native component supports
-  optional presentation fields. Keep this limitation explicit rather than silently filling missing values.
+- Extend the saved artifact data-shape contract where additional optional fields or union schemas are required.
+  Timeline, Kanban, Calendar, Map, Diagram, and Video captions use their explicit component contracts, including
+  declared optional fields. Other runtime rows must match the recursive keys and JSON types in the representative
+  example. Keep this limitation explicit rather than silently filling missing values.
 - Keep native-component coverage separate from report/document exports, magazine/HTML presentation, motion, audio,
   and tool-produced artifacts. Those existing families still require their own fidelity and lifecycle evidence.
 
