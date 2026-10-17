@@ -31,7 +31,7 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.artifacts.authored_content import AuthoredArtifactContent
+from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.markers import (
     ARTIFACT_ID_PATTERN,
@@ -52,7 +52,11 @@ from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
+from framework.services.artifact_service import (
+    ArtifactContentPermissionError,
+    ArtifactPresentationContractError,
+    ArtifactService,
+)
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     get_all_buffered_tags,
@@ -1480,7 +1484,12 @@ class ArtifactMiddleware:
                         output = artifact_ref
                     else:
                         output = await self._create_or_update_artifact(tag_xml)
-                except (ArtifactContentValidationError, ToolDraftGenerationError) as exc:
+                except (
+                    ArtifactContentValidationError,
+                    ArtifactContentPermissionError,
+                    AuthoredArtifactValidationError,
+                    ToolDraftGenerationError,
+                ) as exc:
                     logger.warning(
                         "Generated artifact rejected before presentation",
                         event="artifact.generation.validation_failed",
@@ -1499,9 +1508,6 @@ class ArtifactMiddleware:
                     if isinstance(e, (ArtifactFinalizationError, SQLAlchemyError)):
                         failure_reason = ARTIFACT_PERSISTENCE_FAILURE_REASON
                         failure_event = "artifact.stream.persistence_failed"
-                    elif isinstance(e, (ValueError, TypeError)):
-                        failure_reason = ARTIFACT_CONTENT_FAILURE_REASON
-                        failure_event = "artifact.stream.content_invalid"
                     else:
                         failure_reason = ARTIFACT_FINALIZATION_FAILURE_REASON
                         failure_event = "artifact.stream.finalization_failed"
@@ -1530,8 +1536,6 @@ class ArtifactMiddleware:
                         # the agent loop treat a failed create as
                         # LLMEmptyResponseError after the model spent a full
                         # turn emitting the tag. Surface the real failure.
-                        if isinstance(e, ValueError):
-                            return await self._reject_generated_artifact(e, tag_xml)
                         raise
             else:
                 # UI Component: Emit complete XML directly (no DB storage)
@@ -1660,7 +1664,7 @@ class ArtifactMiddleware:
         if isinstance(content, dict) and content.get("parse_error"):
             if artifact_type == "draft_tool":
                 raise ToolDraftGenerationError("The generated tool details are not valid JSON.")
-            raise ValueError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
+            raise AuthoredArtifactValidationError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
 
     def _normalize_parsed_artifact_content(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
         return AuthoredArtifactContent.normalize(artifact_type, content)
