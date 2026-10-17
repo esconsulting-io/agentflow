@@ -236,7 +236,7 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
         return content
     try:
         if spec.mdx_source is not None and spec.example_data is not None:
-            validate_custom_artifact_runtime_data(spec.example_data, content)
+            validate_custom_artifact_runtime_data(spec.example_data, content, mdx_source=spec.mdx_source)
         elif spec.render_spec is not None:
             validate_legacy_custom_artifact_content(spec.render_spec, content)
     except ValueError as exc:

@@ -17,7 +17,11 @@ def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     name = "custom_artifact_831d888503f64b859eadf184b64a7e81"
     example = {"studio_name": "QA North & South", "member_count": 42, "notes": 'Growth < 5%; "up"\nNext line'}
     prompt = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
-        name=name, label="Studio summary", description="Summarize studio performance.", example_data=example
+        name=name,
+        label="Studio summary",
+        description="Summarize studio performance.",
+        example_data=example,
+        mdx_source='@surface studio-summary catalog=basic\n\n@root\n<Text id="studio">{{/studio_name}}</Text>',
     )
     start = prompt.index(f"<{name}>\n")
     end = prompt.index(f"</{name}>", start) + len(f"</{name}>")

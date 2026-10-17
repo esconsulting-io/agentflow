@@ -2356,10 +2356,23 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     from framework.artifacts.specs import normalize_artifact_content
 
     bad = {
-        "mdx": {"source": "@surface repair catalog=basic\n@root\n<Text>Repair me</Text>", "catalog_id": "basic"},
-        "example_data": {},
+        "mdx": {
+            "source": '@surface repair catalog=basic\n@root\n<Filter id="region" label="Region" '
+            'rows="{{/rows}}" field="region" kind="select" />',
+            "catalog_id": "basic",
+        },
+        "example_data": {"rows": [{"region": "North"}]},
     }
-    good = {**bad, "mdx": {**bad["mdx"], "source": bad["mdx"]["source"].replace("<Text>", '<Text id="repaired">')}}
+    good = {
+        **bad,
+        "mdx": {
+            **bad["mdx"],
+            "source": bad["mdx"]["source"].replace(
+                'kind="select" />',
+                'kind="select"><Metric id="count" label="Count" rows="{{/rows}}" aggregate="count" /></Filter>',
+            ),
+        },
+    }
     requests = []
     saved = []
 
@@ -2408,9 +2421,9 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     assert outcome == (TurnOutcome.COMPLETED if repair_succeeds else TurnOutcome.FAIL)
     assert len(requests) == (2 if repair_succeeds else 3)
     private_feedback = "\n".join(str(message.get("content", "")) for message in requests[1])
-    assert "must declare a valid stable id" in private_feedback
+    assert "Filter requires child components" in private_feedback
     visible = "\n".join(str(event.content) for event in events if event.type in {EventType.DELTA, EventType.ERROR})
-    assert "must declare a valid stable id" not in visible
+    assert "Filter requires child components" not in visible
     assert "Failed to persist" not in visible
     assert "Ready to save!" not in visible
     assert "<draft_artifact_renderer>" not in visible
