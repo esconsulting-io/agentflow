@@ -348,12 +348,15 @@ jobs:
         run: uv sync --locked
 
       - name: Run pyright (regression gate)
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           BASELINE=0
           # || true: pyright exits non-zero when errors exist; without this,
           # set -e kills the step before we can parse and print diagnostics.
-          OUTPUT=$(uv run pyright --outputjson 2>/dev/null || true)
+          OUTPUT=$(uv run pyright --outputjson 2>pyright-stderr.log || true)
           if [ -z "$OUTPUT" ]; then
+            cat pyright-stderr.log
             echo "::error::Pyright produced no JSON output (possible crash)."
             exit 1
           fi
