@@ -73,7 +73,11 @@ one `@root` component tree:
 Only the `basic` catalog is supported. Every component has a unique stable
 `id`, attributes are quoted strings, and the allowed components are:
 `Column`, `Row`, `Card`, `Text`, `Markdown`, `Divider`, `Image`, `Button`,
-`List`, `BarChart`, `Ticket`, `Map`, and `Slot`.
+`List`, `BarChart`, `LineChart`, `DonutChart`, `Ticket`, `Map`, `Slot`, `Grid`, `Metric`, `Table`, `Link`, `Accordion`, `Threshold`, `Tabs`, `Tab`, `Status`, `Progress`, and `Timeline`.
+
+`Table searchable="true"` adds the shared table search input. It filters all rows by the formatted visible cells
+before pagination, ignoring case, and returns to the first page when the query changes. Clearing the query restores
+the original dataset. Search state is local to the rendered instance and never changes the persisted artifact data.
 
 Interpolation paths are slash-prefixed and resolve to flat exact keys without
 the leading slash. For example, `{{/ticket_code}}` reads `"ticket_code"`. Inline

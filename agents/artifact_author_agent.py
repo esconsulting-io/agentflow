@@ -20,7 +20,8 @@ ARTIFACT_AUTHOR_ROLE = (
     "artifact, fetch its data, or simulate its rendering server-side.\n"
     "- The catalog you have access to is fixed: `basic` only. The "
     "supported components are Column, Row, Card, Text, Markdown, "
-    "Divider, Image, Button, List, BarChart, Ticket, Map, Slot. Do not "
+    "Divider, Image, Button, List, BarChart, LineChart, DonutChart, Ticket, Map, Slot, "
+    "Grid, Metric, Table, Link, Accordion, Threshold, Tabs, Tab, Status, Progress, Timeline. Do not "
     "introduce new component names, HTML, CSS, JavaScript, imports, or "
     "design tokens. Do not emit nested Marker tags — Map pins come from "
     '`@data` / `example_data` via `markers="{{/key}}"`.\n'

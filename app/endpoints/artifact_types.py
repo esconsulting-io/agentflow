@@ -15,7 +15,7 @@ from dataclasses import replace
 import re
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from sqlalchemy.exc import IntegrityError
 
@@ -41,6 +41,7 @@ from framework.artifacts import (
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
+    CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
 )
 from framework.artifacts.defaults import default_artifact_ids_for_new_agents, get_artifact_runtime_config
@@ -58,12 +59,14 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.custom_artifact_service import (
+    CustomArtifactDraftAuthoringDetailsError,
     CustomArtifactDraftInvalidError,
     CustomArtifactDraftNotFoundError,
     build_custom_artifact_mdx_teaching_prompt,
     finalize_custom_artifact_draft,
 )
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
+from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME
 
 
 def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
@@ -210,6 +213,8 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "created_at": spec.created_at,
         "updated_at": spec.updated_at,
         "agents": agents,
+        "required_tools": [ARTIFACT_LOADER_TOOL_NAME],
+        "required_skills": [],
         "default_for_new_agent": spec.id in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,
     }
     if include_body:
@@ -472,9 +477,13 @@ async def create_artifact_type(
 
 @router.post("/artifact-types/from-draft/{draft_id}", summary="Save Custom Artifact Draft")
 async def create_artifact_type_from_draft(
-    draft_id: str = Path(..., description="Custom artifact draft instance id"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
+    draft_id: Annotated[str, Path(description="Custom artifact draft instance id")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    authoring_context: Annotated[
+        CustomArtifactAuthoringContext | None,
+        Body(description="Explicit replacement for the draft's authoring details"),
+    ] = None,
+) -> dict[str, Any]:
     await _require_artifact_type_write(current_user)
     db = await get_database()
     draft = await db.get_artifact(draft_id)
@@ -486,9 +495,20 @@ async def create_artifact_type_from_draft(
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
     try:
-        artifact_id = await finalize_custom_artifact_draft(draft_id, user_id=current_user.user_id)
+        artifact_id = await finalize_custom_artifact_draft(
+            draft_id, user_id=current_user.user_id, authoring_context=authoring_context
+        )
     except CustomArtifactDraftNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Custom artifact draft not found.") from exc
+    except CustomArtifactDraftAuthoringDetailsError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "artifact_authoring_details_invalid",
+                "message": str(exc),
+                "authoring_context": exc.authoring_context,
+            },
+        ) from exc
     except CustomArtifactDraftInvalidError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

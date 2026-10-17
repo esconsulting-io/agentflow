@@ -36,6 +36,15 @@ class CustomArtifactDraftInvalidError(ValueError):
     pass
 
 
+class CustomArtifactDraftAuthoringDetailsError(CustomArtifactDraftInvalidError):
+    def __init__(self, context: object) -> None:
+        super().__init__("Review the artifact name and description before saving.")
+        details = context if isinstance(context, dict) else {}
+        self.authoring_context = {
+            field: details[field] if isinstance(details.get(field), str) else None for field in ("label", "description")
+        }
+
+
 def build_custom_artifact_mdx_teaching_prompt(
     *,
     name: str,
@@ -144,7 +153,9 @@ A self-closing `<artifact ref="art_existing_id" />` only presents saved content;
 """
 
 
-async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid.UUID:
+async def finalize_custom_artifact_draft(
+    draft_id: str, *, user_id: str, authoring_context: CustomArtifactAuthoringContext | None = None
+) -> uuid.UUID:
     """Create a catalog row and mark its draft saved in one transaction."""
     async with get_async_session() as session, session.begin():
         draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
@@ -174,8 +185,16 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
         if not isinstance(metadata, dict) or metadata.get("surface") != _AUTHORING_SURFACE:
             raise CustomArtifactDraftInvalidError("Artifact draft was not created from Artifacts settings.")
 
+        context_value = (
+            authoring_context.model_dump(mode="json")
+            if authoring_context is not None
+            else metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY)
+        )
         try:
-            context = CustomArtifactAuthoringContext.model_validate(metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY))
+            context = CustomArtifactAuthoringContext.model_validate(context_value)
+        except ValidationError as exc:
+            raise CustomArtifactDraftAuthoringDetailsError(context_value) from exc
+        try:
             definition = CustomArtifactDefinition.model_validate(draft.content)
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
@@ -237,6 +256,11 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
             "saved_artifact_id": str(catalog_id),
         }
         draft.updated_at = now
+        if authoring_context is not None:
+            conversation.origin_metadata = {
+                **metadata,
+                CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY: context.model_dump(mode="json"),
+            }
         conversation.updated_at = utc_now_naive()
         conversation.replay_version += 1
 
@@ -251,6 +275,7 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
 
 
 __all__ = [
+    "CustomArtifactDraftAuthoringDetailsError",
     "CustomArtifactDraftInvalidError",
     "CustomArtifactDraftNotFoundError",
     "build_custom_artifact_mdx_teaching_prompt",

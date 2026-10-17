@@ -47,6 +47,7 @@ from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import invalidate_agent_artifact_names
+from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
 from framework.artifacts.markers import artifact_marker_ids
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.database.base import (
@@ -93,6 +94,7 @@ from framework.personalization import validate_style, validate_verbosity, valida
 from framework.prompts.block_registry import (
     default_prompt_block_message,
     default_prompt_block_mode,
+    invalidate_tenant_prompt_block_cache,
     validate_prompt_block_name,
     validate_prompt_block_placement,
     validate_prompt_mode,
@@ -593,6 +595,13 @@ def _validate_json_object(v: dict[str, Any] | None, field_name: str, max_bytes: 
     if not isinstance(v, dict):
         raise ValueError(f"'{field_name}' must be an object")
     return _validate_json_payload(v, field_name, max_bytes)
+
+
+def _validate_origin_metadata(v: dict[str, Any] | None) -> dict[str, Any] | None:
+    value = _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
+    if value is not None and CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY in value:
+        CustomArtifactAuthoringContext.model_validate(value[CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY])
+    return value
 
 
 def _validate_prompt_blocks_payload(v: list[Any] | None) -> list[Any] | None:
@@ -1238,10 +1247,10 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @field_validator("message")
     @classmethod
     def validate_required_message_string(cls, v: str, info):
-        """Validate and normalize the visible user message text."""
+        """Preserve substantive source text; keep context-only messages empty."""
         if not isinstance(v, str):
             raise ValueError(f"'{info.field_name}' must be a string")
-        return v.strip()
+        return v if v.strip() else ""
 
     @field_validator("message_id")
     @classmethod
@@ -1291,7 +1300,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @field_validator("origin_metadata")
     @classmethod
     def validate_origin_metadata(cls, v: dict[str, Any] | None):
-        return _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
+        return _validate_origin_metadata(v)
 
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts", "prompt_block_removals")
     @classmethod
@@ -1476,7 +1485,7 @@ class ToolCallRequest(BaseModel):
     @field_validator("origin_metadata")
     @classmethod
     def validate_origin_metadata(cls, v: dict[str, Any] | None):
-        return _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
+        return _validate_origin_metadata(v)
 
     @field_validator("tool_approval_policies")
     @classmethod
@@ -2285,6 +2294,11 @@ async def invalidate_runtime_caches_after_commit(
     # the whole tenant, so a caller that passes no agent id still clears. Runs
     # first — the registry branch below can return early.
     invalidate_agent_artifact_names(get_current_tenant())
+    # Resource selections also change the catalogs shown to the model. Rebuilding
+    # agent instances alone leaves these independently cached prompt blocks stale.
+    tenant_id = get_current_tenant()
+    if tenant_id is not None:
+        invalidate_tenant_prompt_block_cache(tenant_id)
 
     def warn(action: str, cache: str, exc: Exception, agent_id: str | None = None) -> None:
         data = {"operation": operation, "agent_ids": unique_agent_ids, "cache": cache}

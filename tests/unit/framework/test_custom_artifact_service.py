@@ -72,8 +72,10 @@ def _patch_session(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("correct_details", [False, True])
 async def test_finalize_uses_authoritative_conversation_metadata(
     monkeypatch: pytest.MonkeyPatch,
+    correct_details: bool,
 ) -> None:
     draft = SimpleNamespace(
         id="draft-1",
@@ -111,10 +113,19 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     )
     session = _Session(draft, conversation)
     _patch_session(monkeypatch, session)
+    original_content = draft.content.copy()
+    if correct_details:
+        conversation.origin_metadata["custom_artifact_authoring"]["description"] = "x" * 1025
+        conversation.origin_metadata["source_id"] = "preserved"
 
     artifact_id = await custom_artifact_service.finalize_custom_artifact_draft(
         "draft-1",
         user_id="auth0|user",
+        authoring_context=(
+            CustomArtifactAuthoringContext(label="Account snapshot", description="Summarize account health.")
+            if correct_details
+            else None
+        ),
     )
 
     catalog = session.added[0]
@@ -132,6 +143,37 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     assert draft.state["saved_artifact_id"] == str(artifact_id)
     assert conversation.replay_version == 4
     assert len(session.executed) == 1
+    assert draft.content == original_content
+    if correct_details:
+        assert conversation.origin_metadata == {
+            "surface": "artifacts_settings",
+            "source_id": "preserved",
+            "custom_artifact_authoring": {
+                "label": "Account snapshot",
+                "description": "Summarize account health.",
+                "available": True,
+            },
+        }
+
+
+@pytest.mark.asyncio
+async def test_finalize_reports_invalid_authoring_details_without_touching_the_draft(monkeypatch) -> None:
+    context = {"label": "Account snapshot", "description": "x" * 1025}
+    draft = SimpleNamespace(
+        id="draft-1", artifact_type="draft_artifact_renderer", conversation_id="conversation-1", state={}, content={}
+    )
+    conversation = SimpleNamespace(
+        origin_metadata={"surface": "artifacts_settings", "custom_artifact_authoring": context}
+    )
+    session = _Session(draft, conversation)
+    _patch_session(monkeypatch, session)
+    with pytest.raises(custom_artifact_service.CustomArtifactDraftAuthoringDetailsError) as exc:
+        await custom_artifact_service.finalize_custom_artifact_draft("draft-1", user_id="auth0|user")
+    assert exc.value.authoring_context == context
+    assert draft.state == {}
+    assert conversation.origin_metadata["custom_artifact_authoring"] == context
+    assert session.added == []
+    assert session.executed == []
 
 
 def test_custom_artifact_authoring_context_defaults_to_available() -> None:
@@ -199,8 +241,10 @@ async def test_finalize_rejects_legacy_renderer_drafts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("catalog_active", [False, True])
 async def test_finalize_retry_returns_existing_catalog_row(
     monkeypatch: pytest.MonkeyPatch,
+    catalog_active: bool,
 ) -> None:
     artifact_id = uuid.uuid4()
     draft = SimpleNamespace(
@@ -215,37 +259,7 @@ async def test_finalize_retry_returns_existing_catalog_row(
         },
     )
     session = _Session(draft)
-    session.catalog_row = SimpleNamespace(is_active=False)
-    _patch_session(monkeypatch, session)
-
-    result = await custom_artifact_service.finalize_custom_artifact_draft(
-        "draft-1",
-        user_id="auth0|user",
-    )
-
-    assert result == artifact_id
-    assert session.added == []
-    assert session.executed == []
-
-
-@pytest.mark.asyncio
-async def test_finalize_retry_returns_existing_catalog_row_normalizes_uuid(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    artifact_id = uuid.UUID("999a21a0-eb39-4a8a-b5bc-fac2e55ce730")
-    draft = SimpleNamespace(
-        id="draft-1",
-        artifact_type="draft_artifact_renderer",
-        conversation_id="conversation-1",
-        content={},
-        state={
-            "saved": True,
-            "saved_at": "2026-07-16T12:00:00+00:00",
-            "saved_artifact_id": "999a21a0-eb39-4a8a-b5bc-fac2e55ce730",
-        },
-    )
-    session = _Session(draft)
-    session.catalog_row = SimpleNamespace(is_active=True)
+    session.catalog_row = SimpleNamespace(is_active=catalog_active)
     _patch_session(monkeypatch, session)
 
     result = await custom_artifact_service.finalize_custom_artifact_draft(

@@ -162,6 +162,9 @@ Design requirements:
 - Prefer CSS, SVG, gradients, layout, typography, and data-shaped visual treatments.
 - Fit in a bounded iframe without requiring tiny text or horizontal overflow.
 - Use accessible contrast and semantic HTML.
+- Preserve supplied facts exactly; do not invent causes, trends, or health thresholds.
+- This canvas cannot run scripts or use inputs/forms. Do not imitate unavailable filters,
+  sliders, or data-changing controls with decorative labels; clearly describe any static alternative.
 - Avoid one-note purple/blue gradients, generic centered hero layouts, and decorative clutter.
 
 Brief:
@@ -474,6 +477,9 @@ async def _create_canvas_artifact(
     description=(
         "Create a durable sandboxed HTML artifact and return its ID. "
         "Use for polished raw HTML visuals that do not need timed playback."
+        " Scripts, inputs, forms, and event handlers are prohibited; do not use it for filters or scenario sliders."
+        " This creates a new HTML document; it cannot instantiate a saved artifact type or A2MDX renderer. "
+        "For a saved type, load its artifact spec and emit its runtime data using its exact catalog tag."
     ),
     tags=["artifact", "html", "canvas", "design"],
     group="Agent Capabilities",
@@ -491,6 +497,9 @@ async def create_html_canvas(
 ) -> AsyncGenerator[Any, None]:
     """
     Create a general-purpose HTML canvas artifact.
+
+    This tool creates a new HTML document. It does not resolve or instantiate
+    saved artifact types or A2MDX renderers; use their catalog specs and tags.
 
     Args:
         brief: What the HTML artifact should communicate.
