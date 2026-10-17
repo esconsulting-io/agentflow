@@ -279,6 +279,12 @@ class EvaluationRunCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    source_run_id: StrictStr | None = Field(
+        default=None,
+        min_length=1,
+        pattern=r"^\S+$",
+        description="Reuse this run's frozen questions and tool behavior. Question set IDs must match the source.",
+    )
     question_set_ids: list[StrictStr] = Field(..., min_length=1)
     agent_id: StrictStr
     candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
@@ -620,8 +626,9 @@ class EvaluationAttemptMetricsResponse(BaseModel):
         )
     )
     execution_time: EvaluationReportMetricResponse = Field(
-        description="Root agent execution time of the attempt's conversation, in seconds."
+        description="Root agent execution time excluding approval waits, in seconds."
     )
+    approval_wait: EvaluationReportMetricResponse
     tokens: EvaluationAttemptTokensResponse
     llm_calls: int = Field(description="Provider calls armed for the attempt, whatever their outcome.")
     tool_calls: int = Field(description="Tool requests recorded in the attempt's conversation.")
@@ -709,6 +716,7 @@ def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> E
         cost=_evaluation_report_metric_response(metrics.cost),
         held_usd=metrics.held_usd,
         execution_time=_evaluation_report_metric_response(metrics.execution_time),
+        approval_wait=_evaluation_report_metric_response(metrics.approval_wait),
         tokens=EvaluationAttemptTokensResponse(
             status=tokens.status,
             reason=tokens.reason,
@@ -2011,6 +2019,22 @@ async def delete_evaluation_question_set(
     return Response(status_code=204)
 
 
+async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[EvaluationQuestionInput] | None:
+    if request.source_run_id is None:
+        return None
+    source = await EvaluationRunService.get_run(run_id=request.source_run_id)
+    if source is None:
+        raise HTTPException(404, "Original evaluation run was not found")
+    if request.question_set_ids != source.question_set_ids:
+        raise HTTPException(422, "Choose the original question sets or omit source_run_id to use different sets")
+    return [
+        EvaluationQuestionInput(
+            turns=q.turns, scenario_id=q.scenario_id, eval_environment=q.eval_environment, tool_mocks=q.tool_mocks
+        )
+        for q in source.questions
+    ]
+
+
 @router.post("/runs", response_model=EvaluationRunResponse, status_code=202)
 async def create_evaluation_run(
     request: EvaluationRunCreateRequest,
@@ -2025,6 +2049,7 @@ async def create_evaluation_run(
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     await _validate_run_agent(request.agent_id)
+    snapshot_questions = await _run_again_questions(request)
     judge_agent_id, judge = await _evaluation_judge_config(request.judge)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
@@ -2034,6 +2059,7 @@ async def create_evaluation_run(
     try:
         run_id = await EvaluationRunService.create_run(
             question_set_ids=request.question_set_ids,
+            snapshot_questions=snapshot_questions,
             agent_id=request.agent_id,
             candidates=[
                 EvaluationModelConfig(model_id=candidate.model_id, reasoning=candidate.reasoning)
@@ -2075,7 +2101,12 @@ async def preflight_evaluation_run(
         current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[judge.model_id]
     )
     try:
-        question_count = await EvaluationRunService.count_questions(question_set_ids=request.question_set_ids)
+        snapshot_questions = await _run_again_questions(request)
+        question_count = (
+            len(snapshot_questions)
+            if snapshot_questions is not None
+            else await EvaluationRunService.count_questions(question_set_ids=request.question_set_ids)
+        )
     except EvaluationQuestionSetNotFoundError as exc:
         raise HTTPException(
             status_code=404,

@@ -39,7 +39,9 @@ the trace, and responsive to the question, however it is worded or laid out and 
 candidate took to reach it. Differences in formatting, markup, labels, list versus inline layout, the order of \
 independent items, separators, whitespace, and wording never fail an answer on their own.
 
-The expected answer is a reference, not a checklist. It often names identifiers, timestamps, and exact field values \
+The expected answer may be a reference response or judging guidance describing what a good answer must contain. \
+Apply explicit required criteria; do not require the candidate to repeat the guidance itself. A reference response \
+is not a checklist. It often names identifiers, timestamps, and exact field values \
 next to the items it describes, for example "Acme Corp (acc-acme-001)"; those, and any other detail the question did \
 not ask for, are not required: leaving them out never fails an answer, and only stating one wrongly does. An \
 expected answer phrased as "Return X" says which items to return, not which of their details to include. Examples of \

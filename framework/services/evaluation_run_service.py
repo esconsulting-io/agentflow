@@ -12,7 +12,22 @@ import json
 from typing import Any, Literal, NamedTuple, cast
 import uuid
 
-from sqlalchemy import Select, and_, case, func, literal, null, or_, select, text, union, union_all, update
+from sqlalchemy import (
+    DateTime,
+    Select,
+    and_,
+    case,
+    cast as sql_cast,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    text,
+    union,
+    union_all,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -232,6 +247,7 @@ class EvaluationAttemptMetrics:
     cost: EvaluationReportMetric
     held_usd: Decimal | None
     execution_time: EvaluationReportMetric
+    approval_wait: EvaluationReportMetric
     tokens: EvaluationAttemptTokens
     llm_calls: int
     tool_calls: int
@@ -351,6 +367,7 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
                     "successful_root_duration_rows",
                     "execution_duration_ms",
                     "execution_duration_rows",
+                    "approval_wait_ms",
                 )
             ),
         )
@@ -448,26 +465,68 @@ def _execution_metrics_select(conversation_ids: Select[Any]) -> Select[Any]:
         ConversationRun.id.is_not(None),
         ExecutionMetric.duration_ms.is_not(None),
     )
+    # Union overlapping gates before subtracting them: parallel approvals are one wall-clock wait.
+    gates = (
+        select(
+            ConversationPart.conversation_id,
+            ConversationPart.root_call_id,
+            func.range_agg(
+                func.tsrange(
+                    sql_cast(ConversationPart.extra_metadata["approval_requested_at"].astext, DateTime),
+                    ConversationPart.started_at,
+                    "[)",
+                )
+            ).label("intervals"),
+        )
+        .where(
+            ConversationPart.conversation_id.in_(conversation_ids),
+            ConversationPart.extra_metadata.has_key("approval_wait_ms"),
+        )
+        .group_by(ConversationPart.conversation_id, ConversationPart.root_call_id)
+        .cte("evaluation_approval_gates")
+    )
+    intervals = func.unnest(gates.c.intervals).table_valued("interval").render_derived().lateral()
+    waits = (
+        select(
+            gates.c.conversation_id,
+            gates.c.root_call_id,
+            (
+                func.sum(func.extract("epoch", func.upper(intervals.c.interval) - func.lower(intervals.c.interval)))
+                * 1000
+            ).label("wait_ms"),
+        )
+        .select_from(gates.join(intervals, literal(True)))
+        .group_by(gates.c.conversation_id, gates.c.root_call_id)
+        .cte("evaluation_approval_waits")
+    )
+    wait_ms = func.coalesce(waits.c.wait_ms, 0)
+    active_ms = func.greatest(0, ExecutionMetric.duration_ms - wait_ms)
     return (
         select(
             ExecutionMetric.conversation_id,
             func.coalesce(func.sum(ExecutionMetric.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(case((successful_root_duration, ExecutionMetric.duration_ms), else_=0)), 0).label(
-                "root_duration_ms"
-            ),
+            func.coalesce(func.sum(case((successful_root_duration, active_ms), else_=0)), 0).label("root_duration_ms"),
             func.coalesce(func.sum(case((successful_root_duration, 1), else_=0)), 0).label(
                 "successful_root_duration_rows"
             ),
-            func.coalesce(func.sum(case((root_execution_duration, ExecutionMetric.duration_ms), else_=0)), 0).label(
+            func.coalesce(func.sum(case((root_execution_duration, active_ms), else_=0)), 0).label(
                 "execution_duration_ms"
             ),
             func.coalesce(func.sum(case((root_execution_duration, 1), else_=0)), 0).label("execution_duration_rows"),
+            func.coalesce(func.sum(case((root_execution_duration, wait_ms), else_=0)), 0).label("approval_wait_ms"),
         )
         .outerjoin(
             ConversationRun,
             and_(
                 ConversationRun.conversation_id == ExecutionMetric.conversation_id,
                 ConversationRun.root_call_id == ExecutionMetric.call_id,
+            ),
+        )
+        .outerjoin(
+            waits,
+            and_(
+                waits.c.conversation_id == ExecutionMetric.conversation_id,
+                waits.c.root_call_id == ExecutionMetric.call_id,
             ),
         )
         .where(
@@ -517,7 +576,7 @@ def _attempt_metrics_select(run_id: str) -> Select[Any]:
     )
 
 
-def _attempt_execution_time(row: Any) -> EvaluationReportMetric:
+def _attempt_execution_time(row: Any, *, approval_wait: bool = False) -> EvaluationReportMetric:
     if row.status in {"pending", "running"}:
         reason: str | None = "The attempt has not finished."
     elif row.conversation_id is None:
@@ -534,7 +593,7 @@ def _attempt_execution_time(row: Any) -> EvaluationReportMetric:
     elif not row.execution_duration_rows:
         reason = "No execution time was recorded for this attempt's conversation."
     else:
-        seconds = row.execution_duration_ms / 1000
+        seconds = float(row.approval_wait_ms if approval_wait else row.execution_duration_ms) / 1000
         return EvaluationReportMetric(
             value=seconds,
             unit="seconds_total",
@@ -570,6 +629,7 @@ def _attempt_metrics(row: Any) -> EvaluationAttemptMetrics:
         cost=cost,
         held_usd=held_usd if held_usd else None,
         execution_time=_attempt_execution_time(row),
+        approval_wait=_attempt_execution_time(row, approval_wait=True),
         tokens=EvaluationAttemptTokens(
             status="available" if known else "incomplete",
             reason=cost.reason,
@@ -2613,17 +2673,31 @@ class EvaluationRunService:
                 .group_by(EvaluationQuestion.run_id)
                 .subquery()
             )
-            attempt_summary = (
+            current_attempts = (
                 select(
                     EvaluationQuestion.run_id,
-                    func.count(EvaluationCandidateAttempt.id).label("candidate_attempt_count"),
-                    func.count(EvaluationCandidateAttempt.id)
-                    .filter(EvaluationCandidateAttempt.status == "completed")
-                    .label("completed_candidate_attempt_count"),
+                    EvaluationCandidateAttempt.status,
+                    func.row_number()
+                    .over(
+                        partition_by=(EvaluationQuestion.id, EvaluationCandidateAttempt.candidate_position),
+                        order_by=EvaluationCandidateAttempt.attempt_number.desc(),
+                    )
+                    .label("slot_rank"),
                 )
                 .join(EvaluationCandidateAttempt, EvaluationCandidateAttempt.question_id == EvaluationQuestion.id)
                 .join(run_page, run_page.c.id == EvaluationQuestion.run_id)
-                .group_by(EvaluationQuestion.run_id)
+                .subquery()
+            )
+            attempt_summary = (
+                select(
+                    current_attempts.c.run_id,
+                    func.count().label("candidate_attempt_count"),
+                    func.count()
+                    .filter(current_attempts.c.status == "completed")
+                    .label("completed_candidate_attempt_count"),
+                )
+                .where(current_attempts.c.slot_rank == 1)
+                .group_by(current_attempts.c.run_id)
                 .subquery()
             )
             result = await session.execute(

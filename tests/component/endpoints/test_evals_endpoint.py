@@ -170,6 +170,7 @@ def _unstarted_attempt_metrics(monkeypatch) -> None:
         cost=unfinished,
         held_usd=None,
         execution_time=replace(unfinished, unit="seconds_total", provenance="execution_metrics"),
+        approval_wait=replace(unfinished, unit="seconds_total", provenance="execution_metrics"),
         tokens=EvaluationAttemptTokens(
             status="incomplete", reason=None, input=None, output=None, cached=None, reasoning=None, total=None
         ),
@@ -203,6 +204,7 @@ def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = Non
                 id="question-1",
                 position=0,
                 scenario_id=None,
+                tool_mocks=[],
                 turns=[{"question": "What changed?", "expected_answer": "The release added evaluations."}],
                 eval_environment=None,
                 candidate_attempts=attempts or [_candidate_attempt()],
@@ -366,7 +368,10 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
         eval_environment=None,
         created_at=created_at,
         updated_at=created_at,
-        questions=[SimpleNamespace(scenario_id=None, eval_environment=None, **question) for question in questions],
+        questions=[
+            SimpleNamespace(scenario_id=None, eval_environment=None, tool_mocks=[], **question)
+            for question in questions
+        ],
     )
     create_mock = AsyncMock(return_value="question-set-1")
     get_mock = AsyncMock(return_value=question_set)
@@ -495,6 +500,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
             SimpleNamespace(
                 scenario_id=None,
                 eval_environment=None,
+                tool_mocks=[],
                 turns=[{"question": "Private question", "expected_answer": "Private answer"}],
             )
         ],
@@ -553,7 +559,7 @@ def test_saved_question_set_remains_readable_when_its_environment_is_inactive(
         eval_environment=set_environment,
         created_at=None,
         updated_at=None,
-        questions=[SimpleNamespace(**question)],
+        questions=[SimpleNamespace(tool_mocks=[], **question)],
     )
     monkeypatch.setattr(evals, "packaged_question_set_count", lambda: 0)
     monkeypatch.setattr(evals, "packaged_question_set_page", lambda **_: [])
@@ -682,6 +688,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     assert response.status_code == 404
     create_mock.assert_awaited_once_with(
         question_set_ids=["question-set-missing"],
+        snapshot_questions=None,
         agent_id="agent-a",
         candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
@@ -692,7 +699,8 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     )
 
 
-def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> None:
+@pytest.mark.parametrize("source_run_id", [None, "eval-original"])
+def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch, source_run_id) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
@@ -714,6 +722,7 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
         "/api/v1/evals/runs",
         headers={"Idempotency-Key": "run-once"},
         json={
+            **({"source_run_id": source_run_id} if source_run_id else {}),
             "question_set_ids": ["question-set-1"],
             "agent_id": "agent-a",
             "candidates": [
@@ -729,6 +738,14 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["execution_principal"] == principal
     assert create_mock.await_args.kwargs["idempotency_key"] == "run-once"
+    snapshot = create_mock.await_args.kwargs["snapshot_questions"]
+    if source_run_id:
+        assert [q.turns for q in snapshot] == [
+            [QuestionTurn.model_validate(turn) for turn in q.turns] for q in get_run_mock.return_value.questions
+        ]
+        assert [q.tool_mocks for q in snapshot] == [[]]
+    else:
+        assert snapshot is None
     chat_mock.assert_not_awaited()
 
 
