@@ -30,6 +30,7 @@ from framework.artifacts.defaults import (
     artifact_server_managed_content_keys,
     artifact_server_managed_state_keys,
     get_artifact_default,
+    is_llm_authored_artifact_type,
 )
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.json_contract import json_values_equal
@@ -48,6 +49,7 @@ from framework.artifacts.specs import (
 from framework.artifacts.summarizers import artifact_title
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
+    ArtifactCatalogChangedError,
     ArtifactData,
     ArtifactPersistenceProjection,
     ConversationMarkerData,
@@ -1042,6 +1044,7 @@ class ArtifactService:
         *,
         validate_content: bool = True,
         write_context: bool = True,
+        expected_content_hash: str | None = None,
     ) -> ArtifactData | None:
         """Replace content, merge state, and persist summary context atomically."""
         db = await get_database()
@@ -1049,6 +1052,9 @@ class ArtifactService:
         if current is None:
             return None
 
+        protect_action_content = is_llm_authored_artifact_type(current.artifact_type)
+        if protect_action_content:
+            content = _preserve_server_managed_content(current.artifact_type, current.content, content, current.state)
         normalized_content = (
             await _validate_content_for_persistence(
                 db, current.artifact_type, content, conversation_id=current.conversation_id
@@ -1071,11 +1077,18 @@ class ArtifactService:
                 updated_state,
             )
 
+        def _protect_locked_content(locked: ArtifactData) -> dict[str, Any]:
+            return _preserve_server_managed_content(
+                locked.artifact_type, locked.content, normalized_content, locked.state
+            )
+
         artifact = await db.update_artifact_content_state_with_system_events(
             artifact_id,
             normalized_content,
             state,
             updated_by_part_id,
+            expected_content_hash=expected_content_hash,
+            content_transformer=_protect_locked_content if protect_action_content else None,
             system_event_builder=_build_locked_summary_events if write_context else None,
             review_marker_projection=await ArtifactService._build_review_marker_projection(
                 db,
@@ -1266,6 +1279,7 @@ class ArtifactService:
         updated_by_part_id: str,
         user_id: str,
         expected_version: int | None = None,
+        expected_updated_at: str | None = None,
     ) -> ArtifactData | None:
         """Update artifact content only when artifact is accessible to user.
 
@@ -1294,11 +1308,24 @@ class ArtifactService:
             content,
             current_state,
         )
-        normalized_content = await _validate_content_for_persistence(
-            db, artifact.artifact_type, safe_content, conversation_id=artifact.conversation_id
-        )
         server_managed_content_keys = tuple(artifact_server_managed_content_keys(artifact.artifact_type))
         spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
+        if spec is None:
+            raise ArtifactCatalogChangedError("This artifact type is no longer available.")
+        normalized_content = (
+            _normalize_content_for_persistence(artifact.artifact_type, safe_content)
+            if get_content_schema(artifact.artifact_type) is not None
+            or get_artifact_default(artifact.artifact_type) is not None
+            else _validate_custom_content(spec, safe_content)
+        )
+        await _validate_a2mdx_assets_for_content(
+            artifact.artifact_type,
+            normalized_content,
+            conversation_id=artifact.conversation_id,
+            mdx_source=spec.mdx_source,
+        )
+
+        from framework.services.artifact_review_markers import artifact_review_marker_projection
 
         async def _build_locked_system_events(
             updated_artifact: ArtifactData,
@@ -1325,10 +1352,8 @@ class ArtifactService:
             preserve_content_keys=server_managed_content_keys,
             system_event_builder=_build_locked_system_events,
             expected_version=expected_version,
-            review_marker_projection=await ArtifactService._build_review_marker_projection(
-                db,
-                artifact.artifact_type,
-            ),
+            expected_updated_at=expected_updated_at,
+            review_marker_projection=artifact_review_marker_projection(spec),
         )
         return artifact
 

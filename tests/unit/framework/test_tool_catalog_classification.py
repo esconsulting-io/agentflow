@@ -36,9 +36,21 @@ def test_tool_source_is_one_exact_four_value_contract() -> None:
             validate_tool_source(invalid)
 
 
+def test_artifact_editing_is_recommended_without_becoming_mandatory() -> None:
+    from framework.tools.catalog import required_for_resource_labels
+
+    assert is_default_for_new_agent("read_artifact") is True
+    assert is_default_for_new_agent("update_artifact") is True
+    assert required_for_resource_labels("read_artifact") == ()
+    assert required_for_resource_labels("update_artifact") == ()
+
+
 def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
     assert {
         "ask_question",
+        "create_artifact",
+        "read_artifact",
+        "update_artifact",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",

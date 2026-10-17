@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import pytest
 
@@ -28,14 +29,14 @@ def _artifact(name: str, description: str, *, artifact_id: str | None = None) ->
     )
 
 
-def test_available_artifacts_renders_catalog_without_teaching_body() -> None:
+def test_available_artifacts_maps_user_labels_to_exact_names_without_teaching_body() -> None:
     rendered = render_artifact_catalog(
         [
             Artifact(
                 id="artifact-report-id",
-                name="report",
-                description="Use when the user needs a polished report.",
-                label="Report",
+                name="custom_artifact_c10d0e1551f44422919f0938f4714512",
+                description="Monthly & <quarterly> adoption trend.",
+                label="QA <Chart> & Fidelity",
                 icon="file-text",
                 body="<report><title>Full teaching contract</title></report>",
                 default_status="Draft",
@@ -44,24 +45,14 @@ def test_available_artifacts_renders_catalog_without_teaching_body() -> None:
         ]
     )
 
-    assert "<available_artifacts>" in rendered
-    assert "<name>report</name>" in rendered
-    assert "<label>Report</label>" not in rendered
-    assert "<description>Use when the user needs a polished report.</description>" in rendered
-    assert "load_artifact_spec" in rendered
-    assert "Before emitting any authored-XML type" in rendered
-    assert "never infer its tag body from the summary" in rendered
-    assert "authored-XML types" in rendered
-    assert "ref tag" in rendered
-    assert "artifact-report-id" not in rendered
-    assert "Full teaching contract" not in rendered
-    assert "CDATA" not in rendered
-
-
-def test_available_artifacts_escapes_summary_markup() -> None:
-    rendered = render_artifact_catalog([_artifact("records_table", "Rows & <records> table.")])
-
-    assert "Rows &amp; &lt;records&gt; table." in rendered
+    catalog = ElementTree.fromstring(rendered)
+    assert [{field.tag: field.text for field in entry} for entry in catalog.findall("artifact")] == [
+        {
+            "name": "custom_artifact_c10d0e1551f44422919f0938f4714512",
+            "label": "QA <Chart> & Fidelity",
+            "description": "Monthly & <quarterly> adoption trend.",
+        }
+    ]
 
 
 def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> None:

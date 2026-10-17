@@ -19,6 +19,7 @@ from tools.goals import GOAL_STATE_TOOL_NAMES
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
         "ask_question",
+        "create_artifact",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
@@ -32,6 +33,8 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "move_wiki",
         "message_sub_agent",
         "read_conversation",
+        "read_artifact",
+        "update_artifact",
         "recall_memory",
         "save_memory",
         "search_current_conversation",
@@ -96,7 +99,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     # artifact specs and skills, search the web/wiki for reference material,
     # and recall memory. It MUST NOT receive any tool
     # that could be misused to "render" the artifact (no html_canvas /
-    # motion_html_canvas / write_file / save_as_file / etc.).
+    # motion_html_canvas / create_artifact / write_file / save_as_file / etc.).
     "ArtifactAuthorAgent": frozenset(
         {
             "get_cached_result",
@@ -105,6 +108,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "load_skill",
             "load_wiki",
             "read_conversation",
+            "read_artifact",
             "recall_memory",
             "retrieval",
             "search_web",

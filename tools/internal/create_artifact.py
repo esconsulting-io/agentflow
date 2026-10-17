@@ -1,0 +1,108 @@
+"""Create a validated, assigned authored artifact and return its durable identity."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Annotated, Any
+
+from pydantic import Field, JsonValue
+
+from framework import ToolRuntimeContext, tool
+from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts.authored_content import AuthoredArtifactContent
+from framework.artifacts.json_contract import canonical_json_hash
+from framework.artifacts.progress import artifact_result_delta_payload, terminal_artifact_state
+from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN, ArtifactContentValidationError
+from framework.database.connection import get_database
+from framework.exceptions import ToolError
+from framework.prompts.catalog_block import filter_runtime_resource_catalog
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
+
+
+@tool(
+    label="Create Artifact",
+    description=(
+        "Create a new authored artifact in this conversation and return its real saved ID. "
+        "Load the assigned artifact spec first, then supply its exact type and complete content JSON. "
+        "Use this when you need the new ID for another tool in the same turn, such as save_as_file or an attachment. "
+        'Present the returned artifact_ids with <artifact ref="art_xxx" />; do not also emit a new content tag. '
+        "Match each ID to its own result preview, not parallel completion order. "
+        "For edits, use read_artifact and update_artifact instead."
+    ),
+    tags=["artifact", "authoring"],
+    group="Agent Capabilities",
+    icon="description",
+    auth=None,
+    supports_async=False,
+    cache="never",
+)
+async def create_artifact(
+    artifact_type: Annotated[
+        str, Field(min_length=1, max_length=ARTIFACT_TYPE_MAX_LENGTH, pattern=ARTIFACT_TYPE_PATTERN.pattern)
+    ],
+    content: dict[str, JsonValue],
+    *,
+    runtime: ToolRuntimeContext,
+) -> AsyncIterator[dict[str, Any]]:
+    """Persist only a valid artifact; yield its saved snapshot before confirming creation."""
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
+    agent_id = runtime.identity.agent_id
+    user_id = runtime.identity.user_id
+    if not conversation_id or not message_id or not agent_id or not user_id:
+        raise ToolError("create_artifact requires an agent conversation context.", tool_name="create_artifact")
+    db = await get_database()
+    if not await db.verify_conversation_access(
+        conversation_id, user_id, required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL
+    ):
+        raise ToolError(
+            "Artifact creation requires write access to this conversation.",
+            tool_name="create_artifact",
+            error_type="ArtifactWriteForbidden",
+        )
+    scope = list(runtime.resources.artifacts) if runtime.resources.artifacts is not None else None
+    catalog = filter_runtime_resource_catalog(
+        await list_artifacts(db=db, agent_id=agent_id, scope=scope), resource_type="artifact_type"
+    )
+    if (
+        ArtifactService.is_internal_artifact_type(artifact_type)
+        or not is_llm_authored_artifact_type(artifact_type)
+        or not any(spec.name == artifact_type for spec in catalog)
+    ):
+        raise ToolError(
+            "Artifact type is not in this agent's assigned authored-artifact catalog.",
+            tool_name="create_artifact",
+            error_type="ArtifactNotCreatable",
+        )
+    prepared = await AuthoredArtifactContent(conversation_id).prepare(artifact_type, content)
+    try:
+        saved = await ArtifactService.create_artifact_with_context(
+            conversation_id=conversation_id,
+            artifact_type=artifact_type,
+            content=prepared,
+            created_by_part_id=message_id,
+            state=terminal_artifact_state(artifact_type, "complete"),
+        )
+    except ArtifactContentValidationError as exc:
+        raise ToolError(
+            f"Artifact content is invalid. Correct these fields before retrying:\n{exc.feedback}",
+            tool_name="create_artifact",
+            error_type="ArtifactContentInvalid",
+            is_retryable=False,
+        ) from exc
+    snapshot = artifact_result_delta_payload(
+        artifact=saved,
+        artifact_id=saved.id,
+        artifact_type=saved.artifact_type,
+        conversation_id=conversation_id,
+        content=saved.content,
+        state=saved.state,
+    )
+    yield snapshot
+    yield {
+        "saved": True,
+        "artifact_ids": [saved.id],
+        "artifact_type": saved.artifact_type,
+        "content_hash": canonical_json_hash(saved.content),
+        **({"preview": snapshot["preview"]} if "preview" in snapshot else {}),
+    }

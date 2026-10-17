@@ -1,0 +1,104 @@
+"""Read exact saved artifact content in bounded, revision-consistent JSON pages."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Annotated, Any
+
+from pydantic import Field
+
+from framework import ToolRuntimeContext, tool
+from framework.artifacts.json_contract import canonical_json_bytes
+from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.exceptions import ToolError
+from framework.services.artifact_service import ArtifactService
+from framework.tools.result_serialization import HISTORY_RESULT_PREVIEW_CHARS, tool_result_fits_history
+
+ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT_ID_PATTERN.pattern)]
+_CONTENT_HASH_PATTERN = re.compile(r"^[a-f0-9]{64}$")
+ContentHash = Annotated[str, Field(pattern=_CONTENT_HASH_PATTERN.pattern)]
+PageOffset = Annotated[int, Field(strict=True, ge=0)]
+PageLimit = Annotated[int, Field(strict=True, ge=1, le=min(8192, HISTORY_RESULT_PREVIEW_CHARS))]
+
+
+@tool(
+    label="Read Artifact",
+    description=(
+        "Read saved artifact content from the current conversation without truncating it. "
+        "Returns a page of its exact JSON representation, total_chars, content_hash and next_offset. "
+        "Start at offset=0 with content_hash omitted or null; never invent a hash. "
+        "Follow next_offset with the returned content_hash until next_offset is null. "
+        "Concatenate content_fragment values in order to recover the complete JSON content. "
+        "If the artifact changes between pages, restart at offset=0 with content_hash=null; never combine hashes. "
+        "Read all pages before revising an artifact; do not reconstruct unseen content from a summary."
+    ),
+    tags=["artifact", "retrieval"],
+    group="Agent Capabilities",
+    icon="book",
+    auth=None,
+    supports_async=False,
+    cache="never",
+    show_in_timeline=False,
+    evictable=True,
+)
+async def read_artifact(
+    artifact_id: ArtifactId,
+    offset: PageOffset = 0,
+    limit: PageLimit = min(4096, HISTORY_RESULT_PREVIEW_CHARS),
+    content_hash: ContentHash | None = None,
+    *,
+    runtime: ToolRuntimeContext,
+) -> dict[str, Any]:
+    """Return one exact content page from an artifact in the calling conversation.
+
+    Args:
+        artifact_id: Exact saved artifact ID.
+        offset: Zero-based character offset in the JSON representation.
+        limit: Maximum characters in this page.
+        content_hash: Omit or pass null on the first page and on restart. Use the returned hash for subsequent pages.
+    """
+    if not ARTIFACT_ID_PATTERN.fullmatch(artifact_id):
+        raise ToolError("Invalid artifact_id.", tool_name="read_artifact")
+    if content_hash is not None and _CONTENT_HASH_PATTERN.fullmatch(content_hash) is None:
+        raise ToolError("Invalid content_hash.", tool_name="read_artifact")
+    if offset > 0 and content_hash is None:
+        raise ToolError("content_hash is required for subsequent pages.", tool_name="read_artifact")
+    conversation_id = runtime.conversation.conversation_id
+    if not conversation_id:
+        raise ToolError("read_artifact requires a conversation context.", tool_name="read_artifact")
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    if artifact is None or artifact.conversation_id != conversation_id:
+        raise ToolError(
+            f"Artifact '{artifact_id}' not found in this conversation.",
+            tool_name="read_artifact",
+            error_type="ArtifactNotFound",
+        )
+    serialized_bytes = canonical_json_bytes(artifact.content)
+    serialized = serialized_bytes.decode("utf-8")
+    current_hash = hashlib.sha256(serialized_bytes).hexdigest()
+    if content_hash is not None and content_hash != current_hash:
+        raise ToolError(
+            "Artifact content changed between pages. Restart with offset=0 and content_hash=null.",
+            tool_name="read_artifact",
+            error_type="ArtifactContentChanged",
+        )
+    if offset > len(serialized):
+        raise ToolError("offset exceeds total_chars.", tool_name="read_artifact")
+    end = min(offset + limit, len(serialized))
+    result = {
+        "artifact_id": artifact.id,
+        "artifact_type": artifact.artifact_type,
+        "content_hash": current_hash,
+        "offset": offset,
+        "total_chars": len(serialized),
+        "next_offset": end if end < len(serialized) else None,
+        "content_fragment": serialized[offset:end],
+    }
+    if not tool_result_fits_history(result):
+        raise ToolError(
+            "Artifact page exceeds the tool-history budget. Request a smaller limit.",
+            tool_name="read_artifact",
+            error_type="ArtifactPageTooLarge",
+        )
+    return result

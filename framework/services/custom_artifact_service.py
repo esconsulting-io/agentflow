@@ -133,6 +133,13 @@ Never emit or copy `<artifact-marker ...>` from conversation history: it is a se
 creation syntax. Do not use a self-closing tag. New creation must not include `ref`, `artifact_id`, `type`,
 or `stream_status` attributes.
 
+To revise an existing instance, read its complete saved content with `read_artifact`. When `update_artifact` is
+available, call it with the existing ID, the returned content_hash as expected_content_hash, and the complete revised
+JSON object. Claim a save only after it returns saved=true. An artifact reference cannot save changes.
+If that tool is unavailable, emit
+`<{name} id="art_existing_id">` followed by the complete revised JSON and `</{name}>`.
+Use the exact existing artifact ID and preserve every field the user did not ask to change.
+A self-closing `<artifact ref="art_existing_id" />` only presents saved content; it does not save a revision.
 
 """
 
