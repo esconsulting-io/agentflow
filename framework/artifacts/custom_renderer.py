@@ -67,6 +67,9 @@ _KNOWN_COMPONENTS = frozenset(
         "Input",
     }
 )
+_LEAF_COMPONENTS = frozenset(
+    {"Calendar", "Diagram", "Image", "Input", "Kanban", "Map", "Progress", "Status", "Timeline"}
+)
 _MAX_COMPONENTS = 128
 _MAX_COMPONENT_DEPTH = 32
 _MISSING = object()
@@ -190,19 +193,7 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             text
             and stack
             and (
-                stack[-1][0]
-                in {
-                    "Status",
-                    "Progress",
-                    "Timeline",
-                    "Kanban",
-                    "Calendar",
-                    "Diagram",
-                    "Map",
-                    "Input",
-                    "Image",
-                }
-                or (stack[-1][0] == "Button" and stack[-1][1].get("action") == "copy")
+                stack[-1][0] in _LEAF_COMPONENTS or (stack[-1][0] == "Button" and stack[-1][1].get("action") == "copy")
             )
         ):
             raise ValueError(f"{stack[-1][0]} cannot contain child components or text")
@@ -235,17 +226,7 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             raise ValueError(f"A2MDX component id '{component_id}' is duplicated")
         ids.add(component_id)
         parent = stack[-1][0] if stack else None
-        if parent in {
-            "Status",
-            "Progress",
-            "Timeline",
-            "Kanban",
-            "Calendar",
-            "Diagram",
-            "Map",
-            "Input",
-            "Image",
-        } or (parent == "Button" and stack[-1][1].get("action") == "copy"):
+        if parent in _LEAF_COMPONENTS or (parent == "Button" and stack[-1][1].get("action") == "copy"):
             raise ValueError(f"{parent} cannot contain child components or text")
         required_parent = {"Tab": "Tabs", "Step": "Steps"}.get(component)
         if required_parent is not None and parent != required_parent:
