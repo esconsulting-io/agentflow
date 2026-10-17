@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts.authored_content import AuthoredArtifactContent
+from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.defaults import load_artifact_defaults
 from framework.artifacts.specs import normalize_artifact_content
 from framework.context.tool_context import set_tenant_context
@@ -247,48 +247,35 @@ async def test_draft_meeting_invite_auto_materializes_art_id(
     assert "format" not in att
 
 
-async def test_draft_slack_message_fails_on_materialization_failure(
-    preparer: AuthoredArtifactContent,
-    _patch_search_attachments: None,
-) -> None:
-    """Materializer failure for a slack draft aborts the artifact save."""
-    artifact = _artifact(artifact_id="art_dead_slack", artifact_type="report")
-    boom = AsyncMock(side_effect=RuntimeError("S3 down"))
-
+@pytest.mark.parametrize("carrier_type", ["draft_email", "draft_slack_message", "draft_meeting_invite"])
+async def test_materializer_failure_aborts_every_attachment_carrier(preparer, carrier_type):
+    artifact = _artifact(artifact_id="art_failed_export", artifact_type="report")
+    boom = RuntimeError("S3 down")
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=boom),
+        patch.object(save_as_file_module, "materialize_artifact_attachment", new=AsyncMock(side_effect=boom)),
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
-            new=AsyncMock(return_value=artifact),
+            "framework.artifacts.authored_content.ArtifactService.get_artifact", new=AsyncMock(return_value=artifact)
         ),
-        pytest.raises(RuntimeError, match="S3 down"),
+        pytest.raises(RuntimeError) as caught,
     ):
-        await preparer.prepare(
-            "draft_slack_message",
-            {"attachments": [{"art_id": "art_dead_slack"}]},
-        )
+        await preparer.prepare(carrier_type, {"attachments": [{"art_id": artifact.id}]})
+    assert caught.value is boom
 
 
-async def test_draft_meeting_invite_fails_on_materialization_failure(
-    preparer: AuthoredArtifactContent,
-    _patch_search_attachments: None,
-) -> None:
-    """Materializer failure for a meeting draft aborts the artifact save."""
-    artifact = _artifact(artifact_id="art_dead_meeting", artifact_type="magazine")
-    boom = AsyncMock(side_effect=RuntimeError("S3 down"))
-
+@pytest.mark.parametrize("format_value", [None, False, 0, "", " pdf", "pdf "])
+async def test_invalid_explicit_format_cannot_silently_export_the_default(preparer, format_value):
+    artifact = _artifact(artifact_id="art_explicit_format", artifact_type="report")
+    materialize = AsyncMock(return_value={"file_id": "file-1", "name": "Evidence.pdf"})
     with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=boom),
+        patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
-            new=AsyncMock(return_value=artifact),
+            "framework.artifacts.authored_content.ArtifactService.get_artifact", new=AsyncMock(return_value=artifact)
         ),
-        pytest.raises(RuntimeError, match="S3 down"),
+        patch("framework.artifacts.authored_content.search_attachment_files", new=AsyncMock(return_value=[])),
+        pytest.raises(AuthoredArtifactValidationError, match="format must be a non-empty string without whitespace"),
     ):
-        await preparer.prepare(
-            "draft_meeting_invite",
-            {"attachments": [{"art_id": "art_dead_meeting"}]},
-        )
+        await preparer.prepare("draft_email", {"attachments": [{"art_id": artifact.id, "format": format_value}]})
+    materialize.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

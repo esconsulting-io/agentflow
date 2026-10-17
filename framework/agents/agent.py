@@ -142,6 +142,7 @@ from framework.prompts.context_aggregation import defer_next_attached_document
 from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
+from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.services.artifact_service import artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
@@ -197,7 +198,6 @@ _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
 _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
-_GENERATED_CONTENT_FAILURE_MESSAGE = "I couldn't create a valid result after trying to correct it. Please try again."
 _TURN_STREAM_MAX_RETRIES = 2
 _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS = 5.0
 _RETRYABLE_TURN_STREAM_EXCEPTIONS = (*LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS, StreamIdleTimeout)
@@ -548,7 +548,7 @@ def _response_format_validation_error_event(
 def _generated_content_validation_error_event(context: ExecutionContext) -> Event:
     return Event.error(
         call_id=context.call_id,
-        error_message=_GENERATED_CONTENT_FAILURE_MESSAGE,
+        error_message=GENERATED_CONTENT_FAILURE_USER_MESSAGE,
         error_type="GeneratedContentValidationError",
         parent_call_id=context.parent_call_id,
         root_call_id=context.root_call_id,
