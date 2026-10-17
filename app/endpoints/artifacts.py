@@ -474,9 +474,9 @@ async def record_artifact_action(
     expected_updated_at = None
     action_part_id = artifact_action_part_id(artifact.id, body.action_name, body.event_id)
     if form_source is not None:
-        # An accepted response stays accepted even if its form is later edited.
+        # Accepted client intents remain receipts even after form edits or history rewrites.
         existing = await db.get_conversation_part(action_part_id, conversation_id=artifact.conversation_id)
-        if existing is not None and existing.replaced_at is None:
+        if existing is not None:
             return ArtifactActionResponse(
                 ok=True,
                 part_id=action_part_id,

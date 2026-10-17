@@ -3861,7 +3861,6 @@ class PostgreSQLDatabase(
                             FROM conversation_parts
                             WHERE conversation_id = :conversation_id
                               AND id = :part_id
-                              AND replaced_at IS NULL
                         ) AS existing_event,
                         count(*) FILTER (WHERE strpos(id, :prefix) = 1) AS event_count
                     FROM conversation_parts

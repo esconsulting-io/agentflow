@@ -96,6 +96,22 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
         ).all()
         assert [intent.payload for intent in intents] == [{"artifact_id": artifact_id, "event_id": "accepted"}]
 
+    # Rewriting conversation history does not undo an accepted client intent.
+    # Its receipt can leave the visible transcript without permitting another follow-up.
+    from framework.utils.datetime_utils import utc_now_naive
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(ConversationPart)
+            .where(ConversationPart.id == event("accepted")["part_id"])
+            .values(replaced_at=utc_now_naive())
+        )
+        await session.commit()
+    assert await submit("accepted", "an older snapshot") is False
+    archived_receipt = await db.get_conversation_part(event("accepted")["part_id"], conversation_id=conversation_id)
+    assert archived_receipt.replaced_at is not None
+    assert archived_receipt.content == event("accepted")["content"]
+
     # A newly attempted response cannot use a superseded artifact view.
     await db.update_artifact_content_with_system_events(
         artifact_id,

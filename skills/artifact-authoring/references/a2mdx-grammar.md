@@ -398,7 +398,10 @@ must be JSON numbers/booleans. Defaults are empty text/selection, null number, a
 Pair this example with `example_data={"initial_summary":""}`. Preview controls are usable, but submission is
 available only in a saved runtime artifact in chat. Responses do not modify the artifact's source data. The server
 validates exact typed answers against the saved declaration, derives labels, rejects stale definitions/views,
-and records one durable `form_submitted` action plus its agent-follow-up job atomically. Retrying an unconfirmed
+and records one durable `form_submitted` action plus its agent-follow-up job atomically. An accepted event ID remains
+a receipt even when conversation history is superseded; retrying it neither restores that history nor queues another
+follow-up. Action payloads and the server-labeled summaries must each fit the shared 16 KiB action-summary limit.
+Retrying an unconfirmed
 response reuses its event id. Accepted responses stay accepted after later artifact edits. The form confirms
 `Sent to chat`; this confirms persistence, not completion of the agent's reply. Starting another response is explicit.
 Action summaries are limited to 16 KiB including server-derived labels; keep forms concise. Do not add executable
