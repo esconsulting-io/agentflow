@@ -169,10 +169,6 @@ def _install_evidence_sources(
         async def get_effective_prompt_config(self, **_kwargs):
             return {"block_ids": [], "custom_instructions": None}
 
-    class FakeTenantLlmService:
-        async def get_model_policy(self, _tenant_id):
-            return object()
-
     monkeypatch.setattr(agent_lab, "get_database", get_database)
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation", get_conversation)
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_part", get_part)
@@ -183,8 +179,16 @@ def _install_evidence_sources(
     monkeypatch.setattr(agent_lab.ExecutionService, "get_conversation_metrics", get_execution_metrics)
     monkeypatch.setattr(agent_lab, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService()))
     monkeypatch.setattr(agent_lab, "build_agent_prompt_catalog", AsyncMock(return_value=[]))
-    monkeypatch.setattr(agent_lab, "get_tenant_llm_service", lambda: FakeTenantLlmService())
-    monkeypatch.setattr(agent_lab, "get_available_chat_model_ids", lambda _policy: ["openai/gpt-5.4"])
+    monkeypatch.setattr(
+        agent_lab,
+        "tenant_model_payloads",
+        AsyncMock(
+            return_value=[
+                {"id": "openai/gpt-5.4", "available": True},
+                {"id": "xai/grok-4.3", "available": False},
+            ]
+        ),
+    )
     monkeypatch.setattr(agent_lab, "get_model_spec", get_code_model_spec)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=catalog))
     monkeypatch.setattr(

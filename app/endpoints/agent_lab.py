@@ -23,6 +23,7 @@ from app.endpoints.conversation_title_generation import (
     title_service,
 )
 from app.endpoints.execution_principal import get_execution_principal
+from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -96,8 +97,6 @@ from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
-    get_available_chat_model_ids,
-    get_tenant_llm_service,
     resolve_tenant_model,
 )
 from framework.services.tool_service import ToolService, tool_runtime_from_data
@@ -1410,8 +1409,11 @@ async def _build_agent_lab_recommendation_evidence(
         for block in prompt_catalog
     ]
 
-    model_policy = await get_tenant_llm_service().get_model_policy(tenant_id)
-    available_models = sorted(get_available_chat_model_ids(model_policy))
+    available_models = sorted(model["id"] for model in await tenant_model_payloads(current_user) if model["available"])
+    if not available_models:
+        raise HTTPException(
+            409, "No accessible models are available for recommendations. Check model access and retry."
+        )
     model_details = {}
     for model_id in available_models:
         spec = get_model_spec(model_id)

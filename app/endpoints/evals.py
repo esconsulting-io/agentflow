@@ -629,6 +629,7 @@ class EvaluationAttemptMetricsResponse(BaseModel):
         description="Root agent execution time excluding approval waits, in seconds."
     )
     approval_wait: EvaluationReportMetricResponse
+    waiting_for_user: bool = Field(description="A conversation run is waiting for user input or approval.")
     tokens: EvaluationAttemptTokensResponse
     llm_calls: int = Field(description="Provider calls armed for the attempt, whatever their outcome.")
     tool_calls: int = Field(description="Tool requests recorded in the attempt's conversation.")
@@ -717,6 +718,7 @@ def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> E
         held_usd=metrics.held_usd,
         execution_time=_evaluation_report_metric_response(metrics.execution_time),
         approval_wait=_evaluation_report_metric_response(metrics.approval_wait),
+        waiting_for_user=metrics.waiting_for_user,
         tokens=EvaluationAttemptTokensResponse(
             status=tokens.status,
             reason=tokens.reason,

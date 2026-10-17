@@ -142,6 +142,23 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
         actual = metrics[source.questions[0].candidate_attempts[0].id]
         assert actual.execution_time.value == pytest.approx(2.6)
         assert actual.approval_wait.value == 240
+        assert actual.waiting_for_user is False
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                update(ConversationRun)
+                .where(ConversationRun.conversation_id == conversation_id)
+                .values(status="waiting_for_user", completed_at=None)
+            )
+        waiting = await EvaluationRunService.get_attempt_metrics(source_id)
+        assert waiting[source.questions[0].candidate_attempts[0].id].waiting_for_user is True
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                update(ConversationRun)
+                .where(ConversationRun.conversation_id == conversation_id)
+                .values(status="completed", completed_at=start + timedelta(seconds=242.6))
+            )
+        resumed = await EvaluationRunService.get_attempt_metrics(source_id)
+        assert resumed[source.questions[0].candidate_attempts[0].id].waiting_for_user is False
         report = (await EvaluationRunService.get_reports([await EvaluationRunService.get_run(run_id=source_id)]))[
             source_id
         ]

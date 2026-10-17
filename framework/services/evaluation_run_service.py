@@ -253,6 +253,7 @@ class EvaluationAttemptMetrics:
     tool_calls: int
     started_at: datetime | None
     completed_at: datetime | None
+    waiting_for_user: bool = False
 
 
 class _AttemptMeasures(NamedTuple):
@@ -545,6 +546,7 @@ def _attempt_metrics_select(run_id: str) -> Select[Any]:
         select(
             ConversationRun.conversation_id,
             func.min(ConversationRun.started_at).label("started_at"),
+            func.bool_or(ConversationRun.status == "waiting_for_user").label("waiting_for_user"),
             case(
                 (func.bool_or(ConversationRun.completed_at.is_(None)), None),
                 else_=func.max(ConversationRun.completed_at),
@@ -569,6 +571,7 @@ def _attempt_metrics_select(run_id: str) -> Select[Any]:
             measures,
             runs.c.started_at,
             runs.c.completed_at,
+            func.coalesce(runs.c.waiting_for_user, False).label("waiting_for_user"),
             func.coalesce(tool_calls.c.tool_calls, 0).label("tool_calls"),
         )
         .outerjoin(runs, runs.c.conversation_id == measures.c.conversation_id)
@@ -630,6 +633,7 @@ def _attempt_metrics(row: Any) -> EvaluationAttemptMetrics:
         held_usd=held_usd if held_usd else None,
         execution_time=_attempt_execution_time(row),
         approval_wait=_attempt_execution_time(row, approval_wait=True),
+        waiting_for_user=row.waiting_for_user,
         tokens=EvaluationAttemptTokens(
             status="available" if known else "incomplete",
             reason=cost.reason,
