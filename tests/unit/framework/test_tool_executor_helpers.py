@@ -3164,8 +3164,7 @@ async def test_raised_tool_exception_serializes_compact_error_without_traceback(
     )
     ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
 
-    async for _ in executor.execute(tool_calls=[_tool_call("raising_tool")], context=ctx):
-        pass
+    events = [event async for event in executor.execute(tool_calls=[_tool_call("raising_tool")], context=ctx)]
 
     assert executor.captured_batch is not None
     tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
@@ -3174,6 +3173,13 @@ async def test_raised_tool_exception_serializes_compact_error_without_traceback(
     assert decoded == {"error_message": "boom happened", "error_type": "RuntimeError"}
     assert "Traceback" not in tool_messages[0]["content"]
     assert executor.captured_batch.tool_results["call_1"]["success"] is False
+    from framework.utils.sse import event_to_public_dict
+
+    public_errors = [event_to_public_dict(event) for event in events if event.type == EventType.ERROR]
+    assert len(public_errors) == 1
+    assert public_errors[0]["content"]["error_message"] == "We couldn't complete your request. Please try again."
+    assert public_errors[0]["content"]["request_id"] == "agent_call"
+    assert "boom happened" not in json.dumps(public_errors)
 
 
 @pytest.mark.asyncio

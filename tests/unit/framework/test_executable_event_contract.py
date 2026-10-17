@@ -35,6 +35,36 @@ from framework.utils.sse import event_to_base_dict, event_to_public_dict
 pytestmark = pytest.mark.unit
 
 
+def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback():
+    event = Event.error(
+        call_id="tool_failure",
+        root_call_id="root_failure",
+        error_type="RuntimeError",
+        error_message="upstream database secret.internal failed",
+        details={"traceback": "private diagnostic"},
+    )
+
+    public = event_to_public_dict(event)
+
+    assert public["content"] == {
+        "error_type": "RuntimeError",
+        "error_message": "We couldn't complete your request. Please try again.",
+        "error_category": "internal_error",
+        "error_source": "agentflow",
+        "retryable": True,
+        "request_id": "root_failure",
+    }
+    assert event.content["error_message"] == "upstream database secret.internal failed"
+    assert event.content["details"] == {"traceback": "private diagnostic"}
+
+
+def test_public_projection_preserves_classification_from_exception_context():
+    event = Event.error(call_id="provider_failure", error_type="APIError", error_message="Provider failed")
+    event.content.update(error_category="provider_rate_limit", error_source="provider", retryable=True)
+
+    assert event_to_public_dict(event)["content"] == event.content
+
+
 def test_event_rejects_non_event_type() -> None:
     with pytest.raises(TypeError, match="Event.type must be an EventType"):
         Event(
@@ -1095,6 +1125,8 @@ async def test_nested_sub_agent_closes_prepare_execution_when_do_fails(monkeypat
     assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
     assert prepare_events[-1].content["success"] is False
     assert events[-1].type == EventType.ERROR
+    assert events[-1].content["error_message"] == "We couldn't complete your request. Please try again."
+    assert events[-1].content["error_type"] == "RuntimeError"
 
 
 @pytest.mark.asyncio
