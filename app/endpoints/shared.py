@@ -1246,10 +1246,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     @field_validator("message")
     @classmethod
-    def validate_required_message_string(cls, v: str, info):
+    def validate_required_message_string(cls, v: str) -> str:
         """Preserve substantive source text; keep context-only messages empty."""
-        if not isinstance(v, str):
-            raise ValueError(f"'{info.field_name}' must be a string")
         return v if v.strip() else ""
 
     @field_validator("message_id")
@@ -2293,10 +2291,10 @@ async def invalidate_runtime_caches_after_commit(
     # and a deleted artifact type all change what the agent may author. Drops
     # the whole tenant, so a caller that passes no agent id still clears. Runs
     # first — the registry branch below can return early.
-    invalidate_agent_artifact_names(get_current_tenant())
+    tenant_id = get_current_tenant()
+    invalidate_agent_artifact_names(tenant_id)
     # Resource selections also change the catalogs shown to the model. Rebuilding
     # agent instances alone leaves these independently cached prompt blocks stale.
-    tenant_id = get_current_tenant()
     if tenant_id is not None:
         invalidate_tenant_prompt_block_cache(tenant_id)
 
