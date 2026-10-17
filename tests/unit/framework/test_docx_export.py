@@ -556,3 +556,25 @@ async def test_footnotes_keep_numbered_references_destinations_and_separate_note
     ].get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}anchor")
     assert len(doc.element.xpath(".//w:hyperlink/w:r/w:rPr/w:vertAlign[@w:val='superscript']")) == 4
     assert _hyperlink_targets(doc) == ["https://example.com/review"]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        '<pre id="destination">Target</pre>',
+        '<div id="destination"><p>Target</p></div>',
+        '<blockquote id="destination"><p>Target</p></blockquote>',
+        '<ul id="destination"><li>Target</li></ul>',
+        '<table id="destination"><tr><td>Target</td></tr></table>',
+    ],
+)
+async def test_internal_links_reach_rendered_block_destinations(block):
+    doc = _load_docx(await markdown_to_docx(f"[Jump](#destination)\n\n{block}"))
+    links = doc.element.xpath(".//w:hyperlink[@w:anchor]")
+    assert len(links) == 1
+    namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    destination = links[0].get(namespace + "anchor")
+    anchors = doc.element.xpath(".//w:bookmarkStart")
+    assert [anchor.get(namespace + "name") for anchor in anchors] == [destination]
+    target_paragraph = anchors[0].getparent()
+    assert "Target" in "".join(target_paragraph.itertext())

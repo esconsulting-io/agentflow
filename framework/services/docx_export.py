@@ -76,17 +76,18 @@ class _DocxBookmarks:
                 self._targets[identity] = (index, f"report_anchor_{index}")
 
     def add(self, node: Tag, paragraph: Paragraph) -> None:
-        identity = get_string_attr(node, "id")
-        if identity not in self._targets or identity in self._written:
-            return
-        index, name = self._targets[identity]
-        start = OxmlElement("w:bookmarkStart")
-        start.set(qn("w:id"), str(index))
-        start.set(qn("w:name"), name)
-        end = OxmlElement("w:bookmarkEnd")
-        end.set(qn("w:id"), str(index))
-        paragraph._p.extend([start, end])
-        self._written.add(identity)
+        for destination in (node, *node.parents):
+            identity = get_string_attr(destination, "id")
+            if identity not in self._targets or identity in self._written:
+                continue
+            index, name = self._targets[identity]
+            start = OxmlElement("w:bookmarkStart")
+            start.set(qn("w:id"), str(index))
+            start.set(qn("w:name"), name)
+            end = OxmlElement("w:bookmarkEnd")
+            end.set(qn("w:id"), str(index))
+            paragraph._p.extend([start, end])
+            self._written.add(identity)
 
     def target(self, href: str) -> str | None:
         destination = self._targets.get(href[1:]) if href.startswith("#") else None
@@ -202,6 +203,7 @@ def _walk(
 
         elif tag == "pre":
             p = doc.add_paragraph()
+            bookmarks.add(child, p)
             run = p.add_run(child.get_text())
             run.font.name = "Courier New"
             run.font.size = Pt(9)
@@ -220,7 +222,7 @@ def _walk(
             paragraph = None
 
         elif tag == "hr":
-            doc.add_paragraph("_" * 50)
+            bookmarks.add(child, doc.add_paragraph("_" * 50))
             paragraph = None
 
         elif tag in ("strong", "b", "em", "i", "code", "a", "br", "sup"):
