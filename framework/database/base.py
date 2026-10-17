@@ -221,14 +221,6 @@ ArtifactSystemEventBuilder: TypeAlias = Callable[
 ATTACHMENT_REFERENCE_IDS_METADATA_KEY = "attachment_reference_ids"
 
 
-class ArtifactContentConflict(ValueError):
-    """Saved artifact content no longer matches the snapshot being revised."""
-
-
-class ArtifactCatalogChangedError(RuntimeError):
-    """The artifact definition changed after its policy was loaded."""
-
-
 class AttachmentLinkingError(ValueError):
     """Raised when a conversation part cannot atomically claim its attachments.
 

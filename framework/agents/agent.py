@@ -4883,11 +4883,11 @@ class Agent(PromptMixin, Executable):
                     ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
                 }
             )
-            if not turn_result.tool_calls:
-                # A bounded validation repair reuses the failed turn's budget slot.
-                ts.refund_unproductive_turn()
-                yield None, TurnOutcome.CONTINUE
-                return
+            # Reevaluate co-emitted tool calls after repairing the rejected candidate;
+            # dispatching them now could act on content that failed validation.
+            ts.refund_unproductive_turn()
+            yield None, TurnOutcome.CONTINUE
+            return
 
         if turn_result.tool_calls:
             if turn_completion_phase is not None:

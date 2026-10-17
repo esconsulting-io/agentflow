@@ -2348,8 +2348,9 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repair_succeeds", [True, False])
+@pytest.mark.parametrize("mixed_tool_call", [False, True])
 async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_or_stops_without_exposing_error(
-    monkeypatch, repair_succeeds
+    monkeypatch, repair_succeeds, mixed_tool_call
 ):
     import json
 
@@ -2383,6 +2384,8 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
         async def stream():
             yield _content_chunk(f"<draft_artifact_renderer>{json.dumps(content)}</draft_artifact_renderer>")
             yield _content_chunk("Ready to save!" if content is bad else "")
+            if content is bad and mixed_tool_call:
+                yield _tool_call_chunk(call_id="call_rejected", name="send_message", arguments="{}")
 
         return stream()
 
@@ -2396,6 +2399,14 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     agent = Agent(name="RepairAgent", llm_service=SimpleNamespace(create_response=create_response))
+    dispatched_calls = []
+
+    async def dispatch(**kwargs):
+        dispatched_calls.extend(kwargs["turn_result"].tool_calls)
+        if False:
+            yield
+
+    monkeypatch.setattr(agent, "_dispatch_tool_calls", dispatch)
     monkeypatch.setattr(agent, "_record_agent_reasoning_segment_safe", AsyncMock())
     monkeypatch.setattr(agent, "_complete_or_record_turn_text", AsyncMock())
     context = ExecutionContext(
@@ -2418,6 +2429,7 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
                 outcome = result
         if outcome != TurnOutcome.CONTINUE:
             break
+    assert dispatched_calls == []
     assert outcome == (TurnOutcome.COMPLETED if repair_succeeds else TurnOutcome.FAIL)
     assert len(requests) == (2 if repair_succeeds else 3)
     private_feedback = "\n".join(str(message.get("content", "")) for message in requests[1])
