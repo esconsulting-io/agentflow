@@ -62,7 +62,13 @@ def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback(ca
 
 
 @pytest.mark.parametrize(
-    ("error_type", "category"), [("APIError", "provider_rate_limit"), ("ToolError", "tool_failure")]
+    ("error_type", "category"),
+    [
+        ("APIError", "provider_rate_limit"),
+        ("ToolError", "tool_failure"),
+        ("APIConnectionError", "network"),
+        ("LLMProtocolError", "stream_parse"),
+    ],
 )
 def test_public_projection_preserves_classification_without_private_diagnostics(error_type, category):
     message = "private tool database diagnostic" if category == "tool_failure" else "Please try again."
