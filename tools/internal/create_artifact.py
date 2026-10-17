@@ -9,7 +9,7 @@ from pydantic import Field, JsonValue
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
-from framework.artifacts.authored_content import AuthoredArtifactContent
+from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.progress import artifact_result_delta_payload, terminal_artifact_state
 from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN, ArtifactContentValidationError
@@ -17,6 +17,7 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
+from framework.tools.draft import ToolDraftGenerationError
 
 
 @tool(
@@ -74,8 +75,8 @@ async def create_artifact(
             tool_name="create_artifact",
             error_type="ArtifactNotCreatable",
         )
-    prepared = await AuthoredArtifactContent(conversation_id).prepare(artifact_type, content)
     try:
+        prepared = await AuthoredArtifactContent(conversation_id).prepare(artifact_type, content)
         saved = await ArtifactService.create_artifact_with_context(
             conversation_id=conversation_id,
             artifact_type=artifact_type,
@@ -83,9 +84,10 @@ async def create_artifact(
             created_by_part_id=message_id,
             state=terminal_artifact_state(artifact_type, "complete"),
         )
-    except ArtifactContentValidationError as exc:
+    except (ArtifactContentValidationError, AuthoredArtifactValidationError, ToolDraftGenerationError) as exc:
+        feedback = exc.feedback if isinstance(exc, ArtifactContentValidationError) else str(exc)
         raise ToolError(
-            f"Artifact content is invalid. Correct these fields before retrying:\n{exc.feedback}",
+            f"Artifact content is invalid. Correct these fields before retrying:\n{feedback}",
             tool_name="create_artifact",
             error_type="ArtifactContentInvalid",
             is_retryable=False,
