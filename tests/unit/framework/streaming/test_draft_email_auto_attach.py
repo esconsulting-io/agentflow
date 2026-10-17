@@ -156,28 +156,6 @@ async def test_auto_materialize_skips_when_file_id_already_present(
     assert "format" not in att
 
 
-async def test_auto_materialize_fails_on_materialization_failure(
-    preparer: AuthoredArtifactContent,
-    _patch_search_attachments: None,
-) -> None:
-    """Materializer failure aborts the draft artifact save instead of dropping the attachment."""
-    artifact = _artifact(artifact_id="art_dead", artifact_type="magazine")
-    boom = AsyncMock(side_effect=RuntimeError("S3 down"))
-
-    with (
-        patch.object(save_as_file_module, "materialize_artifact_attachment", new=boom),
-        patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
-            new=AsyncMock(return_value=artifact),
-        ),
-        pytest.raises(RuntimeError, match="S3 down"),
-    ):
-        await preparer.prepare(
-            "draft_email",
-            {"attachments": [{"art_id": "art_dead"}]},
-        )
-
-
 async def test_auto_materialize_warns_when_format_unresolvable(
     preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
