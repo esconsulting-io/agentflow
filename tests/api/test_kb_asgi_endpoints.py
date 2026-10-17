@@ -567,6 +567,7 @@ def kb_catalog(monkeypatch):
         kb_id: str,
         *,
         include_unavailable: bool = False,
+        metadata_only: bool = False,
     ) -> KnowledgeBase | None:
         load_calls.append(kb_id)
         return kbs_by_id.get(kb_id)

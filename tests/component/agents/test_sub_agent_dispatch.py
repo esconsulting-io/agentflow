@@ -422,6 +422,8 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
         record_query,
     )
 
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+
     tool_calls = [
         {
             "id": "tc_fast_path_1",
