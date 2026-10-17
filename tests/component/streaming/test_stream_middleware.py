@@ -19,6 +19,7 @@ import random
 import re
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 
@@ -3040,3 +3041,23 @@ class TestArtifactWorkflowHardeningRegression:
         assert out == chunk
         assert middleware.buffer == ""
         assert middleware.in_tag is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [False, True])
+async def test_nonstreaming_persistence_value_error_is_not_model_repair_feedback(monkeypatch, closed):
+    failure = ValueError("private storage policy failure")
+    save = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(ArtifactService, "create_artifact_with_context", save)
+    middleware = ArtifactMiddleware("conv_failure", "msg_failure", allowed_artifact_types={"draft_artifact_renderer"})
+    source = '@surface draft catalog=basic\n@root\n<Text id="title">Example</Text>'
+    content = {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}}
+
+    closing = "</draft_artifact_renderer>" if closed else ""
+    with pytest.raises(ValueError) as caught:
+        await middleware.process_chunk(f"<draft_artifact_renderer>{json.dumps(content)}{closing}")
+        await middleware.flush()
+
+    assert caught.value is failure
+    assert middleware.generation_feedback is None
+    save.assert_awaited_once()
