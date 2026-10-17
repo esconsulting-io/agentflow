@@ -12,12 +12,17 @@ from urllib.parse import urlsplit
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_diagram import DiagramGraph
+from framework.attachments.policy import validate_attachment_file_id
 
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 _FORMATS = {"text", "number", "currency", "percent"}
 _ATTRIBUTES = {
+    "Audio": {"id", "label", "file"},
+    "Video": {"id", "label", "file", "captions"},
+    "Document": {"id", "label", "file"},
+    "File": {"id", "label", "file"},
     "Button": {"id", "label", "variant", "action", "value"},
-    "Image": {"id", "src", "alt", "fit"},
+    "Image": {"id", "src", "file", "alt", "fit"},
     "Grid": {"id", "columns", "gap"},
     "Metric": {"id", "label", "value", "format", "currency", "tone", "rows", "aggregate", "field"},
     "Filter": {"id", "label", "rows", "field", "kind", "min", "max", "step"},
@@ -548,6 +553,47 @@ def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str
             _number(row[key], f"{name} series {key}")
 
 
+def _validate_video_captions(value: JsonValue) -> None:
+    if not isinstance(value, list) or len(value) > 8:
+        raise ValueError("Video.captions must be an array of at most 8 tracks")
+    files: set[str] = set()
+    labels: set[str] = set()
+    defaults = 0
+    for track in value:
+        if (
+            not isinstance(track, dict)
+            or not {"file_id", "language", "label"} <= track.keys()
+            or track.keys() - {"file_id", "language", "label", "default"}
+        ):
+            raise ValueError("Video caption tracks require file_id, language, label, and optional default only")
+        file_id = validate_attachment_file_id(_string(track["file_id"], "Video caption file_id"))
+        label = _string(track["label"], "Video caption label")
+        language = _string(track["language"], "Video caption language")
+        if not re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", language):
+            raise ValueError(
+                "Video caption language must use a 2-3 letter language code with optional hyphenated subtags"
+            )
+        default = track.get("default", False)
+        if not isinstance(default, bool):
+            raise ValueError("Video caption default must be a boolean")
+        defaults += default
+        if file_id in files or label in labels:
+            raise ValueError("Video caption file IDs and labels must be unique")
+        files.add(file_id)
+        labels.add(label)
+    if defaults > 1:
+        raise ValueError("Video captions may have at most one default track")
+
+
+def _validate_attachment_binding(name: str, binding: str, data: dict[str, JsonValue]) -> None:
+    if not _BINDING.fullmatch(binding):
+        raise ValueError(f"{name}.file must bind an attachment object from example_data")
+    value = _resolve(binding, data)
+    if not isinstance(value, dict) or set(value) != {"file_id"}:
+        raise ValueError(f"{name}.file must contain exactly file_id")
+    validate_attachment_file_id(_string(value["file_id"], f"{name}.file.file_id"))
+
+
 def validate_component_values(name: str, attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
     """Reject invalid bindings before a definition or runtime instance is persisted."""
     allowed = _ATTRIBUTES.get(name)
@@ -557,7 +603,10 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
     if unknown:
         raise ValueError(f"{name} has unsupported attributes: {', '.join(sorted(unknown))}")
     required = {
-        "Image": {"src"},
+        "Audio": {"label", "file"},
+        "Video": {"label", "file"},
+        "Document": {"label", "file"},
+        "File": {"label", "file"},
         "Metric": {"label"},
         "Filter": {"label", "rows", "field", "kind"},
         "Form": {"title"},
@@ -586,7 +635,14 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
     missing = required - attributes.keys()
     if missing:
         raise ValueError(f"{name} requires attributes: {', '.join(sorted(missing))}")
-    if name == "Button":
+    if name in {"Audio", "Video", "Document", "File"}:
+        _string(_resolve(attributes["label"], data), f"{name}.label")
+        _validate_attachment_binding(name, attributes["file"], data)
+        if "captions" in attributes:
+            if not _BINDING.fullmatch(attributes["captions"]):
+                raise ValueError("Video.captions must bind an array from example_data")
+            _validate_video_captions(_resolve(attributes["captions"], data))
+    elif name == "Button":
         if "label" in attributes:
             _string(_resolve(attributes["label"], data), "Button.label")
         if attributes.get("variant", "secondary") not in {"primary", "secondary", "ghost"}:
@@ -601,7 +657,14 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         elif "value" in attributes:
             raise ValueError("Button.value requires action=copy")
     elif name == "Image":
-        _string(_resolve(attributes["src"], data), "Image.src")
+        if ("src" in attributes) == ("file" in attributes):
+            raise ValueError("Image requires exactly one of src or file")
+        if "file" in attributes:
+            _validate_attachment_binding(name, attributes["file"], data)
+            if "alt" not in attributes:
+                raise ValueError("Image.file requires alt text; use an empty string only for decorative images")
+        else:
+            _string(_resolve(attributes["src"], data), "Image.src")
         if "alt" in attributes and not isinstance(_resolve(attributes["alt"], data), str):
             raise ValueError("Image.alt must be a string")
         fit = _resolve(attributes.get("fit", "contain"), data)

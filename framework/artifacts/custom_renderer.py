@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import json
 import math
 import re
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
@@ -36,6 +36,10 @@ _KNOWN_COMPONENTS = frozenset(
         "Markdown",
         "Divider",
         "Image",
+        "Audio",
+        "Video",
+        "Document",
+        "File",
         "Button",
         "List",
         "BarChart",
@@ -201,6 +205,10 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
                     "Map",
                     "Input",
                     "Image",
+                    "Audio",
+                    "Video",
+                    "Document",
+                    "File",
                 }
                 or (stack[-1][0] == "Button" and stack[-1][1].get("action") == "copy")
             )
@@ -245,6 +253,10 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             "Map",
             "Input",
             "Image",
+            "Audio",
+            "Video",
+            "Document",
+            "File",
         } or (parent == "Button" and stack[-1][1].get("action") == "copy"):
             raise ValueError(f"{parent} cannot contain child components or text")
         required_parent = {"Tab": "Tabs", "Step": "Steps"}.get(component)
@@ -314,21 +326,69 @@ def validate_custom_artifact_mdx_definition(
     missing_paths = sorted(path for path in interpolation_paths if _lookup_data_path(merged_data, path) is _MISSING)
     if missing_paths:
         raise ValueError(f"A2MDX interpolation paths are missing example data: {', '.join(missing_paths)}")
-    _validate_component_values(document.root, merged_data)
+    _validate_component_values(document.root, merged_data, content=example_data)
 
 
-def _validate_component_values(root: str, data: dict[str, JsonValue]) -> None:
+def _validate_component_values(root: str, data: dict[str, JsonValue], *, content: dict[str, JsonValue]) -> None:
     for match in _TAG_RE.finditer(root):
         closing, component, raw_attributes, _self_closing = match.groups()
         if not closing:
             attributes = _parse_attributes(raw_attributes)
             validate_component_values(component, attributes, data)
+            if component in {"Audio", "Video", "Image", "Document", "File"}:
+                for attribute in ("file", "captions"):
+                    if attribute not in attributes:
+                        continue
+                    binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+                    if binding is None or binding[1].strip()[1:] not in content:
+                        raise ValueError(
+                            f"{component}.{attribute} must bind data from example_data and runtime content"
+                        )
 
 
 def validate_custom_artifact_component_data(source: str, content: dict[str, JsonValue]) -> None:
     """Validate the saved layout against a runtime payload, including component value types."""
     document = _parse_a2mdx_blocks(source)
-    _validate_component_values(document.root, {**document.data, **content})
+    _validate_component_values(document.root, {**document.data, **content}, content=content)
+
+
+@dataclass(frozen=True)
+class A2mdxAssetReference:
+    component: Literal["Image", "Audio", "Video", "Caption", "Document", "File"]
+    file_id: str
+    path: tuple[str | int, ...]
+
+
+def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A2mdxAssetReference]:
+    """Collect attachment uses from an already validated component tree and payload."""
+    document = _parse_a2mdx_blocks(source)
+    references = []
+    for match in _TAG_RE.finditer(document.root):
+        closing, component, raw_attributes, _self_closing = match.groups()
+        if closing or component not in {"Image", "Audio", "Video", "Document", "File"}:
+            continue
+        attributes = _parse_attributes(raw_attributes)
+        for attribute in ("file", "captions"):
+            if attribute not in attributes:
+                continue
+            binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+            assert binding is not None  # Component validation owns the binding contract.
+            key = binding[1].strip()[1:]
+            if attribute == "file":
+                value = cast(dict[str, str], content[key])
+                references.append(
+                    A2mdxAssetReference(
+                        cast(Literal["Image", "Audio", "Video", "Document", "File"], component),
+                        value["file_id"],
+                        (key, "file_id"),
+                    )
+                )
+            else:
+                for index, track in enumerate(cast(list[dict[str, JsonValue]], content[key])):
+                    references.append(
+                        A2mdxAssetReference("Caption", cast(str, track["file_id"]), (key, index, "file_id"))
+                    )
+    return references
 
 
 class CustomArtifactMdxDocument(BaseModel):
@@ -404,6 +464,7 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
             "Kanban": "rows",
             "Map": "markers",
             "Diagram": "graph",
+            "Video": "captions",
         }.get(component)
         if closing or attribute is None:
             continue
@@ -471,6 +532,7 @@ def _validate_runtime_value(
 
 
 __all__ = [
+    "A2mdxAssetReference",
     "CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY",
     "CUSTOM_ARTIFACT_DATA_MAX_BYTES",
     "CUSTOM_ARTIFACT_DEFAULT_CATALOG",
@@ -485,4 +547,5 @@ __all__ = [
     "validate_custom_artifact_mdx_definition",
     "validate_custom_artifact_runtime_data",
     "component_data_contracts",
+    "a2mdx_asset_references",
 ]

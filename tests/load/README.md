@@ -318,3 +318,11 @@ The seeded KB catalog and source inventory each have a two-checkout budget: cata
 one batched agent-assignment lookup, and authorized KB lookup plus one source-inventory query,
 respectively. Both are independent of returned row count. The first local fixture run measured
 two checkouts and two queries for both routes, with all 30 load requests per route successful.
+
+The disposable seed also creates one database-only attachment metadata fixture in an
+API-owned conversation. It measures `GET /api/v1/attachments/{file_id}/metadata`
+without parsing content or reading object storage. Its ID is recorded as
+`attachment_metadata_id` in the dataset manifest. It provides no original-file bytes;
+content, excerpt and download routes retain their separate coverage requirements.
+The first local read-profile run measured one checkout per metadata request with
+all requests successful; it stays within the existing default budget.

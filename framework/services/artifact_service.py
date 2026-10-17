@@ -15,12 +15,15 @@ from typing import Any, Sequence
 import uuid
 
 from framework.artifacts import Artifact, get_artifact
+from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
     build_artifact_summary_event_payload,
 )
 from framework.artifacts.custom_renderer import (
+    CUSTOM_ARTIFACT_DRAFT_TYPE,
+    a2mdx_asset_references,
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.defaults import (
@@ -50,7 +53,7 @@ from framework.database.base import (
     ConversationMarkerData,
     InternalArtifactPersistenceProjection,
 )
-from framework.database.connection import get_database
+from framework.database.connection import get_async_session, get_database
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
@@ -223,9 +226,37 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
     return normalized
 
 
-async def _validate_content_for_persistence(db: Any, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+async def _validate_a2mdx_assets_for_content(
+    artifact_type: str,
+    content: dict[str, Any],
+    *,
+    conversation_id: str,
+    mdx_source: str | None = None,
+) -> None:
+    if artifact_type == CUSTOM_ARTIFACT_DRAFT_TYPE:
+        source = content["mdx"]["source"]
+        data = content["example_data"]
+        owner = None  # Reusable examples are not runtime attachments of the authoring chat.
+        prefix = "example_data"
+    elif mdx_source is not None:
+        source, data, owner, prefix = mdx_source, content, conversation_id, "content"
+    else:
+        return
+    references = a2mdx_asset_references(source, data)
+    if references:
+        async with get_async_session() as session:
+            await validate_a2mdx_assets(
+                session, references, artifact_type=artifact_type, conversation_id=owner, path_prefix=prefix
+            )
+
+
+async def _validate_content_for_persistence(
+    db: Any, artifact_type: str, content: dict[str, Any], *, conversation_id: str
+) -> dict[str, Any]:
     if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
-        return _normalize_content_for_persistence(artifact_type, content)
+        normalized = _normalize_content_for_persistence(artifact_type, content)
+        await _validate_a2mdx_assets_for_content(artifact_type, normalized, conversation_id=conversation_id)
+        return normalized
     spec = await get_artifact(
         db,
         artifact_type,
@@ -234,7 +265,11 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
     )
     if spec is None:
         return content
-    return _validate_custom_content(spec, content)
+    normalized = _validate_custom_content(spec, content)
+    await _validate_a2mdx_assets_for_content(
+        artifact_type, normalized, conversation_id=conversation_id, mdx_source=spec.mdx_source
+    )
+    return normalized
 
 
 def _validate_custom_content(spec: Artifact, content: dict[str, Any]) -> dict[str, Any]:
@@ -545,7 +580,9 @@ class ArtifactService:
         """
         db = await get_database()
         normalized_content = (
-            await _validate_content_for_persistence(db, artifact_type, content) if validate_content else content
+            await _validate_content_for_persistence(db, artifact_type, content, conversation_id=conversation_id)
+            if validate_content
+            else content
         )
         normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
         artifact = _new_artifact_data(
@@ -579,7 +616,9 @@ class ArtifactService:
         """Create a new artifact and persist its replay summary in the same transaction."""
         db = await get_database()
         normalized_content = (
-            await _validate_content_for_persistence(db, artifact_type, content) if validate_content else content
+            await _validate_content_for_persistence(db, artifact_type, content, conversation_id=conversation_id)
+            if validate_content
+            else content
         )
         normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
         artifact = _new_artifact_data(
@@ -947,7 +986,9 @@ class ArtifactService:
         if current is None:
             return None
         if validate_content:
-            content = await _validate_content_for_persistence(db, current.artifact_type, content)
+            content = await _validate_content_for_persistence(
+                db, current.artifact_type, content, conversation_id=current.conversation_id
+            )
         return await db.update_artifact_content(
             artifact_id,
             content,
@@ -1009,7 +1050,11 @@ class ArtifactService:
             return None
 
         normalized_content = (
-            await _validate_content_for_persistence(db, current.artifact_type, content) if validate_content else content
+            await _validate_content_for_persistence(
+                db, current.artifact_type, content, conversation_id=current.conversation_id
+            )
+            if validate_content
+            else content
         )
         spec, summarizer = (
             await _load_artifact_context_spec(db, current.artifact_type) if write_context else (None, None)
@@ -1249,7 +1294,9 @@ class ArtifactService:
             content,
             current_state,
         )
-        normalized_content = await _validate_content_for_persistence(db, artifact.artifact_type, safe_content)
+        normalized_content = await _validate_content_for_persistence(
+            db, artifact.artifact_type, safe_content, conversation_id=artifact.conversation_id
+        )
         server_managed_content_keys = tuple(artifact_server_managed_content_keys(artifact.artifact_type))
         spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
 

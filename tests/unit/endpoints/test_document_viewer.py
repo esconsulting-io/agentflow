@@ -23,7 +23,9 @@ def _auth_user() -> AuthenticatedPrincipal:
 
 
 def _patch_attachment_metadata(monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]) -> None:
-    async def _authorized_metadata(_file_id: str, _current_user: AuthenticatedPrincipal) -> dict[str, Any]:
+    async def _authorized_metadata(
+        _file_id: str, _current_user: AuthenticatedPrincipal, *, artifact_id: str | None = None
+    ) -> dict[str, Any]:
         return metadata
 
     monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
@@ -68,7 +70,9 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
 
 
 async def test_attachment_document_viewer_rejects_padded_file_id_before_metadata(monkeypatch: pytest.MonkeyPatch):
-    async def _authorized_metadata(_file_id: str, _current_user: AuthenticatedPrincipal) -> dict[str, Any]:
+    async def _authorized_metadata(
+        _file_id: str, _current_user: AuthenticatedPrincipal, *, artifact_id: str | None = None
+    ) -> dict[str, Any]:
         raise AssertionError("attachment metadata lookup should not run for padded file_id")
 
     monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
