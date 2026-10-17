@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from pydantic import JsonValue, ValidationError
 import pytest
 
@@ -768,6 +770,31 @@ def test_chart_series_reject_ambiguous_or_unbounded_metadata(metadata: str, mess
     source = f'@surface chart catalog=basic\n@root\n<BarChart id="chart" rows="{{{{/rows}}}}" series=\'{metadata}\' />'
     with pytest.raises(ValueError, match=message):
         validate_custom_artifact_component_data(source, {"rows": []})
+
+
+@pytest.mark.parametrize(
+    ("component", "attribute", "row"),
+    [
+        ("Map", "markers", {"lat": 0, "lng": 0}),
+        (
+            "Calendar",
+            "rows",
+            {"id": "one", "title": "Review", "start": "2026-10-15T09:00:00Z", "end": "2026-10-15T10:00:00Z"},
+        ),
+    ],
+)
+def test_bound_component_arrays_require_array_data_and_accept_literal_attributes(
+    component: str, attribute: str, row: dict
+) -> None:
+    label = ' label="Schedule"' if component == "Calendar" else ""
+    source = (
+        f"@surface bound-array catalog=basic\n@root\n<{component} id=\"root\"{label} {attribute}='{{{{/rows}}}}' />"
+    )
+    validate_custom_artifact_component_data(source, {"rows": [row]})
+    with pytest.raises(ValueError, match="binding must resolve to an array"):
+        validate_custom_artifact_component_data(source, {"rows": json.dumps([row])})
+    literal = source.replace("{{/rows}}", json.dumps([row]))
+    CustomArtifactDefinition.model_validate({"mdx": {"source": literal, "catalog_id": "basic"}, "example_data": {}})
 
 
 @pytest.mark.parametrize("fit", ["contain", "cover"])

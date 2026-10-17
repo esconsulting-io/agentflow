@@ -50,7 +50,7 @@ artifact revisions (ticket codes, prices, refresh dates, etc.). Components may i
 the saved catalog row can rebuild a working example. Use multiple sample rows when they improve the preview.
 Generic arrays require at least one item to declare their schema; later rows must retain the first item's recursive
 keys and JSON types, including null. Later nested arrays may be empty when their item shape is already declared.
-Runtime row counts may differ. Timeline use explicit component-owned data contracts instead.
+Runtime row counts may differ. Timeline, Kanban, Calendar, Map, and Diagram use explicit component-owned data contracts instead.
 Example data remains limited to 65,536 UTF-8 bytes and each component's existing row limits.
 
 ## `@root`
@@ -86,11 +86,12 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
 - `List` — `items=["a", "b"]`, `ordered?`.
 - `BarChart`, `LineChart`, `DonutChart` — `title?`, `rows='[{"label":"Jan","value":42}]'`.
 - `Ticket` — `code`, `eyebrow?`, `artist`, `venue`, `date`, `time`, `section`, `row`, `seat`, `price`.
-- `Map` — a geographic map rendered from `markers="{{/key}}"`. The path must resolve
+- `Map` — an interactive geographic map with optional literal `basemap="overview"|"light"|"streets"` (default overview), rendered from `markers="{{/key}}"`. The path must resolve
   to an array of `{lat,lng,label?,id?}` objects (`lat` = latitude, `lng` = longitude, `label` = display text).
   Put that array in `@data` and mirror it in `example_data`. Do not nest `<Marker>` children or
   paste a full JSON array into the `markers` attribute.
 - `Slot` — placeholder for ids referenced by parent but not yet emitted.
+- `Diagram` — supplied graph with automatic layout, local pan/zoom, and node details. Required `label` and `graph`; optional literal `direction="LR"|"TB"`. See Diagram contract below for the graph schema and complete connected example.
 
 ### Layout, metrics, tables, and disclosure
 
@@ -126,6 +127,34 @@ or rewrite the source data to fit a chart.
 Representative example data: `{"adoption":0.68,"contract":120000,"accounts":[{"id":"northstar","name":"Northstar Labs","adoption":0.68}],"methodology":"Synthetic QA data."}`.
 
 Do not invent new component names. Do not embed HTML, CSS, JavaScript, imports, or styling.
+
+### Map example
+
+```
+@data
+{
+  "places": [
+    { "lat": 37.8, "lng": -122.4, "label": "San Francisco" },
+    { "lat": 40.7, "lng": -74.0, "label": "New York" }
+  ]
+}
+
+@root
+<Column id="root" gap="md">
+  <Text id="heading" variant="h2">Tour stops</Text>
+  <Map id="map" markers="{{/places}}" />
+</Column>
+```
+
+Corresponding `example_data`:
+
+```json
+{
+  "places": [
+    { "lat": 37.8, "lng": -122.4, "label": "San Francisco" }
+  ]
+}
+```
 
 ## Example
 
@@ -370,3 +399,102 @@ response reuses its event id. Accepted responses stay accepted after later artif
 `Sent to chat`; this confirms persistence, not completion of the agent's reply. Starting another response is explicit.
 Action summaries are limited to 16 KiB including server-derived labels; keep forms concise. Do not add executable
 attributes, tool names, arbitrary event names, HTML form controls, or JavaScript. `Button action="copy"` is a separate local clipboard action; it never submits a form. Buttons without an action remain disabled.
+
+
+## Kanban boards
+
+`Kanban` is a leaf board view with required `label`, literal JSON `columns`, and bound `rows`. Declare one to eight
+columns as exactly `{id,title}` with unique nonempty string ids. Cards require nonempty strings `id`, `title`, and
+`column` (an exact declared column id); optional nonempty strings are `description`, `owner`, `priority`, and `due`.
+The explicit Kanban contract owns card validation: optional fields may differ across cards in both saved examples
+and runtime data. Examples may be empty. Root keys and unrelated data keep their declared example shape.
+Card ids must be unique, with at most 200 cards. Preserve supplied column/card order and wording. Display due text
+as supplied; do not invent dates or infer status/priority. Empty lanes remain visible. Descriptions expand by pointer
+or keyboard. Connected Filter can scope rows without changing saved source data. When rows bind to saved runtime data, users can drag cards between lanes or choose a destination from Move to.
+Moves persist through the existing content-save API with an exact snapshot token; a conflict requires Refresh board.
+They change the supplied board data, not an external task system, and do not automatically invoke the agent.
+Authoring previews and literal rows are read-only. Users can also ask the agent to revise saved board data.
+
+```a2mdx
+@surface delivery-board catalog=basic
+@root
+<Kanban id="board" label="Delivery" columns='[{"id":"todo","title":"To do"},{"id":"doing","title":"In progress"},{"id":"done","title":"Done"}]' rows="{{/cards}}" />
+```
+
+Example data may contain multiple cards with different optional fields; runtime rows may be empty or contain many cards.
+
+### Supplied calendars and agendas
+
+`Calendar` reuses the native calendar's month/week/day views and meeting-list agenda. Required `label` and `rows`;
+optional `view="month"|"week"|"day"|"agenda"` (default month), `date="YYYY-MM-DD"` (optional anchor, may bind a date).
+Every event requires unique nonempty string `id`, `title`, `start`, `end`; optional nonempty `description`, `location`.
+Timed start/end use ISO timestamps with seconds, explicit Z or ±HH:MM offsets (maximum ±14:00), and at most three
+fractional digits. Dates must be real calendar dates; end must follow start. For `all_day: true`, start/end are
+YYYY-MM-DD civil dates with an exclusive end: October 16–17 uses start October16, end October18. Display uses the
+viewer's browser timezone, shown above the calendar; all-day dates never shift through UTC conversion. At most
+200 events. Examples may contain multiple events, including mixed timed/all-day records under the explicit event contract.
+
+```a2mdx
+@surface launch-schedule catalog=basic
+@root
+<Calendar id="schedule" label="Launch schedule" rows="{{/events}}" view="month" date="2026-10-15" />
+```
+
+Example event: `{"id":"review","title":"Launch review","start":"2026-10-15T09:00:00-04:00","end":"2026-10-15T10:00:00-04:00","description":"Review accessibility","location":"Room A"}`.
+Calendar navigation and filtering are local view state. Selecting events opens supplied details; empty slots do not
+book meetings. Event ids are artifact-local, never assumed to identify connected calendar meetings. Agents update
+saved schedule data through the normal artifact revision path. Use assigned calendar tools for external bookings.
+
+Calendar row shapes are governed by the explicit event contract, so optional fields may differ across events and timed/all-day records may share one array. The representative example does not restrict Calendar events to its own fields. Root data keys and unrelated data remain strictly shaped by example_data.
+
+### Geographic Map contract
+
+Map reuses the shared SGeoMap. Required markers, optional title and literal basemap="overview"|"light"|"streets" (default overview). Each marker requires
+finite numeric lat in [-90,90] and lng in [-180,180]. Optional label and id are nonempty strings; supplied ids must
+be unique. At most 200 markers. No other fields or child tags. Whole array bindings and literal quoted JSON work;
+prefer markers="{{/places}}" with representative markers in example_data. Optional fields may vary between
+markers: Map's explicit contract owns its bound rows while root keys/unrelated data remain strictly shaped.
+
+```a2mdx
+@surface delivery-locations catalog=basic
+@root
+<Map id="map" title="Delivery locations" markers="{{/places}}" />
+```
+
+Example data: `{"places":[{"id":"montreal","lat":45.5019,"lng":-73.5674,"label":"Café, Québec"}]}`.
+The bundled Natural Earth overview and pins render locally. Light and Streets use the free OpenFreeMap service through MapLibre, with country, city and street detail and zoom up to 18; no key, account or paid fallback. Users can switch views without changing saved data. Street detail requires latitude within +/-85.0511287798066; polar datasets remain exact and offer World overview instead of moving or dropping points. Detailed maps depend on network/WebGL; on failure the exact location list and World overview remain available. Provider attribution stays visible. Users pan/zoom, Fit locations, select a pin or
+keyboard-accessible list row, and inspect exact coordinates. Labels are plain text. A Filter on label requires
+all filtered markers to supply string labels. Viewport wrapping across the date line does not rewrite source data.
+Satellite imagery, geocoding, routing, and external place editing are not supported.
+
+### Diagram contract
+
+`Diagram` renders a supplied graph with automatic layout. Required `label` (string) and `graph` (one object);
+optional literal `direction="LR"|"TB"`, default LR. It is a leaf and accepts no child tags or arbitrary attributes.
+
+```a2mdx
+@surface release-process catalog=basic
+@root
+<Diagram id="process" label="Release process" graph="{{/flow}}" direction="TB" />
+```
+
+Example data:
+
+```json
+{"flow":{"nodes":[{"id":"review","label":"Review","description":"Check the release","tone":"info"},{"id":"publish","label":"Publish","tone":"positive"}],"edges":[{"id":"approved","source":"review","target":"publish","label":"Approved"}]}}
+```
+
+`graph` has exactly `nodes` and `edges` arrays, limited to 100 nodes and 200 edges. Diagram-bound examples may retain a complete connected graph with several nodes and edges. Unrelated example
+arrays may also contain multiple items, with the same recursive keys and JSON types as their first item. The graph contract owns its optional fields; the example does not
+restrict runtime node/edge shapes to its own fields. Root data keys and unrelated values remain strictly shaped.
+
+- Node: required `id`, nonblank string `label` (max 160 characters); optional string `description` (max 1000) and
+  `tone` (`neutral`, `positive`, `warning`, `critical`, `info`, default neutral).
+- Edge: required `id`, `source`, `target`; optional string `label` (max 80) and boolean `directed` (default true).
+- All IDs are 1–64 ASCII letters/digits/hyphens/underscores, starting with a letter or digit. Node IDs and edge IDs
+  must each be unique. Source/target must reference supplied nodes. Strings are not trimmed or coerced.
+- No unknown fields, null substitutes, scripts, or JSON strings in place of graph objects. Empty graphs, disconnected
+  nodes, forks, joins, cycles, self-loops, parallel connections, and `directed: false` relationships are supported.
+
+The shared viewer provides pan, zoom, Fit diagram, node selection, and keyboard-accessible full node details.
+These are local view interactions. It does not edit the graph or external systems, parse Mermaid, or export files.

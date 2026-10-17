@@ -59,6 +59,9 @@ _KNOWN_COMPONENTS = frozenset(
         "Status",
         "Progress",
         "Timeline",
+        "Kanban",
+        "Calendar",
+        "Diagram",
         "Filter",
         "Form",
         "Input",
@@ -205,6 +208,10 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
                     "Status",
                     "Progress",
                     "Timeline",
+                    "Kanban",
+                    "Calendar",
+                    "Diagram",
+                    "Map",
                     "Input",
                     "Image",
                 }
@@ -245,6 +252,10 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             "Status",
             "Progress",
             "Timeline",
+            "Kanban",
+            "Calendar",
+            "Diagram",
+            "Map",
             "Input",
             "Image",
         } or (parent == "Button" and stack[-1][1].get("action") == "copy"):
@@ -416,7 +427,11 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
     for match in _TAG_RE.finditer(_parse_a2mdx_blocks(mdx_source).root):
         closing, component, raw_attributes, _ = match.groups()
         attribute = {
+            "Calendar": "rows",
             "Timeline": "rows",
+            "Kanban": "rows",
+            "Map": "markers",
+            "Diagram": "graph",
         }.get(component)
         if closing or attribute is None:
             continue

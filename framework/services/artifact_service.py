@@ -14,7 +14,7 @@ import json
 from typing import Any, Sequence
 import uuid
 
-from framework.artifacts import get_artifact
+from framework.artifacts import Artifact, get_artifact
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
@@ -234,6 +234,10 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
     )
     if spec is None:
         return content
+    return _validate_custom_content(spec, content)
+
+
+def _validate_custom_content(spec: Artifact, content: dict[str, Any]) -> dict[str, Any]:
     try:
         if spec.mdx_source is not None and spec.example_data is not None:
             validate_custom_artifact_runtime_data(spec.example_data, content, mdx_source=spec.mdx_source)
@@ -241,7 +245,7 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
             validate_legacy_custom_artifact_content(spec.render_spec, content)
     except ValueError as exc:
         raise ArtifactContentValidationError(
-            artifact_type,
+            spec.name,
             [
                 {
                     "loc": ("content",),
