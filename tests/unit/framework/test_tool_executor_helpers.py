@@ -2094,6 +2094,8 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
         AsyncMock(return_value=60_000),
     )
 
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]

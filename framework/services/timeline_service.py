@@ -765,6 +765,7 @@ class TimelineBuilder:
                     "show_in_panel": dm.get("show_in_panel", False),
                     "source_type": dm.get("source_type"),
                     **_trace_phase_metadata(ep.extra_metadata),
+                    **({"mocked": True} if ep.extra_metadata.get("mocked") is True else {}),
                 },
                 "timestamp": ep.started_at.isoformat() if ep.started_at else None,
                 "call_type": call_type,

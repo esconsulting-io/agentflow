@@ -16,6 +16,7 @@ class EvaluationLabSource(BaseModel):
     question_id: str
     turns: list[QuestionTurn] = Field(min_length=1)
     eval_environment: str | None
+    tool_mocks: list[dict[str, Any]] = Field(default_factory=list)
     judge_model_id: str
     judge_reasoning: ReasoningConfig
     judge_max_tokens: int = Field(ge=1)

@@ -96,36 +96,42 @@ async def test_inactive_saved_environments_refuse_preflight_and_queue_without_ch
     owner = canonical_test_user_id(f"inactive-eval-{uuid4().hex}")
     principal = authenticated_principal_fixture(user_id=owner, tenant_name=processing_tenant)
     assert eval_environment_registry.get("inactive_test") is None
-    for default, override in [("inactive_test", None), (None, "inactive_test")]:
-        question = EvaluationQuestionInput(
-            turns=[QuestionTurn(question="Read the state", expected_answer="Unchanged")], eval_environment=override
-        )
-        set_id = await EvaluationRunService.create_question_set(
-            owner_user_id=owner,
-            question_set=EvaluationQuestionSetInput(
-                name="Preserved inactive set", eval_environment=default, questions=[question]
-            ),
-        )
-        with pytest.raises(EvalEnvironmentError, match="^Unknown eval environment 'inactive_test'$"):
-            await EvaluationRunService.count_questions(question_set_ids=[set_id])
-        with pytest.raises(EvalEnvironmentError, match="^Unknown eval environment 'inactive_test'$"):
-            await EvaluationRunService.create_run(
-                question_set_ids=[set_id],
-                agent_id="agent-a",
-                candidates=[_JUDGE],
-                judge_agent_id="judge-a",
-                judge=_JUDGE,
-                execution_principal=principal,
-                idempotency_key=uuid4().hex,
+    created_sets = []
+    try:
+        for default, override in [("inactive_test", None), (None, "inactive_test")]:
+            question = EvaluationQuestionInput(
+                turns=[QuestionTurn(question="Read the state", expected_answer="Unchanged")], eval_environment=override
             )
-        saved = await EvaluationRunService.get_question_set(question_set_id=set_id)
-        assert saved is not None
-        assert saved.eval_environment == default
-        assert saved.questions[0].eval_environment == override
-        assert saved.questions[0].turns == [turn.model_dump(exclude_defaults=True) for turn in question.turns]
-    async with database.async_session_factory() as session:
-        assert await session.scalar(text("SELECT count(*) FROM evaluation_runs")) == 0
-        assert await session.scalar(text("SELECT count(*) FROM batch_jobs")) == 0
+            set_id = await EvaluationRunService.create_question_set(
+                owner_user_id=owner,
+                question_set=EvaluationQuestionSetInput(
+                    name="Preserved inactive set", eval_environment=default, questions=[question]
+                ),
+            )
+            created_sets.append(set_id)
+            with pytest.raises(EvalEnvironmentError, match="^Unknown eval environment 'inactive_test'$"):
+                await EvaluationRunService.count_questions(question_set_ids=[set_id])
+            with pytest.raises(EvalEnvironmentError, match="^Unknown eval environment 'inactive_test'$"):
+                await EvaluationRunService.create_run(
+                    question_set_ids=[set_id],
+                    agent_id="agent-a",
+                    candidates=[_JUDGE],
+                    judge_agent_id="judge-a",
+                    judge=_JUDGE,
+                    execution_principal=principal,
+                    idempotency_key=uuid4().hex,
+                )
+            saved = await EvaluationRunService.get_question_set(question_set_id=set_id)
+            assert saved is not None
+            assert saved.eval_environment == default
+            assert saved.questions[0].eval_environment == override
+            assert saved.questions[0].turns == [turn.model_dump(exclude_defaults=True) for turn in question.turns]
+        async with database.async_session_factory() as session:
+            assert await session.scalar(text("SELECT count(*) FROM evaluation_runs")) == 0
+            assert await session.scalar(text("SELECT count(*) FROM batch_jobs")) == 0
+    finally:
+        for set_id in created_sets:
+            await EvaluationRunService.delete_question_set(question_set_id=set_id)
 
 
 async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted(
@@ -161,7 +167,12 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
         assert packaged is not None
         questions = [
             EvaluationQuestionInput(
-                turns=[QuestionTurn(question=f"Question {index}", expected_answer=f"Expected answer {index}.")]
+                turns=[QuestionTurn(question=f"Question {index}", expected_answer=f"Expected answer {index}.")],
+                tool_mocks=[
+                    {"tool_id": "read-tool", "tool_name": "read", "contract_hash": "a" * 64, "response": {"value": 7}}
+                ]
+                if index == 0
+                else [],
             )
             for index in range(11)
         ]
@@ -287,6 +298,14 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             ([{"question": "Which quarter?", "expected_answer": "Q3."}], "core"),
             ([{"question": "Shared?", "expected_answer": "Yes."}], None),
             *(([turn.model_dump(exclude_defaults=True) for turn in item.turns], "demo") for item in questions),
+        ]
+        assert [item.tool_mocks for item in run.questions] == [
+            [],
+            [],
+            [],
+            [],
+            [],
+            *[[mock.model_dump(mode="json") for mock in item.tool_mocks] for item in questions],
         ]
         assert [[attempt.model_id for attempt in question.candidate_attempts] for question in run.questions] == [
             ["openai/gpt-5.4-mini", "openai/gpt-5.4"]

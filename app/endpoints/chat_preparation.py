@@ -1352,6 +1352,7 @@ async def _prepare_agent_chat_run(
     preflight_started_at: float | None = None,
     preflight_timings_ms: Mapping[str, float] | None = None,
     eval_environment: str | None = None,
+    eval_tool_mocks: list[dict[str, Any]] | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
@@ -1789,6 +1790,7 @@ async def _prepare_agent_chat_run(
     request_context.origin_type = conversation_origin_type
     request_context.history_windowed = history_windowed
     request_context.eval_environment = eval_environment
+    request_context.eval_tool_mocks = [] if eval_tool_mocks is None else eval_tool_mocks
     if eval_environment is not None:
         from framework.evals.reference import eval_environment_guidance
 

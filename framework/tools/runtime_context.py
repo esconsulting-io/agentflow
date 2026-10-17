@@ -80,6 +80,7 @@ class ToolClientContext:
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     mcp_use_user_credential: bool = False
     eval_environment: str | None = None
+    eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
     timezone: str | None = None
     """The requesting user's IANA timezone (``RuntimeContext.user_timezone``); None for runs that sent none."""
 
@@ -155,6 +156,7 @@ class ToolRuntimeSnapshot:
             automated=self.client.automated,
             origin_type=self.client.origin_type,
             eval_environment=self.client.eval_environment,
+            eval_tool_mocks=copy.deepcopy(self.client.eval_tool_mocks),
             goal_mode_active=self.client.goal_mode_active,
             goal_unattended=self.client.goal_unattended,
             goal_autonomy=self.client.goal_autonomy,
@@ -178,6 +180,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "automated",
         "origin_type",
         "eval_environment",
+        "eval_tool_mocks",
         "goal_mode_active",
         "goal_unattended",
         "goal_autonomy",
@@ -247,6 +250,7 @@ def _project_request_context(
             automated=request.automated,
             origin_type=request.origin_type,
             eval_environment=request.eval_environment,
+            eval_tool_mocks=copy.deepcopy(request.eval_tool_mocks),
             goal_mode_active=request.goal_mode_active,
             goal_unattended=request.goal_unattended,
             goal_autonomy=request.goal_autonomy,

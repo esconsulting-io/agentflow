@@ -47,6 +47,7 @@ class RuntimeContext:
     interactive_client: bool = True
     origin_type: str | None = None
     eval_environment: str | None = None
+    eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
     db_prompt_block_rows: list[dict[str, Any]] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
@@ -94,6 +95,11 @@ class RuntimeContext:
         self.interactive_client = _bool_or_default(self.interactive_client, "interactive_client", default=True)
         self.origin_type = _optional_string(self.origin_type, "origin_type")
         self.eval_environment = _optional_string(self.eval_environment, "eval_environment")
+        from framework.evals.tool_behavior import EvaluationToolMock
+
+        self.eval_tool_mocks = [
+            EvaluationToolMock.model_validate(item).model_dump(mode="json") for item in self.eval_tool_mocks
+        ]
         self.set_prompt_block_overrides(self.prompt_block_overrides)
         self.set_db_prompt_block_rows(self.db_prompt_block_rows)
         self.set_context_snapshots(self.context_snapshots)
@@ -203,6 +209,8 @@ class RuntimeContext:
             payload["interactive_client"] = False
         _set_optional(payload, "origin_type", context.origin_type)
         _set_optional(payload, "eval_environment", context.eval_environment)
+        if context.eval_tool_mocks:
+            payload["eval_tool_mocks"] = context.eval_tool_mocks
         for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies"):
             value = getattr(context, key)
             if value is not None:

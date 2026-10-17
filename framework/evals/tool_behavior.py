@@ -1,0 +1,95 @@
+"""Saved question tool responses. These never change a tool's availability or assignment."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+import json
+from typing import Any, get_type_hints
+
+from jsonschema.validators import validator_for
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, TypeAdapter, ValidationError, field_validator
+from pydantic.errors import PydanticInvalidForJsonSchema, PydanticSchemaGenerationError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+
+
+class EvaluationToolMock(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    tool_id: StrictStr = Field(min_length=1, max_length=255)
+    tool_name: StrictStr = Field(min_length=1, max_length=255)
+    contract_hash: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    response: JsonValue
+
+    @field_validator("tool_id", "tool_name")
+    @classmethod
+    def exact_identity(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("tool identities cannot include surrounding whitespace")
+        return value
+
+
+def tool_output_schema(tool: Any) -> dict[str, Any] | None:
+    mcp = getattr(tool, "mcp_config", None)
+    if mcp is not None:
+        return mcp.output_schema
+    if tool.func is None:
+        return None
+    try:
+        annotation = get_type_hints(tool.func).get("return")
+        if annotation is None:
+            return None
+        schema = TypeAdapter(annotation).json_schema()
+    except (NameError, PydanticInvalidForJsonSchema, PydanticSchemaGenerationError, TypeError):
+        return None
+    # A bare dict/Any has no fields for a values editor, but is still valid JSON.
+    return schema
+
+
+def tool_contract_hash(tool: Any) -> str:
+    mcp = getattr(tool, "mcp_config", None)
+    contract = {
+        "input": tool.input_schema_openai,
+        "output": tool_output_schema(tool),
+        "mcp": [mcp.server_id, mcp.remote_tool_name, mcp.tool_digest] if mcp is not None else None,
+    }
+    return sha256(json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def validate_tool_mock(mock: EvaluationToolMock, tool: Any) -> None:
+    if mock.tool_id != str(tool.id) or mock.tool_name != tool.name or mock.contract_hash != tool_contract_hash(tool):
+        raise ValueError(f"Saved mock for {mock.tool_name!r} no longer matches the tool. Update it before running.")
+    schema = tool_output_schema(tool)
+    response = mock.response
+    if getattr(tool, "mcp_config", None) is not None:
+        from mcp.types import CallToolResult
+
+        if tool.mcp_config.catalog_status != "active":
+            raise ValueError("Saved MCP response requires an active tool catalog entry")
+        try:
+            CallToolResult.model_validate(response, strict=True)
+        except ValidationError as exc:
+            raise ValueError("MCP mock response has an invalid result envelope") from exc
+        if not isinstance(response, dict) or not isinstance(response.get("content"), list):
+            raise ValueError("MCP mocks must preserve the result content envelope")
+        if schema is not None:
+            if "structuredContent" not in response:
+                raise ValueError("MCP mock is missing structuredContent")
+            response = response["structuredContent"]
+    if schema is not None:
+        validator = validator_for(schema)
+        validator.check_schema(schema)
+        try:
+            validator(schema, registry=Registry()).validate(response)
+        except Unresolvable as exc:
+            raise ValueError("Mock output validation requires a self-contained tool schema") from exc
+
+
+def find_tool_mock(mocks: list[dict[str, Any]], tool: Any) -> EvaluationToolMock | None:
+    # Match either identity so a renamed/replaced tool fails closed rather than running live.
+    for raw in mocks:
+        mock = EvaluationToolMock.model_validate(raw)
+        if mock.tool_id == str(tool.id) or mock.tool_name == tool.name:
+            validate_tool_mock(mock, tool)
+            return mock
+    return None

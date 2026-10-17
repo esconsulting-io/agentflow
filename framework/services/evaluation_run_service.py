@@ -1272,7 +1272,10 @@ class EvaluationRunService:
                         eval_environment = cast(str | None, question_set.eval_environment)
                         inputs = [
                             EvaluationQuestionInput(
-                                turns=item.turns, scenario_id=item.scenario_id, eval_environment=item.eval_environment
+                                turns=item.turns,
+                                scenario_id=item.scenario_id,
+                                eval_environment=item.eval_environment,
+                                tool_mocks=item.tool_mocks,
                             )
                             for item in question_set.questions
                         ]
@@ -1288,6 +1291,7 @@ class EvaluationRunService:
                                 turns=_turn_rows(item.turns),
                                 scenario_id=item.scenario_id,
                                 eval_environment=environment,
+                                tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
                             )
                         )
                 if not question_rows:
@@ -1389,6 +1393,7 @@ class EvaluationRunService:
                             turns=_turn_rows(item.turns),
                             scenario_id=item.scenario_id,
                             eval_environment=item.eval_environment,
+                            tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
                         )
                         for position, item in enumerate(question_set.questions)
                     ],
@@ -1450,6 +1455,7 @@ class EvaluationRunService:
                     turns=_turn_rows(item.turns),
                     scenario_id=item.scenario_id,
                     eval_environment=item.eval_environment,
+                    tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
                 )
                 for position, item in enumerate(question_set.questions)
             )

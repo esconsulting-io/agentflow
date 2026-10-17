@@ -16,7 +16,8 @@ whether its results justify promotion.
 ## Preserved settings and limits
 
 The comparison copies the source run's frozen turns, expected answers, required
-and forbidden tool constraints, scenario identifiers, and environment identifiers.
+and forbidden tool constraints, scenario identifiers, environment identifiers, and
+saved tool responses.
 It preserves the original judge model, reasoning and captured output limit.
 Candidate provider settings come from the original request snapshot, with reviewed
 proposal overrides applied. Each new run has its own explicit USD cap and keeps
@@ -58,3 +59,22 @@ uses the validated runtime settings rather than the source agent's current defau
   is bypassed, using process-local mutations without changing repository sources.
 - Migration 0269 supports distinct candidate positions and indexed Lab references.
   Downgrade refuses to discard durable configuration or provenance records.
+
+## Tool behavior
+
+Each question may save one fixed response per tool in its optional **Tool behavior**
+section. Choose a tool and edit its response values. Fields come from a current,
+owned saved result when available, otherwise the tool's output schema. An example
+response is needed when neither provides editable fields. Authoring never calls the
+tool. **View JSON** shows the complete response read-only, including MCP envelopes.
+
+All other tools run live under their normal assignments, permissions and approvals.
+Mocks do not grant tool access. The saved response replaces every call to that tool
+in the question, across turns and delegated agents, after normal input validation.
+Mocked calls skip real tool/provider execution and approvals and are marked **Mocked**
+in the execution timeline. Their results are not written to the live tool result cache.
+
+Runs freeze tool identities, schema fingerprints and responses with their questions.
+Set edits do not change old runs, reruns or Lab comparisons. A changed or unavailable
+tool rejects the saved mock before dispatch; it never silently executes live instead.
+Remove a saved mock with **Use live tool**, then save the question set to apply it.

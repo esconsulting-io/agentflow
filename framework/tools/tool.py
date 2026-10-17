@@ -1163,6 +1163,13 @@ class Tool(Executable):
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
         """Dispatch eval-environment data before any concrete tool implementation can perform I/O."""
+        from framework.evals.tool_behavior import find_tool_mock
+
+        saved_mock = find_tool_mock(runtime.client.eval_tool_mocks, self)
+        if saved_mock is not None:
+            if self.argument_validator is not None:
+                self.argument_validator(self._eval_environment_arguments(validated_args))
+            return copy.deepcopy(saved_mock.response)
         eval_environment = runtime.client.eval_environment
         if eval_environment is not None:
             if not self._is_eval_environment_mock(eval_environment):
@@ -2061,7 +2068,11 @@ class Tool(Executable):
 
         prepare_phase = None
         eval_environment = runtime.client.eval_environment
-        is_eval_environment_mock = self._is_eval_environment_mock(eval_environment)
+        from framework.evals.tool_behavior import find_tool_mock
+
+        is_eval_environment_mock = find_tool_mock(
+            runtime.client.eval_tool_mocks, self
+        ) is not None or self._is_eval_environment_mock(eval_environment)
 
         def close_phase(
             phase: TracePhase | None,

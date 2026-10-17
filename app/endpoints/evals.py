@@ -22,6 +22,7 @@ from agents.evaluation_judge_agent import (
 )
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationListResponse, ConversationSummary, _conversation_summary_payload
+from app.endpoints.eval_tool_behavior import router as tool_behavior_router, validate_question_tool_mocks
 from app.endpoints.execution import _chat_with_agent_impl
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_user_principal
@@ -84,6 +85,7 @@ from framework.evals.question_sets import (
     packaged_question_set_page,
 )
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
+from framework.evals.tool_behavior import EvaluationToolMock
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentError,
@@ -137,6 +139,7 @@ from framework.utils.conversation_stream_notifications import (
 )
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
+router.include_router(tool_behavior_router)
 logger = get_logger()
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -418,6 +421,7 @@ class EvaluationQuestionResponse(BaseModel):
     scenario_id: str | None
     turns: list[EvaluationQuestionTurn]
     eval_environment: str | None
+    tool_mocks: list[EvaluationToolMock] = Field(default_factory=list)
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
 
 
@@ -744,6 +748,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                 id=question.id,
                 position=question.position,
                 scenario_id=question.scenario_id,
+                tool_mocks=question.tool_mocks,
                 turns=question.turns,
                 eval_environment=question.eval_environment,
                 candidate_attempts=[
@@ -1003,6 +1008,9 @@ def _evaluation_question_set_response(
             questions=[EvaluationQuestionSetQuestionResponse(**item.model_dump()) for item in question_set.questions],
             excluded_scenario_count=question_set.excluded_scenario_count,
         )
+    mocked_tools = sorted(
+        set(mocked_tools) | {mock["tool_name"] for item in question_set.questions for mock in item.tool_mocks}
+    )
     return EvaluationQuestionSetResponse(
         id=question_set.id,
         name=question_set.name,
@@ -1015,7 +1023,10 @@ def _evaluation_question_set_response(
         updated_at=question_set.updated_at,
         questions=[
             EvaluationQuestionSetQuestionResponse(
-                turns=item.turns, scenario_id=item.scenario_id, eval_environment=item.eval_environment
+                turns=item.turns,
+                scenario_id=item.scenario_id,
+                eval_environment=item.eval_environment,
+                tool_mocks=item.tool_mocks,
             )
             for item in question_set.questions
         ],
@@ -1652,6 +1663,7 @@ async def _execute_evaluation_run(
                                         credentials=None,
                                         eval_environment=question.eval_environment,
                                         experiment_id=attempt.id,
+                                        eval_tool_mocks=question.tool_mocks,
                                     )
                                 chat_running = True
                                 submitted_conversation_id = (
@@ -1890,6 +1902,7 @@ async def create_evaluation_question_set(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationQuestionSetResponse:
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    await validate_question_tool_mocks(request.questions)
     question_set_id = await EvaluationRunService.create_question_set(
         owner_user_id=current_user.user_id, question_set=_question_set_input(request)
     )
@@ -1974,6 +1987,7 @@ async def replace_evaluation_question_set(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationQuestionSetResponse:
     await _require_question_set_editor(question_set_id, current_user)
+    await validate_question_tool_mocks(request.questions)
     replaced = await EvaluationRunService.replace_question_set(
         question_set_id=question_set_id, question_set=_question_set_input(request)
     )

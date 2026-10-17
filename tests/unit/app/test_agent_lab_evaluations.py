@@ -29,6 +29,9 @@ def source() -> EvaluationLabSource:
             }
         ],
         eval_environment="demo",
+        tool_mocks=[
+            {"tool_id": "read-tool", "tool_name": "retrieval", "contract_hash": "a" * 64, "response": {"sources": []}}
+        ],
         judge_model_id="openai/gpt-5.4-mini",
         judge_reasoning=ReasoningConfig(mode="effort", effort="medium"),
         judge_max_tokens=4096,
@@ -80,7 +83,17 @@ def test_invalid_comparison_is_refused_before_dispatch(payload) -> None:
 
 
 @pytest.mark.parametrize(
-    "state", ["no_validation", "running", "changed_config", "unjudged", "partial_set", "changed_judge", "complete"]
+    "state",
+    [
+        "no_validation",
+        "running",
+        "changed_config",
+        "unjudged",
+        "partial_set",
+        "changed_judge",
+        "changed_mocks",
+        "complete",
+    ],
 )
 async def test_promotion_requires_completed_unchanged_fully_judged_question_set(monkeypatch, state) -> None:
     snapshot, proposed = source(), response()
@@ -102,6 +115,7 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
                 turns=snapshot.model_dump(mode="json")["turns"],
                 scenario_id=None,
                 eval_environment="demo",
+                tool_mocks=snapshot.tool_mocks,
             )
         ],
         judge_model_id=snapshot.judge_model_id,
@@ -129,6 +143,8 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
     original = SimpleNamespace(questions=list(run.questions))
     if state == "partial_set":
         original.questions = original.questions * 2
+    if state == "changed_mocks":
+        original.questions = [SimpleNamespace(**{**vars(run.questions[0]), "tool_mocks": []})]
     if state == "changed_judge":
         run.judge_request_overrides = {"max_tokens": 2048}
 
@@ -188,9 +204,15 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     candidate = SimpleNamespace(id="proposal-1", agent_id="agent-original", display_name="Broad search")
     original_questions = [
         SimpleNamespace(
-            id=snapshot.question_id, turns=snapshot.turns, scenario_id="scenario-a", eval_environment="demo"
+            id=snapshot.question_id,
+            turns=snapshot.turns,
+            scenario_id="scenario-a",
+            eval_environment="demo",
+            tool_mocks=snapshot.tool_mocks,
         ),
-        SimpleNamespace(id="second-question", turns=snapshot.turns, scenario_id="scenario-b", eval_environment="demo"),
+        SimpleNamespace(
+            id="second-question", turns=snapshot.turns, scenario_id="scenario-b", eval_environment="demo", tool_mocks=[]
+        ),
     ]
     original = SimpleNamespace(question_set_ids=["deleted-set"], questions=original_questions)
     monkeypatch.setattr(improvements.evals, "_require_evaluation_budget_enforcement", lambda: None)
@@ -261,6 +283,9 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     assert [q.scenario_id for q in arguments["snapshot_questions"]] == (
         ["scenario-a"] if scope == "attempt" else ["scenario-a", "scenario-b"]
     )
+    assert [
+        mock.model_dump(mode="json") for mock in arguments["snapshot_questions"][0].tool_mocks
+    ] == snapshot.tool_mocks
     assert arguments["source_evaluation"] == {
         "run_id": snapshot.run_id,
         "attempt_id": snapshot.attempt_id,

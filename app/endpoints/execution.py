@@ -2723,6 +2723,7 @@ async def _chat_with_agent_impl(
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_environment: str | None = None,
+    eval_tool_mocks: list[dict[str, Any]] | None = None,
     eval_guardrails_enabled: bool | None = None,
     experiment_id: str | None = None,
     allow_root_agent_switch: bool = False,
@@ -2734,6 +2735,9 @@ async def _chat_with_agent_impl(
     with tenant/user context only and use internal proxy auth where
     supported.
     """
+    from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
+
+    await validate_saved_tool_mocks(eval_tool_mocks)
     request_started_at = _request_start_stamp(request_started_at)
     from framework.evals.actor import principal_for_eval_environment
 
@@ -3067,6 +3071,7 @@ async def _chat_with_agent_impl(
                         preflight_started_at=preflight_started_at,
                         preflight_timings_ms=preflight_timings_ms,
                         eval_environment=eval_environment,
+                        eval_tool_mocks=eval_tool_mocks,
                     )
                     user_message_persisted = True
                     await persist_applied_chat_configuration_changes_best_effort(
@@ -3287,6 +3292,7 @@ async def _chat_with_agent_impl(
                 preflight_started_at=preflight_started_at,
                 preflight_timings_ms=preflight_timings_ms,
                 eval_environment=eval_environment,
+                eval_tool_mocks=eval_tool_mocks,
             )
             _persisted_conversation_id = conversation_id
             await persist_applied_chat_configuration_changes_best_effort(

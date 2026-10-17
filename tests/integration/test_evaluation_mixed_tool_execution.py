@@ -89,7 +89,9 @@ class _ScriptedEvaluationLLM(MockLLMService):
         return "ready", None
 
 
+@pytest.mark.parametrize("saved_mock", [False, True], ids=["packaged-environment", "saved-response"])
 async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
+    saved_mock: bool,
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -130,14 +132,28 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     app.dependency_overrides[evals.get_current_principal] = lambda: principal
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
 
+    from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
+    from framework.registry import tool_registry
+
+    search_tool = tool_registry.get_tool("search_web")
+    assert search_tool is not None
+    mock = EvaluationToolMock(
+        tool_id=str(search_tool.id),
+        tool_name=search_tool.name,
+        contract_hash=tool_contract_hash(search_tool),
+        response=_core_environment_result("search_web", "anthropic"),
+    )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         question_set_response = await client.post(
             "/api/v1/evals/question-sets",
             json={
                 "name": f"Mixed tools {uuid4().hex}",
-                "eval_environment": "core",
+                "eval_environment": None if saved_mock else "core",
                 "questions": [
-                    {"turns": [{"question": _MIXED_QUESTION, "expected_answer": "A link and Anthropic news."}]},
+                    {
+                        "turns": [{"question": _MIXED_QUESTION, "expected_answer": "A link and Anthropic news."}],
+                        "tool_mocks": [mock.model_dump(mode="json")] if saved_mock else [],
+                    },
                     {"turns": [{"question": _ANSWER_ONLY_QUESTION, "expected_answer": "ready"}]},
                 ],
             },
@@ -183,9 +199,13 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     # Run setup lists exactly the tools the bound environment answers and the ones it lets execute live, and review
     # shows each question's binding.
     environment = json.loads(_ENVIRONMENT_FILE.read_text(encoding="utf-8"))
-    assert question_set["mocked_tools"] == sorted({interaction["tool"] for interaction in environment["interactions"]})
-    assert question_set["live_tools"] == environment["live_tools"]
-    assert [mixed_question["eval_environment"], answer_only_question["eval_environment"]] == ["core", "core"]
+    assert question_set["mocked_tools"] == (
+        ["search_web"] if saved_mock else sorted({interaction["tool"] for interaction in environment["interactions"]})
+    )
+    assert question_set["live_tools"] == (None if saved_mock else environment["live_tools"])
+    assert [mixed_question["eval_environment"], answer_only_question["eval_environment"]] == (
+        [None, None] if saved_mock else ["core", "core"]
+    )
     assert [mixed_attempt["status"], answer_only_attempt["status"]] == ["completed", "completed"]
 
     live_result = {
@@ -249,7 +269,15 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
                 )
             )
         ).all()
-    assert environment_sessions == [mixed_conversation_id]
+    assert environment_sessions == ([] if saved_mock else [mixed_conversation_id])
+    if saved_mock:
+        mocked_start = [
+            event
+            for message in timeline_response.json()["messages"]
+            for event in message.get("unifiedEvents", [])
+            if event["call_id"] == _MOCK_CALL_ID and event["type"] == "start"
+        ]
+        assert mocked_start[0]["metadata"]["mocked"] is True
     answer_only_parts = await ConversationService.get_conversation_parts(
         answer_only_attempt["conversation_id"], limit=None
     )

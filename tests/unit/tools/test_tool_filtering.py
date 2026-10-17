@@ -267,8 +267,9 @@ class TestAgentSelectedToolResolution:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["live", "mocked", "mocked-hidden"])
     async def test_conversation_start_refreshes_only_selected_stale_mcp_servers(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, mode: str
     ) -> None:
         mcp_tool = McpTool(
             name="mcp_private_records",
@@ -298,7 +299,7 @@ class TestAgentSelectedToolResolution:
 
         async def _visible(tools, *, user_id, session=None):  # noqa: ANN001, ANN202, ARG001
             calls.append(("visible", user_id))
-            return {tool.name for tool in tools}
+            return {tool.name for tool in tools} if mode != "mocked-hidden" else set()
 
         monkeypatch.setattr(agent_module, "get_tenant_id", lambda: "tenant-a")
         monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", _candidates)
@@ -306,12 +307,25 @@ class TestAgentSelectedToolResolution:
         monkeypatch.setattr("framework.mcp.projection_refresh.refresh_projection_candidates", _refresh)
 
         definitions = self.agent._resolve_selected_tool_definitions(None)
+        from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
+        from framework.execution.runtime_context import RuntimeContext
+
+        mock = EvaluationToolMock(
+            tool_id=str(mcp_tool.id),
+            tool_name=mcp_tool.name,
+            contract_hash=tool_contract_hash(mcp_tool),
+            response={"content": [], "isError": False},
+        )
         visible = await self.agent._resolve_user_visible_mcp_tool_names(
             definitions,
             user_id="canonical-user-a",
+            request_context=RuntimeContext(eval_tool_mocks=[mock.model_dump(mode="json")] if mode != "live" else []),
         )
 
-        assert visible == {"mcp_private_records"}
+        assert visible == ({"mcp_private_records"} if mode != "mocked-hidden" else set())
+        if mode != "live":
+            assert calls == [("visible", "canonical-user-a")]
+            return
         candidate_kwargs = calls[0][1]
         assert isinstance(candidate_kwargs, dict)
         assert candidate_kwargs["user_id"] == "canonical-user-a"

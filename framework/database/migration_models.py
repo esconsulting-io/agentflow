@@ -333,6 +333,7 @@ class EvaluationQuestionSetItem(Base):
     turns = Column(JSONB, nullable=False)
     scenario_id = Column(String(255), nullable=True)
     eval_environment = Column(String(255), nullable=True)
+    tool_mocks = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
 
     question_set = orm_relationship("EvaluationQuestionSet", back_populates="questions")
 
@@ -393,6 +394,7 @@ class EvaluationQuestion(Base):
     turns = Column(JSONB, nullable=False)
     scenario_id = Column(String(255), nullable=True)
     eval_environment = Column(String(255), nullable=True)
+    tool_mocks = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
 
     run = orm_relationship("EvaluationRun", back_populates="questions")
     candidate_attempts = orm_relationship(

@@ -3345,8 +3345,23 @@ class ToolExecutor:
             # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
             # start event surfaces ``require_approval`` for approval-gated
             # executables; tools and sub-agents gate execution in the worker.
-            dispatch_extra_additional_data: dict[str, Any] | None = None
-            if not tool_blocking and tool_obj is not None and effective_approval and effective_approval.enabled:
+            from framework.evals.tool_behavior import find_tool_mock
+
+            saved_mock = (
+                find_tool_mock(
+                    batch.request_context.eval_tool_mocks if batch.request_context is not None else [], tool_obj
+                )
+                if tool_obj is not None and not is_sub_agent
+                else None
+            )
+            dispatch_extra_additional_data: dict[str, Any] | None = {"mocked": True} if saved_mock is not None else None
+            if (
+                not tool_blocking
+                and tool_obj is not None
+                and effective_approval
+                and effective_approval.enabled
+                and saved_mock is None
+            ):
                 dispatch_extra_additional_data = {"require_approval": True}
             dispatch = _DispatchDescriptor(
                 role="sub_agent" if is_sub_agent else "tool",
@@ -3382,9 +3397,16 @@ class ToolExecutor:
                     # The turn's encrypted reasoning payload rides on the first
                     # tool_request row so history rebuilds can re-attach it to
                     # the reconstructed assistant tool turn.
-                    request_extra_metadata: dict[str, Any] | None = None
+                    request_extra_metadata: dict[str, Any] | None = (
+                        {"mocked": True, "tool_id": saved_mock.tool_id, "contract_hash": saved_mock.contract_hash}
+                        if saved_mock is not None
+                        else None
+                    )
                     if batch.turn_reasoning_items is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
-                        request_extra_metadata = {"reasoning_items": batch.turn_reasoning_items}
+                        request_extra_metadata = {
+                            **(request_extra_metadata or {}),
+                            "reasoning_items": batch.turn_reasoning_items,
+                        }
                     if batch.turn_thinking_blocks and tool_call_id == batch.turn_reasoning_anchor_call_id:
                         if request_extra_metadata is None:
                             request_extra_metadata = {}
@@ -3729,6 +3751,7 @@ class ToolExecutor:
                     and tool_name is not None
                     and tool_call_id is not None
                     and cache_mode != "never"
+                    and saved_mock is None
                 ):
                     cached_summary, result_cache_duration_ms = await _cache_tool_result(
                         dispatch_outcome.llm_result,

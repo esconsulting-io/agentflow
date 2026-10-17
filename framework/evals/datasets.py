@@ -7,6 +7,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
+from framework.evals.tool_behavior import EvaluationToolMock
+
 
 def _exact_identifier(value: str) -> str:
     if not value or value != value.strip() or len(value) > 255:
@@ -90,6 +92,7 @@ class EvaluationQuestionInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     turns: list[QuestionTurn] = Field(min_length=1)
+    tool_mocks: list[EvaluationToolMock] = Field(default_factory=list, max_length=100)
     scenario_id: StrictStr | None = None
     eval_environment: StrictStr | None = None
 
@@ -100,6 +103,10 @@ class EvaluationQuestionInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_turn_ids(self) -> EvaluationQuestionInput:
+        if len({mock.tool_id for mock in self.tool_mocks}) != len(self.tool_mocks) or len(
+            {mock.tool_name for mock in self.tool_mocks}
+        ) != len(self.tool_mocks):
+            raise ValueError("a question can save only one response per tool")
         ids = [turn.turn_id for turn in self.turns if turn.turn_id is not None]
         if len(set(ids)) != len(ids):
             raise ValueError("turn_id must be unique within a scenario")

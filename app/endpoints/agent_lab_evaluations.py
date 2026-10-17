@@ -148,6 +148,7 @@ async def improve_evaluation_in_lab(
         question_id=question.id,
         turns=question.turns,
         eval_environment=question.eval_environment,
+        tool_mocks=question.tool_mocks,
         judge_model_id=judge.model_id,
         judge_reasoning=judge.reasoning,
         judge_max_tokens=judge_parameters["max_tokens"],
@@ -296,7 +297,12 @@ async def evaluate_lab_configurations(
             idempotency_key=idempotency_key,
             max_cost_usd=Decimal(request.max_cost_usd),
             snapshot_questions=[
-                EvaluationQuestionInput(turns=q.turns, scenario_id=q.scenario_id, eval_environment=q.eval_environment)
+                EvaluationQuestionInput(
+                    turns=q.turns,
+                    scenario_id=q.scenario_id,
+                    eval_environment=q.eval_environment,
+                    tool_mocks=q.tool_mocks,
+                )
                 for q in questions
             ],
             source_evaluation=link.model_dump(mode="json"),
@@ -325,8 +331,8 @@ async def require_evaluated_lab_winner(conversation: Any, candidate_id: str, res
         raise HTTPException(409, "Question-set validation has not completed")
     original = cast(Any, await EvaluationRunService.get_run(run_id=source.run_id))
 
-    def question_settings(question: Any) -> tuple[Any, Any, Any]:
-        return question.turns, question.scenario_id, question.eval_environment
+    def question_settings(question: Any) -> tuple[Any, ...]:
+        return question.turns, question.scenario_id, question.eval_environment, question.tool_mocks
 
     if (
         original is None
