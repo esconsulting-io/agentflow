@@ -203,6 +203,7 @@ def _default_retryable(category: str) -> bool:
         "stream_parse",
         "internal_error",
         "response_format",
+        "generation_failed",
         "required_context",
     }
 
@@ -265,6 +266,10 @@ def _category_from_error(
         return "validation_error"
     if error_type == "ResponseFormatValidationError":
         return "response_format"
+    if error_type == "GeneratedContentValidationError":
+        return "generation_failed"
+    if error_type == "ToolDraftValidationUnavailableError":
+        return "tool_unavailable"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
@@ -364,7 +369,14 @@ def classify_agent_chat_error(
         "error_category": category,
         "retryable": _default_retryable(category) if explicit_retryable is None else bool(explicit_retryable),
     }
-    if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
+    if category == "internal_error":
+        result["user_message"] = "We couldn't complete your request. Please try again."
+    elif effective_error_type == "ToolDraftValidationUnavailableError":
+        result["user_message"] = "The tool validation service is unavailable. Please try again later."
+        result["retryable"] = True
+    elif category == "generation_failed":
+        result["user_message"] = "I couldn't create a valid result after trying to correct it. Please try again."
+    elif effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
     elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
         result["user_message"] = (

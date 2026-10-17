@@ -233,7 +233,8 @@ async def test_a_failed_variant_zero_fails_the_turns_run():
     assert error_event["call_id"] == TURN_ROOT_CALL_ID
     assert error_event["root_call_id"] == TURN_ROOT_CALL_ID
     assert error_event["content"]["error_type"] == "RuntimeError"
-    assert error_event["content"]["error_message"] == "variant exploded"
+    assert error_event["content"]["error_message"] == "We couldn't complete your request. Please try again."
+    assert error_event["content"]["error_category"] == "internal_error"
     assert error_event["metadata"]["variant_index"] == 0
 
     status, error_info = derive_run_status_from_events(events, root_call_id=TURN_ROOT_CALL_ID)
@@ -261,7 +262,7 @@ async def test_a_failed_sibling_variant_does_not_fail_the_turns_run():
 
 
 @pytest.mark.asyncio
-async def test_variant_failure_diagnostics_are_redacted():
+async def test_variant_failure_diagnostics_stay_out_of_the_public_error():
     secret = "sk-livekey1234567890abcdef"  # pragma: allowlist secret
 
     merged = _merged_compare_variant_stream(
@@ -272,7 +273,10 @@ async def test_variant_failure_diagnostics_are_redacted():
     error_event = (await _drain(merged))[-1]
 
     assert secret not in json.dumps(error_event)
-    assert "[REDACTED]" in error_event["content"]["error_message"]
+    assert error_event["content"]["error_message"] == "We couldn't complete your request. Please try again."
+    assert error_event["content"]["error_type"] == "RuntimeError"
+    assert error_event["content"]["error_category"] == "internal_error"
+    assert error_event["content"]["request_id"] == TURN_ROOT_CALL_ID
 
 
 @pytest.mark.asyncio

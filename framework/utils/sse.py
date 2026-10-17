@@ -27,6 +27,7 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.agent_chat_error_classifier import enrich_error_info
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 
@@ -129,6 +130,29 @@ _CANONICAL_COST_PATTERN = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?$")
 def event_to_public_dict(event: "Event") -> dict[str, Any]:
     """Convert an Event to the enriched JSON shape used by both SSE and non-stream responses."""
     event_data = event_to_base_dict(event)
+    if (
+        event_data["type"] == "error"
+        and isinstance(event_data["content"], dict)
+        and event_data["content"].get("error_category") in {None, "internal_error"}
+    ):
+        content = enrich_error_info(event_data["content"], request_id=event.root_call_id or event.call_id)
+        if content["error_category"] == "internal_error":
+            # Detailed tool feedback remains on the internal event for the agent.
+            # The public projection must not expose nested exception diagnostics.
+            content = {
+                key: content[key]
+                for key in (
+                    "error_id",
+                    "error_type",
+                    "error_message",
+                    "error_source",
+                    "error_category",
+                    "retryable",
+                    "request_id",
+                )
+                if key in content
+            }
+        event_data["content"] = content
     if event.metadata:
         md = event_data.get("metadata") or {}
         custom = event.content.get("custom_metrics", {}) if isinstance(event.content, dict) else {}
@@ -321,11 +345,15 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
     return {
         "type": "error",
         "call_id": call_id or error_id,
-        "content": {
-            "error_id": error_id,
-            "error_message": redact_text(str(error), max_chars=500),
-            "error_type": type(error).__name__,
-        },
+        "content": enrich_error_info(
+            {
+                "error_id": error_id,
+                "error_message": redact_text(str(error), max_chars=500),
+                "error_type": type(error).__name__,
+            },
+            exc=error,
+            request_id=call_id or error_id,
+        ),
         # Keep ISO8601 as primary to match Event.timestamp; also include unix for debugging.
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "timestamp_unix": time.time(),
@@ -944,7 +972,7 @@ def create_sse_response(
 
             # Send standardized error event using the tracked root call_id so the
             # frontend can match it to the active operation and clear loading state.
-            # create_error_event redacts and bounds the message before exposing it.
+            # create_error_event classifies failures and controls unknown error wording.
             error_event = create_error_event(e, call_id=last_root_call_id)  # codeql[py/stack-trace-exposure]
             if last_root_call_id:
                 error_event["root_call_id"] = last_root_call_id
