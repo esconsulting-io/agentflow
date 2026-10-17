@@ -27,7 +27,12 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.agent_chat_error_classifier import AGENT_CHAT_ERROR_CATEGORIES, enrich_error_info
+from framework.services.agent_chat_error_classifier import (
+    AGENT_CHAT_ERROR_CATEGORIES,
+    ERROR_CLASSIFICATION_KEYS,
+    TOOL_FAILURE_USER_MESSAGE,
+    enrich_error_info,
+)
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 
@@ -132,27 +137,19 @@ def event_to_public_dict(event: "Event") -> dict[str, Any]:
     event_data = event_to_base_dict(event)
     error_content = event_data.get("content") if event_data["type"] == "error" else None
     category = error_content.get("error_category") if isinstance(error_content, dict) else None
-    if isinstance(error_content, dict) and (
-        not isinstance(category, str) or category not in AGENT_CHAT_ERROR_CATEGORIES or category == "internal_error"
-    ):
-        content = enrich_error_info(error_content, request_id=event.root_call_id or event.call_id)
-        if content["error_category"] == "internal_error":
-            # Detailed tool feedback remains on the internal event for the agent.
-            # The public projection must not expose nested exception diagnostics.
-            content = {
-                key: content[key]
-                for key in (
-                    "error_id",
-                    "error_type",
-                    "error_message",
-                    "error_source",
-                    "error_category",
-                    "retryable",
-                    "request_id",
-                )
-                if key in content
-            }
-        event_data["content"] = content
+    if isinstance(error_content, dict):
+        content = error_content
+        if not isinstance(category, str) or category not in AGENT_CHAT_ERROR_CATEGORIES or category == "internal_error":
+            content = enrich_error_info(error_content, request_id=event.root_call_id or event.call_id)
+        # Known classifications approve the public message, never nested diagnostics.
+        # The original event retains detailed feedback for the agent.
+        event_data["content"] = {
+            key: content[key]
+            for key in ("error_id", "error_type", "error_message", "tool_name", *ERROR_CLASSIFICATION_KEYS)
+            if key in content
+        }
+        if content.get("error_category") == "tool_failure":
+            event_data["content"]["error_message"] = TOOL_FAILURE_USER_MESSAGE
     if event.metadata:
         md = event_data.get("metadata") or {}
         custom = event.content.get("custom_metrics", {}) if isinstance(event.content, dict) else {}
