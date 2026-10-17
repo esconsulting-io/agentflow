@@ -109,7 +109,9 @@ async def test_failed_revision_cannot_emit_a_live_delta_or_save_confirmation(rev
         )
     events = []
     with pytest.raises(ToolError) as error:
-        async for event in update_artifact(current.id, "0" * 64, {"title": "Revised"}, runtime=runtime):
+        async for event in update_artifact(
+            current.id, canonical_json_hash(current.content), {"title": "Revised"}, runtime=runtime
+        ):
             events.append(event)
     assert events == []
     assert (
@@ -186,7 +188,8 @@ async def test_generated_preparation_failure_is_structured_and_never_saved(revis
     persist.assert_not_awaited()
 
 
-async def test_generated_revision_materializes_artifact_attachments_before_confirming_save(revision, monkeypatch):
+@pytest.mark.parametrize("stale", [False, True])
+async def test_generated_revision_prepares_attachments_only_for_current_snapshot(revision, monkeypatch, stale):
     current, storage, runtime = revision
     current.artifact_type = "draft_email"
     current.content = deepcopy(MINIMAL_CONTENT_BY_TYPE["draft_email"])
@@ -209,6 +212,17 @@ async def test_generated_revision_materializes_artifact_attachments_before_confi
         ),
     )
     content = {**current.content, "attachments": [{"art_id": "art_evidence", "format": "pdf"}]}
+    if stale:
+        storage.save.side_effect = ArtifactContentConflict("Artifact content changed.")
+        emitted = []
+        with pytest.raises(ToolError) as error:
+            async for event in update_artifact(current.id, "0" * 64, content, runtime=runtime):
+                emitted.append(event)
+        assert error.value.error_type == "ArtifactContentChanged"
+        assert emitted == []
+        export.assert_not_awaited()
+        storage.save.assert_not_awaited()
+        return
     result = [
         event
         async for event in update_artifact(current.id, canonical_json_hash(current.content), content, runtime=runtime)
