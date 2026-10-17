@@ -70,6 +70,7 @@ _MODEL_PRICING_USER_MESSAGES = {
         "record unpriced spend. Retry, or choose another model if it keeps happening."
     ),
 }
+TOOL_FAILURE_USER_MESSAGE = "The tool couldn't complete the request. Please try again."
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 # Every reasoning rejection the resolver and the dispatch-time clamp raise. The
 # message already names the model and the supported alternative, so it is shown
