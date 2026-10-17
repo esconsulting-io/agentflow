@@ -3831,8 +3831,13 @@ class PostgreSQLDatabase(
         action_name: str,
         event_limit: int,
         review_marker_projection: ArtifactReviewMarkerProjection,
+        expected_updated_at: str | None = None,
+        outbox_intent: tuple[str, dict[str, Any]] | None = None,
     ) -> bool:
         """Persist an artifact action against the catalog policy loaded by its caller."""
+        from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+
+        outbox_id: str | None = None
         async with self.async_session_factory() as session, session.begin():
             db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
                 session,
@@ -3874,6 +3879,8 @@ class PostgreSQLDatabase(
             count = count_result.one()
             if count.existing_event:
                 return False
+            if expected_updated_at is not None and db_artifact.updated_at.isoformat() != expected_updated_at:
+                raise ArtifactContentConflict("This artifact changed. Reload it before submitting.")
             if int(count.event_count or 0) >= event_limit:
                 raise ArtifactActionEventLimitError(
                     f"Artifact action {action_name!r} already has {event_limit} recorded events "
@@ -3884,6 +3891,8 @@ class PostgreSQLDatabase(
                 conversation_id=conversation_id,
                 system_events=(system_event,),
             )
+            if outbox_intent is not None:
+                outbox_id = await enqueue_outbox_in_session(session, outbox_intent[0], outbox_intent[1])
             if action_name in review_marker_projection.review_resolves_on:
                 artifact = self._artifact_to_data(db_artifact)
                 artifact = artifact.model_copy(update={"state": {**artifact.state, action_name: True}})
@@ -3891,6 +3900,16 @@ class PostgreSQLDatabase(
                     session,
                     artifact,
                     review_marker_projector,
+                )
+        if outbox_id is not None and outbox_intent is not None:
+            try:
+                schedule_outbox_apply(outbox_id, outbox_intent[0], outbox_intent[1])
+            except RuntimeError:
+                logger.warning(
+                    "Artifact action committed; the outbox worker will apply its follow-up",
+                    event="artifact.action.inline_wake_failed",
+                    data={"artifact_id": artifact_id, "outbox_id": outbox_id},
+                    exc_info=True,
                 )
         await notify_conversation_stream_changed(conversation_id)
         return True

@@ -385,6 +385,64 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
     assert all(event.get("metadata", {}).get("live_output") is not True for event in tool_events)
 
 
+@pytest.mark.parametrize("versioned", [True, False])
+def test_completed_artifact_edit_retains_saved_snapshot_for_stream_resume(versioned):
+    base_ts = datetime(2026, 10, 16, 1, 49, 56)
+    root = "agent_artifact_revision"
+    saved = {
+        "type": "artifact_result_delta",
+        "artifact_id": "art_revision",
+        "artifact_type": "custom_artifact_map",
+        "conversation_id": "conv_interleave_contract",
+        "content": {"places": [{"lat": 35.6762, "lng": 139.6503, "label": "東京 — updated"}]},
+        "state": {"stream_status": "complete"},
+        "updated_at": "2026-10-16T01:49:56Z",
+    }
+    if not versioned:
+        del saved["updated_at"]
+    parts = [
+        _part(part_type="user", seq=0, part_id="u1", content="Update the label", started_at=base_ts),
+        _part(
+            part_type=AGENT_TEXT_PART_TYPE, seq=10, part_id="a1", content="Updated.", call_id=root, started_at=base_ts
+        ),
+        _part(
+            part_type="tool_request",
+            seq=20,
+            part_id="revision",
+            call_id="revision",
+            parent_call_id=root,
+            root_call_id=root,
+            tool_name="update_artifact",
+            status="completed",
+            output_data=saved,
+            started_at=base_ts,
+        ),
+        _part(
+            part_type="tool_response",
+            seq=21,
+            part_id="revision_response",
+            call_id="revision",
+            parent_call_id=root,
+            root_call_id=root,
+            tool_name="update_artifact",
+            status="completed",
+            output_data={"saved": True, "artifact_ids": ["art_revision"]},
+            started_at=base_ts,
+            completed_at=base_ts,
+        ),
+    ]
+    messages = _build_timeline_from_parts(
+        parts=parts, metrics=[_metric(root)], attachments=[], conversation_metadata={}
+    )
+    assistant = next(message for message in messages if message["role"] == "assistant")
+    events = [event for event in assistant["unifiedEvents"] if event.get("call_id") == "revision"]
+    assert [event["type"] for event in events] == (["start", "delta", "end"] if versioned else ["start", "end"])
+    if versioned:
+        assert events[1]["content"] == saved
+        assert events[1]["metadata"]["content_type"] == "artifact_result_delta"
+    assert events[-1]["content"] == {"saved": True, "artifact_ids": ["art_revision"]}
+
+
 def test_timeline_marks_reasoning_only_assistant_message_as_not_feedbackable():
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     root_call_id = "agent_root_reasoning_only"
