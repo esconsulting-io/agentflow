@@ -93,6 +93,12 @@ async def update_artifact(
             tool_name="update_artifact",
             error_type="ArtifactNotEditable",
         )
+    if canonical_json_hash(current.content) != expected_content_hash:
+        raise ToolError(
+            "Artifact content changed. Read the current content before retrying.",
+            tool_name="update_artifact",
+            error_type="ArtifactContentChanged",
+        )
     try:
         prepared = await AuthoredArtifactContent(conversation_id).prepare(current.artifact_type, content)
         saved = await ArtifactService.update_artifact_content_state_with_context(
