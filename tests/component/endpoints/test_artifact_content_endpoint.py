@@ -737,12 +737,13 @@ def test_form_action_enforces_access_snapshot_and_server_owned_summary():
         assert write.await_count == 2
 
         # A previously committed receipt survives a later declaration change without a second write.
-        db.get_conversation_part.return_value = SimpleNamespace(replaced_at=None)
         spec.mdx_source = source.replace("Project review", "Updated review")
-        response = client.post("/artifacts/art_review/action", json=body)
-        assert response.status_code == 200
-        assert response.json()["follow_up_part_id"] == "msg_art_art_review_form_submitted_response_1"
-        assert write.await_count == 2
+        for replaced_at in (None, datetime(2026, 10, 16, tzinfo=timezone.utc)):
+            db.get_conversation_part.return_value = SimpleNamespace(replaced_at=replaced_at)
+            response = client.post("/artifacts/art_review/action", json=body)
+            assert response.status_code == 200
+            assert response.json()["follow_up_part_id"] == "msg_art_art_review_form_submitted_response_1"
+            assert write.await_count == 2
 
         # No receipt lookup may reveal an accepted response to someone who cannot write the chat.
         db.get_conversation_part.reset_mock()
