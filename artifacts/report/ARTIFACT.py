@@ -1,8 +1,10 @@
+from textwrap import shorten
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
+from framework.services.markdown_render import render_markdown_to_text
 
 
 class ReportContent(BaseModel):
@@ -33,6 +35,8 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Report:**
     `<report><title>...</title><content>...markdown...</content></report>`
     Required: title, content.
+    Preserve supplied facts, values, dates, and chart labels exactly. Do not invent account activity, causes,
+    health thresholds, or trends. Distinguish proposed next steps from observed facts; label assumptions explicitly.
     The `content` field is full Markdown — use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.
     Do NOT repeat the title as the first heading inside `content` — the title is already displayed separately above the document body.
     Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.
@@ -44,9 +48,9 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """
     body = content.get("content") or ""
     title = content.get("title") or "Untitled report"
-    preview = body[:200] if isinstance(body, str) else ""
+    preview = render_markdown_to_text(body) if isinstance(body, str) else ""
     return {
         "title": title,
-        "subtitle": preview[:80] if preview else None,
-        "content_preview": preview,
+        "subtitle": shorten(preview, width=80, placeholder="…") if preview else None,
+        "content_preview": shorten(preview, width=200, placeholder="…"),
     }

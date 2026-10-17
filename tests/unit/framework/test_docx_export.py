@@ -120,17 +120,18 @@ class TestMarkdownToDocx:
         assert any("italic" in r.text for r in italic_runs)
 
     async def test_inline_code(self, stub_attachment_fetch):
-        doc = _load_docx(await markdown_to_docx("Use `pip install` to install."))
+        doc = _load_docx(await markdown_to_docx("Use `pip  install` to install.\n\n- Run `echo  東京`."))
         runs = [r for p in doc.paragraphs for r in p.runs]
         code_runs = [r for r in runs if r.font.name == "Courier New"]
-        assert any("pip install" in r.text for r in code_runs)
+        assert [r.text for r in code_runs] == ["pip  install", "echo  東京"]
 
     async def test_code_block(self, stub_attachment_fetch):
-        md = "```python\nprint('hello')\n```"
+        code = 'def check():\n    label = "Café, Québec — 東京"\n\n    return  0.75\n'
+        md = f"```python\n{code}```"
         doc = _load_docx(await markdown_to_docx(md))
         runs = [r for p in doc.paragraphs for r in p.runs]
         code_runs = [r for r in runs if r.font.name == "Courier New"]
-        assert any("print" in r.text for r in code_runs)
+        assert [r.text for r in code_runs] == [code]
 
     async def test_unordered_list_uses_bullet_style(self, stub_attachment_fetch):
         md = "- Item one\n- Item two\n- Item three"
@@ -139,11 +140,46 @@ class TestMarkdownToDocx:
         assert len(list_paras) == 3
         assert list_paras[0].text == "Item one"
 
-    async def test_ordered_list_uses_number_style(self, stub_attachment_fetch):
-        md = "1. First\n2. Second\n3. Third"
+    @pytest.mark.parametrize(("start", "nested_start"), [(7, 3), (0, 5)])
+    async def test_ordered_lists_preserve_starts_nesting_and_independent_restarts(
+        self, stub_attachment_fetch, start, nested_start
+    ):
+        md = (
+            f"{start}. First\n{start + 1}. Second\n\n"
+            f"   {nested_start}. Nested first\n   {nested_start + 1}. Nested second\n\n"
+            f"{start + 2}. Third\n\n## Another list\n\n1. Restart first\n2. Restart second\n\n"
+            "- Preserve Unicode.\n- Finish review."
+        )
         doc = _load_docx(await markdown_to_docx(md))
-        list_paras = [p for p in doc.paragraphs if "List Number" in (p.style.name or "")]
-        assert len(list_paras) == 3
+        numbered = [p for p in doc.paragraphs if "List Number" in p.style.name]
+        assert [(p.text, p.style.name) for p in numbered] == [
+            ("First", "List Number"),
+            ("Second", "List Number"),
+            ("Nested first", "List Number 2"),
+            ("Nested second", "List Number 2"),
+            ("Third", "List Number"),
+            ("Restart first", "List Number"),
+            ("Restart second", "List Number"),
+        ]
+        numbering = doc.part.numbering_part.element
+        num_ids = []
+        starts = []
+        for paragraph in numbered:
+            num_pr = paragraph._p.pPr.numPr
+            assert num_pr is not None, "Exported list items need explicit numbering, not only a paragraph style"
+            assert num_pr.ilvl.val == 0
+            num_id = num_pr.numId.val
+            num_ids.append(num_id)
+            definition = numbering.num_having_numId(num_id)
+            starts.append(int(definition.xpath('./w:lvlOverride[@w:ilvl="0"]/w:startOverride/@w:val')[0]))
+        outer, nested, restarted = num_ids[0], num_ids[2], num_ids[5]
+        assert len({outer, nested, restarted}) == 3
+        assert num_ids == [outer, outer, nested, nested, outer, restarted, restarted]
+        assert starts == [start, start, nested_start, nested_start, start, 1, 1]
+        assert [(p.text, p.style.name) for p in doc.paragraphs if "List Bullet" in p.style.name] == [
+            ("Preserve Unicode.", "List Bullet"),
+            ("Finish review.", "List Bullet"),
+        ]
 
     async def test_table_created(self, stub_attachment_fetch):
         md = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
@@ -192,18 +228,17 @@ class TestMarkdownToDocx:
         assert 'w:color w:val="0563C1"' in paragraph_xml
         assert 'w:u w:val="single"' in paragraph_xml
 
-    async def test_nested_list(self, stub_attachment_fetch):
-        md = "- Parent\n  - Child"
-        doc = _load_docx(await markdown_to_docx(md))
-        list_paras = [p for p in doc.paragraphs if "List Bullet" in (p.style.name or "")]
-        assert len(list_paras) >= 2
-
-    async def test_nested_list_preserves_text_order_around_sublists(self, stub_attachment_fetch):
-        md = "<ul><li>Before<ul><li>Child</li></ul>After</li></ul>"
+    @pytest.mark.parametrize("tag", ["ul", "ol"])
+    async def test_nested_list_preserves_text_order_without_numbering_continuation_text(
+        self, stub_attachment_fetch, tag
+    ):
+        md = f"<{tag}><li>Before<{tag}><li>Child</li></{tag}>After</li></{tag}>"
         doc = _load_docx(await markdown_to_docx(md))
 
-        texts = [" ".join(p.text.split()) for p in doc.paragraphs if p.text.strip()]
-        assert texts[:3] == ["Before", "Child", "After"]
+        paragraphs = [p for p in doc.paragraphs if p.text.strip()]
+        assert [p.text for p in paragraphs] == ["Before", "Child", "After"]
+        marker_style = "List Number" if tag == "ol" else "List Bullet"
+        assert [p.style.name for p in paragraphs] == [marker_style, f"{marker_style} 2", "List Continue"]
 
     async def test_chart_block_without_file_id_renders_placeholder(self, stub_attachment_fetch):
         md = 'Before chart.\n\n```chart\n{"type":"bar","series":[{"data":[1,2]}]}\n```\n\nAfter chart.'
@@ -218,16 +253,22 @@ class TestMarkdownToDocx:
         # No image is embedded when there's no file_id to fetch.
         assert _embedded_image_count(doc) == 0
 
-    async def test_chart_block_with_file_id_embeds_picture(self, stub_attachment_fetch):
+    @pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+    async def test_chart_block_with_file_id_embeds_picture_but_preserves_literal_examples(
+        self, stub_attachment_fetch, fence
+    ):
         stub_attachment_fetch["abc-123"] = _PNG_BYTES
+        example = '```chart\n{"type":"bar","series":[]}\n```'
         md = (
-            'Header.\n\n```chart\n{"type":"bar","series":[{"data":[1]}],'
-            '"_rendered_png_file_id":"abc-123"}\n```\n\nFooter.'
+            f"Header.\n\n`````markdown\n{example}\n`````\n\n{fence}chart\n"
+            '{"type":"bar","series":[{"data":[1]}],"_rendered_png_file_id":"abc-123"}'
+            f"\n{fence}\n\nFooter."
         )
         doc = _load_docx(await markdown_to_docx(md))
         text = _all_text(doc)
         assert "Header." in text
         assert "Footer." in text
+        assert example in text
         # Placeholder must NOT appear when the chart was embedded.
         assert "Chart preview not available" not in text
         assert _embedded_image_count(doc) == 1
@@ -479,3 +520,39 @@ class TestExportHardeningRegression:
         md = "![alt](attachment://own-1)"
         doc = _load_docx(await markdown_to_docx(md, conversation_id="conv_A"))
         assert _embedded_image_count(doc) == 1
+
+
+async def test_footnotes_keep_numbered_references_destinations_and_separate_note_paragraphs():
+    md = (
+        "## Heading[^review]\n\nRead **the review[^review]**.\n\n"
+        "| Evidence |\n| --- |\n| Regional[^other] |\n\n> Another note[^other].\n\n"
+        "Unresolved [^missing].\n\n```text\nLiteral [^review].\n```\n\n"
+        "[^other]: Independent evidence.\n\n"
+        "[^review]: Checked by **Alex Reviewer**.\n\n    A second paragraph with a [record](https://example.com/review).\n"
+    )
+    doc = _load_docx(await markdown_to_docx(md))
+    paragraphs = [p.text for p in doc.paragraphs]
+    assert paragraphs[:2] == ["Heading[1]", "Read the review[1:1]."]
+    assert doc.tables[0].cell(1, 0).text == "Regional[2]"
+    assert any(p.text == "Another note[2:1]." and p.style.name == "Quote" for p in doc.paragraphs)
+    assert "Unresolved [^missing]." in paragraphs
+    assert "Literal [^review].\n" in paragraphs
+    assert any(p.startswith("Checked by Alex Reviewer.") for p in paragraphs)
+    assert any(p.startswith("A second paragraph with a record.") for p in paragraphs)
+    anchors = {
+        element.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}name")
+        for element in doc.element.xpath(".//w:bookmarkStart")
+    }
+    links = doc.element.xpath(".//w:hyperlink[@w:anchor]")
+    targets = [link.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}anchor") for link in links]
+    assert len(targets) == 8
+    assert set(targets) <= anchors
+    references = [
+        link for link in links if "".join(node.text or "" for node in link.xpath(".//w:t")) in ("[1]", "[1:1]")
+    ]
+    assert len(references) == 2
+    assert references[0].get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}anchor") == references[
+        1
+    ].get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}anchor")
+    assert len(doc.element.xpath(".//w:hyperlink/w:r/w:rPr/w:vertAlign[@w:val='superscript']")) == 4
+    assert _hyperlink_targets(doc) == ["https://example.com/review"]

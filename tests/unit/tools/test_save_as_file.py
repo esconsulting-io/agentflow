@@ -164,6 +164,11 @@ def _make_artifact(
 def _patch_tool_context(monkeypatch: pytest.MonkeyPatch, *, tenant: str = "tenant-a") -> None:
     monkeypatch.setattr(save_as_file_module, "get_tenant_id", lambda: tenant)
     monkeypatch.setattr(save_as_file_module, "get_agent_id", lambda: "agent-a")
+    monkeypatch.setattr(
+        ArtifactService,
+        "create_artifact",
+        AsyncMock(return_value=_make_artifact("saved_file", {})),
+    )
 
 
 async def _save(*, ref: str, format: str, conversation_id: str | None = "conv-test") -> dict[str, Any]:
@@ -173,6 +178,7 @@ async def _save(*, ref: str, format: str, conversation_id: str | None = "conv-te
         runtime=build_tool_runtime_context(
             call_id="call_save_as_file",
             conversation_id=conversation_id,
+            message_id="part-test",
         ),
     )
 
@@ -203,6 +209,13 @@ async def test_report_docx_round_trip(
 
     _s3, db = memory_attachments
     assert db.rows[result["file_id"]].metadata["source"] == "report_docx"
+    assert result["artifact_ids"] == ["art_saved_file_test"]
+    ArtifactService.create_artifact.assert_awaited_once_with(
+        conversation_id="conv-test",
+        artifact_type="saved_file",
+        content={key: result[key] for key in ("file_id", "name", "size", "content_type")},
+        created_by_part_id="part-test",
+    )
 
 
 async def test_report_pdf_round_trip(
@@ -340,6 +353,7 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
         "name": "Renewal-Briefing.mp3",
         "size": 4096,
         "content_type": "audio/mpeg",
+        "artifact_ids": ["art_saved_file_test"],
     }
     ingest_bytes.assert_not_awaited()
 
@@ -786,6 +800,19 @@ async def test_missing_conversation_id_rejected(
 
 
 # ----- _build_report_pdf direct -----------------------------------------------
+
+
+async def test_missing_message_context_rejected_before_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_tool_context(monkeypatch)
+    with patch.object(save_as_file_module, "materialize_artifact_attachment", new=AsyncMock()) as materialize:
+        with pytest.raises(ToolError, match="requires a message context"):
+            await save_as_file_module.save_as_file(
+                ref="art_report_test",
+                format="pdf",
+                runtime=build_tool_runtime_context(call_id="call_test", conversation_id="conv-test"),
+            )
+        materialize.assert_not_awaited()
+    ArtifactService.create_artifact.assert_not_awaited()
 
 
 async def test_build_report_pdf_returns_pdf_bytes_with_content_type() -> None:

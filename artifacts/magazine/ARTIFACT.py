@@ -50,6 +50,10 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Required: a complete, self-contained HTML document inside the `magazine` tag.
     Use for rich editorial layouts and visual presentations.
     The HTML renders in an isolated iframe with full CSS support.
+    Preserve the requested title and supplied facts. Do not invent reporting periods, lifecycle stages,
+    causes, trends, thresholds, or forecasts. Label recommendations as proposed actions rather than facts.
+    Responsive layouts must keep every supplied field and chart label readable: reflow or use a contained
+    horizontal scroll region for tables; never hide columns or shorten factual labels on small screens.
     Do not use this for short inline answers or simple tables.
     To attach the magazine to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{file_id, name}` into the message's attachments array.
     To revise: add `id="art_xxx"` attribute.

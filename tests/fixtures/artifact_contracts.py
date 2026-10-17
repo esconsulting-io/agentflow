@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
+    "saved_file": {
+        "file_id": "file-123",
+        "name": "Evidence.pdf",
+        "content_type": "application/pdf",
+        "size": 1942,
+    },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
     "draft_email": {"to": "alice@example.com", "subject": "Hello", "body": "Hi there"},

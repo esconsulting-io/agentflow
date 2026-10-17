@@ -85,6 +85,38 @@ def test_draft_tool_preview_surfaces_partial_content():
         compute_artifact_preview("draft_tool", {"description": "missing name"})
 
 
+def test_saved_file_preview_preserves_the_download_filename():
+    content = {**MINIMAL_CONTENT_BY_TYPE["saved_file"], "name": "Café, Québec — evidence.pdf"}
+    assert compute_artifact_preview("saved_file", content) == {
+        "title": "Café, Québec — evidence.pdf",
+        "subtitle": None,
+    }
+
+
+def test_report_preview_marks_omitted_text_in_both_excerpt_sizes():
+    preview = compute_artifact_preview("report", {"title": "Long review", "content": "**Readiness 68%.** " * 30})
+    assert preview["subtitle"].startswith("Readiness 68%. ")
+    assert preview["subtitle"].endswith("…")
+    assert len(preview["subtitle"]) <= 80
+    assert preview["content_preview"].startswith("Readiness 68%. ")
+    assert preview["content_preview"].endswith("…")
+    assert len(preview["content_preview"]) <= 200
+
+
+def test_report_preview_uses_visible_markdown_text_without_changing_literal_values():
+    body = (
+        "# Review\n\nReadiness **0%** for [Café, Québec](https://example.com/" + "a" * 500 + ").\n\n"
+        "`snake_case` and \\*literal\\*.\n\n![東京](data:image/png;base64,AA==)\n\n"
+        '```chart\n{"type":"bar","series":[1]}\n```\n'
+    )
+    preview = compute_artifact_preview("report", {"title": "Decision QA", "content": body})
+    assert preview == {
+        "title": "Decision QA",
+        "subtitle": "Review Readiness 0% for Café, Québec. snake_case and *literal*. 東京",
+        "content_preview": "Review Readiness 0% for Café, Québec. snake_case and *literal*. 東京",
+    }
+
+
 @pytest.mark.parametrize(
     "artifact_type",
     sorted(t for t in MINIMAL_CONTENT_BY_TYPE if t in _DEFAULTS),
