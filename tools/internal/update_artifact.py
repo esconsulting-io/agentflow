@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.progress import artifact_result_delta_payload
@@ -22,6 +23,7 @@ from framework.services.artifact_service import (
     ArtifactContentPermissionError,
     ArtifactService,
 )
+from framework.tools.draft import ToolDraftGenerationError
 
 
 @tool(
@@ -92,9 +94,10 @@ async def update_artifact(
             error_type="ArtifactNotEditable",
         )
     try:
+        prepared = await AuthoredArtifactContent(conversation_id).prepare(current.artifact_type, content)
         saved = await ArtifactService.update_artifact_content_state_with_context(
             artifact_id,
-            content,
+            prepared,
             {"stream_status": "complete"},
             message_id,
             expected_content_hash=expected_content_hash,
@@ -103,9 +106,10 @@ async def update_artifact(
         raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactContentChanged") from exc
     except ArtifactContentPermissionError as exc:
         raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactContentLocked") from exc
-    except ArtifactContentValidationError as exc:
+    except (ArtifactContentValidationError, AuthoredArtifactValidationError, ToolDraftGenerationError) as exc:
+        feedback = exc.feedback if isinstance(exc, ArtifactContentValidationError) else str(exc)
         raise ToolError(
-            f"Artifact content is invalid. Correct these fields before retrying:\n{exc.feedback}",
+            f"Artifact content is invalid. Correct these fields before retrying:\n{feedback}",
             tool_name="update_artifact",
             error_type="ArtifactContentInvalid",
             is_retryable=False,
