@@ -123,7 +123,7 @@ async def _resolve_core_mentions(refs: list[dict[str, Any]]) -> list[dict[str, A
                 event="mention_provider.hydrate_failed",
                 data={"system": ref["ref_system"], "mention_type": ref["ref_type"], "error": safe_error},
             )
-            resolved.append(build_unresolved_ref(ref["ref_id"]))
+            resolved.append(build_unresolved_ref(ref))
     return resolved
 
 

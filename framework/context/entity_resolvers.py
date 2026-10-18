@@ -83,13 +83,29 @@ def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverF
 UNRESOLVED_REF_REASON_KEY = "unresolved_reason"
 
 
-def build_unresolved_ref(ref_id: str) -> dict[str, str]:
-    """A resolver's claim that its source failed for ``ref_id``.
+def _unresolved_ref_identity(ref: dict[str, Any]) -> tuple[str, str, str, str]:
+    metadata = ref.get("metadata")
+    return (
+        ref["ref_system"],
+        ref["ref_type"],
+        ref["ref_id"],
+        json.dumps(metadata, sort_keys=True, separators=(",", ":"), default=str)
+        if ref["ref_system"] == "dynamic" and isinstance(metadata, dict)
+        else "",
+    )
+
+
+def build_unresolved_ref(ref: dict[str, Any]) -> dict[str, Any]:
+    """A resolver's claim that its source failed for this exact reference.
 
     Distinct from leaving the ref unclaimed, which reports the entity as not found:
     a provider error must never read to the model as a deleted entity.
     """
-    return {"ref_id": ref_id, UNRESOLVED_REF_REASON_KEY: "error"}
+    return {
+        "ref_id": ref["ref_id"],
+        UNRESOLVED_REF_REASON_KEY: "error",
+        "_unresolved_ref_identity": _unresolved_ref_identity(ref),
+    }
 
 
 def _unavailable(ref: dict[str, Any], reason: str) -> dict[str, str]:
@@ -216,7 +232,9 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
             unavailable.extend(_unavailable(ref, "error") for ref in system_refs)
             continue
         failed = {
-            entity["ref_id"] for entity in result if isinstance(entity, dict) and UNRESOLVED_REF_REASON_KEY in entity
+            entity["_unresolved_ref_identity"]
+            for entity in result
+            if isinstance(entity, dict) and UNRESOLVED_REF_REASON_KEY in entity
         }
         resolved = [
             entity for entity in result if not (isinstance(entity, dict) and UNRESOLVED_REF_REASON_KEY in entity)
@@ -226,7 +244,7 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
         # longer exists or is not visible, which the model needs to be told.
         claimed = {entity.get("ref_id") for entity in resolved if isinstance(entity, dict)}
         for ref in system_refs:
-            if ref["ref_id"] in failed:
+            if _unresolved_ref_identity(ref) in failed:
                 unavailable.append(_unavailable(ref, "error"))
             elif ref["ref_id"] not in claimed:
                 unavailable.append(_unavailable(ref, "not_found"))

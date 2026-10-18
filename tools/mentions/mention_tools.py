@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework import tool
 from framework.context.entity_resolvers import resolve_entities
@@ -149,41 +150,58 @@ def _mention_error(
 )
 async def get_mention_context(mention_type: MentionTypeKey, mention_id: MentionId) -> str:
     """Resolve one mention reference to its current context block."""
-    db = await get_database()
+    definition: MentionDefinition | None = None
+    try:
+        db = await get_database()
 
-    definition = await get_mention_type(db, mention_type)
-    if definition is None:
+        definition = await get_mention_type(db, mention_type)
+        if definition is None:
+            raise _mention_error(
+                f"Unknown mention type `{mention_type}`. Use a type key from <available_mention_types>.",
+                error_type="MENTION_TYPE_UNKNOWN",
+                mention_type=mention_type,
+                mention_id=mention_id,
+                reason="unknown_type",
+            )
+        if not definition.is_enabled:
+            raise _mention_error(
+                f"Mention type `{definition.key}` is not enabled for this tenant.",
+                error_type="MENTION_TYPE_DISABLED",
+                mention_type=definition.key,
+                mention_id=mention_id,
+                reason="disabled",
+            )
+
+        resolution = await resolve_entities([_context_ref(definition, mention_id)], db=db)
+        if resolution.entities:
+            return data_provenance_disclosure(
+                render_resolved_mention(resolution.entities[0]),
+                source=CONNECTED_SOURCE_PROVENANCE,
+            )
+
+        [unavailable] = resolution.unavailable
+        reason = unavailable["reason"]
+        message, error_type, retryable = _UNRESOLVED_REASONS[reason]
         raise _mention_error(
-            f"Unknown mention type `{mention_type}`. Use a type key from <available_mention_types>.",
-            error_type="MENTION_TYPE_UNKNOWN",
-            mention_type=mention_type,
-            mention_id=mention_id,
-            reason="unknown_type",
-        )
-    if not definition.is_enabled:
-        raise _mention_error(
-            f"Mention type `{definition.key}` is not enabled for this tenant.",
-            error_type="MENTION_TYPE_DISABLED",
+            message.format(label=definition.label.lower(), key=definition.key, id=mention_id),
+            error_type=error_type,
             mention_type=definition.key,
             mention_id=mention_id,
-            reason="disabled",
+            reason=reason,
+            retryable=retryable,
         )
-
-    resolution = await resolve_entities([_context_ref(definition, mention_id)], db=db)
-    if resolution.entities:
-        return data_provenance_disclosure(
-            render_resolved_mention(resolution.entities[0]),
-            source=CONNECTED_SOURCE_PROVENANCE,
+    except SQLAlchemyError as error:
+        logger.warning(
+            "Mention catalog could not be loaded",
+            event="tool.get_mention_context.catalog_failed",
+            data={"error_type": type(error).__name__},
         )
-
-    [unavailable] = resolution.unavailable
-    reason = unavailable["reason"]
-    message, error_type, retryable = _UNRESOLVED_REASONS[reason]
-    raise _mention_error(
-        message.format(label=definition.label.lower(), key=definition.key, id=mention_id),
-        error_type=error_type,
-        mention_type=definition.key,
-        mention_id=mention_id,
-        reason=reason,
-        retryable=retryable,
-    )
+        message, error_type, retryable = _UNRESOLVED_REASONS["error"]
+        raise _mention_error(
+            message.format(label=definition.label.lower() if definition else "mention", id=mention_id),
+            error_type=error_type,
+            mention_type=mention_type,
+            mention_id=mention_id,
+            reason="error",
+            retryable=retryable,
+        ) from error
