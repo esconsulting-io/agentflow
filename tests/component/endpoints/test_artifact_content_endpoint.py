@@ -89,6 +89,7 @@ def _choice_artifact_spec() -> SimpleNamespace:
         name="choice_card",
         label="Choice",
         requires_review=False,
+        is_active=True,
         review_resolves_on=(),
         updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )

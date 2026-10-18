@@ -193,7 +193,8 @@ async def test_kb_processing_reaper_deletes_stale_unpublished_ingestion(monkeypa
 
     deleted: list[tuple[str, str]] = []
 
-    async def fake_delete(*, kb_id: str, kb_name: str):  # noqa: ANN202
+    async def fake_delete(*, kb_id: str, kb_name: str, include_legacy_uploads: bool):  # noqa: ANN202
+        assert include_legacy_uploads is False
         deleted.append((kb_id, kb_name))
         return SimpleNamespace(verified=True)
 
@@ -415,7 +416,9 @@ async def test_kb_processing_reaper_isolates_provisional_cleanup_failure(monkeyp
             )
         ]
 
-    async def fake_delete(*, kb_id: str, kb_name: str):  # noqa: ANN202, ARG001
+    async def fake_delete(  # noqa: ANN202, ARG001
+        *, kb_id: str, kb_name: str, include_legacy_uploads: bool
+    ):
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(handlers, "_get_stranded_website_ingestions", fake_get_stranded)

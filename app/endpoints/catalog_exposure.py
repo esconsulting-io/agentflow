@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.extensions.contributions import extension_contribution_registry
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments, session_scope
 
 
 def exposed_tool_assignment_ids(assignments: ActiveAgentToolAssignments) -> list[str]:
@@ -24,6 +24,8 @@ def exposed_tool_assignment_ids(assignments: ActiveAgentToolAssignments) -> list
 async def exposed_artifact_assignment_ids_by_agent(
     db: Any,
     artifact_ids_by_agent_id: Mapping[str, list[str]],
+    *,
+    session=None,
 ) -> dict[str, list[str]]:
     """Filter artifact assignment IDs with one bounded catalog-name lookup."""
     hidden_names = extension_contribution_registry.hidden_catalog_artifact_names()
@@ -34,8 +36,8 @@ async def exposed_artifact_assignment_ids_by_agent(
     if not artifact_ids:
         return {agent_id: [] for agent_id in artifact_ids_by_agent_id}
 
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
             text("SELECT id::text AS id, name FROM artifacts WHERE id = ANY(CAST(:artifact_ids AS uuid[]))"),
             {"artifact_ids": artifact_ids},
         )

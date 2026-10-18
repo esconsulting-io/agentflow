@@ -30,7 +30,7 @@ def _kb_with_effective_embedding_model(model: str) -> KnowledgeBase:
 
 def test_kb_cache_fingerprint_changes_with_effective_embedding_model() -> None:
     small = _kb_with_effective_embedding_model("openai/text-embedding-3-small")
-    large = _kb_with_effective_embedding_model("openai/text-embedding-3-large")
+    large = _kb_with_effective_embedding_model("bedrock/amazon.titan-embed-text-v2:0")
 
     assert build_kb_cache_fingerprint(small) != build_kb_cache_fingerprint(large)
 
@@ -84,10 +84,10 @@ async def test_search_fails_closed_after_the_selected_embedding_model_changes() 
     kb._indexed_embedding_model = kb._prepared_embedding_model
     selected_model[0] = "openai/text-embedding-3-large"
 
-    with pytest.raises(SearchError, match="out of date for the selected model"):
+    with pytest.raises(SearchError, match="index is out of date or incomplete"):
         await kb.search("what changed?")
 
-    with pytest.raises(SearchError, match="out of date for the selected model"):
+    with pytest.raises(SearchError, match="index is out of date or incomplete"):
         await kb.search("what changed again?")
 
     kb._search_impl = AsyncMock(return_value=[])

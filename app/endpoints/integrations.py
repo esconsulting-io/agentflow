@@ -246,6 +246,7 @@ class CustomApiIntegrationUpdateRequest(BaseModel):
     description: str
     base_url: str
     auth_header_name: str | None = None
+    test_path: str | None = None
 
 
 class CustomApiOperationsReplaceRequest(BaseModel):
@@ -1075,6 +1076,7 @@ async def update_custom_api_integration(
             base_url=payload.base_url,
             auth_header_name=payload.auth_header_name,
             user_id=current_user.user_id,
+            **({"test_path": payload.test_path} if "test_path" in payload.model_fields_set else {}),
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

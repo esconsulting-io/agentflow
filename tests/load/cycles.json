@@ -1,0 +1,271 @@
+[
+  {
+    "name": "conversation",
+    "steps": [
+      {
+        "name": "create",
+        "method": "POST",
+        "path": "/api/v1/conversations",
+        "body": {"agent_id": "{agent_id}", "title": "Load test cycle {unique}"},
+        "expect": {"conversation.title": "Load test cycle {unique}", "conversation.agent_id": "{agent_id}"},
+        "capture": {"id": "conversation.id"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/conversations/{id}",
+        "expect": {"id": "{id}", "title": "Load test cycle {unique}"}
+      },
+      {
+        "name": "update",
+        "method": "PUT",
+        "path": "/api/v1/conversations/{id}",
+        "body": {"title": "Load test cycle {unique} updated"},
+        "expect": {"conversation.id": "{id}", "conversation.title": "Load test cycle {unique} updated"}
+      },
+      {
+        "name": "mark_read",
+        "method": "POST",
+        "path": "/api/v1/conversations/{id}/mark-read",
+        "expect": {"id": "{id}"}
+      },
+      {
+        "name": "delete",
+        "method": "DELETE",
+        "path": "/api/v1/conversations/{id}",
+        "expect": {"success": true, "conversation_id": "{id}"}
+      }
+    ]
+  },
+  {
+    "name": "subagent",
+    "steps": [
+      {
+        "name": "create",
+        "method": "POST",
+        "path": "/api/v1/agent/{agent_id}/subagents",
+        "body": {
+          "name": "LoadTest{unique}",
+          "description": "Load test sub-agent",
+          "tool_ids": [],
+          "kb_ids": [],
+          "skill_ids": [],
+          "artifact_ids": [],
+          "guardrail_ids": []
+        },
+        "expect": {"name": "LoadTest{unique}", "description": "Load test sub-agent"},
+        "capture": {"id": "id"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/agent/{agent_id}/subagents/{id}",
+        "expect": {"id": "{id}", "name": "LoadTest{unique}"}
+      },
+      {
+        "name": "update",
+        "method": "PATCH",
+        "path": "/api/v1/agent/{agent_id}/subagents/{id}",
+        "body": {"description": "Load test sub-agent updated"},
+        "expect": {"id": "{id}", "description": "Load test sub-agent updated"}
+      },
+      {"name": "delete", "method": "DELETE", "path": "/api/v1/agent/{agent_id}/subagents/{id}"}
+    ]
+  },
+  {
+    "name": "skill",
+    "steps": [
+      {
+        "name": "create",
+        "method": "POST",
+        "path": "/api/v1/skills",
+        "body": {"name": "load-test-{unique}", "description": "Load test skill", "body": "# Load test\n\nBody."},
+        "expect": {"name": "load-test-{unique}", "description": "Load test skill"},
+        "capture": {"id": "name"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/skills/{id}",
+        "expect": {"name": "{id}", "description": "Load test skill"}
+      },
+      {
+        "name": "update",
+        "method": "PUT",
+        "path": "/api/v1/skills/{id}",
+        "body": {"description": "Load test skill updated"},
+        "expect": {"name": "{id}", "description": "Load test skill updated"}
+      },
+      {"name": "delete", "method": "DELETE", "path": "/api/v1/skills/{id}"}
+    ]
+  },
+  {
+    "name": "mention_type",
+    "steps": [
+      {
+        "name": "create",
+        "method": "POST",
+        "path": "/api/v1/mention-types",
+        "body": {"key": "load_test_{unique}", "label": "Load test"},
+        "expect": {"key": "load_test_{unique}", "label": "Load test"},
+        "capture": {"id": "key"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/mention-types/{id}",
+        "expect": {"key": "{id}", "label": "Load test"}
+      },
+      {
+        "name": "update",
+        "method": "PATCH",
+        "path": "/api/v1/mention-types/{id}",
+        "body": {"label": "Load test updated"},
+        "expect": {"key": "{id}", "label": "Load test updated"}
+      },
+      {"name": "delete", "method": "DELETE", "path": "/api/v1/mention-types/{id}"}
+    ]
+  },
+  {
+    "name": "mcp_server",
+    "seed": true,
+    "steps": [
+      {
+        "name": "create",
+        "method": "POST",
+        "path": "/api/v1/mcp/servers",
+        "body": {
+          "name": "load-test-{unique}",
+          "display_name": "Load test",
+          "endpoint_url": "https://mcp.invalid/mcp",
+          "auth_type": "none"
+        },
+        "expect": {"name": "load-test-{unique}", "endpoint_url": "https://mcp.invalid/mcp"},
+        "capture": {"id": "id"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/mcp/servers/{id}",
+        "expect": {"id": "{id}", "name": "load-test-{unique}"}
+      },
+      {
+        "name": "update",
+        "method": "PATCH",
+        "path": "/api/v1/mcp/servers/{id}",
+        "body": {"description": "Load test updated"},
+        "expect": {"id": "{id}", "description": "Load test updated"}
+      },
+      {
+        "name": "delete",
+        "method": "DELETE",
+        "path": "/api/v1/mcp/servers/{id}",
+        "expect": {"deleted": true, "id": "{id}"}
+      }
+    ]
+  },
+  {
+    "name": "integration",
+    "steps": [
+      {
+        "name": "create",
+        "method": "POST",
+        "path": "/api/v1/integrations",
+        "body": {
+          "slug": "load_test_{unique}",
+          "display_name": "Load test",
+          "description": "Load test integration",
+          "base_url": "https://api.invalid",
+          "auth_type": "none"
+        },
+        "expect": {"slug": "load_test_{unique}", "display_name": "Load test"},
+        "capture": {"id": "id", "revision": "revision"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/integrations/{id}",
+        "expect": {"id": "{id}", "slug": "load_test_{unique}"}
+      },
+      {
+        "name": "update",
+        "method": "PATCH",
+        "path": "/api/v1/integrations/{id}",
+        "body": {
+          "expected_revision": "{revision}",
+          "display_name": "Load test updated",
+          "description": "Load test integration",
+          "base_url": "https://api.invalid"
+        },
+        "expect": {"id": "{id}", "display_name": "Load test updated"}
+      },
+      {
+        "name": "delete",
+        "method": "DELETE",
+        "path": "/api/v1/integrations/{id}",
+        "expect": {"success": true}
+      }
+    ]
+  },
+  {
+    "name": "wiki_page",
+    "seed": true,
+    "steps": [
+      {
+        "name": "create",
+        "method": "PUT",
+        "path": "/api/v1/wiki/page",
+        "body": {"path": "load-test/{unique}.md", "content": "# Load test\n\nBody."},
+        "expect": {"path": "load-test/{unique}.md", "content": "# Load test\n\nBody."},
+        "capture": {"id": "path", "updated_at": "updated_at"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/wiki/page",
+        "query": {"path": "{id}"},
+        "expect": {"path": "{id}", "content": "# Load test\n\nBody."}
+      },
+      {
+        "name": "update",
+        "method": "PUT",
+        "path": "/api/v1/wiki/page",
+        "body": {"path": "{id}", "content": "# Load test\n\nUpdated.", "expected_updated_at": "{updated_at}"},
+        "expect": {"path": "{id}", "content": "# Load test\n\nUpdated."},
+        "capture": {"updated_at": "updated_at"}
+      },
+      {
+        "name": "delete",
+        "method": "DELETE",
+        "path": "/api/v1/wiki/page",
+        "query": {"path": "{id}", "expected_updated_at": "{updated_at}"},
+        "expect": {"status": "deleted"}
+      }
+    ]
+  },
+  {
+    "name": "agent_display_name",
+    "steps": [
+      {
+        "name": "set",
+        "method": "PUT",
+        "path": "/api/v1/tenant/agents/{agent_id}/display-name",
+        "body": {"display_name": "Load test {unique}"},
+        "expect": {"id": "{agent_id}", "override_display_name": "Load test {unique}"}
+      },
+      {
+        "name": "read",
+        "method": "GET",
+        "path": "/api/v1/tenant/agents/{agent_id}/display-name",
+        "expect": {"id": "{agent_id}"}
+      },
+      {
+        "name": "clear",
+        "method": "PUT",
+        "path": "/api/v1/tenant/agents/{agent_id}/display-name",
+        "body": {"display_name": null},
+        "expect": {"id": "{agent_id}", "override_display_name": null}
+      }
+    ]
+  }
+]

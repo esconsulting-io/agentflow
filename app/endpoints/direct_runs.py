@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 import uuid
 
-from fastapi import Depends, Header, HTTPException, Path, Security
+from fastapi import Depends, Header, HTTPException, Path, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.chat_preparation import (
@@ -42,6 +42,7 @@ from app.endpoints.execution import (
     _ToolPreflightState,
     router,
 )
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -328,6 +329,7 @@ async def _direct_tool_persisting_stream(
 @router.post("/{id}/tools/{tool_id}/run", name="run_tool")
 async def run_tool_directly(
     request: ToolCallRequest,
+    http_request: Request = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
@@ -342,6 +344,7 @@ async def run_tool_directly(
     User bearer tokens propagate to user-auth tools. Machine callers retain
     delegated tenant/user context without forwarding their machine bearer token.
     """
+    current_user = await get_execution_principal(http_request, current_user)
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
         require_user_or_scoped_machine_principal(
@@ -356,13 +359,12 @@ async def run_tool_directly(
 
         agent = await get_agent_by_id(id)
         resource_decisions = runtime_resource_decisions(current_user)
-        if not resource_is_enabled_by_runtime_decisions(
+        if not executable_is_enabled_by_runtime_decisions(
             resource_decisions,
-            resource_type="agent",
+            executable=agent,
             resource_name=agent.name,
-            resource_id=str(getattr(agent, "_db_agent_id", None) or id),
         ):
-            raise HTTPException(status_code=403, detail="Agent is not available in this execution scope")
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{id}' not found")
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)
@@ -683,6 +685,7 @@ async def run_tool_directly(
 @router.post("/{id}/subagents/{subagent_id}/run", name="run_sub_agent")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
+    http_request: Request = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
     current_user: AuthenticatedPrincipal = Security(
@@ -693,6 +696,7 @@ async def run_sub_agent_directly(
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     _persisted_conversation_id: str | None = None
+    current_user = await get_execution_principal(http_request, current_user)
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
         require_user_or_scoped_machine_principal(

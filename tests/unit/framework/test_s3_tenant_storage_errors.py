@@ -45,6 +45,19 @@ async def test_upload_to_missing_bucket_raises_tenant_storage_not_provisioned(mo
     assert isinstance(exc_info.value.__cause__, ClientError)
 
 
+async def test_file_upload_to_missing_bucket_raises_tenant_storage_not_provisioned(monkeypatch, tmp_path):
+    service = _build_service(monkeypatch, _client_error("NoSuchBucket"))
+    source = tmp_path / "source.txt"
+    source.write_text("payload")
+
+    with pytest.raises(module.TenantStorageNotProvisioned) as exc_info:
+        await service.upload_file(str(source), "temp", "file.txt")
+
+    assert exc_info.value.tenant == "acme"
+    assert exc_info.value.bucket_name == service.bucket_name
+    assert isinstance(exc_info.value.__cause__, ClientError)
+
+
 async def test_upload_failure_other_than_missing_bucket_keeps_its_identity(monkeypatch):
     service = _build_service(monkeypatch, _client_error("AccessDenied"))
 

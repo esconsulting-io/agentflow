@@ -10,11 +10,15 @@ import pytest
 
 from app.endpoints import llm, meta
 from config import settings as config_settings
+from framework.llm import provider_model_access
+from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
     get_model_access_catalog_ids,
+    get_supported_embedding_model_ids,
 )
-from framework.services.tenant_llm_service import ResolvedModelPricing
+from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
+from framework.services.tenant_llm_service import ResolvedModelPricing, TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.component, pytest.mark.regression, pytest.mark.mock_only]
@@ -34,7 +38,8 @@ async def _admin_principal():
 def test_code_owned_catalog_matches_both_model_apis_without_control_database(monkeypatch, control_url):
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", control_url)
     expected_invocable_ids = set(get_agentflow_model_catalog_ids())
-    expected_visible_ids = set(get_model_access_catalog_ids())
+    embedding_ids = set(get_supported_embedding_model_ids())
+    expected_visible_ids = set(get_model_access_catalog_ids()) | embedding_ids | set(SUPPORTED_RERANK_MODEL_IDS)
     assert expected_invocable_ids
     assert expected_invocable_ids <= expected_visible_ids
 
@@ -59,8 +64,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         }
     )
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -77,6 +81,67 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     assert models_response.status_code == 200
     options_ids = {item["id"] for item in options_response.json()["agentflow_catalog_models"]}
     models_ids = {item["id"] for item in models_response.json()}
+    current_release_ids = {
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+        "anthropic/claude-fable-5-1",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-5-5",
+        "gemini/gemini-3.8-flash",
+        "gemini/gemini-3.5-flash-lite",
+        "xai/grok-4.7",
+    }
+    assert current_release_ids <= models_ids
+    assert current_release_ids <= options_ids
+    models_by_id = {item["id"]: item for item in models_response.json()}
+    for model_id in current_release_ids:
+        capabilities = models_by_id[model_id]["capabilities"]
+        assert capabilities["supportsJsonObjectResponseFormat"] is model_id.startswith("openai/")
+        assert capabilities["supportsJsonSchemaResponseFormat"] is True
+    for model_id in current_release_ids - {"openai/gpt-6-luna", "anthropic/claude-haiku-5-5"}:
+        assert models_by_id[model_id]["capabilities"]["reasoning"]["supports_disabled"] is False
+        assert "none" not in models_by_id[model_id]["supportedReasoningEfforts"]
+    assert models_by_id["openai/gpt-6.1-sol"]["costPer1kTokensExact"] == {
+        "input": "0.002",
+        "output": "0.01",
+        "cached": "0.0001",
+        "cache_write": "0.0025",
+    }
+    assert models_by_id["gemini/gemini-3.8-flash"]["supportedReasoningEfforts"] == ["low", "medium", "high"]
+    assert models_by_id["anthropic/claude-haiku-5-5"]["maxTokens"] == 128000
+    assert "maxTokens" not in models_by_id["xai/grok-4.7"]
+
+    tenant_policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset({"openai", "anthropic", "google", "xai"}),
+        allowed_models=frozenset(expected_invocable_ids),
+    )
+    tenant_service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(tenant_policy, default_agentflow_helper_models())
+    )
+    monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(meta, "resolve_provider_model_access", provider_model_access.resolve_provider_model_access)
+    tenant_response = client.get("/api/v1/models")
+    assert tenant_response.status_code == 200
+    assert current_release_ids.isdisjoint(item["id"] for item in tenant_response.json())
+    enabled_policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=tenant_policy.configured_providers,
+        allowed_models=tenant_policy.allowed_models,
+        enabled_models=frozenset(current_release_ids),
+    )
+    tenant_service.get_model_policy_with_helpers.return_value = (enabled_policy, default_agentflow_helper_models())
+    enabled_response = client.get("/api/v1/models")
+    assert enabled_response.status_code == 200
+    assert {item["id"] for item in enabled_response.json() if item["available"]} == current_release_ids
     assert options_ids == expected_visible_ids
+    assert {
+        item["id"] for item in options_response.json()["agentflow_catalog_models"] if item["category"] == "embedding"
+    } == embedding_ids
+    assert {
+        item["id"] for item in options_response.json()["agentflow_catalog_models"] if item["category"] == "rerank"
+    } == set(SUPPORTED_RERANK_MODEL_IDS)
     assert models_ids == expected_invocable_ids
     assert models_ids <= options_ids

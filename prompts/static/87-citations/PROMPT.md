@@ -8,10 +8,8 @@ Runtime context tags such as `<attached_document>`, `<result>`, and `<resolved_m
 Inner cite text is optional; UI renders from attributes.
 Include attributes from tool output when available so the UI can render rich hover previews — but a cite with just `type` and `url` is valid when no richer source contract was returned:
 - `web`: each entry in `search_web`'s `sources` carries a `citation` object; copy every field from that object into the `<cite>` attributes. Do not omit present fields. For other web sources, `url` is required; include `id`, `title`, `description`, `source_name`, and `favicon` only when supplied by the source. XML-escape attribute values when serializing the tag.
-- `kb`: required `id`: copy the chunk's `citation_id` exactly (a runtime `<result>` tag carries it as `id`); include `filename` (the document's `file_name`) and the chunk's `chunk_index`
 - `file`: required `id`; include `file` (source_file path), `chunk_index` when available
 - `conversation`: required `id` (conversation_id from tool output); include `title`, `created_at`, `updated_at` when available
-Cite each knowledge-base claim with the chunk that supports it. If the returned chunks do not establish the requested fact, identify the evidence gap and do not infer the missing fact.
-When responding to a parent-agent delegation, return the exact `<cite>` tags from the retrieval results with the supported claims. Emit cite tags as raw response markup, never inside backticks or a code fence. Do not replace them with a source name, section label, quote, or raw identifier.
-Wrap attribute values in double quotes. UI components are self-contained — do not restate their content as text or citations.
+When responding to a parent-agent delegation, return exact `<cite>` tags with the supported claims. Emit cite tags as raw response markup, never inside backticks or a code fence. Do not replace them with a source name, section label, quote, or raw identifier.
+Wrap attribute values in double quotes and XML-escape their values. UI components are self-contained — do not restate their content as text or citations.
 Do NOT use cite tags for entity references — use <mention> tags for those instead.

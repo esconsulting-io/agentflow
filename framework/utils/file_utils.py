@@ -7,6 +7,7 @@ simplicity over extensibility - removing unnecessary service layer abstraction.
 
 import contextlib
 from datetime import datetime, timezone
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -19,6 +20,7 @@ import zipfile
 
 from fastapi import HTTPException, UploadFile
 
+from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
@@ -100,10 +102,28 @@ def resolve_path_under_root(root: Path, *path_parts: str, detail: str = "Path ca
     return Path(candidate_path)
 
 
-def resolve_kb_upload_dir(kb_name: str) -> Path:
-    """Resolve a KB upload directory and keep it under the configured upload root."""
+def resolve_kb_upload_dir(*, tenant: str, kb_id: str) -> Path:
+    """Resolve an immutable tenant/KB staging directory under the upload root."""
+    tenant_partition = kb_upload_tenant_partition(tenant)
+    try:
+        canonical_kb_id = str(uuid.UUID(kb_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("KB upload staging requires a canonical UUID") from exc
+    if canonical_kb_id != kb_id:
+        raise ValueError("KB upload staging requires a canonical UUID")
     upload_root = Path("uploads/knowledge_bases").resolve()
-    return resolve_path_under_root(upload_root, kb_name, detail="KB name cannot escape upload root")
+    return resolve_path_under_root(
+        upload_root,
+        tenant_partition,
+        canonical_kb_id,
+        detail="KB upload identity cannot escape upload root",
+    )
+
+
+def kb_upload_tenant_partition(tenant: str) -> str:
+    """Return the stable non-reversible directory partition for a tenant."""
+    normalized_tenant = validate_tenant_name(tenant)
+    return hashlib.sha256(normalized_tenant.encode()).hexdigest()
 
 
 def safe_extract_zip(
@@ -279,6 +299,10 @@ async def validate_single_file(file: UploadFile) -> int:
     # Validate filename
     if not file.filename or file.filename.strip() == "":
         raise HTTPException(status_code=400, detail="File must have a valid filename")
+    if len(file.filename) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in file.filename):
+        raise HTTPException(
+            status_code=400, detail="Filename must be at most 255 characters and contain no control characters"
+        )
 
     # Check for dangerous filenames
     dangerous_patterns = ["..", "/", "\\", ":", "*", "?", '"', "<", ">", "|"]
@@ -304,34 +328,47 @@ async def save_uploaded_file(file: UploadFile, kb_dir: Path) -> Path:
     """Save an uploaded file to the KB directory."""
     # Generate unique filename to avoid conflicts
     file_id = uuid.uuid4().hex[:8]
-    filename = f"{file_id}_{safe_upload_filename(file.filename)}"
+    safe_name = safe_upload_filename(file.filename)
+    suffix = Path(safe_name).suffix
+    # The randomized prefix shares the filesystem's 255-byte component limit.
+    # Original display names are retained separately by source custody.
+    filename = f"{file_id}_{Path(safe_name).stem[: 246 - len(suffix)]}{suffix}"
     file_path = resolve_path_under_root(kb_dir, filename, detail="Upload filename cannot escape KB directory")
 
     # Stream to disk without buffering the whole upload in memory
     file.file.seek(0)
-    with open(file_path, "wb") as f:
-        shutil.copyfileobj(file.file, f, length=1024 * 1024)
+    with open(file_path, "xb") as f:
+        try:
+            shutil.copyfileobj(file.file, f, length=1024 * 1024)
+        except BaseException:
+            file_path.unlink(missing_ok=True)
+            raise
 
     logger.debug(f"Saved uploaded file: {file_path}")
     return file_path
 
 
-async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str]:
+async def save_uploaded_files(files: list[UploadFile], *, tenant: str, kb_id: str) -> list[str]:
     """Stage uploaded files locally and return their paths.
 
     The KB lifecycle that consumes these paths owns durable S3 persistence.
-    Uploading here would create a second, name-keyed object before indexing has
+    Uploading here would create a second object before indexing has
     accepted the source and leave no exact object identity for compensation.
     """
     # Create directory for this KB
-    kb_dir = resolve_kb_upload_dir(kb_name)
+    kb_dir = resolve_kb_upload_dir(tenant=tenant, kb_id=kb_id)
     kb_dir.mkdir(parents=True, exist_ok=True)
 
     saved_files = []
 
-    for file in files:
-        file_path = await save_uploaded_file(file, kb_dir)
-        saved_files.append(str(file_path))
+    try:
+        for file in files:
+            file_path = await save_uploaded_file(file, kb_dir)
+            saved_files.append(str(file_path))
+    except BaseException:
+        for saved_path in saved_files:
+            Path(saved_path).unlink(missing_ok=True)
+        raise
 
     return saved_files
 
@@ -382,9 +419,44 @@ def determine_source_type(file_paths: list[str]) -> str:
     return source_types.pop() if len(source_types) == 1 else "file"
 
 
-async def cleanup_kb_data(kb_name: str) -> None:
+async def cleanup_kb_data(*, tenant: str, kb_id: str) -> None:
     """Remove the KB's local upload directory. S3 objects are ID-keyed and owned by the KB delete lifecycle."""
-    kb_dir = resolve_kb_upload_dir(kb_name)
+    kb_dir = resolve_kb_upload_dir(tenant=tenant, kb_id=kb_id)
     if kb_dir.exists():
         shutil.rmtree(kb_dir)
-    logger.debug(f"Cleaned up upload directory for KB '{kb_name}'")
+    logger.debug(f"Cleaned up upload directory for KB '{kb_id}'")
+
+
+def cleanup_legacy_kb_source_paths(*, kb_name: str, source_paths: list[str]) -> bool:
+    """Remove only tracked files from the shared legacy name-keyed directory."""
+    upload_root = Path("uploads/knowledge_bases").resolve()
+    try:
+        legacy_dir = resolve_path_under_root(upload_root, kb_name, detail="KB name cannot escape upload root")
+    except HTTPException:
+        # The legacy writer used the same containment check, so no owned
+        # name-keyed directory could have been created for this name.
+        return True
+    verified = True
+    tracked_legacy_path = False
+    for raw_path in source_paths:
+        if not isinstance(raw_path, str) or raw_path.startswith(("http://", "https://", "s3://")):
+            continue
+        candidate = Path(raw_path).expanduser().resolve(strict=False)
+        try:
+            if not candidate.is_relative_to(legacy_dir):
+                continue
+        except ValueError:
+            continue
+        tracked_legacy_path = True
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            verified = False
+        if candidate.exists():
+            verified = False
+    if tracked_legacy_path and legacy_dir.exists():
+        # The remaining untracked entries may belong to a same-name KB in
+        # another tenant; never delete the shared directory recursively.
+        with contextlib.suppress(OSError):
+            legacy_dir.rmdir()
+    return verified and (not tracked_legacy_path or not legacy_dir.exists())

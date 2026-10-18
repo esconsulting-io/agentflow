@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Request, Response, status
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_creation_scope
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
@@ -115,7 +115,11 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 
     async def _remove_failed_provisional_kb(error: Exception) -> None:
         try:
-            await delete_kb_resources_by_identity(kb_id=kb.id, kb_name=kb.name)
+            await delete_kb_resources_by_identity(
+                kb_id=kb.id,
+                kb_name=kb.name,
+                include_legacy_uploads=False,
+            )
         except Exception as cleanup_error:  # noqa: BLE001 — keep the failed row hidden if cleanup breaks
             logger.error(
                 "Could not clean up failed background URL knowledge base",
@@ -261,7 +265,7 @@ async def create_kb_from_url(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    selected_scope_path, current_user = await selected_knowledge_base_creation_scope(request, current_user)
+    selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if selected_scope_path is not None and not operations_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

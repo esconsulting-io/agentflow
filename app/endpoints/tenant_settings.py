@@ -110,6 +110,7 @@ class TenantGuardrailSetting(BaseModel):
     config_schema: dict[str, Any]
     cadence: GuardrailCadence
     enabled: bool
+    mandatory: bool = False
     default_enabled: bool
     available_in_catalog: bool
     available_models: list[str]

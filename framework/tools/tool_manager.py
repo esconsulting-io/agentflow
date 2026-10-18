@@ -126,6 +126,7 @@ class ToolManager:
         # via :func:`framework.agents.display_name.resolve_tool_display_name`.
         # We keep it inline here because ``list_tools(format="api")`` is
         # called from synchronous code paths that can't await the resolver.
+        approval_config = self.get_effective_approval_config(tool.name)
         result: dict[str, Any] = {
             "id": getattr(tool, "id", None),
             "name": tool.name,
@@ -143,6 +144,7 @@ class ToolManager:
             "icon_color": getattr(tool, "icon_color", None),
             "animation_type": getattr(tool, "animation_type", None),
             "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
+            "requires_approval": approval_config is not None and approval_config.enabled,
             "auth": getattr(tool, "auth", None),
             "supports_async": getattr(tool, "supports_async", False),
             "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),

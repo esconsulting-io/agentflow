@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = PROJECT_ROOT / "scripts" / "migrate_tenants.py"
@@ -267,6 +268,53 @@ def test_main_returns_non_zero_when_any_tenant_migration_fails(monkeypatch: pyte
     assert migrate_tenants.main() == 1
 
 
+def test_main_rejects_invalid_creation_flag_before_any_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KB_CREATION_OPERATIONS_ENABLED", "ture")
+    monkeypatch.setattr(
+        migrate_tenants,
+        "resolve_tenants",
+        lambda: (_ for _ in ()).throw(AssertionError("migration must not begin")),
+    )
+
+    assert migrate_tenants.main() == 1
+
+
+def test_main_rejects_invalid_creation_retention_before_any_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KB_CREATION_OPERATIONS_ENABLED", "true")
+    monkeypatch.setenv("KB_CREATION_RETENTION_DAYS", "0")
+    monkeypatch.setattr(
+        migrate_tenants,
+        "resolve_tenants",
+        lambda: (_ for _ in ()).throw(AssertionError("migration must not begin")),
+    )
+
+    assert migrate_tenants.main() == 1
+
+
+def test_compose_rollout_forwards_storage_identity_to_the_migration_task() -> None:
+    compose = yaml.safe_load((PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    migration_service = compose["services"]["db-migrate"]
+    runtime_services = [compose["services"]["agentflow"], compose["services"]["agentflow-dev"]]
+
+    assert migration_service["command"] == ["python", "scripts/migrate_tenants.py"]
+    for service in [migration_service, *runtime_services]:
+        assert (
+            "AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}"
+            in service["environment"]
+        )
+        assert "BUCKET_PREFIX=${BUCKET_PREFIX:-agentflow}" in service["environment"]
+        assert "KB_CREATION_RETENTION_DAYS=${KB_CREATION_RETENTION_DAYS:-7}" in service["environment"]
+    assert "KB_CREATION_OPERATIONS_ENABLED=${KB_CREATION_OPERATIONS_ENABLED:-false}" in migration_service["environment"]
+    for setting in (
+        "S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-}",
+        "AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}",
+        "AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}",
+        "AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}",
+        "AWS_REGION=${AWS_REGION:-us-east-1}",
+    ):
+        assert setting in migration_service["environment"]
+
+
 def _aurora_env() -> dict[str, str]:
     return {
         "AURORA_ENDPOINT": "aurora.example.internal",
@@ -331,9 +379,18 @@ def test_run_tenant_migration_calls_ensure_before_subprocess(monkeypatch: pytest
 
     monkeypatch.setattr(migrate_tenants.subprocess, "run", _fake_run)
 
-    ok = migrate_tenants.run_tenant_migration("acme", env=_aurora_env(), database_ensurer=_ensure)
+    def _reconcile(tenant: str, _env: object) -> bool:
+        calls.append(f"storage:{tenant}")
+        return True
+
+    ok = migrate_tenants.run_tenant_migration(
+        "acme",
+        env=_aurora_env(),
+        database_ensurer=_ensure,
+        storage_reconciler=_reconcile,
+    )
     assert ok is True
-    assert calls == ["ensure:acme", "subprocess"]
+    assert calls == ["ensure:acme", "subprocess", "storage:acme"]
 
 
 def test_run_tenant_migration_returns_false_when_ensure_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,3 +423,113 @@ def test_run_tenant_migration_honours_skip_ensure_database(monkeypatch: pytest.M
     env = {**_aurora_env(), "SKIP_ENSURE_DATABASE": "true"}
     ok = migrate_tenants.run_tenant_migration("acme", env=env, database_ensurer=_ensure)
     assert ok is True
+
+
+def test_run_tenant_migration_fails_when_storage_reconciliation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    subprocess_calls = 0
+
+    def subprocess_run(*_args, **_kwargs):
+        nonlocal subprocess_calls
+        subprocess_calls += 1
+        return migrate_tenants.subprocess.CompletedProcess([], 0)
+
+    monkeypatch.setattr(migrate_tenants.subprocess, "run", subprocess_run)
+
+    assert not migrate_tenants.run_tenant_migration(
+        "acme",
+        env={**_aurora_env(), "SKIP_ENSURE_DATABASE": "true"},
+        storage_reconciler=lambda _tenant, _env: False,
+    )
+    assert subprocess_calls == 1
+
+
+def test_reconcile_tenant_storage_uses_release_retention_for_existing_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.database import tenant_provisioning
+
+    calls: list[tuple[str, int | None, bool, bool, bool | None]] = []
+
+    class _Provisioner:
+        async def provision_s3_bucket(
+            self,
+            tenant: str,
+            *,
+            temp_object_retention_days: int | None = None,
+            create_if_missing: bool = True,
+            reconcile_bucket_hardening: bool = True,
+            configure_temp_lifecycle: bool | None = None,
+        ) -> tuple[str, bool]:
+            calls.append(
+                (
+                    tenant,
+                    temp_object_retention_days,
+                    create_if_missing,
+                    reconcile_bucket_hardening,
+                    configure_temp_lifecycle,
+                )
+            )
+            return "bucket", False
+
+    monkeypatch.setattr(tenant_provisioning, "TenantProvisioner", _Provisioner)
+    env = {
+        "KB_CREATION_OPERATIONS_ENABLED": "true",
+        "KB_CREATION_RETENTION_DAYS": "30",
+        "ENVIRONMENT": "production",
+        "BUCKET_PREFIX": "agentflow",
+        "AWS_REGION": "us-east-1",
+    }
+
+    assert migrate_tenants.reconcile_tenant_storage("acme", env)
+    assert calls == [("acme", 30, False, False, True)]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"KB_CREATION_OPERATIONS_ENABLED": "true", "KB_CREATION_RETENTION_DAYS": "0"},
+        {"KB_CREATION_OPERATIONS_ENABLED": "ture"},
+    ],
+)
+def test_reconcile_tenant_storage_rejects_invalid_release_config(env: dict[str, str]) -> None:
+    assert not migrate_tenants.reconcile_tenant_storage("acme", env)
+
+
+def test_reconcile_tenant_storage_requires_explicit_bucket_identity_when_enabled() -> None:
+    assert not migrate_tenants.reconcile_tenant_storage(
+        "acme",
+        {
+            "KB_CREATION_OPERATIONS_ENABLED": "true",
+            "KB_CREATION_RETENTION_DAYS": "7",
+            "BUCKET_PREFIX": "agentflow",
+            "AWS_REGION": "us-east-1",
+        },
+    )
+
+
+def test_reconcile_tenant_storage_requires_explicit_retention_when_enabled() -> None:
+    assert not migrate_tenants.reconcile_tenant_storage(
+        "acme",
+        {
+            "KB_CREATION_OPERATIONS_ENABLED": "true",
+            "ENVIRONMENT": "production",
+            "BUCKET_PREFIX": "agentflow",
+            "AWS_REGION": "us-east-1",
+        },
+    )
+
+
+def test_reconcile_tenant_storage_skips_when_durable_creation_is_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.database import tenant_provisioning
+
+    monkeypatch.setattr(
+        tenant_provisioning,
+        "TenantProvisioner",
+        lambda: (_ for _ in ()).throw(AssertionError("storage must not be touched")),
+    )
+
+    assert migrate_tenants.reconcile_tenant_storage("acme", {"KB_CREATION_OPERATIONS_ENABLED": "false"})

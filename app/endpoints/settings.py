@@ -1,20 +1,34 @@
 """
-Settings API endpoints for user preferences.
+Settings API endpoints for chat preferences at the configured ownership scope.
 
 Provides endpoints for:
-- Getting user settings (defaults + user overrides)
-- Updating user-level settings
-- Resetting user settings to defaults
+- Reading defaults plus user or shared tenant overrides
+- Updating and resetting settings, with tenant-admin authority for shared writes
 """
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.extensions.registry import extension_registry
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 
 # Router for settings endpoints
 router = APIRouter(prefix="/settings", tags=["Settings"])
+
+
+async def _authorize_shared_write(current_user: AuthenticatedPrincipal) -> bool:
+    if not extension_registry.uses_tenant_chat_settings():
+        return False
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for shared chat settings."
+    )
+    return True
+
+
+def _settings_user_id(current_user: AuthenticatedPrincipal) -> str | None:
+    return None if extension_registry.uses_tenant_chat_settings() else current_user.user_id
 
 
 class SettingsResponse(BaseModel):
@@ -38,9 +52,9 @@ async def get_settings(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SettingsResponse:
     """
-    Get settings for the authenticated user.
+    Get effective settings for the authenticated user's tenant and ownership scope.
 
-    Returns defaults + user overrides.
+    Returns defaults plus user overrides, or shared tenant overrides when enabled by an extension.
     Requires authentication.
 
     Args:
@@ -54,7 +68,7 @@ async def get_settings(
     settings = await settings_service.get_settings(user_id=current_user.user_id)
     return SettingsResponse(
         settings=settings,
-        user_id=current_user.user_id,
+        user_id=_settings_user_id(current_user),
         tenant_name=current_user.tenant_name,
     )
 
@@ -65,9 +79,9 @@ async def update_settings(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SettingsResponse:
     """
-    Update user-level settings (partial update supported).
+    Update settings at the configured ownership scope (partial update supported).
 
-    Merges provided settings with existing user settings.
+    Shared tenant settings require tenant-admin authority. User mode only changes the caller's settings.
     Only updates the fields provided in the request.
 
     Args:
@@ -77,16 +91,18 @@ async def update_settings(
     Returns:
         SettingsResponse with updated settings
     """
+    is_tenant_admin = await _authorize_shared_write(current_user)
     settings_service = await get_settings_service()
 
-    updated_settings = await settings_service.update_user_settings(
+    updated_settings = await settings_service.update_settings(
         user_id=current_user.user_id,
         settings=request.settings,
+        is_tenant_admin=is_tenant_admin,
     )
 
     return SettingsResponse(
         settings=updated_settings,
-        user_id=current_user.user_id,
+        user_id=_settings_user_id(current_user),
         tenant_name=current_user.tenant_name,
     )
 
@@ -96,9 +112,9 @@ async def reset_settings(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SettingsResponse:
     """
-    Reset user settings to defaults.
+    Reset settings at the configured ownership scope to defaults.
 
-    Removes all user-level overrides, returning to application defaults.
+    Shared tenant resets require tenant-admin authority and affect all users in the tenant.
 
     Args:
         current_user: Authenticated user from JWT token
@@ -106,11 +122,16 @@ async def reset_settings(
     Returns:
         SettingsResponse with default settings
     """
+    is_tenant_admin = await _authorize_shared_write(current_user)
     settings_service = await get_settings_service()
 
-    reset_settings = await settings_service.reset_user_settings(user_id=current_user.user_id)
+    reset_settings = await settings_service.reset_settings(
+        user_id=current_user.user_id, is_tenant_admin=is_tenant_admin
+    )
 
-    return SettingsResponse(settings=reset_settings, user_id=current_user.user_id, tenant_name=current_user.tenant_name)
+    return SettingsResponse(
+        settings=reset_settings, user_id=_settings_user_id(current_user), tenant_name=current_user.tenant_name
+    )
 
 
 @router.get("/defaults", response_model=SettingsResponse)

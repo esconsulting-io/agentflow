@@ -47,12 +47,18 @@ def build_custom_artifact_mdx_teaching_prompt(
 {description}
 
 Use this artifact when the user needs the finished result described above. The catalog owns the A2MDX renderer.
-Emit exactly one `<{name}>` artifact whose body contains runtime data only, using exactly the same keys and JSON
-value types as this example:
+Emit exactly one raw `<{name}>` tag whose body is a single valid JSON object containing runtime data only.
+Use exactly this envelope, replacing the example values with the requested data while keeping the same keys and JSON
+value types:
 
-```json
+<{name}>
 {example_json}
-```
+</{name}>
+
+Do not wrap the tag or its JSON body in a Markdown fence or blockquote. Do not emit nested XML field tags,
+A2MDX components, HTML, or Markdown in place of the JSON object. Use JSON escaping for quotes and line breaks
+inside string values. On a new artifact, omit the id attribute so the server assigns it; when revising, use only
+the exact server-issued artifact id from the conversation. Always close the outer tag with `</{name}>`.
 
 Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys. Use
 only information supported by the conversation and available context. If a required value is unavailable, do not

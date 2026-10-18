@@ -63,6 +63,11 @@ def test_classifies_responses_provider_credit_failure_from_protocol_metadata() -
 
 
 def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> None:
+    missing_model = classify_agent_chat_error(
+        exc=_exception_named("NotFoundError", "Provider model is unavailable"), status_code=404
+    )
+    assert missing_model["error_category"] == "provider_rejected_request"
+    assert missing_model["error_source"] == "provider"
     assert classify_agent_chat_error(exc=_exception_named("Timeout", "timed out"))["error_category"] == (
         "provider_timeout"
     )
@@ -372,16 +377,24 @@ def test_provider_safety_heuristic_is_limited_to_provider_error_types() -> None:
     assert provider["error_category"] == "provider_safety_policy"
 
 
-def test_enrich_error_info_preserves_stable_error_contract() -> None:
+@pytest.mark.parametrize(
+    ("error_type", "message", "category", "source", "retryable"),
+    [
+        ("PermissionDeniedError", "provider unauthorized", "provider_auth", "provider", False),
+        ("ResponseFormatValidationError", "Expected a JSON object", "response_format", "agentflow", True),
+    ],
+)
+def test_enrich_error_info_preserves_stable_error_contract(error_type, message, category, source, retryable) -> None:
     result = enrich_error_info(
-        {"error_type": "PermissionDeniedError", "error_message": "provider unauthorized"},
+        {"error_type": error_type, "error_message": message},
         request_id="req_456",
     )
 
-    assert result["error_type"] == "PermissionDeniedError"
-    assert result["error_message"] == "provider unauthorized"
-    assert result["error_category"] == "provider_auth"
-    assert result["error_source"] == "provider"
+    assert result["error_type"] == error_type
+    assert result["error_message"] == message
+    assert result["error_category"] == category
+    assert result["error_source"] == source
+    assert result["retryable"] is retryable
     assert result["request_id"] == "req_456"
 
 
