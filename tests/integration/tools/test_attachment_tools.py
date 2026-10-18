@@ -691,5 +691,5 @@ async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
             or record.getMessage().startswith("Failed to search attachments:")
         ]
         assert len(failures) == 2
-        assert all(record.exc_info is None for record in failures)
+        assert all(not record.exc_info for record in failures)
         assert all("private-planning-notes" not in str(record.__dict__) for record in failures)
