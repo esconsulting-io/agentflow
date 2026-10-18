@@ -9,7 +9,6 @@ follow the versioning scheme.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -17,12 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.display_name import resolve_agent_display_name
-from framework.agents.identity import is_main_agent
-from framework.agents.registry_errors import AgentRegistryUnavailable
-from framework.agents.sub_agent import SubAgent
-from framework.database.connection import get_database
+from framework.agents.access import agent_is_accessible, can_access_admin_agents
 from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     merge_runtime_effective_model_policy,
@@ -47,25 +41,18 @@ from framework.llm.provider_model_access import (
     resolve_provider_model_access,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
+from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID, BedrockModelDiscoveryError
-from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import (
     TenantLLMService,
     get_available_chat_model_ids,
     get_tenant_llm_service,
     resolve_model_access_availability,
 )
-from framework.skills import count_skills_by_agent_ids
 
 logger = get_logger()
 
 router = APIRouter(tags=["meta"])
-
-
-def _is_hidden_sub_agent(agent: object) -> bool:
-    """Return true for internal sub-agents that are not exposed by any parent."""
-    return isinstance(agent, SubAgent) and not getattr(type(agent), "_parent_agent_names", [])
 
 
 @router.get(
@@ -83,13 +70,16 @@ async def get_product_features(current_user: AuthenticatedPrincipal = Depends(ge
 @router.get(
     "/agents/stats",
     summary="Get Agent Registry Statistics",
-    dependencies=[Depends(get_current_user)],
 )
-async def get_agent_stats() -> dict:
+async def get_agent_stats(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
     registry = get_agent_registry()
-    agent_configs = await registry.list_active_agents()
+    agent_configs = [
+        config for config in await registry.list_active_agents() if agent_is_accessible(config.name, current_user)
+    ]
     return {
-        "total_agents": await registry.get_agent_count(),
+        "total_agents": (
+            await registry.get_agent_count() if can_access_admin_agents(current_user) else len(agent_configs)
+        ),
         "active_agents": len(agent_configs),
         "agent_names": [config.name for config in agent_configs],
         "cache_stats": registry.get_cache_stats(),
@@ -113,80 +103,16 @@ async def list_agents(
             current_user, detail="Tenant admin permission required to inspect scope-disabled agents."
         )
     resource_decisions = runtime_resource_decisions(current_user)
-    scope_disabled_ids: set[str] = set()
     registry = get_agent_registry()
     response_agents: list[dict] = []
-
-    agent_configs = await registry.list_active_agents()
-    if not agent_configs:
-        logger.info("Returning 0 agents via /agents endpoint")
-        return []
-    main_agent_config = next((cfg for cfg in agent_configs if is_main_agent(cfg)), None)
-    agent_ids = [str(cfg.id) for cfg in agent_configs if cfg.id]
-    db = await get_database()
-
-    batch, skill_counts_by_agent_id, overrides = await asyncio.gather(
-        registry.get_agents_by_id(
-            agent_ids,
-            use_cache=True,
-            include_tool_assignments=True,
-        ),
-        count_skills_by_agent_ids(db, agent_ids),
-        get_agent_display_name_overrides(),
-    )
-    # A broken optional agent shouldn't 500 the whole listing — skip & log,
-    # so the admin UI still renders the agents that did load.
-    for cfg in agent_configs:
-        error = batch.errors_by_id.get(cfg.id)
-        if error is not None:
-            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: {error}")
-            continue
-        agent = batch.agents_by_id.get(cfg.id)
-        if agent is None:
-            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: registry returned None")
+    for agent, agent_dict in await list_agent_catalog(registry):
+        if not agent_is_accessible(agent.name, current_user):
             continue
         if not include_scope_disabled and not executable_is_enabled_by_runtime_decisions(
             resource_decisions, executable=agent, resource_name=agent.name
         ):
-            scope_disabled_ids.add(cfg.id)
             continue
-        if cfg.is_system_agent and _is_hidden_sub_agent(agent):
-            continue
-        tool_count = batch.tool_counts_by_agent_id.get(cfg.id)
-        if tool_count is None:
-            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: active tool assignment snapshot missing")
-            continue
-        try:
-            agent_dict = agent.to_dict()
-        except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
-            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: to_dict failed: {exc}")
-            continue
-        agent_dict["display_name"] = resolve_agent_display_name(
-            name=agent.name,
-            decorator_label=getattr(agent, "label", None),
-            tenant_override=overrides.get(agent.name),
-        )
-        agent_dict["id"] = cfg.id
-        agent_dict["tool_count"] = tool_count
-        agent_dict["skill_count"] = skill_counts_by_agent_id[str(cfg.id)]
-        agent_dict["can_be_chat_root"] = not AgentFactory.inherits_parent_tools(agent.name)
-        agent_dict["status"] = "active"
-        agent_dict["prompt_chips"] = [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)]
-        agent_dict["prompt_chips_source"] = prompt_chip_source(cfg.prompt_chips)
-        agent_dict["default_prompt_chips"] = [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
         response_agents.append(agent_dict)
-
-    if (
-        main_agent_config is not None
-        and main_agent_config.id not in scope_disabled_ids
-        and not any(agent["id"] == main_agent_config.id for agent in response_agents)
-    ):
-        raise AgentRegistryUnavailable(
-            "Required main agent could not be listed.",
-            operation="list_agents",
-            agent_id=main_agent_config.id,
-            agent_name=main_agent_config.name,
-        )
 
     logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
     return response_agents
@@ -230,6 +156,7 @@ def _model_info_dict(
             "supportsReasoning": reasoning is not None and reasoning.state in {"supported", "mandatory"},
             "reasoning": reasoning_capability_payload(reasoning),
             "supportsTextVerbosity": spec.supported_text_verbosity is not None,
+            "supportsJsonObjectResponseFormat": spec.supports_json_object_response_format,
             "supportsJsonSchemaResponseFormat": spec.supports_json_schema_response_format,
             "supportedSamplingParameters": sorted(spec.supported_sampling_params),
         },

@@ -140,7 +140,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     group="Agent Capabilities",
     icon="document_text",
     description=(
-        "Ask the user up to 3 structured questions and wait up to 300 seconds. "
+        "Ask the user up to 3 structured questions and wait for a response with no timeout by default. "
         "Each questions[] item must be an object {id, prompt, options?, allow_multiple?, allow_freeform?} "
         "— never bare strings. "
         "Use only when an action is hard to reverse and materially ambiguous, required access is missing, "

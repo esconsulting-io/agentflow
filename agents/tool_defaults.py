@@ -75,7 +75,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_weather_forecast",
         "get_youtube_transcript",
         "list_directory",
-        "list_knowledge_bases",
         "list_youtube_videos",
         "model_council",
         "model_election",
@@ -89,6 +88,9 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
+    "ResourceAuthorAgent": frozenset(
+        {"load_skill", "load_artifact_spec", "read_conversation", "read_file", "search_attachments"}
+    ),
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
     # small set of read-only context tools: read the conversation, load
     # artifact specs and skills, search the web/wiki for reference material,

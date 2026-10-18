@@ -2,8 +2,8 @@
 
 These cover the exact correctness gaps the fusion rewrite fixes:
 
-1. A chunk ingested into two KBs (same document_id+chunk_index) must appear
-   exactly once in the fused output, with provenance from both KBs.
+1. Distinct stored chunks remain separate evidence even when their text or
+   document metadata matches. Repeated hits for one stored chunk fuse once.
 2. A single KB routed through ``search_multiple_kbs`` must keep that KB's
    post-MMR/post-rerank order — fusion must not re-sort it away.
 3. Cross-KB ordering is decided by per-KB RANK, not by incommensurate raw
@@ -38,18 +38,18 @@ RRF_K = ReciprocalRankFusion().k
 
 
 def _doc(*, doc_id: str, chunk_index: int, content: str, **extra_meta: Any) -> Document:
-    """A search-result Document with canonical chunk-identity metadata."""
+    """Repeated fixtures for one stored chunk share its explicit row ID."""
     metadata: dict[str, Any] = {
         "document_id": doc_id,
         "chunk_index": chunk_index,
         "score": extra_meta.pop("score", 0.0),
     }
     metadata.update(extra_meta)
-    return Document(content=content, metadata=metadata)
+    return Document(id=f"{doc_id}:{chunk_index}", content=content, metadata=metadata)
 
 
-def test_identical_chunk_in_two_kbs_appears_once_with_both_provenance() -> None:
-    """Same document_id+chunk_index from 2 KBs → one fused entry, both KBs."""
+def test_same_stored_chunk_in_two_result_lists_fuses_with_both_provenance() -> None:
+    """Repeated hits for the exact same stored row combine their ranks."""
     shared_a = _doc(doc_id="handbook", chunk_index=3, content="PTO policy text")
     shared_b = _doc(doc_id="handbook", chunk_index=3, content="PTO policy text")
     only_a = _doc(doc_id="handbook", chunk_index=7, content="travel policy text")
@@ -72,35 +72,36 @@ def test_identical_chunk_in_two_kbs_appears_once_with_both_provenance() -> None:
     assert fused[1].metadata["rrf_score"] == pytest.approx(expected_only_a)
 
 
-def test_distinct_chunks_with_similar_content_are_not_fuzzy_deduplicated() -> None:
-    first = _doc(doc_id="policy", chunk_index=1, content="Manager approval is required before transfer.")
-    second = _doc(doc_id="policy", chunk_index=2, content="Manager approval is required before any transfer.")
+@pytest.mark.parametrize("fusion", ["hybrid", "multi_query", "cross_kb"])
+@pytest.mark.parametrize("same_text", [True, False])
+@pytest.mark.parametrize("with_metadata", [True, False])
+def test_distinct_stored_chunks_preserve_matching_source_evidence(
+    fusion: str, same_text: bool, with_metadata: bool
+) -> None:
+    metadata = {"document_id": "policy", "chunk_index": 0} if with_metadata else {}
+    first = Document(id="kb-a:source-a:0", content="Manager approval is required before transfer.", metadata=metadata)
+    second = Document(
+        id="kb-b:source-b:0",
+        content=first.content if same_text else "Manager approval is required before any transfer.",
+        metadata=metadata,
+    )
+    repeated = first.model_copy(deep=True)
+    if fusion == "hybrid":
+        results = ReciprocalRankFusion().fuse([(first, 0.9), (second, 0.8)], [(repeated, 0.7)])
+        documents = [document for document, _score in results]
+    elif fusion == "multi_query":
+        results = fuse_multi_query_results({"first": [(first, 0.9), (second, 0.8)], "second": [(repeated, 0.7)]})
+        documents = [document for document, _score in results]
+    else:
+        documents = fuse_cross_kb_results([("kb_a", [first, second]), ("kb_b", [repeated])])
 
-    fused = fuse_cross_kb_results([("kb_policy", [first, second])])
-
-    assert [(document.metadata["document_id"], document.metadata["chunk_index"]) for document in fused] == [
-        ("policy", 1),
-        ("policy", 2),
-    ]
+    assert [document.id for document in documents] == [first.id, second.id]
+    assert [document.content for document in documents] == [first.content, second.content]
 
 
-def test_missing_canonical_identity_uses_exact_content_hash_fallback() -> None:
-    first = Document(content="Exact shared passage", metadata={})
-    duplicate = Document(content="Exact shared passage", metadata={})
-    distinct = Document(content="Exact shared passage.", metadata={})
-
-    fused = fuse_cross_kb_results([("kb_a", [first]), ("kb_b", [duplicate, distinct])])
-
-    assert len(fused) == 2
-    shared = next(document for document in fused if document.content == "Exact shared passage")
-    assert shared.metadata["fusion_sources"] == ["kb_a", "kb_b"]
-
-
-def test_within_kb_rrf_deduplicates_by_canonical_chunk_identity() -> None:
+def test_within_kb_rrf_deduplicates_by_stored_chunk_id() -> None:
     semantic = _doc(doc_id="policy", chunk_index=3, content="Canonical passage", semantic_score=0.88)
-    semantic.id = "semantic-row-id"
     lexical = _doc(doc_id="policy", chunk_index=3, content="Canonical passage", fts_rank=0.12)
-    lexical.id = "lexical-row-id"
 
     fused = ReciprocalRankFusion().fuse([(semantic, 0.88)], [(lexical, 0.12)])
 
@@ -108,7 +109,7 @@ def test_within_kb_rrf_deduplicates_by_canonical_chunk_identity() -> None:
     assert fused[0][0].metadata["fusion_sources"] == ["semantic", "keyword"]
 
 
-def test_within_kb_rrf_counts_each_canonical_chunk_once_per_branch() -> None:
+def test_within_kb_rrf_counts_each_stored_chunk_once_per_branch() -> None:
     first = _doc(doc_id="policy", chunk_index=3, content="Canonical passage", semantic_score=0.88)
     duplicate = _doc(doc_id="policy", chunk_index=3, content="Canonical passage", semantic_score=0.86)
     distinct = _doc(doc_id="policy", chunk_index=4, content="Next passage", semantic_score=0.80)
@@ -121,7 +122,7 @@ def test_within_kb_rrf_counts_each_canonical_chunk_once_per_branch() -> None:
     assert fused[0][0].metadata["fusion_sources"] == ["semantic"]
 
 
-def test_multi_query_rrf_counts_each_canonical_chunk_once_per_query() -> None:
+def test_multi_query_rrf_counts_each_stored_chunk_once_per_query() -> None:
     first = _doc(doc_id="policy", chunk_index=3, content="Canonical passage")
     duplicate = _doc(doc_id="policy", chunk_index=3, content="Canonical passage")
     distinct = _doc(doc_id="policy", chunk_index=4, content="Next passage")
@@ -256,7 +257,7 @@ def test_rank_fusion_ignores_incommensurate_raw_scores() -> None:
 
     order = [(d.metadata["document_id"], d.metadata["chunk_index"]) for d in fused]
     # Rank-1 of each KB tie at 1/(k+1); deterministic tie-break by dedup key
-    # ("docid::kw::0" < "docid::sem::0"), then the rank-2 keyword chunk last.
+    # ("kw:0" < "sem:0"), then the rank-2 keyword chunk last.
     assert order == [("kw", 0), ("sem", 0), ("kw", 1)]
 
     rrf_by_key = {(d.metadata["document_id"], d.metadata["chunk_index"]): d.metadata["rrf_score"] for d in fused}
@@ -285,8 +286,8 @@ def test_multi_kb_interleave_by_rrf_with_deterministic_tiebreak() -> None:
     order = [(d.metadata["document_id"], d.metadata["chunk_index"]) for d in fused]
 
     # Rank-1 of every KB ties at 1/(k+1); tie-break by dedup key asc:
-    # "docid::a::0" < "docid::b::0" < "docid::c::0". Then rank-2 of a/b tie at
-    # 1/(k+2): "docid::a::1" < "docid::b::1".
+    # "a:0" < "b:0" < "c:0". Then rank-2 of a/b tie at
+    # 1/(k+2): "a:1" < "b:1".
     assert order == [("a", 0), ("b", 0), ("c", 0), ("a", 1), ("b", 1)]
 
     scores = [d.metadata["rrf_score"] for d in fused]

@@ -59,13 +59,20 @@ def _agent_display_name(agent: Any, overrides: dict[str, str]) -> str:
     )
 
 
-def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig | None:
-    """The reasoning intent this turn actually applies, in either contract."""
+def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig:
+    """The reasoning intent this turn actually applies, in either contract.
+
+    A request that carries neither field is not a request without an intent:
+    it applies the omitted intent, which is the only intent a model with no
+    reasoning controls can be given. Reading that absence as "no target" made
+    every selector change between two such models unrepresentable — the client
+    has no effort to send, so it could never satisfy a check that demanded one.
+    """
     if request.reasoning is not None:
         return request.reasoning
     if request.reasoning_effort is not None:
         return ReasoningConfig.from_legacy(request.reasoning_effort)
-    return None
+    return ReasoningConfig()
 
 
 def _invalid_chat_configuration_change(message: str) -> HTTPException:
@@ -119,10 +126,8 @@ def validate_applied_chat_configuration_changes(
     # ``reasoning_effort`` alongside ``reasoning``, so such a client could never
     # satisfy both at once.
     applied_reasoning = _applied_reasoning(request)
-    if request.model is None or applied_reasoning is None:
-        raise _invalid_chat_configuration_change(
-            "A model configuration change requires explicit model and reasoning targets."
-        )
+    if request.model is None:
+        raise _invalid_chat_configuration_change("A model configuration change requires the model this turn applies.")
     if model_change.to_id != request.model:
         raise _invalid_chat_configuration_change(
             "The requested model change does not match the model applied by this turn."
@@ -185,8 +190,6 @@ async def persist_applied_chat_configuration_changes_best_effort(
         if to_model is None:
             return
         applied_reasoning = _applied_reasoning(request)
-        if applied_reasoning is None:
-            raise ValueError("validated model configuration changes require a reasoning target")
         to_spec = get_model_spec(to_model)
         model_provider = extract_provider(to_model, default=None)
         from_model = model_change.from_id

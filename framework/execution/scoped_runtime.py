@@ -11,6 +11,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
+from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.tenant_llm_service import TenantModelPolicy
 
@@ -86,7 +87,9 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     Runtime-session authentication validates the scoped settings document
     before placing it on the principal, so this consumer only merges it.
     """
-    if not has_runtime_scope_context(principal):
+    # Tenant-mode integrations use the admin settings as the sole source of
+    # chat preferences, including sessions carrying legacy HQ/account overrides.
+    if extension_registry.uses_tenant_chat_settings() or not has_runtime_scope_context(principal):
         return user_settings
 
     effective_config = getattr(principal, "runtime_effective_config", None)
@@ -301,7 +304,10 @@ def _runtime_effective_resources(
         ),
         artifacts=_overlay_catalog_resources(
             configured=config_resources.artifacts,
-            bound=binding_resources.artifacts,
+            # Artifact bindings are sparse catalog overrides, just like skills.
+            # Preserve agent assignments unless an explicit resources.artifacts
+            # list narrows them; individual decisions still apply at runtime.
+            bound=None,
             decisions=decisions,
             field="artifacts",
         ),
@@ -404,6 +410,14 @@ def runtime_resource_is_enabled(
     explicit deny-all projection. Direct-ID consumers cannot rely only on
     sparse decisions because a valid empty projection has no per-resource row.
     """
+    from framework.agents.access import can_access_admin_agents
+    from framework.agents.resource_authoring import AUTHORING_ARTIFACT_TYPES, AUTHORING_SKILL_NAMES
+
+    if (
+        (resource_type == "skill" and resource_name in AUTHORING_SKILL_NAMES)
+        or (resource_type == "artifact_type" and resource_name in AUTHORING_ARTIFACT_TYPES)
+    ) and not can_access_admin_agents(principal):
+        return False
     decisions = runtime_resource_decisions(principal)
     normalized_type = _normalize_resource_type(resource_type)
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
@@ -513,6 +527,12 @@ def executable_is_enabled_by_runtime_decisions(
     """Check the executable plus its MCP server and integration dependencies."""
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
+    if role_value in {"agent", "sub_agent"}:
+        from framework.agents.access import agent_is_accessible
+        from framework.context.tool_context import get_auth_principal
+
+        if not agent_is_accessible(resource_name, get_auth_principal()):
+            return False
     resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,

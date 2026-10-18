@@ -49,7 +49,7 @@ dependencies = [
     "model2vec==0.8.2",
     "jsonschema[format-nongpl]>=4.23.0",
     "numpy>=2.0,<3.0",
-    "mcp>=1.28.1,<2",
+    "mcp>=1.30.0,<2",
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
@@ -103,9 +103,15 @@ constraint-dependencies = [
     # CVE-2026-7246: click.edit() command injection. Reaches us through
     # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
     "click>=8.3.3",
+    # CVE-2026-104851: ReferenceFileSystem renders untrusted templates without
+    # sandboxing. Reaches us through huggingface-hub.
+    "fsspec>=2026.6.0",
     # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
     # attributes. Reaches us via lxml[html-clean] through extruct / html-text.
     "lxml-html-clean>=0.4.5",
+    # CVE-2026-104874: Items-view set operations leak references in the C
+    # extension. Reaches us through aiohttp.
+    "multidict>=6.9.1",
     # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.

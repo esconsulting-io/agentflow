@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @asynccontextmanager
-async def cutover_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
+async def cutover_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True, tenant_funder=False):
     async with isolated_attempts(monkeypatch, legacy_cutoff=legacy_cutoff) as (sessions, database):
         from framework.budget.policy import BudgetPolicyDocument
         from framework.budget.policy_store import ensure_budget_policy_in_session
@@ -40,9 +40,17 @@ async def cutover_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
                 ),
             )
             await session.commit()
-        context = scope(uuid.uuid4().hex, independent=True)
+        if tenant_funder:
+            from framework.budget.providers import tenant_budget_context
+
+            context = tenant_budget_context("es268-disposable")
+        else:
+            context = scope(uuid.uuid4().hex, independent=True)
         fence = FunderFence(
-            TenantShardIdentity.from_tenant_database(environment="test", tenant_database="es268-disposable"),
+            TenantShardIdentity.from_tenant_database(
+                environment=f"test-{uuid.uuid4().hex}" if tenant_funder else "test",
+                tenant_database="es268-disposable",
+            ),
             canonical_budget_subject_key(context),
             datetime.now(timezone.utc).date().replace(day=1),
             uuid.uuid4(),

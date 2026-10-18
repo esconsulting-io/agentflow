@@ -73,9 +73,11 @@ def make_scope_key(
     """
 
     def _key() -> str:
+        from framework.agents.access import can_access_admin_agents
+
         agent_token = get_agent_id() or "_"
         scope = scope_getter()
-        policy_token = _runtime_policy_token()
+        policy_token = f"{_runtime_policy_token()}:admin:{can_access_admin_agents(get_auth_principal())}"
         if extra_scope_getter is None and scope is None:
             return f"agent:{agent_token}:scope:all:policy:{policy_token}"
         scope_token = _scope_token(scope)

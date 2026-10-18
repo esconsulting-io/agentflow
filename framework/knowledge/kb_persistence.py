@@ -41,6 +41,7 @@ def source_kb_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
     config = copy.deepcopy(source_config or {})
     config.pop("needs_reindex", None)
+    config.pop("website_crawl", None)
     website = config.get("website")
     if isinstance(website, dict):
         for volatile_key in (
@@ -62,7 +63,9 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
     prepared_embedding_model = getattr(kb, "_prepared_embedding_model", None)
     payload = {
         "source_type": kb.source_type,
-        "source_paths": list(kb.source_paths or []),
+        # File membership does not change how an existing document is processed.
+        # Source completeness is checked separately against indexed identities.
+        "source_paths": list(kb.source_paths or []) if kb.source_type in {"website", "url"} else [],
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,
@@ -113,6 +116,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "tenant": kb._tenant,
         "source_type": kb.source_type,
         "source_paths": list(kb.source_paths or []),
+        "chunkless_source_paths": sorted(kb._chunkless_source_paths),
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,
@@ -348,9 +352,11 @@ async def publish_provisional_website_ingestion(
                             true
                         ),
                         is_active = true,
+                        source_index_empty = false,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = CAST(:kb_id AS uuid)
                       AND is_active = false
+                      AND source_index_empty = false
                       AND (
                           CAST(:expected_updated_at AS timestamptz) IS NULL
                           OR updated_at = CAST(:expected_updated_at AS timestamptz)

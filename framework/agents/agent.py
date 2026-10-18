@@ -1053,6 +1053,10 @@ class Agent(PromptMixin, Executable):
         dispatch task's agent context. Bind at ``run`` entry so child tools resolve
         the child agent's resources, then restore the caller's context afterward.
         """
+        from framework.agents.access import can_access_admin_agents
+
+        if getattr(type(self), "_admin_only", False) and not can_access_admin_agents(get_auth_principal()):
+            raise PermissionError("Tenant admin permission required for this agent.")
         previous_agent_id = get_agent_id()
         previous_agent_name = get_agent_name()
         self._bind_agent_context()
@@ -3875,6 +3879,9 @@ class Agent(PromptMixin, Executable):
         requires_json_schema = (
             validated_response_format is not None and validated_response_format["type"] == "json_schema"
         )
+        requires_json_object = (
+            validated_response_format is not None and validated_response_format["type"] == "json_object"
+        )
         # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
         # unchanged — ``or self.config.max_turns`` would silently swap it for
         # the config default.
@@ -3896,6 +3903,7 @@ class Agent(PromptMixin, Executable):
                     get_tenant_id(),
                     current_model,
                     allow_fallback=normalized_model is None and validated_response_format is None,
+                    require_json_object=requires_json_object,
                     require_json_schema=requires_json_schema,
                 )
                 model_policy_result["requested_model"] = current_model

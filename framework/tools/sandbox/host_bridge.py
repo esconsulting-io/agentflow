@@ -137,7 +137,7 @@ class SandboxHostBridge:
         return {field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials}
 
     async def _custom_api_credentials(self, integration_id: str, tenant_id: str) -> dict[str, str]:
-        from framework.integrations.custom_api_connection import resolve_custom_api_key
+        from framework.integrations.custom_api_connection import CustomApiScopeDeniedError, resolve_custom_api_key
         from framework.integrations.custom_api_service import get_custom_api_integration_service
 
         definition = await get_custom_api_integration_service().get_runtime_definition(tenant_id, integration_id)
@@ -151,6 +151,13 @@ class SandboxHostBridge:
         credentials = {"base_url": definition.base_url, "auth_type": definition.auth_type}
         try:
             key = await resolve_custom_api_key(definition, tenant_id)
+        except CustomApiScopeDeniedError as exc:
+            raise ToolError(
+                str(exc),
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INTEGRATION_SCOPE_DISABLED",
+            ) from None
         except ValueError:
             raise ToolError(
                 "Custom API credential is not configured.",

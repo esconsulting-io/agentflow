@@ -53,6 +53,7 @@ class _SeedDatabase:
 class _GuardrailCatalogDatabase:
     def __init__(self) -> None:
         self.upserts: list[dict[str, object]] = []
+        self.assign_guardrails_if_absent_in_session = AsyncMock()
 
     def async_session_factory(self) -> _SeedSessionContext:
         return _GuardrailSessionContext()
@@ -81,6 +82,7 @@ def _llm_guardrail_definition(default_model: str) -> SimpleNamespace:
     return SimpleNamespace(
         id="11111111-1111-1111-1111-111111111111",
         slug="pii_detection",
+        assigned_by_default=True,
         label="PII detection",
         description="PII",
         stage="prompt",
@@ -114,6 +116,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_tenant_tools", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
+    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
     monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
@@ -154,6 +157,7 @@ async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monke
     monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_tenant_tools", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
+    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
     monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
@@ -249,7 +253,7 @@ async def test_guardrail_bootstrap_preserves_declared_model_when_none_is_enabled
     assert await tenant_bootstrap._sync_guardrail_catalog(db) == 1
 
     assert db.upserts[0]["default_model"] == "openai/gpt-5.4-mini"
-    seed.assert_awaited_once()
+    db.assign_guardrails_if_absent_in_session.assert_awaited_once()
     assert warning.call_args.kwargs["event"] == "tenant_bootstrap.guardrail_model_unavailable"
 
 

@@ -82,6 +82,9 @@ class _SessionContext:
 async def test_backfill_reembeds_mismatched_models_and_writes_vector_with_model_atomically(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    model = "bedrock/amazon.titan-embed-text-v2:0"
+    resolve = AsyncMock(return_value=model)
+    monkeypatch.setattr(backfill_memory_embeddings, "resolve_memory_embedding_model", resolve)
     session = _Session()
     db = SimpleNamespace(async_session_factory=lambda: _SessionContext(session))
     monkeypatch.setattr(backfill_memory_embeddings, "get_database", AsyncMock(return_value=db))
@@ -92,7 +95,7 @@ async def test_backfill_reembeds_mismatched_models_and_writes_vector_with_model_
 
     select_sql, select_params = session.calls[0]
     assert "content_embedding IS NULL OR content_embedding_model IS DISTINCT FROM :embedding_model" in select_sql
-    assert select_params["embedding_model"] == MEMORY_EMBEDDING_MODEL
+    assert select_params["embedding_model"] == model
     assert select_params["owner_user_id"] is None
     assert select_params["last_id"] is None
     assert "id > CAST(:last_id AS uuid)" in select_sql
@@ -111,11 +114,12 @@ async def test_backfill_reembeds_mismatched_models_and_writes_vector_with_model_
             "memory_id": "00000000-0000-4000-8000-000000000001",
             "content": "fact",
             "embedding": "[1.0,0.0]",
-            "embedding_model": MEMORY_EMBEDDING_MODEL,
+            "embedding_model": model,
         }
     ]
-    embed.assert_awaited_once_with(["fact"])
+    embed.assert_awaited_once_with(["fact"], model=model)
     session.commit.assert_awaited_once()
+    resolve.assert_awaited_once_with()
 
 
 async def test_backfill_dry_run_counts_all_pending_rows_without_embedding_or_writing(

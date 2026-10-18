@@ -365,7 +365,7 @@ def _group_kb_results(
                     snippet,
                     attrs={
                         "index": index,
-                        "filename": document_view.file_name,
+                        "file": document_view.file_name,
                         "type": "kb",
                         "id": chunk_view.citation_id,
                         "chunk_index": chunk_view.chunk_index,

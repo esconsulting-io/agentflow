@@ -660,7 +660,8 @@ async def test_raw_chat_usage_fails_when_usage_enqueue_does_not_commit():
     from framework.llm import litellm_service
 
     response = SimpleNamespace(
-        model="openai/gpt-5.4",
+        model="gpt-5.4-2026-03-05",
+        id="chatcmpl-raw-evidence",
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
     )
     record_usage = AsyncMock(return_value=False)
@@ -688,3 +689,7 @@ async def test_raw_chat_usage_fails_when_usage_enqueue_does_not_commit():
         )
 
     record_usage.assert_awaited_once()
+    payload = record_usage.await_args.kwargs
+    assert payload["served_model_name"] == "openai/gpt-5.4"
+    assert payload["metadata"]["provider_response_model"] == "gpt-5.4-2026-03-05"
+    assert payload["metadata"]["provider_response_id"] == "chatcmpl-raw-evidence"

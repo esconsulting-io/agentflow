@@ -886,7 +886,13 @@ async def test_register_javascript_tool_assigns_and_executes_for_target_agent(
             " * @param weights - Weight map\n",
             {
                 "type": "object",
-                "properties": {"weights": {"type": "string", "description": "Weight map"}},
+                "properties": {
+                    "weights": {
+                        "type": "object",
+                        "additionalProperties": {"type": "number"},
+                        "description": "Weight map",
+                    },
+                },
                 "required": ["weights"],
             },
             id="record-map",

@@ -56,6 +56,7 @@ class AgentGuardrail(BaseModel):
     allowed_models: list[str]
     cadence: Literal["every_turn", "first_message"]
     enabled: bool
+    mandatory: bool = False
     available_in_catalog: bool
     assigned: bool
     is_custom: bool
@@ -112,6 +113,7 @@ def _agent_guardrail_response(
                 "config_schema",
                 "cadence",
                 "enabled",
+                "mandatory",
                 "available_in_catalog",
                 "is_custom",
             )

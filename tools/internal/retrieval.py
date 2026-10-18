@@ -1,5 +1,4 @@
-"""Knowledge-base search tools: ``retrieval`` searches the KBs the calling agent may read, and
-``list_knowledge_bases`` lists them.
+"""Knowledge-base search: ``retrieval`` searches the KBs the calling agent may read.
 
 A KB is searchable when it is active and available, assigned to the calling agent (or in the run-scoped
 allowlist for context-less callers), readable by the calling principal under the owner/public/admin policy and
@@ -24,7 +23,6 @@ from litellm.exceptions import (
     Timeout as LiteLLMTimeout,
 )
 from pydantic import Field
-import sqlalchemy as sa
 
 from framework import tool
 from framework.context.tool_context import (
@@ -34,10 +32,11 @@ from framework.context.tool_context import (
     get_knowledge_bases,
     get_user_id,
 )
-from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
+from framework.database.migration_models import KnowledgeBaseModel
 from framework.exceptions import ToolError, ToolValidationError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
+from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_lookup import (
     KnowledgeBaseLoadFailure,
@@ -206,28 +205,6 @@ async def _resolve_searchable_knowledge_bases(requested_ids: list[str] | None) -
     return _KnowledgeBaseResolution(knowledge_bases, load_failures, unresolved_ids)
 
 
-async def _count_knowledge_base_contents(kb_ids: list[uuid.UUID]) -> dict[str, tuple[int, int]]:
-    """Return ``(file_count, chunk_count)`` for every KB id, zero for a KB with no chunks, in one query."""
-    from framework.database.connection import get_database
-
-    if not kb_ids:
-        return {}
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(
-                KnowledgeBaseModel.id,
-                sa.func.count(sa.distinct(KBDocumentModel.source_file)),
-                sa.func.count(KBDocumentModel.id),
-            )
-            .select_from(KnowledgeBaseModel)
-            .outerjoin(KBDocumentModel, KBDocumentModel.kb_id == KnowledgeBaseModel.id)
-            .where(KnowledgeBaseModel.id.in_(kb_ids))
-            .group_by(KnowledgeBaseModel.id)
-        )
-        return {str(kb_id): (int(file_count), int(chunk_count)) for kb_id, file_count, chunk_count in result.all()}
-
-
 def _encoded_chars(value: Any) -> int:
     """Length of ``value`` as the tool-event cap measures it."""
     return len(json.dumps(tool_result_to_jsonable(value), ensure_ascii=False, separators=(",", ":"), default=str))
@@ -295,12 +272,14 @@ def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> Retriev
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
-    icon="circle_stack",
+    icon="database",
     description=(
         "Search the knowledge bases assigned to you and return ranked passages with citations. Your KBs, with IDs and"
-        " descriptions, are listed in your context or by list_knowledge_bases. Pass KB IDs in knowledge_bases to "
+        " descriptions, are listed in your context. Pass KB IDs in knowledge_bases to "
         "narrow scope; omit it to search all of your KBs. Each result is a passage of consecutive chunks from one "
-        "document: matched=true marks the chunks that matched, the others are neighbouring context. Each chunk has "
+        "document. To search one file, copy its exact kb:// source into source. Hybrid/keyword lexical search "
+        "ANDs terms; use short queries, quoted phrases or OR alternatives. In each passage, "
+        "matched=true marks the chunks that matched, the others are neighbouring context. Each chunk has "
         "content, citation_id (cite claims with it), chunk_index and section; each passage has a source "
         "'kb://<kb_id>/<document_id>', and documents describes each source once (kb_name, file_name, document_title, "
         "modified_date, outline). To read a whole document, pass a passage's source unchanged to read_kb_document. "
@@ -317,6 +296,10 @@ async def retrieval(
     knowledge_bases: RetrievalKnowledgeBaseIds | None = None,
     limit: RetrievalLimit = _DEFAULT_RETRIEVAL_LIMIT,
     search_type: SearchType = "hybrid",
+    source: Annotated[
+        str | None,
+        Field(max_length=4096, description="Exact kb:// source to search; copy from the catalog or retrieval."),
+    ] = None,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for passages that answer a question.
@@ -324,7 +307,7 @@ async def retrieval(
     Args:
         query: What to find, as a question or key terms (at most 1000 characters). Keep KB names and scope out
             of it; put KB IDs in knowledge_bases.
-        knowledge_bases: IDs of the KBs to search (at most 20), from your context or list_knowledge_bases. Omit
+        knowledge_bases: IDs of the KBs to search (at most 20), from your context. Omit
             to search every KB assigned to you.
         limit: Maximum number of matching chunks to return, 1-20 (default 5).
         search_type: "hybrid" (default) for most questions; "keyword" for exact codes, part numbers, names or
@@ -341,6 +324,17 @@ async def retrieval(
     """
     query = _require_query(query)
     requested_ids = [str(kb_id) for kb_id in knowledge_bases] if knowledge_bases is not None else None
+    document_scope = None
+    if source is not None:
+        try:
+            document_scope = parse_kb_document_locator(source)
+        except ValueError as error:
+            raise ToolValidationError("source must be an exact kb:// document URI.", tool_name="retrieval") from error
+        if not _uuid_strings([document_scope[0]]) or (
+            requested_ids is not None and document_scope[0] not in requested_ids
+        ):
+            raise _source_not_found()
+        requested_ids = [document_scope[0]]
     logger.info(
         "[Retrieval] Starting",
         event="retrieval.started",
@@ -365,6 +359,8 @@ async def retrieval(
             log_retrieval_phase("kb_resolution", phase_started, kb_count=len(resolution.knowledge_bases))
             available_kbs = resolution.knowledge_bases
 
+            if document_scope is not None and not available_kbs and not resolution.load_failures:
+                raise _source_not_found()
             if not available_kbs and resolution.load_failures:
                 raise ToolError(
                     "The knowledge bases could not be loaded ("
@@ -388,6 +384,7 @@ async def retrieval(
                     query=_content_query_for_scope(query, available_kbs, explicit_scope=requested_ids is not None),
                     top_k=limit,
                     search_type=search_type,
+                    metadata_filters={"document_id": document_scope[1]} if document_scope is not None else None,
                     neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
                 )
                 result = await search_multiple_kbs(knowledge_bases=available_kbs, params=params, limit=limit)
@@ -482,59 +479,10 @@ async def retrieval(
         ) from e
 
 
-@tool(
-    label="List Knowledge Bases",
-    tags=["retrieval", "discovery"],
-    group="Agent Capabilities",
-    icon="circle_stack",
-    description="List available knowledge bases with metadata for targeted searching",
-)
-async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
-    """
-    List all available knowledge bases with metadata for discovery.
-
-    Use this to identify relevant knowledge bases before calling the
-    retrieval tool with specific knowledge_bases parameter.
-
-    Returns:
-        AsyncGenerator yielding dict with knowledge_bases list and metadata.
-    """
-    try:
-        records = await _list_readable_knowledge_base_records(None)
-        counts = await _count_knowledge_base_contents([record.id for record in records])
-        kb_list: list[dict[str, Any]] = []
-        for record in records:
-            config: dict[str, Any] = record.config
-            file_count, chunk_count = counts[str(record.id)]
-            entry: dict[str, Any] = {
-                "id": str(record.id),
-                "name": record.name,
-                "description": record.description,
-                "file_count": file_count,
-                "chunk_count": chunk_count,
-                "group": config["group"],
-                "tags": config["tags"],
-            }
-            if record.updated_at is not None:
-                entry["updated_at"] = record.updated_at.isoformat()
-            kb_list.append(entry)
-        kb_list.sort(key=lambda entry: entry["name"])
-        yield {"knowledge_bases": kb_list, "total_count": len(kb_list)}
-
-    except ToolError:
-        raise
-
-    except Exception as e:
-        safe_error = redact_text(str(e))
-        logger.error(
-            f"Error listing knowledge bases: {safe_error}",
-            event="list_knowledge_bases.failed",
-            data={"error_type": type(e).__name__},
-            exc_info=True,
-        )
-        raise ToolError(
-            f"Failed to list knowledge bases: {safe_error}",
-            tool_name="list_knowledge_bases",
-            error_type="KNOWLEDGE_BASE_LIST_ERROR",
-            is_retryable=False,
-        ) from e
+def _source_not_found() -> ToolError:
+    return ToolError(
+        "Source is outside the selected readable knowledge bases.",
+        tool_name="retrieval",
+        error_type="NOT_FOUND",
+        is_retryable=False,
+    )

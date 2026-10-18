@@ -19,7 +19,7 @@ pytestmark = [
 ]
 
 
-def _postgres_registry() -> tuple[TenantDatabaseRegistry, list[PostgreSQLDatabase]]:
+def _postgres_registry(*, managed: bool = True) -> tuple[TenantDatabaseRegistry, list[PostgreSQLDatabase]]:
     databases: list[PostgreSQLDatabase] = []
     database_url = make_url(os.environ["DATABASE_URL"])
     if database_url.drivername in {"postgres", "postgresql"}:
@@ -39,7 +39,7 @@ def _postgres_registry() -> tuple[TenantDatabaseRegistry, list[PostgreSQLDatabas
         return database
 
     settings = TenantDatabaseRegistrySettings(
-        enabled=True,
+        enabled=managed,
         tenant_admission_limit=1,
         process_admission_limit=1,
         admission_timeout_seconds=0.05,
@@ -86,3 +86,146 @@ async def test_postgres_checkout_blocks_eviction_saturates_quickly_and_recreates
     assert replacement is not database
     assert len(databases) == 2
     await registry.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [False, True])
+async def test_postgres_failure_cancellation_and_shutdown_return_borrowers(managed) -> None:
+    registry, _databases = _postgres_registry(managed=managed)
+    database = await registry.get_or_create("lifecycle-test")
+    factory = database.async_session_factory
+    entry = registry._entries["lifecycle-test"]
+    try:
+        from sqlalchemy.exc import DBAPIError
+
+        with pytest.raises(DBAPIError):
+            async with database.async_session_factory() as session:
+                await session.execute(text("SELECT 1 / 0"))
+        assert entry.checked_out == entry.active_leases == entry.pending_leases == 0
+
+        query_started = asyncio.Event()
+        from sqlalchemy import event
+
+        def before_query(_conn, _cursor, statement, _params, _context, _many):
+            if "pg_sleep" in statement:
+                query_started.set()
+
+        event.listen(database.engine.sync_engine, "before_cursor_execute", before_query)
+
+        async def slow_query():
+            async with database.async_session_factory() as session:
+                await session.execute(text("SELECT pg_sleep(30)"))
+
+        task = asyncio.create_task(slow_query())
+        try:
+            await query_started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            event.remove(database.engine.sync_engine, "before_cursor_execute", before_query)
+        assert entry.checked_out == entry.active_leases == entry.pending_leases == 0
+        async with database.async_session_factory() as session:
+            assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+            shutdown = asyncio.create_task(registry.shutdown())
+            await asyncio.sleep(0)
+            assert not shutdown.done(), "Shutdown disposed a pool with an active borrower"
+        await shutdown
+        assert entry.checked_out == 0
+        assert await registry.reset_after_shutdown()
+        with pytest.raises(RuntimeError, match="shutting down"):
+            async with factory():
+                pass
+        replacement = await registry.get_or_create("lifecycle-test")
+        assert replacement is not database
+        async with replacement.async_session_factory() as session:
+            assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+    finally:
+        await registry.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_real_pool_reports_checkout_and_hold_once_in_both_registry_modes(enabled, monkeypatch):
+    from collections import Counter
+
+    import framework.database.connection_metrics as connection_metrics
+    import framework.database.tenant_registry as registry_module
+
+    counts = Counter()
+    timings = Counter()
+
+    def increment(name, **_kwargs):
+        counts[name] += 1
+
+    def histogram(name, _value, **_kwargs):
+        timings[name] += 1
+
+    # Observe both owners: retaining the old registry emission would double
+    # the managed-mode counts and corrupt the reuse/open ratio.
+    for module in [connection_metrics, registry_module]:
+        monkeypatch.setattr(module, "safe_increment", increment)
+        monkeypatch.setattr(module, "safe_histogram", histogram)
+    registry, _ = _postgres_registry(managed=enabled)
+    try:
+        db = await registry.get_or_create("pool-metrics-owned")
+        async with db.async_session_factory() as session:
+            assert (await session.execute(text("SELECT 42"))).scalar_one() == 42
+        assert counts["database.connection.opened"] == 1
+        counts.clear()
+        timings.clear()
+        for _ in range(3):
+            async with db.async_session_factory() as session:
+                assert (await session.execute(text("SELECT 42"))).scalar_one() == 42
+        assert counts["database.pool.checkout"] == counts["database.pool.checkin"] == 3
+        assert timings["database.pool.connection_hold_seconds"] == 3
+        assert counts["database.connection.opened"] == 0
+        assert db.engine is not None and db.engine.pool.checkedout() == 0
+    finally:
+        await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_pool_diagnostic_rejects_budget_that_has_no_room_for_readiness():
+    from argparse import Namespace
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from scripts.benchmark_connection_pool import _run
+
+    url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+asyncpg")
+    probe = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with probe.connect() as connection:
+            maximum = int(await connection.scalar(text("SHOW max_connections")))
+    finally:
+        await probe.dispose()
+    result = await _run(
+        Namespace(
+            database_url_env="DATABASE_URL",
+            allow_remote=False,
+            baseline=1,
+            candidate=1,
+            capacity=1,
+            concurrency=1,
+            waves=2,
+            replicas=1,
+            workers=1,
+            tenant_pools=1,
+            vector_max=0,
+            reserved=0,
+            other_connections=maximum - 1,
+        )
+    )
+    assert result["fleet_budget"] == {
+        "peak_application_connections": 2,
+        "readiness_connections": 1,
+        "available_after_reserved_and_other_clients": 1,
+        "headroom": -1,
+        "status": "exceeds declared budget",
+    }
+    for profile in ("baseline", "candidate"):
+        counts = result[profile]["totals_after_dispose"]
+        assert counts["checkouts"] == counts["checkins"] == 2
+        assert counts["opens"] == counts["closes"] == 1

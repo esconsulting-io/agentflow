@@ -1,5 +1,7 @@
 """PowerPoint text extraction for knowledge ingestion (.pptx)."""
 
+from collections.abc import Iterable
+
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
@@ -15,29 +17,36 @@ async def read_powerpoint(file_path: str) -> tuple[str, dict]:
 
     def read_sync() -> tuple[str, dict]:
         from pptx import Presentation
+        from pptx.shapes.autoshape import Shape
+        from pptx.shapes.base import BaseShape
+        from pptx.shapes.graphfrm import GraphicFrame
+        from pptx.shapes.group import GroupShape
 
         presentation = Presentation(file_path)
 
         content_parts = []
         metadata = {"slide_count": len(presentation.slides), "slides": []}
 
+        def shape_text(shapes: Iterable[BaseShape]) -> list[str]:
+            parts = []
+            for shape in shapes:
+                if isinstance(shape, GroupShape):
+                    parts.extend(shape_text(shape.shapes))
+                elif isinstance(shape, GraphicFrame) and shape.has_table:
+                    for row in shape.table.rows:
+                        cells = [cell.text.strip() for cell in row.cells]
+                        if any(cells):
+                            parts.append(" | ".join(cells))
+                elif isinstance(shape, Shape) and shape.text.strip():
+                    parts.append(shape.text.strip())
+            return parts
+
         for slide_idx, slide in enumerate(presentation.slides):
-            slide_content = []
+            slide_content = shape_text(slide.shapes)
             slide_metadata = {
                 "slide_number": slide_idx + 1,
                 "layout_name": (slide.slide_layout.name if slide.slide_layout else "Unknown"),
             }
-
-            # Extract text from shapes
-            for shape in slide.shapes:
-                if hasattr(shape, "text") and shape.text.strip():
-                    slide_content.append(shape.text.strip())
-
-            # Extract notes if available
-            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
-                notes_text = slide.notes_slide.notes_text_frame.text.strip()
-                if notes_text:
-                    slide_content.append(f"[Speaker Notes: {notes_text}]")
 
             if slide_content:
                 slide_text = f"\n=== SLIDE {slide_idx + 1}: {slide_metadata['layout_name']} ===\n" + "\n".join(
