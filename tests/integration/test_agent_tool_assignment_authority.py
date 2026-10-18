@@ -126,9 +126,9 @@ async def _tool_updated_at(database: PostgreSQLDatabase, tool_name: str):
 async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch: pytest.MonkeyPatch) -> None:
     """A repeated no-op tool sync must not bump ``tools.updated_at``.
 
-    ``updated_at`` feeds ``_tool_authority_fingerprint``; an unconditional bump on
-    every startup would bust every cached agent-tree fingerprint fleet-wide and
-    force full rebuilds. Only a real description/config/active change may advance it.
+    ``updated_at`` records catalog modifications; an unconditional bump on every
+    startup would report changes where none occurred. Only a real
+    description/config/active change may advance it.
     """
     database = await _make_database()
     suffix = uuid4().hex

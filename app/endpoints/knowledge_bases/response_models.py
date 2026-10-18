@@ -9,6 +9,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
+from framework.plugins.contracts import ScopeRef
+
 SearchScoreKind = Literal["cosine_similarity", "bm25", "rrf"]
 ThresholdAppliedTo = Literal["all_results", "semantic_branch", "none"]
 
@@ -210,6 +212,9 @@ class KnowledgeBaseCreationOperationResponse(BaseModel):
     id: str
     name: str
     source_type: str
+    owner_protocol_version: int | None = Field(default=None, ge=1)
+    owner_intent: Literal["product_global", "selected_scope"] | None = None
+    owner_scope: ScopeRef | None = None
     knowledge_base_id: str | None = None
     status: str
     terminal_intent: str | None = None

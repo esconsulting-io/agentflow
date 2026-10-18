@@ -13,9 +13,10 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-VALID_PROVIDERS = {"openai", "anthropic", "google", "xai", "bedrock", "openrouter"}
+VALID_PROVIDERS = {"openai", "anthropic", "google", "xai", "bedrock", "openrouter", "cohere"}
 
 _PLATFORM_PROVIDER_API_KEY_ENV_NAMES = {
+    "cohere": "COHERE_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GEMINI_API_KEY",

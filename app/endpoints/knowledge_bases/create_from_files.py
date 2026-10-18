@@ -5,13 +5,14 @@ Focused endpoint for creating knowledge bases from uploaded files.
 Supports individual files and zip archives.
 """
 
+import asyncio
 import contextlib
 import hashlib
 import mimetypes
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any
+from typing import Any, cast
 import uuid
 
 from fastapi import Depends, File, Form, Header, HTTPException, Request, Response, UploadFile, status
@@ -19,11 +20,12 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_scope_path
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
+    parse_kb_metadata_field,
     parse_multi_vector_fields,
     resolve_overlap_percentage,
     validate_kb_animation_type_request,
@@ -45,13 +47,16 @@ from framework.knowledge.creation_runtime import (
     register_kb_in_registry,
 )
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
+from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
     LLMRateLimitExceeded,
     TenantBudgetExceeded,
     UserBudgetExceeded,
 )
-from framework.services.s3_service import TenantStorageNotProvisioned
+from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
+from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
     MAX_ZIP_COMPRESSION_RATIO,
@@ -60,7 +65,6 @@ from framework.utils.file_utils import (
     determine_source_type,
     resolve_kb_upload_dir,
     safe_extract_zip,
-    safe_upload_filename,
     save_temp_file,
     save_uploaded_files,
     validate_uploaded_files,
@@ -76,17 +80,25 @@ MAX_ARCHIVE_COMPRESSION_RATIO = MAX_ZIP_COMPRESSION_RATIO
 _OPERATIONAL_API_ERRORS = (
     BudgetEnforcementUnavailable,
     TenantStorageNotProvisioned,
+    TenantStorageUnavailable,
     TenantBudgetExceeded,
     UserBudgetExceeded,
     LLMRateLimitExceeded,
 )
 
 
-def _accepted_creation_operation_response(operation: dict[str, Any]) -> JSONResponse:
+def _accepted_creation_operation_response(
+    operation: dict[str, Any],
+    *,
+    retry_after_seconds: int | None = None,
+) -> JSONResponse:
     payload = KnowledgeBaseCreationOperationResponse.model_validate(operation)
+    headers = {"Location": f"/api/v1/knowledge-base-operations/{payload.id}"}
+    if retry_after_seconds is not None:
+        headers["Retry-After"] = str(retry_after_seconds)
     return JSONResponse(
         status_code=status.HTTP_202_ACCEPTED,
-        headers={"Location": f"/api/v1/knowledge-base-operations/{payload.id}"},
+        headers=headers,
         content=payload.model_dump(mode="json", exclude_none=True),
     )
 
@@ -190,14 +202,20 @@ def _prepare_durable_source_manifests(
     try:
         for index, (source_path, original_name) in enumerate(zip(saved_files, original_filenames, strict=True)):
             source = Path(source_path)
-            destination = staging_dir / f"{index:04d}-{source.name}"
+            digest = hashlib.sha256()
+            with source.open("rb") as source_file:
+                for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            checksum_sha256 = digest.hexdigest()
+            prefix = f"{index:04d}-{checksum_sha256[:16]}-"
+            suffix = Path(original_name).suffix
+            suffix = _truncate_utf8(suffix, min(32, 255 - len(prefix.encode())))
+            stem = original_name[: -len(Path(original_name).suffix)] if Path(original_name).suffix else original_name
+            stem = _truncate_utf8(stem, 255 - len(prefix.encode()) - len(suffix.encode()))
+            destination = staging_dir / f"{prefix}{stem}{suffix}"
             if source.resolve() != destination.resolve():
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 source.replace(destination)
-            digest = hashlib.sha256()
-            with destination.open("rb") as source_file:
-                for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
-                    digest.update(chunk)
             object_key = build_s3_key(
                 "temp",
                 "kb_creation_operations",
@@ -214,7 +232,7 @@ def _prepare_durable_source_manifests(
                     # fingerprint must be stable across identical replays.
                     source_definition={"filename": original_name, "storage": "s3"},
                     object_key=object_key,
-                    checksum_sha256=digest.hexdigest(),
+                    checksum_sha256=checksum_sha256,
                     media_type=mimetypes.guess_type(destination)[0],
                     size_bytes=destination.stat().st_size,
                 )
@@ -223,6 +241,186 @@ def _prepare_durable_source_manifests(
         shutil.rmtree(staging_dir.parent, ignore_errors=True)
         raise
     return staging_dir, staged_paths, manifests
+
+
+def _truncate_utf8(value: str, max_bytes: int) -> str:
+    """Fit text in a filesystem component without splitting a UTF-8 code point."""
+    encoded = value.encode()
+    if len(encoded) <= max_bytes:
+        return value
+    return encoded[:max_bytes].decode(errors="ignore")
+
+
+async def _upload_durable_source_manifests(
+    *,
+    s3_service: Any,
+    operation_id: str,
+    tenant_id: str,
+    staged_paths: list[Path],
+    manifests: list[Any],
+) -> bool:
+    """Upload sources only while this request holds durable custody."""
+    from framework.knowledge.creation import (
+        RETAINED_INPUT_ALREADY_PRESENT,
+        RETAINED_INPUT_UPLOAD_RENEW_SECONDS,
+        claim_retained_input_upload,
+        finish_retained_input_upload,
+        renew_retained_input_upload,
+    )
+
+    for staged_path, manifest in zip(staged_paths, manifests, strict=True):
+        lease_token = await claim_retained_input_upload(operation_id, tenant_id, manifest.object_key)
+        if lease_token == RETAINED_INPUT_ALREADY_PRESENT:
+            staged_path.unlink(missing_ok=True)
+            continue
+        if lease_token is None:
+            return False
+
+        async def renew_upload_lease(
+            *,
+            object_key: str = manifest.object_key,
+            upload_lease_token: str = lease_token,
+        ) -> None:
+            while True:
+                await asyncio.sleep(RETAINED_INPUT_UPLOAD_RENEW_SECONDS)
+                try:
+                    renewed = await renew_retained_input_upload(
+                        operation_id,
+                        tenant_id,
+                        object_key,
+                        upload_lease_token,
+                    )
+                except Exception:  # noqa: BLE001 - transient DB faults must not abandon executor custody
+                    logger.warning(
+                        f"Failed to renew retained-input upload lease; operation={operation_id}, key={object_key}"
+                    )
+                    continue
+                if not renewed:
+                    return
+
+        renewal_task = asyncio.create_task(renew_upload_lease())
+        settlement_delegated = False
+        executor_settled = True
+        try:
+            try:
+                upload_args = (
+                    str(staged_path),
+                    "temp",
+                    "kb_creation_operations",
+                    operation_id,
+                    "sources",
+                    staged_path.name,
+                )
+                upload_kwargs = {"metadata": {"operation_id": operation_id, "ownership": "retained_input"}}
+                start_file_upload = getattr(s3_service, "start_file_upload", None)
+                await_file_upload = getattr(s3_service, "await_file_upload", None)
+                if callable(start_file_upload) and callable(await_file_upload):
+                    pending_upload = start_file_upload(*upload_args, **upload_kwargs)
+                    try:
+                        uploaded_key = await cast(Any, await_file_upload)(pending_upload)
+                    except (Exception, asyncio.CancelledError):
+
+                        async def settle_abandoned_upload(
+                            *,
+                            upload: Any = pending_upload,
+                            storage: Any = s3_service,
+                            lease_renewal: asyncio.Task[None] = renewal_task,
+                            object_key: str = manifest.object_key,
+                            upload_lease_token: str = lease_token,
+                        ) -> None:
+                            async def wait_for_executor() -> None:
+                                await upload.completion
+
+                            try:
+                                with contextlib.suppress(Exception, asyncio.CancelledError):
+                                    await await_cancellation_safe(wait_for_executor())
+                            finally:
+                                outcome_known = upload.completion.done() and not upload.completion.cancelled()
+                                executor_succeeded = outcome_known and upload.completion.exception() is None
+                                lease_renewal.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await lease_renewal
+                                retry_delay = 0.25
+                                while True:
+                                    try:
+                                        accepted = await finish_retained_input_upload(
+                                            operation_id,
+                                            tenant_id,
+                                            object_key,
+                                            upload_lease_token,
+                                            succeeded=executor_succeeded,
+                                            executor_settled=outcome_known,
+                                        )
+                                    except Exception:  # noqa: BLE001 - custody verdict must survive transient DB faults
+                                        logger.warning(
+                                            "Failed to settle retained-input upload custody; "
+                                            f"operation={operation_id}, key={object_key}"
+                                        )
+                                        await asyncio.sleep(retry_delay)
+                                        retry_delay = min(retry_delay * 2, 30.0)
+                                        continue
+                                    if accepted is False and executor_succeeded:
+                                        try:
+                                            await storage.delete_file(object_key)
+                                        except Exception:  # noqa: BLE001 - recheck custody before retrying deletion
+                                            logger.warning(
+                                                "Failed to delete rejected late KB source upload; "
+                                                f"operation={operation_id}, key={object_key}"
+                                            )
+                                            await asyncio.sleep(retry_delay)
+                                            retry_delay = min(retry_delay * 2, 30.0)
+                                            continue
+                                    break
+
+                        fire_and_forget(
+                            settle_abandoned_upload(),
+                            description=f"settle abandoned KB source upload {operation_id}",
+                        )
+                        settlement_delegated = True
+                        raise
+                else:
+                    # Keep compatibility with lightweight test doubles and
+                    # third-party storage implementations.
+                    try:
+                        uploaded_key = await s3_service.upload_file(*upload_args, **upload_kwargs)
+                    except (TimeoutError, asyncio.CancelledError):
+                        executor_settled = False
+                        raise
+            finally:
+                if not settlement_delegated:
+                    renewal_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await renewal_task
+            if uploaded_key != manifest.object_key:
+                await s3_service.delete_file(uploaded_key)
+                raise RuntimeError("Source staging returned an unexpected object key")
+        except (Exception, asyncio.CancelledError):
+            if not settlement_delegated:
+                await finish_retained_input_upload(
+                    operation_id,
+                    tenant_id,
+                    manifest.object_key,
+                    lease_token,
+                    succeeded=False,
+                    executor_settled=executor_settled,
+                )
+            raise
+        accepted = await finish_retained_input_upload(
+            operation_id,
+            tenant_id,
+            manifest.object_key,
+            lease_token,
+            succeeded=True,
+        )
+        if accepted is False:
+            await s3_service.delete_file(manifest.object_key)
+            staged_path.unlink(missing_ok=True)
+            return False
+        if accepted is None:
+            staged_path.unlink(missing_ok=True)
+            return False
+        staged_path.unlink(missing_ok=True)
+    return True
 
 
 async def _transition_failed_staging_operation(
@@ -241,11 +439,14 @@ async def _transition_failed_staging_operation(
             category="source_unavailable",
             diagnostic_ref=diagnostic_ref,
             retain_inputs=False,
+            expected_status="staging",
         )
     except Exception:  # noqa: BLE001 - preserve the pollable operation on lifecycle infrastructure failure
         logger.exception(f"Failed to record KB staging failure; diagnostic_ref={diagnostic_ref}")
         return operation
 
+    if failed_operation["status"] != "cleanup_pending":
+        return failed_operation
     try:
         return await compensate_operation(operation["id"], tenant_id)
     except Exception:  # noqa: BLE001 - preserve the recorded failure when compensation must be retried
@@ -311,7 +512,7 @@ async def create_kb_from_files(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
+    selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if selected_scope_path is not None and not operations_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -319,11 +520,14 @@ async def create_kb_from_files(
         )
     if operations_enabled:
         idempotency_key = require_idempotency_key(idempotency_key)
+    target_kb_id = uuid.uuid4()
+    upload_staging_id = uuid.uuid4() if operations_enabled else target_kb_id
 
     opened_archive_files: list[Any] = []
     archive_temp_paths: list[str] = []
     archive_temp_dirs: list[str] = []
     kb: Any | None = None
+    retry_after_seconds: int | None = None
     try:
         overlap_percentage = resolve_overlap_percentage(
             chunk_size=chunk_size,
@@ -335,7 +539,7 @@ async def create_kb_from_files(
         validate_kb_icon_request(icon)
         validate_kb_animation_type_request(animation_type)
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
-        kb_meta = parse_json_field(kb_metadata, "kb_metadata")
+        kb_meta = parse_kb_metadata_field(kb_metadata)
         parsed_enrichment_schema = (
             parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
         )
@@ -350,6 +554,7 @@ async def create_kb_from_files(
             overlap_percentage=overlap_percentage,
             vector_db_type=vector_db_type,
             chunking_strategy=chunking_strategy,
+            owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
         )
         await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -407,8 +612,20 @@ async def create_kb_from_files(
 
         await validate_uploaded_files(all_files)
 
+        file_source_config: dict[str, Any] = {}
+        if any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
+            try:
+                image_text_config = await default_file_image_text_config(current_user.tenant_name)
+            except TenantModelPolicyError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            file_source_config = {"file": {"image_text": image_text_config.model_dump()}}
+
         # Save uploaded files
-        saved_files = await save_uploaded_files(all_files, name)
+        saved_files = await save_uploaded_files(
+            all_files,
+            tenant=current_user.tenant_name,
+            kb_id=str(upload_staging_id),
+        )
         _close_files(opened_archive_files)
         _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
         source_type = determine_source_type(saved_files)
@@ -416,9 +633,10 @@ async def create_kb_from_files(
         from framework.knowledge.creation import (
             CreationConflictError,
             CreationLimitError,
-            begin_operation,
+            begin_operation_with_status,
             compensate_operation,
             finalize_staging_operation,
+            get_operation,
         )
 
         if operations_enabled:
@@ -427,7 +645,11 @@ async def create_kb_from_files(
                 saved_files,
                 source_type=source_type,
                 operation_id=operation_id,
-                original_filenames=[safe_upload_filename(file_obj.filename) for file_obj in all_files],
+                original_filenames=[cast(str, file_obj.filename) for file_obj in all_files],
+            )
+            shutil.rmtree(
+                resolve_kb_upload_dir(tenant=current_user.tenant_name, kb_id=str(upload_staging_id)),
+                ignore_errors=True,
             )
             settings = {
                 "name": name,
@@ -457,14 +679,19 @@ async def create_kb_from_files(
             try:
                 from framework.services.s3_service import get_s3_service
 
+                assert idempotency_key is not None
                 s3_service = get_s3_service(current_user.tenant_name)
-                operation = await begin_operation(
+                # Refuse to accept retained inputs when the bucket policy
+                # cannot keep them for the advertised retry window.
+                await s3_service.validate_temporary_object_retention()
+                operation, operation_created = await begin_operation_with_status(
                     tenant_id=current_user.tenant_name,
                     actor_id=current_user.user_id,
                     idempotency_key=idempotency_key,
                     name=name,
                     source_type="archive" if archive is not None or archive_bytes is not None else "files",
                     settings=settings,
+                    source_processing_config=file_source_config,
                     manifests=manifests,
                     runtime_context={
                         "tenant_id": current_user.tenant_name,
@@ -483,42 +710,52 @@ async def create_kb_from_files(
                 )
                 if operation["status"] == "staging":
                     try:
-                        for staged_path, manifest in zip(staged_paths, manifests, strict=True):
-                            uploaded_key = await s3_service.upload_file(
-                                str(staged_path),
-                                "temp",
-                                "kb_creation_operations",
-                                str(operation_id),
-                                "sources",
-                                staged_path.name,
-                                metadata={"operation_id": str(operation_id), "ownership": "retained_input"},
-                            )
-                            if uploaded_key != manifest.object_key:
-                                raise RuntimeError("Source staging returned an unexpected object key")
-                            staged_path.unlink(missing_ok=True)
-                        operation = await finalize_staging_operation(
+                        upload_accepted = await _upload_durable_source_manifests(
+                            s3_service=s3_service,
                             operation_id=operation["id"],
                             tenant_id=current_user.tenant_name,
-                            actor_id=current_user.user_id,
+                            staged_paths=staged_paths,
                             manifests=manifests,
                         )
-                        if operation["status"] == "cleanup_pending":
-                            operation = await compensate_operation(operation["id"], current_user.tenant_name)
+                        if not upload_accepted:
+                            operation = await get_operation(operation["id"], current_user.tenant_name)
+                            if operation["status"] == "staging":
+                                retry_after_seconds = 2
+                        else:
+                            operation = await finalize_staging_operation(
+                                operation_id=operation["id"],
+                                tenant_id=current_user.tenant_name,
+                                actor_id=current_user.user_id,
+                                manifests=manifests,
+                            )
+                            if operation["status"] == "cleanup_pending":
+                                operation = await compensate_operation(operation["id"], current_user.tenant_name)
                     except Exception:  # noqa: BLE001 - all post-commit staging failures enter the durable lifecycle
                         diagnostic_ref = uuid.uuid4().hex
                         logger.exception(f"KB source staging failed; diagnostic_ref={diagnostic_ref}")
-                        operation = await _transition_failed_staging_operation(
-                            operation,
-                            tenant_id=current_user.tenant_name,
-                            diagnostic_ref=diagnostic_ref,
-                        )
+                        if operation_created:
+                            operation = await _transition_failed_staging_operation(
+                                operation,
+                                tenant_id=current_user.tenant_name,
+                                diagnostic_ref=diagnostic_ref,
+                            )
+                        else:
+                            try:
+                                operation = await get_operation(operation["id"], current_user.tenant_name)
+                            except Exception:  # noqa: BLE001 - preserve the accepted replay response on read failure
+                                logger.exception(
+                                    "Failed to refresh KB creation replay after upload error; "
+                                    f"diagnostic_ref={diagnostic_ref}"
+                                )
+                            if operation["status"] == "staging":
+                                retry_after_seconds = 2
             except CreationConflictError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except CreationLimitError as exc:
                 raise HTTPException(status_code=429, detail=str(exc)) from exc
             finally:
                 shutil.rmtree(staging_dir.parent, ignore_errors=True)
-            return _accepted_creation_operation_response(operation)
+            return _accepted_creation_operation_response(operation, retry_after_seconds=retry_after_seconds)
 
         # Create KB instance
         kb = create_kb_instance(
@@ -551,11 +788,14 @@ async def create_kb_from_files(
             is_public=True,
             created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
+            source_config=file_source_config,
+            owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
+            kb_id=str(target_kb_id),
         )
 
         # Persist and index the KB (S3 upload + chunking + enrichment + embedding + vector storage)
         # Enrichment happens during chunking if enabled (cached, async)
-        await process_and_index_kb(kb)
+        await process_and_index_kb(kb, original_filenames=[cast(str, file_obj.filename) for file_obj in all_files])
 
         # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)
@@ -599,7 +839,11 @@ async def create_kb_from_files(
 
         if kb is not None:
             try:
-                cleanup_result = await delete_kb_resources_by_identity(kb_id=kb.id, kb_name=kb.name)
+                cleanup_result = await delete_kb_resources_by_identity(
+                    kb_id=kb.id,
+                    kb_name=kb.name,
+                    include_legacy_uploads=False,
+                )
                 if not cleanup_result.verified:
                     logger.error(
                         "Failed file-upload KB creation left cleanup work pending",
@@ -615,7 +859,10 @@ async def create_kb_from_files(
 
         # Cleanup on error
         try:
-            dir_path = resolve_kb_upload_dir(name)
+            dir_path = resolve_kb_upload_dir(
+                tenant=current_user.tenant_name,
+                kb_id=str(upload_staging_id),
+            )
             if dir_path.exists():
                 shutil.rmtree(dir_path, ignore_errors=True)
         except OSError as cleanup_error:

@@ -836,6 +836,7 @@ class Executable(ABC):
         from framework.observability.llmobs import (
             annotate_llmobs_span,
             build_llmobs_context_tags,
+            mark_llmobs_span_error,
             sanitize_llmobs_value,
             start_llmobs_span,
         )
@@ -887,6 +888,14 @@ class Executable(ABC):
                 error_type=type(exc).__name__,
                 error_message=str(exc),
             )
+            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                mark_llmobs_span_error(
+                    span=llmobs_handle.span if llmobs_handle is not None else None,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+            if llmobs_handle is not None:
+                llmobs_handle.close()
             if _obs_span_cm is not None and not _obs_span_closed:
                 with contextlib.suppress(Exception):
                     _obs_span_cm.__exit__(*sys.exc_info())
@@ -903,6 +912,14 @@ class Executable(ABC):
                 error_type=type(exc).__name__,
                 error_message=str(exc),
             )
+            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                mark_llmobs_span_error(
+                    span=llmobs_handle.span if llmobs_handle is not None else None,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+            if llmobs_handle is not None:
+                llmobs_handle.close()
             if _obs_span_cm is not None and not _obs_span_closed:
                 with contextlib.suppress(Exception):
                     _obs_span_cm.__exit__(type(exc), exc, exc.__traceback__)
@@ -1020,6 +1037,11 @@ class Executable(ABC):
                     )
                     is_reasoning_delta = is_reasoning_content_type(content_type)
                     if is_this_call and event.type == EventType.DELTA and event.content is not None:
+                        if event_additional_data.get("guardrail_block") is True:
+                            full_result.clear()
+                            full_result_segments.clear()
+                            current_result_segment = None
+                            saw_non_string_result_delta = False
                         if is_reasoning_delta:
                             if not is_tool_called_sub_agent:
                                 full_reasoning_result.append(event.content)
@@ -1338,6 +1360,12 @@ class Executable(ABC):
                         }
                     )
                 )
+                if execution_status == "failed":
+                    mark_llmobs_span_error(
+                        span=llmobs_handle.span,
+                        error_type=terminal_error_type,
+                        error_message=terminal_error_message,
+                    )
                 with contextlib.suppress(Exception):
                     annotate_llmobs_span(
                         span=llmobs_handle.span,
@@ -1350,6 +1378,12 @@ class Executable(ABC):
 
             # Close observability span and emit metrics
             try:
+                if execution_status == "failed":
+                    mark_llmobs_span_error(
+                        span=_obs_span,
+                        error_type=terminal_error_type,
+                        error_message=terminal_error_message,
+                    )
                 _tag_span("success", success)
                 if hasattr(_obs_span, "set_metric"):
                     _obs_span.set_metric("duration_ms", duration * 1000)
@@ -1379,7 +1413,12 @@ class Executable(ABC):
                 pass
 
             # Failed/cancelled root agent runs: clear stale response chain and persist terminal metrics.
-            if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
+            if (
+                not success
+                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+                and parent_call_id is None
+                and context.conversation_id
+            ):
                 context.custom_metrics.pop("last_response_id", None)
                 context.custom_metrics.pop("last_response_provider", None)
                 context.custom_metrics.pop("last_response_model", None)

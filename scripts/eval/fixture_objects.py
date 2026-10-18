@@ -93,17 +93,6 @@ def _contacts_for_account(account_id: str, contacts: dict[str, Any]) -> list[tup
     ]
 
 
-def _compact_fixture_contact(contact_id: str, contact: dict[str, Any]) -> dict[str, Any]:
-    payload: dict[str, Any] = {"id": contact_id, "name": contact["name"]}
-    if email := contact.get("email"):
-        payload["email"] = email
-    if account_id := contact.get("account_id"):
-        payload["accountId"] = account_id
-    if title := contact.get("title"):
-        payload["title"] = title
-    return payload
-
-
 _EVAL_REFERENCE_ISO = CORE_FIXTURE_REFERENCE_DATETIME.isoformat()
 
 
@@ -276,7 +265,7 @@ def _account_information_payload(
     contacts: dict[str, Any],
 ) -> dict[str, Any]:
     key_contacts = [
-        _compact_fixture_contact(contact_id, contact)
+        _contact_record_payload(contact_id, contact)
         for contact_id, contact in _contacts_for_account(account_id, contacts)
     ]
     payload: dict[str, Any] = {"account": _account_record_payload(account_id, account)}
@@ -1614,13 +1603,6 @@ def build_knowledge_interactions(
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
 
-    interactions.append(
-        read_interaction(
-            "list_knowledge_bases",
-            {"knowledge_bases": knowledge["knowledge_bases"]},
-            is_default=True,
-        )
-    )
     launch_body = f"path: projects/launch.md\nupdated_at: {launch['updated_at']}\n\n{launch['content']}"
     interactions.extend(
         [

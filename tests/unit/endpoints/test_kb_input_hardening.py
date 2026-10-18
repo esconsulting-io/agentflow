@@ -48,3 +48,24 @@ def test_validate_website_crawl_config_accepts_bounds() -> None:
         processors.MAX_KB_CRAWL_PAGES,
         processors.MAX_KB_CRAWL_DELAY_SECONDS,
     )
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        '{"ownership_quarantine": {"manifest_digest": "forged"}}',
+        '{"ownership_classification": {"manifest_digest": "forged"}}',
+        '{"ownership_future_receipt": true}',
+        '{"managed_by": "system_kb"}',
+    ],
+)
+def test_kb_metadata_rejects_reserved_ownership_keys(metadata: str) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        processors.parse_kb_metadata_field(metadata)
+
+    assert exc_info.value.status_code == 400
+    assert "reserved ownership" in exc_info.value.detail
+
+
+def test_kb_metadata_accepts_ordinary_tenant_metadata() -> None:
+    assert processors.parse_kb_metadata_field('{"location": "downtown"}') == {"location": "downtown"}

@@ -10,6 +10,7 @@ No database required -- all external dependencies are mocked.
 """
 
 import contextlib
+from datetime import datetime, timezone
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -18,7 +19,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
-from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.llm.litellm_service import ProviderChargePlan, _BudgetReservationBundle
 from framework.llm.utils import extract_provider
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
@@ -173,14 +174,8 @@ class TestResolveLiteLLMCredentials:
 
     @pytest.fixture
     def service(self, monkeypatch):
-        from config import settings as config_settings
         from framework.services.tenant_llm_service import TenantLLMService
 
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_INSTALLATION_ID",
-            "a7c25862-630b-48d7-9af8-ed83afbcfb51",
-        )
         svc = TenantLLMService()
         svc.secrets_manager = MagicMock()
         return svc
@@ -245,13 +240,7 @@ class TestResolveLiteLLMCredentials:
     async def test_platform_billing_scope_is_shared_across_tenants_and_version_tracks_rotation(
         self, service, monkeypatch
     ):
-        from config import settings as config_settings
 
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_INSTALLATION_ID",
-            "a7c25862-630b-48d7-9af8-ed83afbcfb51",
-        )
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform-old")
 
@@ -261,120 +250,24 @@ class TestResolveLiteLLMCredentials:
         service.secrets_manager.get_api_key.return_value = "sk-platform-rotated"
         rotated = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
 
-        assert tenant_a.billing_scope_id == tenant_b.billing_scope_id
-        assert tenant_a.credential_version_id == tenant_b.credential_version_id
+        assert tenant_a.billing_scope_id != tenant_b.billing_scope_id
+        assert tenant_a.credential_version_id != tenant_b.credential_version_id
         assert rotated.billing_scope_id == tenant_a.billing_scope_id
         assert rotated.credential_version_id != tenant_a.credential_version_id
         assert "sk-platform" not in tenant_a.credential_version_id
         assert "sk-platform" not in rotated.credential_version_id
 
-    async def test_platform_billing_identity_is_registered_before_credentials_return(self, service, monkeypatch):
-        from config import settings as config_settings
-        from framework.services import tenant_llm_service
-
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_CONTROL_DATABASE_URL",
-            "postgresql+asyncpg://control/agentflow",
-        )
-        monkeypatch.setattr(config_settings, "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", frozenset())
-        register_scope = AsyncMock()
-        register_version = AsyncMock()
-        monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-        monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", register_version)
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-
-        assert resolved.billing_scope_kind == "platform"
-        assert resolved.pricing_authorization == "scope_bound"
-        scope = register_scope.await_args.args[0]
-        version = register_version.await_args.args[0]
-        assert scope.provider == "openai"
-        assert scope.scope_kind == "platform"
-        assert scope.pricing_authorization == "scope_bound"
-        assert scope.billing_scope_id == resolved.billing_scope_id
-        assert version.billing_scope_id == resolved.billing_scope_id
-        assert version.credential_version_id == resolved.credential_version_id
-        assert register_scope.await_count == 1
-        assert register_version.await_count == 1
-
-    async def test_platform_standard_list_authorization_requires_explicit_operator_configuration(
-        self, service, monkeypatch
-    ):
-        from config import settings as config_settings
-        from framework.services import tenant_llm_service
-
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_CONTROL_DATABASE_URL",
-            "postgresql+asyncpg://control/agentflow",
-        )
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
-            frozenset({"openai"}),
-        )
-        register_scope = AsyncMock()
-        monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-        monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", AsyncMock())
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-
-        assert resolved.pricing_authorization == "standard_list"
-        assert register_scope.await_args.args[0].pricing_authorization == "standard_list"
-
-    async def test_local_development_uses_one_stable_non_persisted_installation_scope(self, service, monkeypatch):
-        from config import settings as config_settings
-        from framework.services import tenant_llm_service
-
-        monkeypatch.setattr(config_settings, "AGENTFLOW_INSTALLATION_ID", "")
-        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
-        monkeypatch.setattr(config_settings.settings, "ENVIRONMENT", "dev")
-        monkeypatch.setattr(config_settings.settings, "LOCAL_DEVELOPMENT", False)
-        register_scope = AsyncMock()
-        register_version = AsyncMock()
-        monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-        monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", register_version)
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        first = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-        second = await service.resolve_litellm_credentials("tenant-b", "openai/gpt-5.4-mini")
-
-        assert first.billing_scope_id == second.billing_scope_id
-        register_scope.assert_not_awaited()
-        register_version.assert_not_awaited()
-
-    async def test_non_local_platform_resolution_requires_an_explicit_installation_id(self, service, monkeypatch):
+    @pytest.mark.parametrize("control_url", ["", "postgresql://unreachable.invalid/control"])
+    async def test_deployed_resolution_needs_no_installation_identity(self, service, monkeypatch, control_url):
         from config import settings as config_settings
 
-        monkeypatch.setattr(config_settings, "AGENTFLOW_INSTALLATION_ID", "")
-        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
+        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", control_url)
         monkeypatch.setattr(config_settings.settings, "ENVIRONMENT", "production")
-        monkeypatch.setattr(config_settings.settings, "LOCAL_DEVELOPMENT", False)
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        with pytest.raises(RuntimeError, match="AGENTFLOW_INSTALLATION_ID"):
-            await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-
-    async def test_control_backed_local_resolution_still_requires_an_explicit_installation_id(
-        self, service, monkeypatch
-    ):
-        from config import settings as config_settings
-
-        monkeypatch.setattr(config_settings, "AGENTFLOW_INSTALLATION_ID", "")
-        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://control")
-        monkeypatch.setattr(config_settings.settings, "ENVIRONMENT", "dev")
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        with pytest.raises(RuntimeError, match="AGENTFLOW_INSTALLATION_ID"):
-            await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        credentials = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        assert credentials.billing_scope_id.startswith("pbs_")
+        assert credentials.credential_version_id.startswith("pcv_")
 
     async def test_byo_scope_survives_key_rotation_while_credential_version_changes(self, service):
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
@@ -406,86 +299,6 @@ class TestResolveLiteLLMCredentials:
         assert "sk-byo" not in original.credential_version_id
         assert service._fetch_active_provider_config.await_count == 2
 
-    async def test_byo_billing_identity_is_registered_with_configuration_owned_scope(self, service, monkeypatch):
-        from config import settings as config_settings
-        from framework.services import tenant_llm_service
-
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_CONTROL_DATABASE_URL",
-            "postgresql+asyncpg://control/agentflow",
-        )
-        register_scope = AsyncMock()
-        register_version = AsyncMock()
-        monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-        monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", register_version)
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._fetch_active_provider_config = AsyncMock(
-            return_value=SimpleNamespace(
-                uuid="7697b263-59c6-498e-9130-b5ad9897202c",
-                encrypted_api_key="encrypted",
-                pricing_authorization="standard_list",
-            )
-        )
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.decrypt.return_value = "sk-byo"
-
-        resolved = await service.resolve_litellm_credentials("tenant-a", "anthropic/claude-sonnet-4-5")
-
-        assert resolved.billing_scope_kind == "byo"
-        assert resolved.pricing_authorization == "standard_list"
-        scope = register_scope.await_args.args[0]
-        version = register_version.await_args.args[0]
-        assert scope.provider == "anthropic"
-        assert scope.scope_kind == "byo"
-        assert scope.pricing_authorization == "standard_list"
-        assert scope.billing_scope_id == resolved.billing_scope_id
-        assert version.billing_scope_id == resolved.billing_scope_id
-        assert version.credential_version_id == resolved.credential_version_id
-
-    async def test_control_store_failure_fails_closed_before_credentials_return(self, service, monkeypatch):
-        from config import settings as config_settings
-        from framework.services import tenant_llm_service
-
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_CONTROL_DATABASE_URL",
-            "postgresql+asyncpg://control/agentflow",
-        )
-        register_scope = AsyncMock(side_effect=RuntimeError("control database unavailable"))
-        register_version = AsyncMock()
-        monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-        monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", register_version)
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        with pytest.raises(RuntimeError, match="control database unavailable"):
-            await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-
-        register_version.assert_not_awaited()
-
-    async def test_credential_version_store_failure_also_fails_closed(self, service, monkeypatch):
-        from config import settings as config_settings
-        from framework.services import tenant_llm_service
-
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_CONTROL_DATABASE_URL",
-            "postgresql+asyncpg://control/agentflow",
-        )
-        register_scope = AsyncMock()
-        register_version = AsyncMock(side_effect=RuntimeError("credential version unavailable"))
-        monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-        monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", register_version)
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        with pytest.raises(RuntimeError, match="credential version unavailable"):
-            await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-
-        assert register_scope.await_count == 1
-        assert register_version.await_count == 1
-
     async def test_platform_openrouter_uses_canonical_key_and_request_metadata(self, service, monkeypatch):
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-openrouter")
@@ -506,7 +319,7 @@ class TestResolveLiteLLMCredentials:
                 "X-OpenRouter-Title": "AgentFlow",
             },
         }
-        assert resolved.pricing_authorization == "scope_bound"
+        assert resolved.pricing_authorization == "standard_list"
 
     async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
@@ -535,7 +348,10 @@ class TestResolveLiteLLMCredentials:
         assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
 
     async def test_bedrock_byo_aws_credentials_return_aws_fields(self, service):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.services.tenant_llm_service import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         service._fetch_active_provider_config = AsyncMock(
@@ -710,7 +526,7 @@ class TestResolveLiteLLMCredentials:
         first = await service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
         second = await service.resolve_litellm_credentials("tenant-b", "bedrock/amazon.nova-lite-v1:0")
 
-        assert first.billing_scope_id == second.billing_scope_id
+        assert first.billing_scope_id != second.billing_scope_id
         assert first.credential_version_id != second.credential_version_id
         assert payer_components.call_args_list == [call("us-west-2"), call("us-west-2")]
         for payer_fact in ("111111111111", "222222222222", "ASIAONE", "secret-two", "token-two"):
@@ -975,6 +791,177 @@ class TestResolveLiteLLMCredentials:
         ]
         assert calls == [{"maxResults": 1000}, {"maxResults": 1000, "nextToken": "page-2"}]
 
+    def test_bedrock_target_verification_uses_exact_apis_without_scanning_inventory(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        calls: list[tuple[str, str]] = []
+
+        class FakeBedrockClient:
+            def list_foundation_models(self):
+                raise AssertionError("runtime access verification must not scan the provider inventory")
+
+            def list_inference_profiles(self, **kwargs):
+                calls.append(("profiles", str(kwargs["maxResults"])))
+                return {
+                    "inferenceProfileSummaries": [
+                        {
+                            "inferenceProfileId": "us.anthropic.claude-sonnet-4-6",
+                            "status": "ACTIVE",
+                        },
+                        {
+                            "inferenceProfileId": "us.anthropic.unrelated",
+                            "status": "ACTIVE",
+                        },
+                    ]
+                }
+
+            def get_foundation_model_availability(self, *, modelId):
+                calls.append(("foundation", modelId))
+                return {
+                    "authorizationStatus": "AUTHORIZED",
+                    "entitlementAvailability": "AVAILABLE",
+                    "regionAvailability": "AVAILABLE",
+                    "agreementAvailability": {"status": "AVAILABLE"},
+                }
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: FakeBedrockClient(),
+        )
+        target_ids = [
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+            "bedrock/us.anthropic.not-visible",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        ]
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm._is_supported_bedrock_model",
+            lambda model_id: model_id in target_ids,
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            ),
+            target_ids,
+        )
+
+        assert {model.id for model in models} == {
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        }
+        assert calls == [
+            ("profiles", "1000"),
+            ("foundation", "anthropic.claude-3-5-haiku-20241022-v1:0"),
+        ]
+
+    async def test_bedrock_target_verification_cache_is_scoped_to_exact_target_set(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+            BedrockDiscoveredModel,
+        )
+
+        calls: list[frozenset[str]] = []
+
+        async def discover(_credentials, *, target_model_ids=None):
+            targets = frozenset(target_model_ids or ())
+            calls.append(targets)
+            return [BedrockDiscoveredModel(id=model_id) for model_id in sorted(targets)]
+
+        monkeypatch.setattr(service._bedrock_discovery, "discover_from_payload", discover)
+        credentials = BedrockCredentialPayload(
+            auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            aws_region="us-west-2",
+            aws_access_key_id="AKIATEST",
+            aws_secret_access_key="secret-test",
+        )
+        first_targets = ["bedrock/us.anthropic.claude-sonnet-4-6"]
+        second_targets = ["bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"]
+
+        first = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=first_targets,
+        )
+        repeated = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=list(reversed(first_targets)),
+        )
+        second = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=second_targets,
+        )
+
+        assert [model.id for model in first] == first_targets
+        assert repeated == first
+        assert [model.id for model in second] == second_targets
+        assert calls == [frozenset(first_targets), frozenset(second_targets)]
+
+    def test_bedrock_foundation_target_verification_bounds_remote_concurrency(
+        self,
+        service,
+        monkeypatch,
+    ):
+        import threading
+
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        target_ids = [f"bedrock/vendor.model-{index}" for index in range(16)]
+        barrier = threading.Barrier(8)
+        lock = threading.Lock()
+        active = 0
+        max_active = 0
+        calls = 0
+
+        def verify_foundation(_client, _raw_model_id):
+            nonlocal active, calls, max_active
+            with lock:
+                active += 1
+                calls += 1
+                max_active = max(max_active, active)
+            barrier.wait(timeout=1)
+            with lock:
+                active -= 1
+            return True
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: object(),
+        )
+        monkeypatch.setattr("framework.services.bedrock_llm._is_supported_bedrock_model", lambda _model_id: True)
+        monkeypatch.setattr(
+            service._bedrock_discovery,
+            "_bedrock_foundation_model_is_available",
+            verify_foundation,
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            ),
+            target_ids,
+        )
+
+        assert {model.id for model in models} == set(target_ids)
+        assert calls == 16
+        assert max_active == 8
+
     async def test_discover_tenant_bedrock_models_requires_saved_credentials(self, service):
         service._get_tenant_bedrock_credentials = AsyncMock(return_value=None)
 
@@ -1159,7 +1146,6 @@ class TestKeyCaching:
                 "openai",
                 "sk-new",
                 "user-1",
-                pricing_authorization="standard_list",
             )
 
         # The decrypted key cache should be invalidated.
@@ -1203,55 +1189,6 @@ class TestKeyCaching:
         assert saved.allowed_models == [retained]
         assert saved.pricing_authorization == "standard_list"
         service._validate_model_list.assert_not_called()
-
-    async def test_existing_provider_pricing_authorization_cannot_change(self, service):
-        existing = SimpleNamespace(
-            uuid="openai-config",
-            provider="openai",
-            key_source="tenant",
-            encrypted_api_key="encrypted-old-key",
-            allowed_models=[],
-            model_preferences=None,
-            key_fingerprint=service._key_metadata("sk-same")[1],
-            pricing_authorization="standard_list",
-        )
-        result = MagicMock()
-        result.scalar_one_or_none.return_value = existing
-        session = MagicMock()
-        session.execute = AsyncMock(return_value=result)
-        session.commit = AsyncMock()
-        session.refresh = AsyncMock()
-        session.__aenter__ = AsyncMock(return_value=session)
-        session.__aexit__ = AsyncMock(return_value=False)
-        database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
-
-        @contextlib.asynccontextmanager
-        async def database_for_tenant(_tenant_id: str):
-            yield database
-
-        service._database_for_tenant = database_for_tenant
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.encrypt.return_value = "encrypted-new-envelope"
-        service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
-
-        with pytest.raises(ValueError, match="pricing authorization cannot be changed"):
-            await service.save_tenant_key(
-                "tenant-a",
-                "openai",
-                "sk-same",
-                "user-1",
-                pricing_authorization="scope_bound",
-            )
-
-    def test_migrated_provider_requires_one_explicit_pricing_choice(self, service):
-        existing = SimpleNamespace(pricing_authorization="unconfigured")
-
-        with pytest.raises(ValueError, match="requires standard_list or scope_bound"):
-            service._configuration_pricing_authorization(existing, None)
-
-        assert service._configuration_pricing_authorization(existing, "standard_list") == "standard_list"
-        assert service._configuration_pricing_authorization(existing, "scope_bound") == "scope_bound"
 
     async def test_bedrock_rotation_without_allowed_models_preserves_existing_unavailable_id(self, service):
         from framework.services.bedrock_llm import (
@@ -1360,7 +1297,6 @@ class TestKeyCaching:
                 "openai",
                 "sk-new",
                 "user-1",
-                pricing_authorization="standard_list",
             )
 
         assert saved.allowed_models == [retained]
@@ -1468,13 +1404,21 @@ class TestAutoResolveTenantId:
             patch(
                 "framework.llm.litellm_service.capture_provider_charge_plan",
                 new_callable=AsyncMock,
-                return_value=MagicMock(),
+                return_value=ProviderChargePlan(
+                    installation_id="installation-test",
+                    billing_scope_id="billing-scope-test",
+                    credential_version_id="credential-version-test",
+                    provider="openai",
+                    operation="chat_completion",
+                    effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+                    request_dimensions={},
+                ),
             ),
         ):
             yield
 
     @staticmethod
-    def _budget_spy(tenant_id, context=None, response_metadata=None):  # noqa: ARG004
+    def _budget_spy(tenant_id, context=None, response_metadata=None, reservation_amount=None):  # noqa: ARG004
         raise _BudgetSentinel(tenant_id)
 
     @staticmethod
@@ -1561,28 +1505,20 @@ class TestAutoResolveTenantId:
 
         assert exc_info.value.resolved_tenant_id == "explicit-tenant"
 
-    async def test_no_tenant_context_resolves_none(self):
-        """When both tenant_id param and ContextVar are None, budget receives None."""
+    async def test_missing_tenant_is_rejected_before_budget_or_provider_access(self):
+        from framework.llm.litellm_service import LLMUsageAccountingError
+
         svc = self._make_litellm_service()
-        # ContextVar is None by default (cleared in fixture)
-
-        with (
-            patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
-                side_effect=self._budget_spy,
-            ),
-            pytest.raises(_BudgetSentinel) as exc_info,
-        ):
-            await svc.create_chat_completion(
-                messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-5.4-mini",
-                temperature=0.7,
-                stream=False,
-                tenant_id=None,
-            )
-
-        assert exc_info.value.resolved_tenant_id is None
+        with patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new_callable=AsyncMock) as budget:
+            with pytest.raises(LLMUsageAccountingError, match="requires a tenant_id"):
+                await svc.create_chat_completion(
+                    messages=[{"role": "user", "content": "hello"}],
+                    model="openai/gpt-5.4-mini",
+                    temperature=0.7,
+                    stream=False,
+                    tenant_id=None,
+                )
+            budget.assert_not_awaited()
 
 
 # ============================================================================
@@ -1760,6 +1696,7 @@ class TestRerankerErrorPropagation:
         ):
             await reranker.rerank("query", docs)
 
+    @pytest.mark.usefixtures("reviewed_rerank_test_price")
     async def test_arerank_failure_raises(self):
         """Reranker API failures propagate so misconfigured rerank models surface."""
         from framework.knowledge.rerankers import litellm_reranker as reranker_module
@@ -1916,19 +1853,20 @@ class TestBudgetGating:
             mock_budget.assert_awaited_once_with("budget-tenant")
 
     async def test_rerank_calls_budget_check(self):
+        from litellm.types.rerank import RerankResponse
+
         from framework.knowledge.base.document import Document
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
-        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
+        reranker = LiteLLMReranker(model="cohere/rerank-v4.0-fast")
         docs = [Document(content="doc 1"), Document(content="doc 2")]
         current_tenant_id.set("budget-tenant")
 
-        mock_rerank_response = MagicMock()
-        mock_rerank_response.results = [
-            SimpleNamespace(index=0, relevance_score=0.9),
-            SimpleNamespace(index=1, relevance_score=0.7),
-        ]
-        mock_rerank_response.usage = SimpleNamespace(prompt_tokens=3)
+        mock_rerank_response = RerankResponse(
+            id="rerank-budget-test",
+            results=[{"index": 0, "relevance_score": 0.9}, {"index": 1, "relevance_score": 0.7}],
+            meta={"billed_units": {"search_units": 1}},
+        )
 
         with (
             patch(
@@ -2029,3 +1967,21 @@ class TestSingleton:
             assert first is second
         finally:
             mod.get_tenant_llm_service.cache_clear()
+
+
+@pytest.fixture
+def reviewed_rerank_test_price(monkeypatch):
+    from decimal import Decimal
+
+    from framework.billing import code_pricing
+    from framework.llm import operation_catalog
+    from framework.llm.operation_catalog import OperationPrice
+
+    prices = {
+        **operation_catalog.OPERATION_PRICES,
+        "cohere/rerank-english-v3.0": OperationPrice(
+            "rerank", "input_tokens", "token", Decimal(1), Decimal("0.000001"), "test-fixture"
+        ),
+    }
+    monkeypatch.setattr(operation_catalog, "OPERATION_PRICES", prices)
+    monkeypatch.setattr(code_pricing, "OPERATION_PRICES", prices)

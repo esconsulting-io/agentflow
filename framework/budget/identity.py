@@ -106,7 +106,7 @@ def canonical_budget_subject_key_for(subject: BudgetSubject, *, context_provider
 
 
 def canonical_budget_subject_key(context: BudgetContext) -> str:
-    return canonical_budget_subject_key_for(context.primary_subject, context_provider=context.provider)
+    return canonical_budget_subject_key_for(context.funder_subject, context_provider=context.provider)
 
 
 def canonical_dimension_set_key(dimensions: Mapping[str, str]) -> str:

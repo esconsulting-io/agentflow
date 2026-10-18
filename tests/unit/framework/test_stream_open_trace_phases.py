@@ -283,8 +283,8 @@ def _assert_provider_request_setup(response_metadata: dict, *, chat_completions:
 
 
 @pytest.mark.asyncio
-async def test_responses_api_path_records_open_provider_stream_in_its_own_section():
-    service = LiteLLMService()
+async def test_responses_api_path_records_open_provider_stream_in_its_own_section(admitted_budget_context):
+    service = LiteLLMService(enable_cost_tracking=False)
 
     async def _fake_stream():
         yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_1", output=[]))
@@ -320,7 +320,7 @@ async def test_responses_api_path_records_open_provider_stream_in_its_own_sectio
 
 @pytest.mark.asyncio
 async def test_chat_fallback_closes_provider_request_setup_with_chat_route():
-    service = LiteLLMService()
+    service = LiteLLMService(enable_cost_tracking=False)
     response_metadata: dict = {}
     expected_stream = object()
     create_chat_completion = AsyncMock(return_value=expected_stream)
@@ -344,8 +344,8 @@ async def test_chat_fallback_closes_provider_request_setup_with_chat_route():
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_path_records_open_provider_stream_in_its_own_section():
-    service = LiteLLMService()
+async def test_chat_completions_path_records_open_provider_stream_in_its_own_section(admitted_budget_context):
+    service = LiteLLMService(enable_cost_tracking=False)
 
     async def _fake_stream():
         yield SimpleNamespace(
@@ -384,3 +384,8 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
     provider_span = next(span for span in spans if span["name"] == "provider_stream_duration")
     assert processing_span["parent_span_id"] is None
     assert provider_span["parent_span_id"] is None
+
+
+@pytest.fixture(autouse=True)
+def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
+    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)

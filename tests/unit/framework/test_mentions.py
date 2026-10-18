@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import get_args
 
@@ -55,10 +56,10 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 def _fake_get_database():
     class _Db:
-        async def list_db_mention_types(self):
+        async def list_db_mention_types(self, *, session=None):
             return []
 
-        async def list_db_mention_type_availability(self):
+        async def list_db_mention_type_availability(self, *, session=None):
             return {}
 
         async def get_db_mention_type_availability(self, _key):
@@ -155,10 +156,10 @@ class _ListMentionDb:
     def __init__(self, availability: dict[str, bool] | None = None):
         self.availability = availability or {}
 
-    async def list_db_mention_type_availability(self):
+    async def list_db_mention_type_availability(self, *, session=None):
         return self.availability
 
-    async def list_db_mention_types(self):
+    async def list_db_mention_types(self, *, session=None):
         return [
             {
                 "id": "9f07e681-ae50-4719-96bc-92ddc08723e8",
@@ -220,7 +221,7 @@ def test_mention_write_requests_reject_triggers_outside_editor_catalog(request_t
 @pytest.mark.asyncio
 async def test_custom_slash_mention_coexists_with_builtin_slash_mentions():
     class _SlashMentionDb(_ListMentionDb):
-        async def list_db_mention_types(self):
+        async def list_db_mention_types(self, *, session=None):
             rows = await super().list_db_mention_types()
             return [{**row, "trigger": "/"} for row in rows]
 
@@ -1281,9 +1282,7 @@ async def test_preview_data_object_mention_requires_tenant_admin(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_agent_mention_manifest_uses_configured_keys_in_order():
-    agent = SimpleNamespace(
-        config=SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
-    )
+    agent = SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
 
     definitions = await _list_agent_mention_types(_ListMentionDb(), agent)
 
@@ -1292,9 +1291,7 @@ async def test_agent_mention_manifest_uses_configured_keys_in_order():
 
 @pytest.mark.asyncio
 async def test_agent_mention_manifest_filters_tenant_disabled_system_and_custom_mentions():
-    agent = SimpleNamespace(
-        config=SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
-    )
+    agent = SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
 
     definitions = await _list_agent_mention_types(
         _ListMentionDb({"knowledge_base": False, "support_ticket": False}),
@@ -1313,16 +1310,18 @@ async def test_agent_mention_manifest_binds_request_context_before_availability_
     async def set_context(**kwargs):
         context_calls.append(kwargs)
 
-    async def return_object(*_args):
-        return object()
+    async def return_agent(*_args, **_kwargs):
+        return SimpleNamespace(is_active=True, metadata={})
 
-    async def list_agent_mention_types(*_args):
+    async def return_database():
+        return SimpleNamespace(get_agent=return_agent, async_session_factory=lambda: nullcontext(object()))
+
+    async def list_agent_mention_types(*_args, **_kwargs):
         assert context_calls == [{"current_user": current_user, "credentials": credentials}]
         return []
 
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
-    monkeypatch.setattr("app.endpoints.mention_types.get_agent_by_id", return_object)
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", return_object)
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", return_database)
     monkeypatch.setattr("app.endpoints.mention_types._list_agent_mention_types", list_agent_mention_types)
 
     response = await get_agent_mention_manifest("agent-1", current_user, credentials)
@@ -1953,11 +1952,11 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
             self.custom_list_calls = 0
             self.availability_list_calls = 0
 
-        async def list_db_mention_types(self):
+        async def list_db_mention_types(self, *, session=None):
             self.custom_list_calls += 1
             return []
 
-        async def list_db_mention_type_availability(self):
+        async def list_db_mention_type_availability(self, *, session=None):
             self.availability_list_calls += 1
             return {}
 

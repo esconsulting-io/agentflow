@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from pathlib import Path
 
 import pytest
 
@@ -1793,19 +1792,7 @@ async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
-    knowledge_bases = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-kb-list-expanded",
-        tool_name="list_knowledge_bases",
-        arguments={},
-    )
-    assert {kb["name"] for kb in knowledge_bases["knowledge_bases"]} == {
-        "Sales Playbooks",
-        "Product Documentation",
-        "Legal and Compliance",
-    }
-
+async def test_core_fixture_writes_minimal_q3_page():
     page = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
         conversation_id="core-q3-page-minimal",
@@ -2157,23 +2144,6 @@ async def test_core_fixture_rejects_contradictory_task_update_arguments():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_world_loads_from_disk():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-load-test",
-        tool_name="list_knowledge_bases",
-        arguments={},
-    )
-    assert result["knowledge_bases"]
-
-
-def test_core_fixture_world_seeds_memories_from_knowledge_objects():
-    world_path = Path(__file__).resolve().parents[3] / "eval_fixtures" / "core" / "world.v1.json"
-    world = json.loads(world_path.read_text(encoding="utf-8"))
-    assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
-
-
-@pytest.mark.asyncio
 async def test_core_fixture_recalls_archival_memory_by_query() -> None:
     result = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -2303,9 +2273,7 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
     assert "Pricing follow-up sent" not in serialized_fixture
     replacement_scenarios = [scenario for scenario in first if scenario["id"].startswith("core_kb_catalog_")]
     assert len(replacement_scenarios) == 2
-    assert all(
-        turn["reference_tool_calls"] == ["list_knowledge_bases"] for s in replacement_scenarios for turn in s["turns"]
-    )
+    assert all(turn["reference_tool_calls"] == [] for s in replacement_scenarios for turn in s["turns"])
 
 
 @pytest.mark.asyncio

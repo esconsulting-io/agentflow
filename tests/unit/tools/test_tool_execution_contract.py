@@ -256,16 +256,6 @@ def test_signature_schema_rejects_conflicting_union_descriptions():
         create_model_from_signature(schema_source, "schema_source")
 
 
-def test_goal_wait_until_schema_omits_retired_parameters_and_placeholders():
-    from tools.goals.primitives import wait_until
-
-    properties = wait_until.get().input_schema_openai["properties"]
-
-    assert "timeout_value" not in properties
-    assert "property_filter" not in properties
-    assert _placeholder_schema_paths(properties, "wait_until.properties") == []
-
-
 def test_registered_tool_schemas_do_not_emit_parameter_placeholders():
     discovery = import_tool_modules("tools")
     registered_tools = tool_registry.list_all_tools()

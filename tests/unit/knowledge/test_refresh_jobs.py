@@ -4,10 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
+from framework.budget.providers import tenant_budget_context
 from framework.knowledge import refresh
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -81,7 +82,9 @@ class _FakeWebsiteKB:
     async def initialize(self, *, load_source: bool = True) -> None:
         self._initialized = True
 
-    async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+    async def build_or_load(
+        self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False
+    ) -> set[str]:
         self.last_force_rebuild = force_rebuild
         if self.build_error is not None:
             raise self.build_error
@@ -349,6 +352,8 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
 
 @pytest.mark.asyncio
 async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(refresh, "get_current_tenant", lambda: "tenant-a")
+
     class _Result:
         def first(self) -> SimpleNamespace:
             return SimpleNamespace(id="existing-job", status="processing", operation="kb_refresh")
@@ -383,6 +388,7 @@ async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: 
         kb=kb,
         user_id="user-a",
         tenant_id="tenant-a",
+        budget_context=tenant_budget_context("tenant-a"),
     )
 
     assert submission.job_id == "existing-job"
@@ -412,6 +418,7 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
 
     response = await refresh_endpoint.refresh_knowledge_base(
         id=UUID(kb.id),
+        request=Request({"type": "http", "headers": []}),
         current_user=current_user,
     )
 
@@ -424,7 +431,8 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
 
 @pytest.mark.asyncio
 async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def deny(_kb_id: str, _current_user: object, *, write: bool) -> None:
+    async def deny(_kb_id: str, _current_user: object, *, request: Request, write: bool) -> None:
+        assert request.scope["type"] == "http"
         assert write is False
         raise HTTPException(status_code=403, detail="forbidden")
 
@@ -434,6 +442,7 @@ async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypa
         await refresh_endpoint.get_knowledge_base_refresh_status(
             id=uuid4(),
             job_id=uuid4(),
+            request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
 

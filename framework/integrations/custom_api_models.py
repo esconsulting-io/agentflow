@@ -17,11 +17,11 @@ CUSTOM_API_CONFIG_KEY = "custom_api"
 CUSTOM_API_CREATED_VIA = "custom_api_integration"
 CUSTOM_API_INTEGRATION_ID_PREFIX = "custom_api:"
 
-CustomApiAuthType = Literal["api_key", "none"]
+CustomApiAuthType = Literal["api_key", "bearer", "api_key_query", "none"]
 CustomApiHttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 CustomApiParameterLocation = Literal["path", "query"]
 
-_AUTH_TYPES = frozenset({"api_key", "none"})
+_AUTH_TYPES = frozenset({"api_key", "bearer", "api_key_query", "none"})
 _HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _PARAMETER_LOCATIONS = frozenset({"path", "query"})
 _IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -119,7 +119,7 @@ def validate_custom_api_path(value: Any) -> str:
 
 def validate_custom_api_auth_type(value: Any) -> CustomApiAuthType:
     if not isinstance(value, str) or value not in _AUTH_TYPES:
-        raise ValueError("auth type must be 'api_key' or 'none'")
+        raise ValueError("auth type must be api_key, bearer, api_key_query or none")
     return cast(CustomApiAuthType, value)
 
 
@@ -287,3 +287,19 @@ __all__ = [
     "validate_custom_api_operation_key",
     "validate_custom_api_slug",
 ]
+
+
+def validate_custom_api_test_config(method: str, path: str | None) -> tuple[str, str | None]:
+    if method not in {"GET", "HEAD"}:
+        raise ValueError("test_method must be GET or HEAD")
+    if path is not None:
+        path = validate_custom_api_path(path)
+        if any(char in path for char in "{}\\\r\n"):
+            raise ValueError("test_path must be a literal relative API path")
+    return method, path
+
+
+def validate_custom_api_query_param(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", value):
+        raise ValueError("auth_query_param must be a parameter name of up to 128 characters")
+    return value

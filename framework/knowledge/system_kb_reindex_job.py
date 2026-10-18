@@ -15,6 +15,7 @@ from framework.batch.job_store import (
     BatchJobOwnership,
     JobMetadata,
     create_job_in_session,
+    defer_processing_job,
     get_status,
     mark_completed,
     mark_failed,
@@ -23,6 +24,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.database.connection import get_database
+from framework.knowledge.system_kbs import SystemKBCatalogBusy
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -31,6 +33,8 @@ logger = get_logger()
 SYSTEM_KB_REINDEX_OPERATION = "system_kb_reindex"
 SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY = "system-kb-reindex"
 SYSTEM_KB_REINDEX_TIMEOUT_SECONDS = 7200
+SYSTEM_KB_REINDEX_LOCK_RETRY_BACKOFF_SECONDS = 30
+SYSTEM_KB_REINDEX_LOCK_MAX_DEFERRALS = 120
 
 # A reindex may crawl remote sites and issue embedding requests. Keep those
 # effects sequential across tenants within each worker process even though the
@@ -199,6 +203,38 @@ async def process_system_kb_reindex_job(
                     "timeout_seconds": SYSTEM_KB_REINDEX_TIMEOUT_SECONDS,
                 },
             )
+        except SystemKBCatalogBusy as exc:
+            safe_error = redact_text(str(exc))
+            if ownership.generation >= SYSTEM_KB_REINDEX_LOCK_MAX_DEFERRALS:
+                await mark_failed(ownership, safe_error)
+                logger.error(
+                    "System KB reindex exhausted catalog-lock deferrals",
+                    event="system_kb_reindex.catalog_busy_exhausted",
+                    data={
+                        "job_id": job_id,
+                        "tenant_id": tenant_id,
+                        "claim_generation": ownership.generation,
+                    },
+                )
+                return
+            deferred = await defer_processing_job(
+                ownership,
+                safe_error,
+                delay_seconds=SYSTEM_KB_REINDEX_LOCK_RETRY_BACKOFF_SECONDS,
+            )
+            if deferred:
+                logger.warning(
+                    "System KB reindex deferred behind catalog convergence",
+                    event="system_kb_reindex.catalog_busy_requeued",
+                    data={"job_id": job_id, "tenant_id": tenant_id},
+                )
+                return
+            logger.warning(
+                "System KB reindex catalog deferral lost its processing claim",
+                event="system_kb_reindex.catalog_busy_claim_lost",
+                data={"job_id": job_id, "tenant_id": tenant_id},
+            )
+            return
         except Exception as exc:
             await mark_failed(ownership, redact_text(str(exc)))
             raise

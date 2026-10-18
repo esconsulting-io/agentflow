@@ -14,13 +14,12 @@ def _clear_aws_regions(monkeypatch):
 
 def test_platform_bedrock_region_is_explicit_and_not_sdk_derived(monkeypatch):
     monkeypatch.setenv("AWS_REGION", "us-east-2")
-    monkeypatch.setattr(tenant_llm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://control")
 
     assert resolve_effective_platform_bedrock_region() == "us-east-2"
 
 
 def test_missing_platform_bedrock_region_fails_outside_local_before_credentials_dispatch(monkeypatch):
-    monkeypatch.setattr(tenant_llm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://control")
+    monkeypatch.setattr(tenant_llm_service.config_settings, "local_development_features_enabled", lambda: False)
 
     with pytest.raises(RuntimeError, match="explicit Bedrock source region is required"):
         resolve_effective_platform_bedrock_region()

@@ -74,6 +74,8 @@ _USAGE_COLUMNS = (
     "error_type",
     "metadata",
     "accounting_contract_version",
+    "price_snapshot",
+    "price_snapshot_digest",
 )
 _USAGE_COST_COLUMNS = (
     "input_cost_usd",
@@ -105,6 +107,7 @@ def _public_usage_event(usage_event: dict[str, Any]) -> dict[str, Any]:
 
     for field_name in _USAGE_COST_COLUMNS:
         payload[field_name] = None
+    payload["adjustments"] = []
     payload["pricing_version"] = None
     payload["pricing_basis"] = {}
     metadata = payload.get("metadata")
@@ -196,10 +199,41 @@ async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
                 await session.execute(
                     sa.text(
                         f"""
-                        SELECT {", ".join(_USAGE_COLUMNS)}
-                        FROM llm_usage_events
-                        WHERE conversation_id = :conversation_id
-                        ORDER BY created_at ASC, id ASC
+                        WITH conversation_events AS MATERIALIZED (
+                            SELECT {", ".join(_USAGE_COLUMNS)}
+                            FROM llm_usage_events
+                            WHERE conversation_id = :conversation_id
+                        ),
+                        event_adjustments AS (
+                            SELECT adjustment.usage_event_id,
+                                   jsonb_agg(
+                                       jsonb_build_object(
+                                           'schema', 'agentflow.llm_usage_adjustment.v1',
+                                           'adjustment_key', adjustment.adjustment_key,
+                                           'usage_event_id', adjustment.usage_event_id::text,
+                                           'amount_usd', trim_scale(adjustment.amount_usd)::text,
+                                           'currency', adjustment.currency,
+                                           'actor_id', adjustment.actor_id,
+                                           'reason', adjustment.reason,
+                                           'metadata', adjustment.metadata,
+                                           'digest', adjustment.adjustment_digest,
+                                           'created_at', to_char(
+                                               adjustment.created_at AT TIME ZONE 'UTC',
+                                               'YYYY-MM-DD"T"HH24:MI:SS.US'
+                                           ) || '+00:00'
+                                       ) ORDER BY adjustment.created_at, adjustment.id
+                                   ) AS adjustments
+                            FROM llm_usage_adjustments adjustment
+                            JOIN conversation_events event
+                              ON event.id = adjustment.usage_event_id
+                             AND event.accounting_contract_version = 1
+                            GROUP BY adjustment.usage_event_id
+                        )
+                        SELECT {", ".join(f"event.{column}" for column in _USAGE_COLUMNS)},
+                               COALESCE(adjustments.adjustments, '[]'::jsonb) AS adjustments
+                        FROM conversation_events event
+                        LEFT JOIN event_adjustments adjustments ON adjustments.usage_event_id = event.id
+                        ORDER BY event.created_at ASC, event.id ASC
                         """
                     ),
                     {"conversation_id": conversation_id},
@@ -208,7 +242,10 @@ async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
             .mappings()
             .all()
         )
-    return [{key: _json_value(row[key]) for key in _USAGE_COLUMNS} for row in rows]
+    return [
+        {**{key: _json_value(row[key]) for key in _USAGE_COLUMNS}, "adjustments": _json_value(row["adjustments"])}
+        for row in rows
+    ]
 
 
 async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:

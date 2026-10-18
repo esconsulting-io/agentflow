@@ -281,6 +281,34 @@ async def test_completion_phase_covers_chat_payload_handoff_before_assessment(mo
     assert (assessment_start.timestamp - phase_end.timestamp).total_seconds() < 0.005
 
 
+@pytest.mark.asyncio
+async def test_completion_phase_handoff_does_not_record_expected_generator_exit(monkeypatch):
+    """Closing ``Agent.chat`` after its payload is a normal turn handoff."""
+    persisted_events: list[Event] = []
+    monkeypatch.setattr(
+        "framework.agents.agent.queue_trace_phase_persistence",
+        lambda _context, event: persisted_events.append(event),
+    )
+
+    _events, outcome, _captured_metadata, _context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop"),
+        persist_trace_phases=True,
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    completion_ends = [
+        event
+        for event in persisted_events
+        if event.type == EventType.END
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    ]
+    assert len(completion_ends) == 1
+    assert completion_ends[0].content["success"] is True
+    assert "error_type" not in completion_ends[0].content
+
+
 def test_live_stream_metadata_marks_live_output_without_mutating_base():
     base = EventMetadata(display_name="MainAgent", additional_data={"existing": True})
 

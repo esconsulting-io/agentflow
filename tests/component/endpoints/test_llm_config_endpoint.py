@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -12,7 +11,6 @@ import pytest
 from app.endpoints import llm
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.billing.provider_rate_cards import ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import PrincipalRef
 from framework.llm.helper_models import default_agentflow_helper_models
@@ -26,7 +24,11 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
 )
 from framework.llm.provider_model_access import is_provider_model_access_probe_supported
-from framework.services.bedrock_llm import BEDROCK_DISCOVERED_MODEL_IDS_KEY, BedrockDiscoveredModel
+from framework.services.bedrock_llm import (
+    BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+    BedrockDiscoveredModel,
+    BedrockModelDiscoveryError,
+)
 from framework.services.tenant_llm_service import ResolvedModelPricing
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -50,7 +52,7 @@ def _stub_provider_model_access(monkeypatch):
             for model_id in model_ids
         }
 
-    monkeypatch.setattr(llm, "resolve_provider_model_access", resolve_access)
+    monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", resolve_access)
 
 
 def _build_test_app() -> FastAPI:
@@ -226,7 +228,6 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         user_id=_MACHINE_USER_ID,
         model_preferences=None,
         allowed_models=["openai/gpt-5.4-mini"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -249,7 +250,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
@@ -259,8 +260,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -278,7 +278,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "allowed_models": [],
         "enabled_models": ["openai/gpt-5.4-mini"],
         "available_chat_models": ["openai/gpt-5.4-mini"],
-        "enabled_embedding_models": llm.sort_model_ids_for_display(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+        "enabled_embedding_models": llm.sort_model_ids_for_display(llm.get_supported_embedding_model_ids()),
         "helper_models": _HELPER_MODELS,
         "default_reflection_model": None,
         "resolved_reflection_model": "openai/gpt-5.4-mini",
@@ -310,7 +310,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({model_id}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda candidate: candidate == model_id,
@@ -320,8 +320,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 candidate: llm.ProviderModelAccess(
@@ -340,7 +339,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
     assert response.json()["available_chat_models"] == []
 
 
-def test_rotated_byo_scope_keeps_retained_model_visible_but_not_invocable_without_a_card(monkeypatch):
+def test_rotated_byo_scope_keeps_accessible_model_selectable_without_a_card(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -384,7 +383,8 @@ def test_rotated_byo_scope_keeps_retained_model_visible_but_not_invocable_withou
     body = response.json()
     assert body["allowed_models"] == [model_id]
     assert body["enabled_models"] == [model_id]
-    assert body["available_chat_models"] == []
+    assert body["available_chat_models"] == [model_id]
+    tenant_service.resolve_model_pricing_details.assert_not_awaited()
     assert body["configurations"][0]["allowed_models"] == [model_id]
     assert body["configurations"][0]["pricing_authorization"] == "standard_list"
     assert body["configurations"][0]["billing_scope_id"] == llm.byo_billing_scope_id(
@@ -394,14 +394,14 @@ def test_rotated_byo_scope_keeps_retained_model_visible_but_not_invocable_withou
     )
 
 
-def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypatch):
+def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
-    stale_model = "anthropic/claude-sonnet-4-20250514"
+    static_model = "anthropic/claude-sonnet-4-20250514"
     current_model = "openai/gpt-5.4-mini"
     removed_model = "openai/model-removed-from-catalog"
-    helper_models = dict.fromkeys(_HELPER_MODELS, stale_model)
+    helper_models = dict.fromkeys(_HELPER_MODELS, static_model)
     tenant_service = AsyncMock()
     _allow_all_scoped_pricing(tenant_service)
     tenant_service.get_model_configuration_snapshot = AsyncMock(
@@ -410,20 +410,19 @@ def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypa
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
-                default_reflection_model=stale_model,
-                enabled_models=frozenset({current_model, stale_model, removed_model}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                default_reflection_model=static_model,
+                enabled_models=frozenset({current_model, static_model, removed_model}),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
-                is_model_enabled=lambda model_id: model_id in {current_model, stale_model, removed_model},
+                is_model_enabled=lambda model_id: model_id in {current_model, static_model, removed_model},
             ),
             helper_models,
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -440,11 +439,11 @@ def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypa
 
     assert response.status_code == 200
     body = response.json()
-    assert body["enabled_models"] == llm.sort_model_ids_for_display({current_model, stale_model, removed_model})
-    assert body["available_chat_models"] == [current_model]
-    assert all(model is None for model in body["helper_models"].values())
-    assert body["default_reflection_model"] is None
-    assert body["resolved_reflection_model"] is None
+    assert body["enabled_models"] == llm.sort_model_ids_for_display({current_model, static_model, removed_model})
+    assert body["available_chat_models"] == llm.sort_model_ids_for_display({current_model, static_model})
+    assert set(body["helper_models"].values()) == {static_model}
+    assert body["default_reflection_model"] == static_model
+    assert body["resolved_reflection_model"] == static_model
 
 
 def test_configuration_response_does_not_claim_missing_tenant_key():
@@ -629,7 +628,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences={"chat": "balanced"},
         allowed_models=["openai/gpt-5.4-mini"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -704,7 +702,6 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences=None,
         allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -921,7 +918,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"xai"}),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "anthropic/claude-haiku-4-5-20251001",
@@ -967,7 +964,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"openrouter"}),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda _model_id: False,
@@ -1148,7 +1145,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
@@ -1220,7 +1217,31 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
     external_service.invalidate_tenant_cache.assert_not_called()
 
 
-def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metadata(monkeypatch):
+@pytest.fixture
+def registered_embedding_model():
+    from framework.extensions import register_extension_platform_model_policy
+    from framework.extensions.contributions import extension_contribution_registry
+
+    snapshot = extension_contribution_registry.snapshot()
+    model_id = "openai/extension-embedding-v1"
+    register_extension_platform_model_policy(
+        "embedding-options-fixture",
+        model_specs={
+            model_id: ModelSpec(
+                name="Extension embedding", provider="openai", context_window=8192, released_at="2026-01-01"
+            )
+        },
+        platform_model_replacements={},
+    )
+    try:
+        yield model_id
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+
+def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metadata(
+    monkeypatch, registered_embedding_model
+):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1311,7 +1332,11 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
         *laguna_specs,
         *discovered_specs,
     }
-    expected_model_access_ids = {model_id for model_id in available_model_ids if get_model_category(model_id) == "chat"}
+    expected_model_access_ids = {
+        model_id
+        for model_id in set(get_supported_model_ids()) | available_model_ids
+        if get_model_category(model_id) == "chat"
+    }
     set_catalog_model_specs(
         overrides={
             "openrouter/poolside/laguna-s-2.1": laguna_specs["openrouter/poolside/laguna-s-2.1"],
@@ -1348,18 +1373,31 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     unpriced_direct_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_direct_model["available"] is False
-    assert unpriced_direct_model["availability_reason"] == (
-        "Exact pricing metadata is unavailable; this model is retained for visibility."
-    )
+    assert unpriced_direct_model["available"] is True
+    assert unpriced_direct_model["availability_reason"] is None
     unpriced_byo_model = next(
         model for model in body["byo_credential_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_byo_model["available"] is False
-    assert unpriced_byo_model["pricing_mode"] == "unavailable"
+    assert unpriced_byo_model["available"] is True
+    assert unpriced_byo_model["pricing_mode"] == "rate_card"
+    for collection in ("agentflow_catalog_models", "byo_credential_models"):
+        extension_option = next(model for model in body[collection] if model["id"] == registered_embedding_model)
+        assert extension_option["category"] == "embedding"
+        assert extension_option["provider"] == "openai"
+        assert extension_option["context_window"] == 8192
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
-    assert set(actual_agentflow_ids) == expected_model_access_ids
-    assert actual_agentflow_ids == expected_model_access_order
+    assert set(actual_agentflow_ids) == (
+        expected_model_access_ids | set(llm.get_supported_embedding_model_ids()) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+    )
+    assert actual_agentflow_ids == list(
+        dict.fromkeys(
+            [
+                *expected_model_access_order,
+                *llm.get_supported_embedding_model_ids(),
+                *sorted(llm.SUPPORTED_RERANK_MODEL_IDS),
+            ]
+        )
+    )
     no_tools_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/example/no-tools"
     )
@@ -1390,7 +1428,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert no_tools_model["cost_per_1k_tokens_exact"]["cache_write"] is None
     assert zero_write_model["cost_per_1k_tokens"]["cache_write"] == 0.0
     assert zero_write_model["cost_per_1k_tokens_exact"]["cache_write"] == "0"
-    assert not any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
+    assert any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["byo_credential_models"])
     bedrock_model = next(
         model
@@ -1404,7 +1442,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert bedrock_model["cost_per_1k_tokens_exact"]["input"] == "0.003"
     assert bedrock_model["cost_per_1k_tokens_exact"]["cache_write"] == "0.00375"
     embedding_models = [model for model in body["byo_credential_models"] if model["category"] == "embedding"]
-    assert {model["id"] for model in embedding_models} == set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    assert {model["id"] for model in embedding_models} == set(llm.get_supported_embedding_model_ids())
     assert {model["provider"] for model in embedding_models} == {"openai", "bedrock", "openrouter"}
     assert "use_cases" not in body
     assert "use_case_options" not in body
@@ -1459,10 +1497,8 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     assert catalog_models["xai/example-receipt-settled"]["availability_reason"] is None
     assert catalog_models["xai/example-receipt-settled"]["provider_accessible"] is True
     assert catalog_models["xai/example-receipt-settled"]["provider_access_reason"] is None
-    assert catalog_models["openai/example-unpriced"]["available"] is False
-    assert catalog_models["openai/example-unpriced"]["availability_reason"] == (
-        "Exact pricing metadata is unavailable; this model is retained for visibility."
-    )
+    assert catalog_models["openai/example-unpriced"]["available"] is True
+    assert catalog_models["openai/example-unpriced"]["availability_reason"] is None
     assert catalog_models["openai/example-unpriced"]["provider_accessible"] is True
     assert catalog_models["openai/example-unpriced"]["provider_access_reason"] is None
     credential_model_ids = {model["id"] for model in body["byo_credential_models"]}
@@ -1470,49 +1506,47 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     assert "openai/example-unpriced" in credential_model_ids
 
 
-def test_model_options_apply_platform_and_byo_credential_scope_pricing_independently(monkeypatch):
+@pytest.mark.parametrize("model_count", [1, 10])
+@pytest.mark.parametrize("titan_access", [True, False, None])
+def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch, model_count, titan_access):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
+    titan = "bedrock/amazon.titan-embed-text-v2:0"
 
-    scope_priced_model = "openai/example-scope-priced"
+    async def bedrock_access(_tenant_id, *, credential_mode, **_kwargs):
+        if titan_access is None:
+            raise BedrockModelDiscoveryError("Provider unavailable")
+        return frozenset({titan}) if credential_mode == "platform" and titan_access else frozenset()
 
-    async def scoped_pricing(_tenant_id, model_ids, *, credential_mode):
+    tenant_service.get_bedrock_accessible_model_ids = AsyncMock(side_effect=bedrock_access)
+    tenant_service.resolve_model_pricing_details = AsyncMock(
+        side_effect=AssertionError("Model access must not read billing prices")
+    )
+    model_ids = [f"openai/example-access-{index}" for index in range(model_count)]
+
+    async def access(*, model_ids, credential_mode, **_kwargs):
         return {
-            model_id: ResolvedModelPricing(
-                priceable=(
-                    model_id.startswith("openrouter/") or (credential_mode == "byo" and model_id == scope_priced_model)
-                ),
-                rate_card_id=(
-                    "rate-card:byo:scope-priced"
-                    if credential_mode == "byo" and model_id == scope_priced_model
-                    else None
-                ),
+            model_id: llm.ProviderModelAccess(
+                accessible=credential_mode == "platform",
+                reason=None if credential_mode == "platform" else "Credential does not include this model.",
             )
             for model_id in model_ids
         }
 
-    tenant_service.resolve_model_pricing_details = AsyncMock(side_effect=scoped_pricing)
+    access_probe = AsyncMock(side_effect=access)
+    monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", access_probe)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(
-        llm,
-        "get_model_access_catalog_ids",
-        lambda: [scope_priced_model],
-    )
-    monkeypatch.setattr(
-        llm,
-        "get_supported_byo_model_ids",
-        lambda: (scope_priced_model,),
-    )
-
+    monkeypatch.setattr(llm, "get_model_access_catalog_ids", lambda: model_ids)
+    monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: (*model_ids, titan))
     set_catalog_model_specs(
         overrides={},
         discovered={
-            scope_priced_model: ModelSpec(
+            model_id: ModelSpec(
                 provider="openai",
-                name="Scope-priced model",
+                name="Access model",
                 context_window=128000,
                 max_tokens=8192,
                 supported_sampling_params=frozenset(),
@@ -1520,9 +1554,10 @@ def test_model_options_apply_platform_and_byo_credential_scope_pricing_independe
                 catalog_source="openai_inventory",
                 supports_tools=True,
             )
+            for model_id in model_ids
         },
-        available_model_ids={scope_priced_model},
-        snapshot_id="catalog:scope-priced",
+        available_model_ids=set(model_ids),
+        snapshot_id="catalog:access",
     )
     response = client.get("/llm/config/model-options")
 
@@ -1530,97 +1565,50 @@ def test_model_options_apply_platform_and_byo_credential_scope_pricing_independe
     body = response.json()
     platform = {model["id"]: model for model in body["agentflow_catalog_models"]}
     byo = {model["id"]: model for model in body["byo_credential_models"]}
-    assert platform[scope_priced_model]["available"] is False
-    assert platform[scope_priced_model]["pricing_mode"] == "unavailable"
-    assert platform[scope_priced_model]["availability_reason"] == (
-        "Exact pricing metadata is unavailable; this model is retained for visibility."
+    expected_platform_ids = (
+        set(model_ids) | set(llm.get_supported_embedding_model_ids()) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
     )
-    assert byo[scope_priced_model]["available"] is True
-    assert byo[scope_priced_model]["pricing_mode"] == "rate_card"
-    assert byo[scope_priced_model]["rate_card_id"] == "rate-card:byo:scope-priced"
-    assert byo[scope_priced_model]["availability_reason"] is None
-    assert tenant_service.resolve_model_pricing_details.await_count == 2
-    pricing_calls = {
-        call.kwargs["credential_mode"]: call.args[1]
-        for call in tenant_service.resolve_model_pricing_details.await_args_list
+    assert set(platform) == expected_platform_ids
+    assert set(byo) == set(model_ids) | {titan}
+    assert platform["bedrock/amazon.titan-embed-text-v2:0"]["category"] == "embedding"
+    assert platform[titan]["available"] is (titan_access is True)
+    assert platform[titan]["cost_per_1k_tokens_exact"]["input"] == "0.00002"
+    assert byo[titan]["available"] is False
+    for model_id in model_ids:
+        assert platform[model_id]["available"] is True
+        assert platform[model_id]["availability_reason"] is None
+        assert platform[model_id]["pricing_mode"] == "rate_card"
+        assert platform[model_id]["rate_card_id"] is None
+        assert byo[model_id]["available"] is False
+        assert byo[model_id]["availability_reason"] == "Credential does not include this model."
+        assert byo[model_id]["pricing_mode"] == "unavailable"
+    tenant_service.resolve_model_pricing_details.assert_not_awaited()
+    assert tenant_service.get_bedrock_accessible_model_ids.await_count == 2
+    assert access_probe.await_count == 2
+    assert {call.kwargs["credential_mode"] for call in access_probe.await_args_list} == {"platform", "byo"}
+    assert {call.kwargs["credential_mode"]: set(call.kwargs["model_ids"]) for call in access_probe.await_args_list} == {
+        "platform": expected_platform_ids,
+        "byo": set(model_ids) | {titan},
     }
-    assert set(pricing_calls) == {"platform", "byo"}
-    assert set(pricing_calls["platform"]) == set(platform)
-    assert set(pricing_calls["byo"]) == set(byo)
 
 
-def test_scope_rate_card_never_reuses_catalog_global_flattened_prices() -> None:
+@pytest.mark.parametrize("accessible", [True, False])
+def test_access_annotations_preserve_catalog_prices_without_claiming_a_captured_card(accessible):
     option = llm._model_option_from_id("openai/gpt-5.5")
-    scope_entry = ProviderRateEntry(
-        model="openai/gpt-5.5",
-        operation="chat_completion",
-        meter="input_tokens",
-        unit="token",
-        unit_size=Decimal("1000"),
-        unit_price=Decimal("0.00425"),
-        dimensions={"service_tier": "default", "long_context_tier": "standard"},
-    )
-
-    annotated = llm._annotate_scope_pricing(
+    annotated = llm._annotate_model_access(
         option,
-        pricing=ResolvedModelPricing(
-            priceable=True,
-            rate_card_id="rate-card:byo:custom",
-            rate_card_source="tenant-contract",
-            rate_card_source_version="contract-2026-08-23",
-            rate_card_effective_from=datetime(2026, 8, 23, tzinfo=UTC),
-            rate_card_entries=(scope_entry,),
-        ),
-        credential_mode="byo",
-    )
-
-    assert annotated.rate_card_id == "rate-card:byo:custom"
-    assert annotated.rate_card_source == "tenant-contract"
-    assert annotated.rate_card_source_version == "contract-2026-08-23"
-    assert annotated.rate_card_entries == [scope_entry.canonical_payload()]
-    assert annotated.cost_per_1k_tokens is None
-    assert annotated.cost_per_1k_tokens_exact is None
-    assert annotated.long_context_token_threshold is None
-    assert annotated.long_context_cost_per_1k_tokens is None
-    assert annotated.long_context_cost_per_1k_tokens_exact is None
-
-
-def test_provider_denial_does_not_publish_inactive_rate_card_identity() -> None:
-    option = llm._model_option_from_id("openai/gpt-5.5")
-    scope_entry = ProviderRateEntry(
-        model="openai/gpt-5.5",
-        operation="chat_completion",
-        meter="input_tokens",
-        unit="token",
-        unit_size=Decimal("1000"),
-        unit_price=Decimal("0.00425"),
-        dimensions={"service_tier": "default", "long_context_tier": "standard"},
-    )
-
-    annotated = llm._annotate_scope_pricing(
-        option,
-        pricing=ResolvedModelPricing(
-            priceable=True,
-            rate_card_id="rate-card:platform:custom",
-            rate_card_source="platform-contract",
-            rate_card_source_version="contract-2026-09-01",
-            rate_card_effective_from=datetime(2026, 9, 1, tzinfo=UTC),
-            rate_card_entries=(scope_entry,),
-        ),
-        credential_mode="platform",
         provider_access=llm.ProviderModelAccess(
-            accessible=False,
-            reason="The resolved provider credentials do not include this model.",
+            accessible=accessible,
+            reason=None if accessible else "Credential does not include this model.",
         ),
         require_provider_access=True,
     )
 
-    assert annotated.available is False
-    assert annotated.pricing_mode == "unavailable"
+    assert annotated.available is accessible
+    assert annotated.pricing_mode == ("rate_card" if accessible else "unavailable")
+    assert annotated.cost_per_1k_tokens_exact == option.cost_per_1k_tokens_exact
+    assert annotated.cost_per_1k_tokens_exact is not None
     assert annotated.rate_card_id is None
-    assert annotated.rate_card_source is None
-    assert annotated.rate_card_source_version is None
-    assert annotated.rate_card_effective_from is None
     assert annotated.rate_card_entries is None
 
 

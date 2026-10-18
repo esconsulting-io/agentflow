@@ -48,127 +48,46 @@ the Make targets and scripts below.
    open http://localhost:8001/docs
    ```
 
-The provider model catalog and AgentFlow execution spend authority are installation-global.
-For every non-local deployment, including a single-replica standalone AgentFlow installation,
-set `AGENTFLOW_CONTROL_DATABASE_URL` to a dedicated PostgreSQL database on both the
-application services and the migration task, and keep `DATABASE_URL`/`AURORA_*`
-reserved for tenant application databases. The normal rollout command,
-`scripts/migrate_tenants.py`, applies the dedicated catalog lineage once before
-it discovers or migrates tenant databases and aborts the rollout if that step
-fails. `make db-migrate-model-catalog` remains a local/recovery command, not a
-manual deployment prerequisite. Local development may omit the global DSN; in that mode the catalog
-uses the local JSON snapshot and cannot provide durable installation accounting. A
-validated local snapshot is immediately servable after restart, but status
-reports it as stale/degraded until a live refresh succeeds. With the global
-DSN, each committed database head is also mirrored locally so a replica can
-restore a validated last-known-good catalog during a transient database outage.
-That mirror supports diagnosis and recovery, but `/ready` remains `503 control
-database unavailable` because paid execution cannot capture billing identities
-or rate cards while the authority is unreachable. An unreachable or unmigrated
-configured database is a startup/load error when no valid local mirror exists;
-it is never treated as an empty catalog. A newly migrated empty control database
-is bootstrapped with a live validated catalog refresh before startup completes;
-failure to produce that first snapshot fails startup closed. `/ready` also
-returns `503 model catalog unavailable` whenever no fresh validated active
-snapshot is installed, and control-database health requires the exact catalog
-Alembic head `catalog_0004_provider_rate_cards`.
-The installation-operator principal used for `POST /api/v1/llm/catalog/refresh`
-and `POST /api/v1/llm/catalog/rollback` must carry the
-`agentflow:model-catalog:manage` scope before rollout. Tenant-admin permission
-alone intentionally grants read-only catalog status, not installation-global mutation.
-The catalog lineage records its head in `model_catalog_alembic_version`, so its
-migration metadata cannot collide with AgentFlow's main `alembic_version` table.
-Replicas poll the committed global snapshot every 30 seconds by default; tune
-that convergence bound with `MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS`.
-Persisted catalog schema changes use a reader-first expand/contract rollout.
-`MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION` defaults to `7`; do not set it to
-`8` until every serving replica's catalog status reports readable versions
-`[7, 8]`. Deploying the reader does not activate the writer. After activation,
-rollback may return to the compatible reader release but must not return to a
-release that reads only schema 7. Treat changing the setting as a separately
-authorized rollout action, not as part of an application image deployment.
-LiteLLM supplies discovery, routing, deprecation, and capability metadata. It
-does not own prices for direct OpenAI, Anthropic, Bedrock, or Google models;
-those rates remain reviewed code-owned copies of first-party provider rate
-cards. OpenRouter and xAI chat provider APIs own their respective receipt prices.
-xAI TTS uses its reviewed provider-published rate card because that endpoint does
-not return a lossless cost receipt.
-Incomplete LiteLLM pricing does not remove a discovered model: availability is
-retained with nullable pricing, and the request/accounting boundary must fail
-closed if no authoritative price or receipt is available.
+AgentFlow execution billing identities remain installation-global. For every
+non-local deployment, set `AGENTFLOW_CONTROL_DATABASE_URL` on application services
+and migration tasks, keeping `DATABASE_URL`/`AURORA_*` for tenant databases.
+`scripts/migrate_tenants.py` still applies the control-database lineage before
+tenant migrations. Existing rate-card and catalog snapshot rows are retained as
+historical evidence; startup no longer loads or refreshes them for pricing.
 
-### Importing an authoritative provider rate card
+`/ready` checks the code-owned catalog and independently checks configured control
+DB health. Loss of that DB still produces `503 control database unavailable`
+because installation/provider identity has not yet moved to tenant storage.
+No catalog refresh, snapshot replica poll, or pricing-table lookup is required to
+serve reviewed prices. The catalog refresh and rollback HTTP routes are removed;
+`GET /api/v1/llm/catalog` remains tenant-admin readable. Price changes require a
+reviewed code release. Retained snapshot migration utilities are historical
+maintenance surfaces, not runtime pricing controls.
 
-Use `scripts/import_provider_rate_card.py` for a provider-published or
-contract-specific price schedule that has no automated first-party pricing
-feed. The command validates only by default. It writes one immutable card only
-when `--apply` is explicit; apply mode uses the migrated control database and
-its `AGENTFLOW_INSTALLATION_ID` ownership fence. A non-null
-`billing_scope_id` must already be registered for the same provider and
-installation. Omit it (or set it to `null`) for a provider-global card.
-Provider-global cards are selectable only when a billing scope persists the
-independent `standard_list` pricing authorization. Scope ownership does not imply
-that authorization: each BYO provider configuration explicitly chooses `standard_list`
-or `scope_bound` when it is created. Platform scopes not explicitly listed in
-`AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS` use `scope_bound` pricing and
-require a card with the exact `billing_scope_id`. Missing scoped
-pricing blocks direct-provider dispatch. OpenRouter and xAI chat remain receipt-authoritative
-and do not require a local card. xAI TTS does not return a lossless cost receipt, so a platform
-xAI scope must either be explicitly authorized for the catalog's provider-global published TTS
-rate or have an imported scope-bound TTS card. Set the platform authorization before a scope is
-first registered; changing the allowlist later cannot reclassify that stable scope ID
-and fails closed as an immutable-fact conflict.
+### Code-owned standard pricing
 
-```json
-{
-  "rate_card_id": "openai-public-2026-08-22",
-  "billing_scope_id": null,
-  "provider": "openai",
-  "source": "provider-published",
-  "source_version": "2026-08-22",
-  "effective_from": "2026-08-22T00:00:00Z",
-  "effective_until": null,
-  "currency": "USD",
-  "entries": [
-    {
-      "model": "openai/gpt-5",
-      "operation": "chat_completion",
-      "meter": "input_tokens",
-      "unit": "token",
-      "unit_size": 1000000,
-      "unit_price": "1.25",
-      "dimensions": {"service_tier": "standard"}
-    }
-  ]
-}
-```
+Future attempts use reviewed JSON prices from `framework/llm/catalog/models.json`,
+`framework/llm/catalog/operations.json`, and registered code-owned extension ModelSpecs.
+Custom/scope-bound price selection, the rate-card importer, runtime refresh/rollback,
+and pricing-store readiness are removed. No pricing database or LiteLLM rate fallback
+is consulted. Existing `scope_bound` and `unconfigured` markers do not select a price
+and do not require a tenant re-save. Stored billing identities and historical rate cards
+are retained; registration still checks installation, provider, and ownership identity.
 
-Every field is exact: JSON numbers are parsed directly as decimals, decimal
-strings are accepted, duplicate JSON fields and binary floats are rejected,
-and prices are never inferred. `effective_until` must currently be explicit
-`null`; a later card's `effective_from` ends the previous card's effective
-window. Validate and then apply the same reviewed file:
+The LLM configuration API accepts only the optional constant `standard_list`; it no longer
+allows selecting custom prices. All configuration responses report `standard_list`.
+OpenRouter and xAI chat still require exact provider receipts for actual spend; a JSON
+estimate is never substituted for a missing receipt. xAI TTS uses the reviewed JSON
+character rate and the provider's character count.
 
-```bash
-uv run python scripts/import_provider_rate_card.py provider-rate-card.json
-AGENTFLOW_CONTROL_DATABASE_URL=postgresql://... \
-AGENTFLOW_INSTALLATION_ID=00000000-0000-0000-0000-000000000001 \
-uv run python scripts/import_provider_rate_card.py provider-rate-card.json --apply
-```
+Missing reviewed prices fail closed. The operation catalog currently covers the three
+OpenAI embedding models and xAI TTS. Titan embedding and rerank models have no reviewed
+operation price and are unavailable. Add exact prices, units, provenance and tests through
+review before enabling them; do not copy a live LiteLLM price map into runtime state.
 
-Each imported card is the complete effective schedule for its provider and
-scope. Include every model, operation, meter, and price dimension that may be
-used after `effective_from`; a newer partial card would intentionally replace
-the older effective schedule and make omitted executions fail closed.
-
-The command prints only the card identity, scope, entry count, immutable
-content digest, and status. It does not fetch provider prices, route inference,
-or reconcile provider statements.
-
-`MODEL_CATALOG_LITELLM_PROJECTION_ENABLED` defaults to `true`; it projects the
-resulting catalog-owned rate facts into LiteLLM's custom cost map for
-compatibility consumers while AgentFlow remains the billing authority. Set it
-to `false` only when a process must not mutate LiteLLM's process-global map.
+See [pricing cutover and local QA](pricing-cutover-qa.md) for covered paths and the separate
+shared-database retirement work. The control database is still required for accounting
+identity, independent of pricing. Do not remove its secret or health gate in this release.
 
 ## Health/Docs-Only Mode
 
@@ -479,22 +398,9 @@ column existed a stored BYO configuration was validated and priced from the
 published model catalog alone. No re-save is required, and tenants keep billing
 at the same published rates across the rollout.
 
-`scope_bound` — an imported account-specific rate card — is only ever set by an
-explicit save, and only a configuration whose billing scope has such a card
-imported can use it. New rows still default to `unconfigured`, which the
-runtime refuses, so a configuration written without an explicit choice fails
-loudly rather than guessing a rate.
-
-Confirm the backfill left no unresolved rows before reopening traffic:
-
-```sql
-SELECT COUNT(*) AS configurations_missing_pricing_authorization
-FROM llm_configurations
-WHERE pricing_authorization = 'unconfigured';
-```
-
-A nonzero result before any new configuration has been saved means the backfill
-did not run; do not start the new API until it reports zero.
+The column remains retained migration history. Current code treats all prior markers
+as standard pricing for future attempts; it neither reuses custom rates nor reprices
+historical attempts. No configuration backfill is required for this cutover.
 
 ### Revision 0209 message-count field removal
 
@@ -607,12 +513,8 @@ so attempted changes fail with a clear message.
 | `WORKER_MODE` | Non-local | API, workers | `web`, `worker`, or `both`. Omission defaults to `both` only in local/dev/test environments; all other environments fail startup. |
 | `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | Production | API, migrations | Preferred tenant database connection settings. |
 | `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
-| `AGENTFLOW_CONTROL_DATABASE_URL` | Every non-local deployment | API, workers, control migration | Dedicated installation-control PostgreSQL DSN for provider catalog and exact AgentFlow execution spend metadata, including single-replica standalone installations; do not point it at a tenant database. Paid provider dispatch fails closed without it outside explicit local development. |
+| `AGENTFLOW_CONTROL_DATABASE_URL` | Every non-local deployment | API, workers, control migration | Dedicated installation-control PostgreSQL DSN for installation/provider billing identities and retained historical catalog data. Still required outside local development; runtime prices come from code. Do not point it at a tenant database. |
 | `AGENTFLOW_INSTALLATION_ID` | With control database | API, workers, control migration | Stable canonical non-nil UUID identifying this AgentFlow installation and owning its provider billing scopes, credential versions, rate cards, and execution charges. |
-| `AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS` | For platform direct-provider accounts billed at public list prices | API, workers | Exact comma-separated subset of `anthropic,bedrock,google,openai,xai`. There is no production default. Omitted platform providers use `scope_bound` pricing and require an imported scoped card before paid dispatch. BYO authorization is stored per provider configuration. OpenRouter and xAI chat use provider receipts, while xAI TTS requires a published-rate card. Local development may set this explicitly to use standard-list compatibility. |
-| `MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS` | Optional | API, workers | Positive polling interval for converging every replica to the latest committed global catalog snapshot. Defaults to `30`. |
-| `MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION` | Optional activation boundary | API, workers | Exact value `7` or `8`; defaults to `7`. Keep `7` until every replica reports schema-8 reader support, then activate `8` only through the separately authorized catalog rollout. Invalid values fail startup. |
-| `MODEL_CATALOG_LITELLM_PROJECTION_ENABLED` | Optional | API, workers | Defaults to `true`; installs exact provider-qualified custom LiteLLM cost entries derived from the active catalog snapshot. LiteLLM remains an adapter, not the billing authority. |
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * warm tenants * DB_POOL_SIZE` held while idle, plus `replicas * bursting tenants * DB_MAX_OVERFLOW` borrowed during bursts (overflow connections close on return), plus one readiness slot per process. Defaults: `5` and `10`. Size against ~80% of the server's `max_connections`; past that, add pgbouncer rather than lowering tenant capacity. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
 | `DB_POOL_PRE_PING`, `DB_POOL_USE_LIFO` | Optional | API, workers | QueuePool hygiene switches for stale sockets and idle-slot reuse. Both default to `true`. |
@@ -682,6 +584,115 @@ Rollback is either `DB_TENANT_REGISTRY_ENABLED=false` plus an ordinary service r
 Neither path needs a migration. This change does not authorize increasing pool sizes; connection-budget changes remain
 a separate capacity decision.
 
+### Memory embedding-provenance rollout
+
+Revision `0242_memory_embedding_provenance` deliberately leaves historical
+vectors unlabelled. The migration only adds a nullable column: it does not
+build an index, call an embedding provider, or rewrite existing rows. This
+makes the schema compatible with a rolling old/new application deployment.
+
+After the new image is deployed, every new or changed archival memory stores
+its vector and exact model together. Historical rows with missing or mismatched
+provenance remain available to keyword recall, but semantic recall, candidate
+selection, and vector dedup exclude them until they are re-embedded. That
+temporary quality reduction is intentional: unknown vectors are never treated
+as if they belonged to the current model space.
+
+Backfill is an independent, idempotent operational job and must not gate image
+promotion. Start it as soon as `0242` is applied, alongside promotion rather
+than after it. The older image ignores the provenance column, so the job is
+safe while old pods still serve traffic, and every hour it waits widens the
+window in which vector dedup cannot see legacy rows. Inventory each tenant
+first. Exit codes are `0` when complete, `1` while archival rows still require
+embedding, and `2` when the run itself failed (missing configuration, provider
+or database error), so monitoring can tell pending work from a broken job:
+
+```bash
+DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
+  uv run python scripts/backfill_memory_embeddings.py
+DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
+  uv run python scripts/backfill_memory_embeddings.py --apply \
+    --batch-size 16 --pause-seconds 1
+DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
+  uv run python scripts/backfill_memory_embeddings.py
+```
+
+`--batch-size` accepts 1-32 rows per provider request and
+`--pause-seconds` adds pacing after each committed batch. Provider I/O happens
+outside database transactions; each update commits at most one configured
+batch, so the job holds no table lock while waiting on the provider. Use
+`--owner-user-id <user-id>` only for targeted retries; tenant-wide dry-run
+counts remain the completion signal.
+
+Do not infer a historical model from vector width: different models can share
+the same dimension. Do not stamp a model name onto an old vector unless the
+original model is independently proven. Re-embedding is what makes the vector
+and its provenance trustworthy.
+
+During a rolling deployment an old writer may still create another unlabelled
+row. This is safe: the row stays keyword-searchable and the idempotent job will
+pick it up on a later pass. Continue scheduled runs until each tenant reports
+`archival_rows_requiring_embedding=0`, and retain that output in the deployment
+record. Until a tenant's backfill completes, a new archival memory that
+restates a legacy fact is stored as a separate row, because legacy rows are
+excluded from vector dedup. The backfill re-embeds rows but never merges them,
+so those duplicates persist after it finishes; keeping the window short is the
+mitigation.
+
+A run that exits `2` is not pending work: fix the cause and rerun. The job
+retries from the lowest pending id, so a row the provider rejects on every
+attempt blocks that tenant's progress; isolate it with `--owner-user-id` and
+`--batch-size 1`.
+
+Rollback requires no data rewrite. The older image ignores the nullable
+provenance column, and the newer image can resume later and continue the same
+idempotent backfill. Schema downgrade drops the column but is not required for
+an ordinary image rollback.
+
+### Personal Wiki partition-schema rollout
+
+Revision `0243_personal_wiki_scope_partition` changes the `wiki_pages`
+primary key from `(owner_user_id, path)` to
+`(owner_user_id, scope_partition_key, path)`. It does not backfill rows or
+recompute content. PostgreSQL supplies the constant quarantine value when the
+column is added, builds the replacement unique index concurrently, and then
+takes a short exclusive lock only to swap the primary-key constraint. Schedule
+the migration away from unusually long Wiki transactions and monitor lock
+waits, but a full Wiki maintenance window is not required.
+
+The migration preserves every existing page under the explicit
+`wiki:unpartitioned:v1` key. That is a quarantine namespace, not an inferred
+account assignment. A scoped runtime never falls back to it, and no operator
+should copy those rows into an account or location without separately proving
+the owner and destination scope. Record this post-migration inventory once per
+tenant:
+
+```sql
+SELECT scope_partition_key, count(*) AS page_count
+FROM wiki_pages
+GROUP BY scope_partition_key
+ORDER BY scope_partition_key;
+```
+
+For this storage-only rollout, every row must still be
+`wiki:unpartitioned:v1`. No runtime configuration can activate Personal Wiki
+partitioning in this revision; the service remains pinned to the quarantine
+namespace even when the broader runtime-session partition flag is enabled for
+completed resources. A later Wiki promotion must supply its own completed
+isolation matrix and legacy-owner disposition before scoped writes begin. Its
+hard prerequisites include partition-aware sleep-time curation, prompt-cache
+keys and invalidation, tools, UI scope switches, workers, maintenance paths,
+and rollback evidence.
+
+The migration retains the quarantine default, so pre-`0243` and `0243` writers
+can overlap during this storage-only rollout: an older writer can create only
+an unpartitioned quarantined row, and the new image is also pinned to that same
+namespace. An image-only rollback is therefore safe before Wiki partition
+activation. The downgrade refuses when any row is outside the explicit legacy
+namespace. After a later release permits scoped Wiki writes, do not resume an
+older image or downgrade this schema: roll forward, or restore the complete
+pre-activation backup if data corruption requires a full database rollback.
+
 ## Auth Modes
 
 Local development can use:
@@ -709,3 +720,21 @@ make doctor
 
 `scripts/migrate_all_databases.sh` remains only as a wrapper around
 `scripts/migrate_tenants.py`.
+
+
+### Measuring pool reuse before changing retention
+
+`agentflow.database.pool.checkout`, `pool.checkin` and `pool.connection_hold_seconds` are emitted by the common
+SQLAlchemy engine layer with either `DB_TENANT_REGISTRY_ENABLED` value. Counts include readiness/background pools;
+checkouts mean leases, whereas `database.connection.opened` means successful physical socket creation. Managed
+admission gauges remain owned by the optional registry. Set `DD_TRACE_ENABLED=true` and a reachable
+DogStatsD agent to collect metrics. Enabling the managed registry is not required for checkout/hold observations.
+
+Compare opens and closes with checkouts, plus hold-time tails under representative mixed traffic. Retaining more
+slots within the same total capacity avoids overflow close/reopen churn, but increases the idle floor across every
+cached tenant engine. Before setting `DB_POOL_SIZE=15, DB_MAX_OVERFLOW=0` instead of `5/10`, verify all replicas and
+processes, warm/cached tenant counts, background/readiness pools, migration/other clients and actual server
+`max_connections` with headroom. A local same-capacity benchmark alone does not justify that fleet setting.
+The benchmark's fleet calculation includes one readiness slot per declared process, in addition to tenant and
+vector pools. Account for migrations and other services through `--other-connections`; these cannot be inferred
+from an application-only benchmark.

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import contextlib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -13,6 +12,7 @@ import pytest
 from config import settings as config_settings
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
+from framework.llm.model_catalog import CatalogSnapshot, get_model_catalog_service
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
@@ -349,8 +349,21 @@ async def test_resolve_model_rejects_unqualified_platform_model_alias() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_runs_admin_enabled_discovered_platform_model() -> None:
+async def test_resolve_model_runs_admin_enabled_discovered_platform_model(monkeypatch) -> None:
     model_id = _install_catalog_discovered_model(supports_tools=True)
+    # The synthetic model needs a matching provider inventory, independent of earlier catalog tests.
+    monkeypatch.setattr(
+        get_model_catalog_service(),
+        "_active",
+        CatalogSnapshot(
+            snapshot_id="test:discovered",
+            fetched_at="2026-07-04T00:00:00+00:00",
+            facts={},
+            provenance={},
+            source_versions={"openrouter": "test:discovered"},
+            available_model_ids=frozenset({model_id}),
+        ),
+    )
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
@@ -532,6 +545,31 @@ async def test_resolve_model_enforces_json_schema_capability_without_tenant() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tenant_id", [None, "tenant-a"])
+async def test_json_object_model_selection_rejects_schema_only_model(tenant_id: str | None) -> None:
+    service = TenantLLMService()
+    model = "anthropic/claude-sonnet-4-6"
+    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={model, "openai/gpt-5.4-mini"}))
+    with pytest.raises(TenantModelPolicyError, match="JSON object responses"):
+        await service.resolve_model(tenant_id, model, allow_fallback=False, require_json_object=True)
+
+
+@pytest.mark.asyncio
+async def test_json_object_fallback_skips_schema_only_models_and_fails_without_a_compatible_candidate() -> None:
+    service = TenantLLMService()
+    model = "anthropic/claude-sonnet-4-6"
+    compatible = "openai/gpt-5.4-mini"
+    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={model, compatible}))
+    resolved = await service.resolve_model("tenant-a", model, require_json_object=True)
+    assert resolved.model == compatible
+    assert resolved.was_remapped is True
+
+    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={model}))
+    with pytest.raises(TenantModelPolicyError, match="JSON object responses"):
+        await service.resolve_model("tenant-a", model, require_json_object=True)
+
+
+@pytest.mark.asyncio
 async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={"anthropic/claude-haiku-4-5-20251001"}))
@@ -685,7 +723,6 @@ async def test_openrouter_unpriced_model_survives_save_reload_and_runtime_resolu
         "sk-or-test",
         "user-a",
         allowed_models=[model_id],
-        pricing_authorization="standard_list",
     )
 
     assert stored_configs == [saved]
@@ -722,7 +759,7 @@ def test_unpriced_direct_provider_model_passes_static_byo_validation_for_scope_p
 
 
 @pytest.mark.asyncio
-async def test_first_byo_credential_can_be_saved_before_scope_pricing_is_imported(monkeypatch) -> None:
+async def test_first_byo_credential_uses_code_prices_without_scope_import(monkeypatch) -> None:
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     service = TenantLLMService()
     stored_configs: list[object] = []
@@ -748,7 +785,7 @@ async def test_first_byo_credential_can_be_saved_before_scope_pricing_is_importe
     service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     pricing_lookup = AsyncMock(side_effect=AssertionError("credential-only setup must not require a rate card"))
-    monkeypatch.setattr(tenant_llm_service_module, "get_effective_rate_card", pricing_lookup)
+    monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", pricing_lookup)
 
     saved = await service.save_tenant_key(
         "tenant-a",
@@ -756,97 +793,13 @@ async def test_first_byo_credential_can_be_saved_before_scope_pricing_is_importe
         "sk-new",
         "user-a",
         allowed_models=[],
-        pricing_authorization="scope_bound",
     )
 
     assert stored_configs == [saved]
     assert saved.allowed_models == []
-    assert saved.pricing_authorization == "scope_bound"
+    assert saved.pricing_authorization == "standard_list"
     pricing_lookup.assert_not_awaited()
     session.commit.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_scoped_pricing_resolves_one_credential_and_card_per_direct_provider(monkeypatch) -> None:
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
-    service = TenantLLMService()
-    credentials = SimpleNamespace(billing_scope_id="billing-scope-openai-test")
-    service.resolve_litellm_credentials = AsyncMock(return_value=credentials)
-    get_effective_rate_card = AsyncMock(return_value=_chat_rate_card("openai/gpt-5.4"))
-    monkeypatch.setattr(tenant_llm_service_module, "get_effective_rate_card", get_effective_rate_card)
-
-    availability = await service.resolve_model_pricing_availability(
-        "tenant-a",
-        [
-            "openai/gpt-5.4",
-            "openai/gpt-5.4-mini",
-            "openai/gpt-5.4",
-            "openrouter/poolside/laguna-s-2.1",
-            "xai/grok-4",
-        ],
-        credential_mode="platform",
-    )
-
-    assert availability == {
-        "openai/gpt-5.4": True,
-        "openai/gpt-5.4-mini": False,
-        "openrouter/poolside/laguna-s-2.1": True,
-        "xai/grok-4": True,
-    }
-    service.resolve_litellm_credentials.assert_awaited_once_with(
-        "tenant-a",
-        "openai/gpt-5.4",
-        credential_mode="platform",
-    )
-    get_effective_rate_card.assert_awaited_once()
-    assert get_effective_rate_card.await_args.kwargs["provider"] == "openai"
-    assert get_effective_rate_card.await_args.kwargs["billing_scope_id"] == "billing-scope-openai-test"
-
-
-@pytest.mark.asyncio
-async def test_control_plane_failure_surfaces_unavailable_with_reason_and_logs(monkeypatch) -> None:
-    """A control-DB blip must annotate the provider's models, not silently empty the list."""
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
-    service = TenantLLMService()
-    service.resolve_litellm_credentials = AsyncMock(return_value=SimpleNamespace(billing_scope_id="scope-openai"))
-    monkeypatch.setattr(
-        tenant_llm_service_module,
-        "get_effective_rate_card",
-        AsyncMock(side_effect=RuntimeError("control database connection reset")),
-    )
-    alerts: list[dict] = []
-    monkeypatch.setattr(
-        tenant_llm_service_module.logger,
-        "error",
-        lambda *_args, **kwargs: alerts.append(kwargs),
-    )
-
-    details = await service.resolve_model_pricing_details(
-        "tenant-a",
-        ["openai/gpt-5.4", "openai/gpt-5.4-mini"],
-        credential_mode="platform",
-    )
-
-    assert set(details) == {"openai/gpt-5.4", "openai/gpt-5.4-mini"}
-    assert all(detail.priceable is False for detail in details.values())
-    assert all("openai" in detail.unavailable_reason for detail in details.values())
-    assert [alert["event"] for alert in alerts] == ["tenant_llm.model_pricing_unresolved"]
-    assert alerts[0]["data"]["provider"] == "openai"
-    assert alerts[0]["data"]["error_type"] == "RuntimeError"
-
-
-@pytest.mark.asyncio
-async def test_pricing_resolution_never_swallows_cancellation(monkeypatch) -> None:
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
-    service = TenantLLMService()
-    service.resolve_litellm_credentials = AsyncMock(side_effect=asyncio.CancelledError())
-
-    with pytest.raises(asyncio.CancelledError):
-        await service.resolve_model_pricing_details(
-            "tenant-a",
-            ["openai/gpt-5.4"],
-            credential_mode="platform",
-        )
 
 
 @pytest.mark.asyncio
@@ -887,8 +840,8 @@ async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credenti
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
     service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
-    get_effective_rate_card = AsyncMock(return_value=_chat_rate_card(retained_model))
-    monkeypatch.setattr(tenant_llm_service_module, "get_effective_rate_card", get_effective_rate_card)
+    catalog_price = MagicMock(return_value=_chat_rate_card(retained_model))
+    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
 
     with pytest.raises(ValueError, match=f"Unavailable BYO model id: {new_model!r}"):
         await service.save_tenant_key(
@@ -901,7 +854,7 @@ async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credenti
 
     assert existing.encrypted_api_key == "encrypted-old-key"
     assert existing.allowed_models == [retained_model]
-    get_effective_rate_card.assert_awaited_once()
+    catalog_price.assert_called_once()
     session.commit.assert_not_awaited()
 
 
@@ -942,8 +895,8 @@ async def test_save_tenant_key_can_remove_retained_byo_model_without_current_car
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
     service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
-    get_effective_rate_card = AsyncMock(side_effect=AssertionError("removal must not query pricing"))
-    monkeypatch.setattr(tenant_llm_service_module, "get_effective_rate_card", get_effective_rate_card)
+    catalog_price = MagicMock(side_effect=AssertionError("removal must not query pricing"))
+    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
 
     saved = await service.save_tenant_key(
         "tenant-a",
@@ -954,7 +907,7 @@ async def test_save_tenant_key_can_remove_retained_byo_model_without_current_car
     )
 
     assert saved.allowed_models == []
-    get_effective_rate_card.assert_not_awaited()
+    catalog_price.assert_not_called()
     session.commit.assert_awaited_once()
 
 
@@ -993,8 +946,8 @@ async def test_update_model_preferences_rejects_new_model_missing_from_credentia
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
     service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
-    get_effective_rate_card = AsyncMock(return_value=_chat_rate_card(retained_model))
-    monkeypatch.setattr(tenant_llm_service_module, "get_effective_rate_card", get_effective_rate_card)
+    catalog_price = MagicMock(return_value=_chat_rate_card(retained_model))
+    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
 
     with pytest.raises(ValueError, match=f"Unavailable BYO model id: {new_model!r}"):
         await service.update_model_preferences(
@@ -1007,7 +960,7 @@ async def test_update_model_preferences_rejects_new_model_missing_from_credentia
 
     assert config.allowed_models == [retained_model]
     assert config.updated_by_user_id is None
-    get_effective_rate_card.assert_awaited_once()
+    catalog_price.assert_called_once()
     session.commit.assert_not_awaited()
 
 
@@ -1045,8 +998,8 @@ async def test_update_model_preferences_can_remove_retained_model_without_curren
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
     service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
-    get_effective_rate_card = AsyncMock(side_effect=AssertionError("removal must not query pricing"))
-    monkeypatch.setattr(tenant_llm_service_module, "get_effective_rate_card", get_effective_rate_card)
+    catalog_price = MagicMock(side_effect=AssertionError("removal must not query pricing"))
+    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
 
     updated = await service.update_model_preferences(
         "tenant-a",
@@ -1057,7 +1010,7 @@ async def test_update_model_preferences_can_remove_retained_model_without_curren
     )
 
     assert updated.allowed_models == []
-    get_effective_rate_card.assert_not_awaited()
+    catalog_price.assert_not_called()
     session.commit.assert_awaited_once()
 
 
@@ -1182,8 +1135,21 @@ async def test_validate_explicit_embedding_model_requires_byo_provider_access() 
 
 
 @pytest.mark.asyncio
-async def test_embedding_selection_marks_active_knowledge_bases_for_reindex() -> None:
+@pytest.mark.parametrize("model", ["openai/text-embedding-3-large", "bedrock/amazon.titan-embed-text-v2:0"])
+@pytest.mark.parametrize("accessible", [True, False, None])
+async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only_with_access(
+    monkeypatch, accessible, model
+) -> None:
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    monkeypatch.setattr(
+        "framework.llm.provider_model_access.resolve_provider_model_access",
+        AsyncMock(return_value={model: ProviderModelAccess(accessible=accessible)}),
+    )
     service = TenantLLMService()
+    service.get_bedrock_accessible_model_ids = AsyncMock(
+        return_value=frozenset({model}) if accessible is True else frozenset()
+    )
     session = SimpleNamespace()
     session.execute = AsyncMock(
         side_effect=[
@@ -1216,11 +1182,15 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex() ->
     service._database_for_tenant = database_context  # type: ignore[method-assign]
     service._invalidate_tenant_caches = lambda _tenant_id: None  # type: ignore[method-assign]
 
-    await service.set_embedding_model_availability(
-        "tenant-a",
-        enabled_embedding_models=["openai/text-embedding-3-large"],
-        updated_by="user-a",
-    )
+    if accessible is not True:
+        with pytest.raises(ValueError, match="Provider credentials|Provider access could not be verified"):
+            await service.set_embedding_model_availability(
+                "tenant-a", enabled_embedding_models=[model], updated_by="user-a"
+            )
+        session.commit.assert_not_awaited()
+        assert not any(str(call.args[0]).lstrip().startswith("UPDATE ") for call in session.execute.await_args_list)
+        return
+    await service.set_embedding_model_availability("tenant-a", enabled_embedding_models=[model], updated_by="user-a")
 
     executed_sql = [str(call.args[0]) for call in session.execute.await_args_list]
     assert any("UPDATE knowledge_bases" in statement and "is_active IS TRUE" in statement for statement in executed_sql)

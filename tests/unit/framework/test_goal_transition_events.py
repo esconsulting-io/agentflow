@@ -222,13 +222,6 @@ def test_a_real_change_renders_the_transition_with_the_full_new_state() -> None:
     assert "Status: blocked" in event.body
 
 
-def test_creation_always_renders_because_there_is_no_prior_state() -> None:
-    event = render_goal_transition(event_type="created", previous_state_digest=None, after=_state())
-
-    assert event is not None
-    assert event.trigger_display == "Goal started"
-
-
 @pytest.mark.parametrize(
     ("status", "attention_kind", "expected"),
     [

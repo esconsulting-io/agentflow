@@ -6,6 +6,7 @@ import asyncio
 import base64
 from datetime import datetime, timezone
 from decimal import Decimal
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -20,10 +21,8 @@ from framework.billing.provider_dispatch_attempt import (
     arm_provider_dispatch_attempt,
     cancel_provider_dispatch_attempt,
     mark_provider_dispatch_attempt_dispatchable,
-    prepare_provider_dispatch_finalization_in_session,
 )
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.control_database import close_control_database
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.llm import litellm_service as litellm_service_module
@@ -37,7 +36,6 @@ from framework.observability.usage_context import LLMUsageContext
 from framework.services import xai_tts_service
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_LLM_USAGE,
-    HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS,
     _record_llm_usage,
 )
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
@@ -61,7 +59,7 @@ pytestmark = [
 
 PROVIDER_REPORTED_COST = Decimal("0.1234567891234567890123456789")
 OPENROUTER_MODEL = "openrouter/poolside/laguna-s-2.1"
-TEST_REDIS_URL = "redis://127.0.0.1:6379/15"
+TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 
 
 def _receipt_charge_plan(model: str) -> ProviderChargePlan:
@@ -121,7 +119,6 @@ def _rate_card_charge_plan(*, provider: str, model: str) -> ProviderChargePlan:
 async def _close_runtime_redis_after_test():
     yield
     await close_llm_counter_redis()
-    await close_control_database()
 
 
 def _runtime_service() -> LiteLLMService:
@@ -221,6 +218,7 @@ async def _assert_runtime_cost_persisted(
     expected_reasoning_tokens: int,
     expected_stream: bool,
     expected_source_reference: str,
+    funded_processing_tenant,
 ) -> None:
     await drain_background_tasks(timeout=5.0)
     database = await get_database()
@@ -262,22 +260,6 @@ async def _assert_runtime_cost_persisted(
             sa.text("SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :usage_event_key"),
             {"usage_event_key": usage_event_key},
         )
-        release_payload = (
-            (
-                await session.execute(
-                    sa.text(
-                        "SELECT payload FROM persistence_outbox "
-                        "WHERE handler = :handler AND payload ->> 'usage_event_key' = :usage_event_key"
-                    ),
-                    {
-                        "handler": HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS,
-                        "usage_event_key": usage_event_key,
-                    },
-                )
-            )
-            .mappings()
-            .one()
-        )["payload"]
 
     outbox_payload = outbox_row["payload"]
     assert outbox_row["usage_total_cost_usd"] == expected_cost
@@ -286,7 +268,7 @@ async def _assert_runtime_cost_persisted(
     assert outbox_payload["pricing_basis"]["provider_reported_cost_source"] == "usage.cost"
     assert outbox_payload["charge_source"] == "provider_receipt"
     assert outbox_payload["charge_source_reference"] == expected_source_reference
-    assert outbox_payload["installation_id"]
+    assert outbox_payload.get("installation_id") is None
     assert outbox_payload["billing_scope_id"]
     assert outbox_payload["credential_version_id"]
     assert "rate_card_id" not in outbox_payload
@@ -323,19 +305,19 @@ async def _assert_runtime_cost_persisted(
     assert conversation_total == expected_cost
     assert pending_count == 0
 
-    # Exact accounting is not complete until the separately durable release
-    # intent has run. Prove both the tenant and user reservations are released
-    # instead of leaving capacity stranded until their TTLs expire.
-    assert await drain_outbox(limit=1) == 1
-    import redis.asyncio as aioredis
+    # The retained exact receipt and bounded budget counter have distinct
+    # precision. Delivery must settle once and release the entire hold.
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.policy import exact_usd
+    from framework.database.connection import get_current_tenant
 
-    redis_client = aioredis.from_url(TEST_REDIS_URL, decode_responses=True)
-    try:
-        for reservation in release_payload["reservations"]:
-            assert await redis_client.get(reservation["key"]) is None
-            assert await redis_client.get(f"{reservation['key']}:lease:{reservation['reservation_id']}") == "released"
-    finally:
-        await redis_client.aclose()
+    _, fence, authority = funded_processing_tenant
+    await deliver_funder_events(database.async_session_factory, authority, tenant_id=get_current_tenant())
+    state = await authority.read(fence)
+    assert state.settled_usd == exact_usd(expected_cost)
+    assert state.reserved_usd == 0
+    assert state.active_attempts == 0
+    assert await deliver_funder_events(database.async_session_factory, authority, tenant_id=get_current_tenant()) == 0
 
 
 def _provider_cost_payload(*, tenant: str, conversation_id: str, usage_event_key: str) -> dict[str, object]:
@@ -569,6 +551,12 @@ async def test_month_spend_counter_keeps_the_ledger_cost_to_full_precision(proce
 async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(processing_tenant: str) -> None:
     usage_event_key = f"usage_dispatch_lifecycle_{uuid4().hex}"
     dispatch_evidence = {
+        "funding": {
+            "tenant_id": processing_tenant,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "context": None,
+            "principal_type": "system",
+        },
         "provider": "openai",
         "model_name": "openai/gpt-5.4",
         "operation": "chat_completion",
@@ -598,39 +586,27 @@ async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(p
     async def phase() -> str | None:
         async with database.async_session_factory() as session:
             return await session.scalar(
-                sa.text("SELECT payload ->> 'phase' FROM persistence_outbox WHERE id = :id"),
-                {"id": attempt.outbox_id},
+                sa.text("SELECT phase FROM provider_attempt_evidence WHERE attempt_id = :id"),
+                {"id": attempt.attempt_id},
             )
 
     assert await phase() == "pre_dispatch"
     await mark_provider_dispatch_attempt_dispatchable(attempt)
     assert await phase() == "dispatchable"
 
-    # A normal pre-dispatch cancellation cannot erase an attempt after the
-    # provider boundary is armed; only an explicit ambiguous-outcome cleanup can.
-    await cancel_provider_dispatch_attempt(attempt)
+    # A dispatched attempt requires explicit no-spend proof; it is never erased.
+    with pytest.raises(ValueError, match="no-spend proof"):
+        await cancel_provider_dispatch_attempt(attempt)
     assert await phase() == "dispatchable"
     await cancel_provider_dispatch_attempt(attempt, any_phase=True)
-    assert await phase() is None
-
-    finalized = await arm_provider_dispatch_attempt(
-        tenant_id=processing_tenant,
-        usage_event_key=f"{usage_event_key}:finalized",
-        budget_reservation_release=None,
-        dispatch_evidence=dispatch_evidence,
-    )
-    assert finalized is not None
-    await mark_provider_dispatch_attempt_dispatchable(finalized)
-    async with database.async_session_factory() as session:
-        await prepare_provider_dispatch_finalization_in_session(session, finalized)
-        await session.commit()
+    assert await phase() == "rejected"
     async with database.async_session_factory() as session:
         assert (
             await session.scalar(
-                sa.text("SELECT count(*) FROM persistence_outbox WHERE id = :id"),
-                {"id": finalized.outbox_id},
+                sa.text("SELECT count(*) FROM provider_attempt_transitions WHERE attempt_id = :id"),
+                {"id": attempt.attempt_id},
             )
-            == 0
+            == 2
         )
 
 
@@ -906,6 +882,7 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
 @pytest.mark.asyncio
 async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to_end(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The standard non-stream path must carry the provider receipt through every durable layer."""
@@ -952,7 +929,9 @@ async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to
         agent_name="MainAgent",
     )
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+        )
     )
     try:
         result = await _runtime_service().create_chat_completion(
@@ -982,12 +961,14 @@ async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to
         expected_reasoning_tokens=4,
         expected_stream=False,
         expected_source_reference=f"generation-non-stream-{suffix}",
+        funded_processing_tenant=funded_processing_tenant,
     )
 
 
 @pytest.mark.asyncio
 async def test_streaming_chat_completion_persists_exact_provider_receipt_end_to_end(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The fully consumed standard stream must persist its terminal provider receipt exactly."""
@@ -1046,7 +1027,9 @@ async def test_streaming_chat_completion_persists_exact_provider_receipt_end_to_
         agent_name="MainAgent",
     )
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+        )
     )
     try:
         stream = await _runtime_service().create_chat_completion(
@@ -1078,12 +1061,14 @@ async def test_streaming_chat_completion_persists_exact_provider_receipt_end_to_
         expected_reasoning_tokens=6,
         expected_stream=True,
         expected_source_reference=f"generation-stream-{suffix}",
+        funded_processing_tenant=funded_processing_tenant,
     )
 
 
 @pytest.mark.asyncio
 async def test_closing_openrouter_stream_drains_terminal_receipt_before_persisting_charge(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A downstream close after visible output must still settle OpenRouter's final receipt."""
@@ -1146,7 +1131,9 @@ async def test_closing_openrouter_stream_drains_terminal_receipt_before_persisti
         agent_name="MainAgent",
     )
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+        )
     )
     try:
         stream = await _runtime_service().create_chat_completion(
@@ -1176,6 +1163,7 @@ async def test_closing_openrouter_stream_drains_terminal_receipt_before_persisti
         expected_reasoning_tokens=2,
         expected_stream=True,
         expected_source_reference=f"generation-cancel-{suffix}",
+        funded_processing_tenant=funded_processing_tenant,
     )
 
 

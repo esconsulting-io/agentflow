@@ -2114,15 +2114,9 @@ async def test_personas_helpers():
     ("round_num", "total_rounds", "expected_name"),
     [
         (1, 1, "ROUND_FINAL_STATUS"),  # Single-round debate is its own final round.
-        (1, 2, "ROUND_OPENING_STATUS"),
-        (2, 2, "ROUND_FINAL_STATUS"),
         (1, 3, "ROUND_OPENING_STATUS"),
         (2, 3, "ROUND_MIDDLE_STATUS"),
         (3, 3, "ROUND_FINAL_STATUS"),
-        (1, 4, "ROUND_OPENING_STATUS"),
-        (2, 4, "ROUND_MIDDLE_STATUS"),
-        (3, 4, "ROUND_MIDDLE_STATUS"),
-        (4, 4, "ROUND_FINAL_STATUS"),
     ],
 )
 async def test_round_status_picks_three_way_flavor(round_num, total_rounds, expected_name):

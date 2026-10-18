@@ -77,6 +77,7 @@ from framework.agents.history_rebuilder import (
 )
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
+from framework.agents.tool_executor import _with_replay_stable_arguments
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
@@ -233,9 +234,20 @@ def _tool_request_part(
         parent_call_id=parent_call_id,
         root_call_id=parent_call_id,
         tool_name=tool_name,
-        input_data=args,
+        input_data=_jsonb_key_order(args),
         status="completed",
     )
+
+
+def _jsonb_key_order(value: Any) -> Any:
+    """The key order a persisted ``input_data`` / ``output_data`` comes back in:
+    PostgreSQL JSONB stores object keys shortest-first, then bytewise, at every
+    depth, not in insertion order."""
+    if isinstance(value, dict):
+        return {key: _jsonb_key_order(item) for key, item in sorted(value.items(), key=lambda kv: (len(kv[0]), kv[0]))}
+    if isinstance(value, list):
+        return [_jsonb_key_order(item) for item in value]
+    return value
 
 
 def _tool_response_part(
@@ -255,7 +267,7 @@ def _tool_response_part(
         parent_call_id=parent_call_id,
         root_call_id=parent_call_id,
         tool_name=tool_name,
-        output_data=output,
+        output_data=_jsonb_key_order(output),
         status="completed",
     )
 
@@ -308,17 +320,23 @@ def _live_user_message(text: str, sent_at: datetime, *, seq: int | None = None) 
 def _live_assistant_tool_call_message(
     *, call_id: str, tool_name: str, text: str, args: dict[str, Any]
 ) -> dict[str, Any]:
-    """The assistant tool-call turn exactly as ``ToolExecutor`` appends it live."""
+    """The assistant tool-call turn exactly as ``ToolExecutor`` appends it live.
+
+    The arguments start as a provider streams them -- the model's own key
+    order, compact separators, ASCII escapes -- and pass through the executor's
+    real live-append rendering, which is what the next turn's rebuild of the
+    persisted row has to reproduce byte for byte.
+    """
+    model_emitted = json.dumps(dict(reversed(list(args.items()))), separators=(",", ":"))
+    tool_call = {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": tool_name, "arguments": model_emitted},
+    }
     return {
         "role": MessageRole.ASSISTANT,
         "content": text,
-        "tool_calls": [
-            {
-                "id": call_id,
-                "type": "function",
-                "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)},
-            }
-        ],
+        "tool_calls": [_with_replay_stable_arguments(tool_call, sub_agent_args_schema=None)],
     }
 
 
@@ -649,8 +667,8 @@ def _tool_loop_requests() -> list[list[dict[str, Any]]]:
         sent_at = _TURN_ZERO + timedelta(days=index)
         user_text = f"Look up record {index}."
         call_id = f"call_{index}"
-        args = {"argument": f"record-{index}"}
-        output = {"record": index, "status": "ok"}
+        args = {"argument": f"record-{index}", "limit": 5, "note": "café"}
+        output = {"status": "ok", "record": {"title": "café", "id": index}}
 
         history = _rebuild(committed)
         live: list[dict[str, Any]] = [_live_user_message(user_text, sent_at)]
@@ -1377,8 +1395,8 @@ def _cold_restart_requests() -> tuple[list[dict[str, Any]], list[dict[str, Any]]
     # in-memory appends for the turn that is running right now.
     turn_n_at = _TURN_ZERO + timedelta(days=2)
     call_id = "restart_call"
-    args = {"argument": "restart"}
-    output = {"record": "restart", "status": "ok"}
+    args = {"argument": "restart", "limit": 5, "note": "café"}
+    output = {"status": "ok", "record": {"title": "café", "id": "restart"}}
     live_turn_n = _assemble(
         host,
         _rebuild(committed),

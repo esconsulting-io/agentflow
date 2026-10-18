@@ -75,8 +75,8 @@ def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
     assert "REDIS_URL" in body["message"]
 
 
-def test_tenant_storage_not_provisioned_maps_to_actionable_503(monkeypatch):
-    """A missing tenant bucket is an operator problem: 503 naming the bucket, not a 500."""
+def test_tenant_storage_not_provisioned_maps_to_safe_actionable_503(monkeypatch):
+    """A missing tenant bucket is an operator problem without leaking its identifier."""
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     from framework.services.s3_service import TenantStorageNotProvisioned
 
@@ -94,5 +94,56 @@ def test_tenant_storage_not_provisioned_maps_to_actionable_503(monkeypatch):
     assert response.status_code == 503
     body = response.json()
     assert body["code"] == "tenant_storage_not_provisioned"
-    assert "agentflow-dev-tenant-a-pipeline" in body["message"]
-    assert "provisioning" in body["message"]
+    assert "agentflow-dev-tenant-a-pipeline" not in body["message"]
+    assert "administrator" in body["message"]
+
+
+def test_tenant_storage_policy_failure_maps_to_actionable_503(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    from framework.services.s3_service import TenantStorageUnavailable
+
+    route_path = "/_test/storage-unavailable"
+
+    @app.get(route_path)
+    async def _raise_storage_unavailable():
+        raise TenantStorageUnavailable(
+            "tenant-a",
+            "agentflow-prod-tenant-a-pipeline",
+            "retention policy could not be verified.",
+            retryable=True,
+        )
+
+    try:
+        response = TestClient(app, raise_server_exceptions=False).get(route_path)
+    finally:
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != route_path]
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "30"
+    body = response.json()
+    assert body["code"] == "tenant_storage_unavailable"
+    assert body["retryable"] is True
+    assert "agentflow-prod-tenant-a-pipeline" not in body["message"]
+
+
+def test_tenant_bootstrap_contention_maps_to_retryable_503(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+
+    route_path = "/_test/tenant-bootstrap-deferred"
+
+    @app.get(route_path)
+    async def _raise_tenant_bootstrap_deferred():
+        raise TenantBootstrapDeferred("tenant-a")
+
+    try:
+        response = TestClient(app, raise_server_exceptions=False).get(route_path)
+    finally:
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != route_path]
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "5"
+    body = response.json()
+    assert body["code"] == "tenant_bootstrap_deferred"
+    assert body["retryable"] is True
+    assert "tenant-a" not in body["message"]

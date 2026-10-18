@@ -408,8 +408,3 @@ async def test_complete_goal_rejects_malformed_nested_evidence(monkeypatch: pyte
         )
 
     record_checkpoint.assert_not_awaited()
-
-
-def test_checkpoint_goal_schema_excludes_wait_outcome() -> None:
-    outcome_schema = checkpoint_goal.get().input_schema_openai["properties"]["outcome"]
-    assert "wait" not in outcome_schema["enum"]

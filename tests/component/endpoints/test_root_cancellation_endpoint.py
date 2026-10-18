@@ -105,6 +105,7 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
     fake_db = _FakeDb()
 
     with (
+        patch.object(cancellation.ConversationService, "get_run_by_root_call_id", new=AsyncMock(return_value=None)),
         patch.object(cancellation, "cancel_call", new=AsyncMock(return_value=True)) as cancel_call_mock,
         patch.object(cancellation, "mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled_mock,
         patch.object(cancellation, "get_database", new=AsyncMock(return_value=fake_db)),

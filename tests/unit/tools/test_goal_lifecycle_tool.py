@@ -61,7 +61,7 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
     assert payload.metadata["autonomy"] == "supervised"
     assert payload.metadata["created_by"] == "agent_tool"
     assert payload.metadata["tool_call_id"] == "call_1"
-    assert payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["primarySubject"]["subjectId"] == "syncly"
+    assert payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
     assert set(payload.metadata) == {
         "autonomy",
         "created_by",
@@ -99,7 +99,7 @@ async def test_start_goal_tool_records_operating_boundaries(monkeypatch: pytest.
 
     payload = create_goal.await_args.args[0]
     assert payload.metadata["operating_boundaries"] == "Draft customer-facing messages for review before sending."
-    assert payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["primarySubject"]["subjectId"] == "syncly"
+    assert payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
 
 
 async def test_start_goal_tool_fails_closed_without_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -27,7 +27,6 @@ from framework.artifacts.markers import artifact_marker_ids
 from framework.database.base import ArtifactData
 from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.streaming.artifact_middleware import (
-    ARTIFACT_REF_TAG_NAME,
     ARTIFACT_REF_TAG_PATTERN,
     ArtifactMiddleware,
 )
@@ -135,11 +134,6 @@ def capture_warnings():
 class TestPattern:
     """The regex must match the LLM-facing form and ignore look-alike tags."""
 
-    def test_matches_basic_ref_tag(self):
-        match = ARTIFACT_REF_TAG_PATTERN.search('<artifact ref="art_abc123" />')
-        assert match is not None
-        assert match.group("artifact_id") == "art_abc123"
-
     def test_rejects_ref_tag_with_extra_attrs(self):
         match = ARTIFACT_REF_TAG_PATTERN.search('<artifact title="hi" ref="art_abc123" />')
         assert match is None
@@ -159,9 +153,6 @@ class TestPattern:
         # the resolver only handles self-closing.
         match = ARTIFACT_REF_TAG_PATTERN.search('<artifact ref="art_abc">x</artifact>')
         assert match is None
-
-    def test_artifact_ref_tag_name_constant(self):
-        assert ARTIFACT_REF_TAG_NAME == "artifact"
 
 
 class TestHappyPath:

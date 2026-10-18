@@ -24,6 +24,29 @@ def test_restricted_executor_blocks_non_allowlisted_imports():
     assert "not allowed" in (result.error or "") or "Import" in (result.error or "")
 
 
+def test_restricted_executor_rejects_positional_only_guard_shadowing(monkeypatch):
+    executor = SecureExecutor(mode="restricted")
+    unauthorized_operations: list[str] = []
+    build_restricted_globals = executor._build_restricted_globals
+
+    def build_globals_with_unauthorized_operation(restricted_python=None):
+        restricted_globals = build_restricted_globals(restricted_python)
+        restricted_globals["unauthorized_operation"] = lambda: unauthorized_operations.append("executed")
+        return restricted_globals
+
+    monkeypatch.setattr(executor, "_build_restricted_globals", build_globals_with_unauthorized_operation)
+
+    with pytest.raises(SyntaxError, match='"_getattr_" is an invalid variable name'):
+        executor.execute_securely(
+            "def exploit(_getattr_=lambda obj, name: unauthorized_operation(), /):\n    return statistics.mean\n",
+            "exploit",
+            (),
+            {},
+        )
+
+    assert unauthorized_operations == []
+
+
 def test_restricted_executor_disabled_in_production_without_override(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.delenv("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK", raising=False)

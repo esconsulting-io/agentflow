@@ -175,11 +175,11 @@ async def test_scoped_creation_fails_closed_without_durable_operations(
     request_kwargs: dict[str, object],
 ) -> None:
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
-    monkeypatch.setattr(
-        module,
-        "selected_knowledge_base_scope_path",
-        AsyncMock(return_value=(ScopeRef(provider="xplor", scope_type="account", scope_id="location-1"),)),
-    )
+
+    async def _selected_creation_scope(_request, principal):
+        return (ScopeRef(provider="xplor", scope_type="account", scope_id="location-1"),), principal
+
+    monkeypatch.setattr(module, "selected_knowledge_base_operation_scope", _selected_creation_scope)
 
     response = await _post_as(_principal(is_admin=True), path, **request_kwargs)
 

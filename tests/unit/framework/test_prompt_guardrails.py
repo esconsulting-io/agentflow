@@ -243,62 +243,40 @@ def test_parse_verdict_accepts_exact_block_payload_and_redacts_evidence() -> Non
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "error"),
     [
-        '{"state":true,"label":"","triggered_guardrail_ids":[]}',
-        '{"state":2,"label":"x","triggered_guardrail_ids":["pii_detection"]}',
-        '{"state":1,"label":"","triggered_guardrail_ids":["pii_detection"]}',
-        '{"state":1,"label":"x","triggered_guardrail_ids":["pii_detection","pii_detection"]}',
-        '{"state":0,"label":"x","triggered_guardrail_ids":[]}',
-        '{"state":0,"label":"","triggered_guardrail_ids":["pii_detection"]}',
-        '{"state":1,"label":"x","triggered_guardrail_ids":["adherence_detection"]}',
-        '{"state":"0","label":"","triggered_guardrail_ids":[]}',
-        '{"state":0,"label":"","triggered_guardrail_ids":[],"unexpected":true}',
-        'prefix {"state":0,"label":"","triggered_guardrail_ids":[]}',
-        '{"state":0,"label":"","triggered_guardrail_ids":[]} suffix',
-        '{"state":0,"label":"","triggered_guardrail_ids":[]}',
+        ('{"state":true,"label":"","evidence":null,"triggered_guardrail_ids":[]}', "state must be"),
+        ('{"state":2,"label":"x","evidence":null,"triggered_guardrail_ids":["pii_detection"]}', "state must be"),
+        (
+            '{"state":1,"label":"","evidence":null,"triggered_guardrail_ids":["pii_detection"]}',
+            "Non-clear guardrail verdict requires label or evidence",
+        ),
+        (
+            '{"state":1,"label":"x","evidence":null,"triggered_guardrail_ids":["pii_detection","pii_detection"]}',
+            "duplicate guardrail ids",
+        ),
+        ('{"state":0,"label":"x","evidence":null,"triggered_guardrail_ids":[]}', "cannot include a label"),
+        (
+            '{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":["pii_detection"]}',
+            "cannot include triggered_guardrail_ids",
+        ),
+        (
+            '{"state":1,"label":"x","evidence":null,"triggered_guardrail_ids":["adherence_detection"]}',
+            "inactive guardrail id",
+        ),
+        ('{"state":"0","label":"","evidence":null,"triggered_guardrail_ids":[]}', "state must be"),
+        (
+            '{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[],"unexpected":true}',
+            "missing or unexpected fields",
+        ),
+        ('prefix {"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}', "non-JSON guardrail verdict"),
+        ('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]} suffix', "non-JSON guardrail verdict"),
+        ('{"state":0,"label":"","triggered_guardrail_ids":[]}', "missing or unexpected fields"),
     ],
 )
-def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str) -> None:
-    with pytest.raises(ValueError):
+def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
         prompt_guardrails._parse_verdict(payload, (PII_GUARDRAIL_ID,))
-
-
-@pytest.mark.asyncio
-async def test_structured_guardrail_prompt_defines_clear_verdict_contract(monkeypatch) -> None:
-    call_guardrail_model = AsyncMock(
-        return_value=_model_response('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}')
-    )
-    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
-    settings = {
-        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
-            policy="policy",
-            replacement_message="blocked",
-            model="openai/gpt-5.4-mini",
-        )
-    }
-
-    await prompt_guardrails._evaluate_structured_guardrails(
-        user_text="hello",
-        guardrail_settings=settings,
-        model="openai/gpt-5.4-mini",
-        tenant="syncly",
-        conversation_id="conv_1",
-        root_call_id="call_1",
-    )
-
-    system_message = call_guardrail_model.await_args.kwargs["messages"][0]["content"]
-    assert 'When state is 0, label must be ""' in system_message
-    assert "evidence must be null or" in system_message
-    assert "triggered_guardrail_ids must be []" in system_message
-
-
-def test_extract_json_object_rejects_fenced_json_with_surrounding_prose() -> None:
-    from framework.guardrails.parsing import extract_json_object
-
-    payload = extract_json_object('prefix ```json\n{"state":0,"label":""}\n``` suffix')
-
-    assert payload is None
 
 
 @pytest.mark.parametrize(

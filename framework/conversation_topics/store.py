@@ -1,0 +1,374 @@
+"""Tenant-local topic persistence. Claims and terminal markers never expire."""
+
+import asyncio
+import hashlib
+import json
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+
+from framework.conversation_topics.models import (
+    Classification,
+    Topic,
+    TopicOverview,
+    TopicSettings,
+    TopicWrite,
+)
+from framework.database.connection import get_async_session
+from framework.database.migration_models import visible_root_message_sql
+from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.background_retry import BACKOFF_SECONDS_SQL, retry_parameters
+from framework.utils.scheduled_job_time import calculate_next_run
+
+JOB_TYPE = "conversation_topics"
+logger = get_logger()
+TOPIC_COLORS = ("#4285F4", "#8E24AA", "#0A8043", "#EF6C00", "#AD1557", "#009688")
+SCHEDULES = {"daily": "0 3 * * *", "weekly": "0 3 * * 1"}
+# This predicate is used for candidate selection and fenced claims, including historical chats.
+ELIGIBLE = f"""
+    c.is_active AND c.owner_user_id IS NOT NULL AND c.scope_partition_key IS NULL
+    AND (c.origin_type IS NULL OR c.origin_type IN ('user_chat', 'embedded_chat', 'slack_thread'))
+    AND c.last_message_at <= (now() AT TIME ZONE 'UTC') - interval '24 hours'
+    AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id
+                    AND r.status IN ('queued', 'running'))
+    AND EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.conversation_id = c.id
+                AND {visible_root_message_sql("cp")} AND cp.part_type = 'user' AND length(cp.content) > 0)
+"""
+RETRYABLE = "p.status = 'retry' AND p.failure_streak < :max_streak AND p.retry_not_before <= now()"
+
+
+async def catalog() -> tuple[TopicSettings, list[Topic], int]:
+    async with get_async_session() as session:
+        row = (await session.execute(text("SELECT * FROM conversation_topic_settings"))).mappings().one()
+        topics = (await session.execute(text("SELECT * FROM conversation_topics ORDER BY name, id"))).mappings().all()
+        return (
+            TopicSettings(**{k: row[k] for k in TopicSettings.model_fields}),
+            [Topic(**t) for t in topics],
+            row["revision"],
+        )
+
+
+async def overview() -> TopicOverview:
+    settings, topics, _ = await catalog()
+    return TopicOverview(settings=settings, topics=topics)
+
+
+async def save_settings(value: TopicSettings, tenant_id: str) -> None:
+    async with get_async_session() as session:
+        current = (await session.execute(text("SELECT * FROM conversation_topic_settings FOR UPDATE"))).mappings().one()
+        if all(current[key] == expected for key, expected in value.model_dump().items()):
+            return
+        count = (await session.execute(text("SELECT count(*) FROM conversation_topics WHERE active"))).scalar_one()
+        if count > value.max_topics:
+            raise ValueError("Archive topics before lowering the category limit.")
+        await session.execute(
+            text("""UPDATE conversation_topic_settings SET enabled=:enabled, cadence=:cadence,
+            allow_creation=:allow_creation, max_topics=:max_topics, revision=revision+1"""),
+            value.model_dump(),
+        )
+        schedule = SCHEDULES[value.cadence]
+        await session.execute(
+            text("""INSERT INTO scheduled_jobs
+            (id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at)
+            VALUES (gen_random_uuid(), :tenant, :job, :schedule, 'UTC', :enabled, :next, now(), now())
+            ON CONFLICT (tenant_id, job_type) DO UPDATE SET schedule=:schedule, next_run_at=:next,
+                active=EXCLUDED.active, updated_at=now()
+        """),
+            {
+                "tenant": tenant_id,
+                "job": JOB_TYPE,
+                "schedule": schedule,
+                "next": calculate_next_run(schedule, "UTC"),
+                "enabled": value.enabled,
+            },
+        )
+        await session.commit()
+
+
+async def save_topic(value: TopicWrite, topic_id: str | None = None) -> None:
+    if topic_id == "other":
+        raise ValueError("Other is reserved and cannot be edited.")
+    if value.name == "Other":
+        raise ValueError("Other is a reserved topic name. Choose a different name.")
+    async with get_async_session() as session:
+        settings = (
+            await session.execute(text("SELECT max_topics FROM conversation_topic_settings FOR UPDATE"))
+        ).scalar_one()
+        current = None
+        if topic_id is not None:
+            current = (
+                (
+                    await session.execute(
+                        text("SELECT name,description,active FROM conversation_topics WHERE id=:id"), {"id": topic_id}
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if current is None:
+                raise ValueError("Topic does not exist.")
+        count = (await session.execute(text("SELECT count(*) FROM conversation_topics WHERE active"))).scalar_one()
+        if value.active and (current is None or not current["active"]) and count >= settings:
+            raise ValueError("The active topic limit has been reached.")
+        params = {**value.model_dump(), "id": topic_id or str(uuid4())}
+        if topic_id is None:
+            await session.execute(
+                text(
+                    "INSERT INTO conversation_topics (id,name,description,active,color,source) "
+                    "VALUES (:id,:name,:description,:active,:color,'admin')"
+                ),
+                params,
+            )
+        else:
+            await session.execute(
+                text(
+                    "UPDATE conversation_topics SET name=:name, description=:description, "
+                    "active=:active, color=:color WHERE id=:id"
+                ),
+                params,
+            )
+        if current is None or any(current[key] != getattr(value, key) for key in ("name", "description", "active")):
+            await session.execute(text("UPDATE conversation_topic_settings SET revision=revision+1"))
+        await session.commit()
+
+
+async def begin_run() -> bool:
+    async with get_async_session() as session:
+        row = (
+            await session.execute(
+                text("""UPDATE conversation_topic_settings SET last_run_at=now(), last_error=NULL
+            WHERE enabled AND (last_run_at IS NULL OR
+                last_run_at < date_trunc(CASE cadence WHEN 'weekly' THEN 'week' ELSE 'day' END,
+                    now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+            RETURNING singleton""")
+            )
+        ).first()
+        await session.commit()
+        return row is not None
+
+
+async def end_run(result: dict[str, int], error: str | None = None) -> None:
+    async with get_async_session() as session:
+        await session.execute(
+            text("UPDATE conversation_topic_settings SET last_result=CAST(:result AS jsonb), last_error=:error"),
+            {"result": json.dumps(result), "error": error},
+        )
+        await session.commit()
+
+
+async def candidates(limit: int) -> list[str]:
+    async with get_async_session() as session:
+        # Bound database work even when most historical conversations are already terminal.
+        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+        rows = await session.execute(
+            text(f"""SELECT c.id FROM conversations c
+            LEFT JOIN conversation_topic_progress p ON p.conversation_id=c.id
+            WHERE {ELIGIBLE} AND (p.conversation_id IS NULL OR ({RETRYABLE}))
+            ORDER BY c.last_message_at, c.id LIMIT :limit
+        """),
+            {**retry_parameters(), "limit": limit},
+        )
+        return list(rows.scalars())
+
+
+async def claim(conversation_id: str) -> str | None:
+    token = str(uuid4())
+    owned = False
+    try:
+        async with get_async_session() as session:
+            result = await session.execute(
+                text(f"""INSERT INTO conversation_topic_progress AS p
+            (conversation_id,status,claim_token)
+            SELECT c.id, 'claimed', CAST(:token AS uuid) FROM conversations c
+            WHERE c.id=:id AND {ELIGIBLE}
+            AND (SELECT enabled FROM conversation_topic_settings)
+            ON CONFLICT (conversation_id) DO UPDATE SET status='claimed', claim_token=EXCLUDED.claim_token,
+                updated_at=now()
+            WHERE {RETRYABLE}
+            RETURNING conversation_id"""),
+                {**retry_parameters(), "id": conversation_id, "token": token},
+            )
+            owned = result.first() is not None
+            await session.commit()
+    except (asyncio.CancelledError, Exception):
+        # A commit can succeed before cancellation or a lost acknowledgement
+        # reaches us. The caller has not received this token and cannot dispatch.
+        if owned:
+            try:
+                await await_cancellation_safe(finish(conversation_id, token, "retry", benign=True))
+            except (asyncio.CancelledError, Exception) as cleanup_error:  # noqa: BLE001 -- preserve acquisition failure
+                logger.warning(
+                    "Conversation topic claim release interrupted",
+                    event="conversation_topics.claim_release_failed",
+                    data={"error_type": type(cleanup_error).__name__},
+                )
+        raise
+    return token if owned else None
+
+
+async def transcript(conversation_id: str) -> list[dict[str, Any]]:
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(f"""SELECT cp.id, cp.seq, cp.part_type, cp.content FROM conversation_parts cp
+            WHERE cp.conversation_id=:id AND {visible_root_message_sql("cp")}
+            ORDER BY cp.seq, cp.id"""),
+            {"id": conversation_id},
+        )
+        return [dict(row) for row in result.mappings()]
+
+
+def digest(rows: list[dict[str, Any]]) -> str:
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+async def prepare(conversation_id: str, token: str, rows: list[dict[str, Any]], model: str, revision: int) -> bool:
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(f"""UPDATE conversation_topic_progress p SET status='dispatching',
+            source_digest=:digest, source_ids=CAST(:ids AS jsonb), model=:model,
+            catalog_revision=:revision, updated_at=now()
+            FROM conversations c WHERE c.id=p.conversation_id AND c.id=:id AND p.claim_token=CAST(:token AS uuid)
+            AND p.status='claimed' AND {ELIGIBLE}
+            AND (SELECT enabled AND revision=:revision FROM conversation_topic_settings)
+            RETURNING p.conversation_id"""),
+            {
+                "id": conversation_id,
+                "token": token,
+                "digest": digest(rows),
+                "ids": json.dumps([r["id"] for r in rows]),
+                "model": model,
+                "revision": revision,
+            },
+        )
+        owned = result.first() is not None
+        await session.commit()
+        return owned
+
+
+async def finish(
+    conversation_id: str, token: str, status: str, error: str | None = None, *, benign: bool = False
+) -> None:
+    async with get_async_session() as session:
+        await session.execute(
+            text(f"""UPDATE conversation_topic_progress p SET status=CASE
+            WHEN :status='retry' AND NOT :benign AND p.failure_streak+1 >= :max_streak THEN 'failed'
+            ELSE :status END, error=:error,
+            failure_streak=p.failure_streak + CASE WHEN :benign THEN 0 ELSE 1 END,
+            retry_not_before=now() + ({BACKOFF_SECONDS_SQL} * interval '1 second'), updated_at=now()
+            WHERE conversation_id=:id AND claim_token=CAST(:token AS uuid) AND status IN ('claimed','dispatching')
+        """),
+            {
+                **retry_parameters(),
+                "id": conversation_id,
+                "token": token,
+                "status": status,
+                "error": error,
+                "benign": benign,
+            },
+        )
+        await session.commit()
+
+
+async def apply_result(
+    conversation_id: str, token: str, result: Classification, rows: list[dict[str, Any]], revision: int
+) -> bool:
+    async with get_async_session() as session:
+        settings_row = (
+            (await session.execute(text("SELECT * FROM conversation_topic_settings FOR UPDATE"))).mappings().one()
+        )
+        conversation = (
+            await session.execute(
+                text("SELECT is_active FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id}
+            )
+        ).scalar_one_or_none()
+        progress = (
+            (
+                await session.execute(
+                    text(
+                        "SELECT status, claim_token FROM conversation_topic_progress "
+                        "WHERE conversation_id=:id FOR UPDATE"
+                    ),
+                    {"id": conversation_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if progress is None:
+            return False
+        if progress["status"] == "succeeded":
+            return True
+        if str(progress["claim_token"]) != token or progress["status"] != "dispatching":
+            raise ValueError("Classification ownership changed.")
+        # Lock the included rows before checking their exact content; new appended messages are irrelevant.
+        current = (
+            (
+                await session.execute(
+                    text(f"""SELECT cp.id, cp.seq, cp.part_type, cp.content FROM conversation_parts cp
+            WHERE cp.conversation_id=:id AND cp.id=ANY(CAST(:ids AS text[])) AND {visible_root_message_sql("cp")}
+            ORDER BY cp.seq,cp.id FOR UPDATE"""),
+                    {"id": conversation_id, "ids": [r["id"] for r in rows]},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if not conversation or digest([dict(r) for r in current]) != digest(rows):
+            raise ValueError("Conversation source changed after classification.")
+        if settings_row["revision"] != revision:
+            raise ValueError("Topic catalog or settings changed during classification.")
+        topic_rows = (await session.execute(text("SELECT * FROM conversation_topics"))).mappings().all()
+        settings = TopicSettings(**{k: settings_row[k] for k in TopicSettings.model_fields})
+        result.validate_catalog([Topic(**t) for t in topic_rows], settings)
+        ids = list(result.existing_topic_ids)
+        if result.new_topic is not None:
+            new_id = str(uuid4())
+            await session.execute(
+                text(
+                    "INSERT INTO conversation_topics(id,name,description,color,source) "
+                    "VALUES (:id,:name,:description,:color,'model')"
+                ),
+                {
+                    "id": new_id,
+                    "color": TOPIC_COLORS[UUID(new_id).int % len(TOPIC_COLORS)],
+                    **result.new_topic.model_dump(),
+                },
+            )
+            await session.execute(text("UPDATE conversation_topic_settings SET revision=revision+1"))
+            ids.append(new_id)
+        await session.execute(
+            text(
+                "INSERT INTO conversation_topic_assignments(conversation_id,topic_id) "
+                "SELECT :id, unnest(CAST(:topics AS text[]))"
+            ),
+            {"id": conversation_id, "topics": ids},
+        )
+        await session.execute(
+            text(
+                "UPDATE conversation_topic_progress SET status='succeeded', error=NULL, updated_at=now() "
+                "WHERE conversation_id=:id"
+            ),
+            {"id": conversation_id},
+        )
+        await session.commit()
+        return True
+
+
+async def assignments(conversation_ids: list[str]) -> dict[str, list[Topic]]:
+    if not conversation_ids:
+        return {}
+    async with get_async_session() as session:
+        rows = (
+            await session.execute(
+                text("""SELECT a.conversation_id, t.* FROM conversation_topic_assignments a
+            JOIN conversation_topics t ON t.id=a.topic_id WHERE a.conversation_id=ANY(CAST(:ids AS text[]))
+            ORDER BY t.name"""),
+                {"ids": conversation_ids},
+            )
+        ).mappings()
+        result: dict[str, list[Topic]] = {}
+        for row in rows:
+            result.setdefault(row["conversation_id"], []).append(Topic(**{k: row[k] for k in Topic.model_fields}))
+        return result

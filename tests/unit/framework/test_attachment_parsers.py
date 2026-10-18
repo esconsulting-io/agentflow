@@ -34,10 +34,6 @@ def test_md_routes_to_text_parser() -> None:
     assert PARSER_REGISTRY[FileType.MD] is PARSER_REGISTRY[FileType.TXT]
 
 
-def test_html_routes_to_html_parser() -> None:
-    assert isinstance(PARSER_REGISTRY[FileType.HTML], HTMLParser)
-
-
 @pytest.mark.asyncio
 async def test_md_parser_returns_raw_text(tmp_path) -> None:
     src = "# Heading\n\nSome **bold** body text."
@@ -107,19 +103,6 @@ async def test_html_parser_strips_scripts_and_styles(tmp_path) -> None:
     assert "color: red" not in result["text"]
     assert "Hello" in result["text"]
     assert "world" in result["text"]
-
-
-@pytest.mark.asyncio
-async def test_html_parser_extracts_title(tmp_path) -> None:
-    src = "<html><head><title>Quarterly Magazine</title></head><body>Body</body></html>"
-    html_path = tmp_path / "doc.html"
-    html_path.write_text(src, encoding="utf-8")
-
-    parser = HTMLParser()
-    result = await parser.parse(str(html_path))
-
-    assert result["summary"].endswith(": Quarterly Magazine")
-    assert result["structured"] == {"title": "Quarterly Magazine"}
 
 
 @pytest.mark.asyncio

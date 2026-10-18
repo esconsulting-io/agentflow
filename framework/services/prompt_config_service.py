@@ -25,6 +25,7 @@ from framework.prompts.configuration import (
     validate_prompt_custom_instructions,
 )
 from framework.prompts.db_blocks import invalidate_db_prompt_block_rows_cache, prompt_block_data_to_dict
+from framework.prompts.scope_policy import can_read_prompt_block, selected_block_owner
 from framework.prompts.user_templates import validate_user_prompt_template
 
 _PROMPT_CONFIG_READ_TIMEOUT_SECONDS = 10.0
@@ -148,7 +149,11 @@ class PromptConfigService:
             rows=rows,
             block_mutations=block_mutations,
         )
-        projected = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
+        projected = [
+            prompt_block_data_to_dict(row, include_body=True)
+            for row in rows
+            if can_read_prompt_block({"owner_scope": row.owner_scope})
+        ]
         now = datetime.now(timezone.utc).isoformat()
         for mutation in materialized:
             block_id = mutation["block_id"]
@@ -169,6 +174,7 @@ class PromptConfigService:
                     "ttl": mutation["ttl"],
                     "agents": [],
                     "owner_agent_id": agent_id,
+                    "owner_scope": mutation.get("owner_scope"),
                     "enabled": mutation["enabled"],
                     "revision": mutation.get("expected_revision") or 1,
                     "created_by": None,
@@ -198,6 +204,7 @@ class PromptConfigService:
         rows: list[Any],
         block_mutations: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
+        rows = [row for row in rows if can_read_prompt_block({"owner_scope": row.owner_scope})]
         shared_by_name = {row.name: row for row in rows if row.owner_agent_id is None}
         owned_by_name = {row.name: row for row in rows if row.owner_agent_id == agent_id}
         registrations_by_name = {
@@ -231,6 +238,7 @@ class PromptConfigService:
                 materialized.append(
                     {
                         "action": "upsert",
+                        **({"owner_scope": owned.owner_scope} if owned.owner_scope is not None else {}),
                         "block_id": block_id,
                         "expected_revision": mutation.get("expected_revision"),
                         "body": body,
@@ -321,6 +329,9 @@ class PromptConfigService:
             )
             materialized_mutation = {
                 "action": "upsert",
+                "owner_scope": base.owner_scope
+                if base is not None and base.owner_agent_id is not None
+                else selected_block_owner(),
                 "block_id": block_id,
                 "expected_revision": mutation.get("expected_revision"),
                 "body": body,

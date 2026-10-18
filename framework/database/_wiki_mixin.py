@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, case, desc, func, literal, or_, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -24,6 +25,27 @@ from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
+UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY = "wiki:unpartitioned:v1"
+
+
+def _wiki_storage_partition_key(scope_partition_key: str | None) -> str:
+    """Map an absent runtime partition to the explicit legacy namespace."""
+    if scope_partition_key is None:
+        return UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
+    if (
+        not isinstance(scope_partition_key, str)
+        or not scope_partition_key
+        or scope_partition_key != scope_partition_key.strip()
+    ):
+        raise ValueError("scope_partition_key must be an exact non-empty string")
+    return scope_partition_key
+
+
+def _wiki_public_partition_key(scope_partition_key: str) -> str | None:
+    if scope_partition_key == UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY:
+        return None
+    return scope_partition_key
+
 
 def _next_wiki_updated_at(previous_updated_at: datetime) -> datetime:
     """Return a CAS token strictly newer than the token it replaces."""
@@ -34,11 +56,22 @@ def _next_wiki_updated_at(previous_updated_at: datetime) -> datetime:
 
 
 class _WikiMixin:
-    async def get_wiki_page(self, owner_user_id: str, path: str) -> WikiPageData | None:
+    async def get_wiki_page(
+        self,
+        owner_user_id: str,
+        path: str,
+        *,
+        scope_partition_key: str | None = None,
+    ) -> WikiPageData | None:
         """Get a user-owned wiki page by path."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(WikiPage).where(WikiPage.owner_user_id == owner_user_id, WikiPage.path == path)
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
+                stmt = select(WikiPage).where(
+                    WikiPage.owner_user_id == owner_user_id,
+                    WikiPage.scope_partition_key == storage_partition_key,
+                    WikiPage.path == path,
+                )
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
                 return self._wiki_page_to_data(row) if row else None
@@ -46,12 +79,18 @@ class _WikiMixin:
             logger.error(f"Failed to get wiki page {path} for {owner_user_id}: {e}")
             raise
 
-    async def count_wiki_pages(self, owner_user_id: str) -> int:
+    async def count_wiki_pages(self, owner_user_id: str, *, scope_partition_key: str | None = None) -> int:
         """Count wiki pages owned by a user."""
         try:
             async with self.async_session_factory() as session:
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 count = await session.scalar(
-                    select(func.count()).select_from(WikiPage).where(WikiPage.owner_user_id == owner_user_id)
+                    select(func.count())
+                    .select_from(WikiPage)
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                    )
                 )
                 return int(count or 0)
         except SQLAlchemyError as e:
@@ -62,6 +101,7 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         prefix: str = "",
         after_path: str | None = None,
         limit: int,
@@ -70,16 +110,21 @@ class _WikiMixin:
         limit = _validate_positive_query_limit("list_wiki_page_summaries", limit)
         try:
             async with self.async_session_factory() as session:
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 root_first = case((WikiPage.path.like("%/%"), 1), else_=0)
                 stmt = (
                     select(
                         WikiPage.owner_user_id,
+                        WikiPage.scope_partition_key,
                         WikiPage.path,
                         func.char_length(WikiPage.content).label("size_chars"),
                         WikiPage.created_at,
                         WikiPage.updated_at,
                     )
-                    .where(WikiPage.owner_user_id == owner_user_id)
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                    )
                     .order_by(root_first, WikiPage.path)
                 )
                 if prefix:
@@ -97,12 +142,20 @@ class _WikiMixin:
                 return [
                     WikiPageSummaryData(
                         owner_user_id=row_owner_user_id,
+                        scope_partition_key=_wiki_public_partition_key(row_scope_partition_key),
                         path=path,
                         size_chars=int(size_chars),
                         created_at=created_at,
                         updated_at=updated_at,
                     )
-                    for row_owner_user_id, path, size_chars, created_at, updated_at in result.all()
+                    for (
+                        row_owner_user_id,
+                        row_scope_partition_key,
+                        path,
+                        size_chars,
+                        created_at,
+                        updated_at,
+                    ) in result.all()
                 ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list wiki page summaries for {owner_user_id}: {e}")
@@ -112,6 +165,7 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         terms: list[str],
         limit: int,
     ) -> list[WikiPageSummaryData]:
@@ -121,6 +175,7 @@ class _WikiMixin:
             raise ValueError("list_relevant_wiki_page_summaries: terms must contain non-empty strings")
 
         try:
+            storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
             path_matches = []
             content_matches = []
             rank = None
@@ -137,6 +192,7 @@ class _WikiMixin:
                 result = await session.execute(
                     select(
                         WikiPage.owner_user_id,
+                        WikiPage.scope_partition_key,
                         WikiPage.path,
                         func.char_length(WikiPage.content).label("size_chars"),
                         WikiPage.created_at,
@@ -144,6 +200,7 @@ class _WikiMixin:
                     )
                     .where(
                         WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
                         or_(*path_matches, *content_matches),
                     )
                     .order_by(desc(rank), WikiPage.updated_at.desc(), WikiPage.path)
@@ -152,12 +209,20 @@ class _WikiMixin:
                 return [
                     WikiPageSummaryData(
                         owner_user_id=row_owner_user_id,
+                        scope_partition_key=_wiki_public_partition_key(row_scope_partition_key),
                         path=path,
                         size_chars=int(size_chars),
                         created_at=created_at,
                         updated_at=updated_at,
                     )
-                    for row_owner_user_id, path, size_chars, created_at, updated_at in result.all()
+                    for (
+                        row_owner_user_id,
+                        row_scope_partition_key,
+                        path,
+                        size_chars,
+                        created_at,
+                        updated_at,
+                    ) in result.all()
                 ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to rank relevant wiki page summaries for {owner_user_id}: {e}")
@@ -167,16 +232,22 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         limit: int,
     ) -> list[WikiDirectorySummaryData]:
         """List top-level wiki directory page counts."""
         limit = _validate_positive_query_limit("list_wiki_directory_summaries", limit)
         try:
             async with self.async_session_factory() as session:
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 directory = func.split_part(WikiPage.path, "/", 1).label("name")
                 result = await session.execute(
                     select(directory, func.count(WikiPage.path).label("page_count"))
-                    .where(WikiPage.owner_user_id == owner_user_id, WikiPage.path.like("%/%"))
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                        WikiPage.path.like("%/%"),
+                    )
                     .group_by(directory)
                     .order_by(directory)
                     .limit(limit)
@@ -193,6 +264,7 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         prefix: str = "",
         after_kind: str | None = None,
         after_path: str | None = None,
@@ -202,6 +274,7 @@ class _WikiMixin:
         limit = _validate_positive_query_limit("list_wiki_tree_entries", limit)
         try:
             async with self.async_session_factory() as session:
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 if prefix:
                     escaped_prefix = f"{_escape_like_pattern(prefix)}%"
                     relative_path = func.substr(WikiPage.path, len(prefix) + 1)
@@ -218,7 +291,11 @@ class _WikiMixin:
                     directory_name = func.split_part(relative_path, "/", 1).label("name")
                     directory_stmt = (
                         select(directory_name, func.count(WikiPage.path).label("page_count"))
-                        .where(WikiPage.owner_user_id == owner_user_id, directory_filter)
+                        .where(
+                            WikiPage.owner_user_id == owner_user_id,
+                            WikiPage.scope_partition_key == storage_partition_key,
+                            directory_filter,
+                        )
                         .group_by(directory_name)
                         .order_by(directory_name)
                     )
@@ -236,12 +313,17 @@ class _WikiMixin:
                 page_stmt = (
                     select(
                         WikiPage.owner_user_id,
+                        WikiPage.scope_partition_key,
                         WikiPage.path,
                         func.char_length(WikiPage.content).label("size_chars"),
                         WikiPage.created_at,
                         WikiPage.updated_at,
                     )
-                    .where(WikiPage.owner_user_id == owner_user_id, page_filter)
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                        page_filter,
+                    )
                     .order_by(WikiPage.path)
                 )
                 if after_kind == "page" and after_path is not None:
@@ -254,7 +336,7 @@ class _WikiMixin:
                         created_at=created_at,
                         updated_at=updated_at,
                     )
-                    for _, path, size_chars, created_at, updated_at in page_result.all()
+                    for _, _, path, size_chars, created_at, updated_at in page_result.all()
                 )
 
                 entries.sort(key=lambda entry: (entry.kind != "directory", entry.path))
@@ -268,6 +350,7 @@ class _WikiMixin:
         owner_user_id: str,
         query: str,
         *,
+        scope_partition_key: str | None = None,
         prefix: str = "",
         after_path: str | None = None,
         limit: int,
@@ -283,11 +366,15 @@ class _WikiMixin:
         ):
             raise ValueError("search_wiki_page_candidates: after_path must be an exact non-empty string")
         try:
+            storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
             pattern = f"%{_escape_like_pattern(query)}%"
             async with self.async_session_factory() as session:
                 stmt = (
                     select(WikiPage)
-                    .where(WikiPage.owner_user_id == owner_user_id)
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                    )
                     .where(
                         or_(
                             WikiPage.path.ilike(pattern, escape="\\"),
@@ -313,15 +400,22 @@ class _WikiMixin:
         path: str,
         content: str,
         *,
+        scope_partition_key: str | None = None,
         expected_updated_at: datetime | None = None,
         check_cas: bool = False,
+        maintenance_claim: Any | None = None,
     ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
         """Create or update a wiki page, optionally guarded by ``updated_at`` CAS."""
         try:
             async with self.async_session_factory() as session:
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 stmt = (
                     select(WikiPage)
-                    .where(WikiPage.owner_user_id == owner_user_id, WikiPage.path == path)
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                        WikiPage.path == path,
+                    )
                     .with_for_update()
                 )
                 result = await session.execute(stmt)
@@ -342,12 +436,18 @@ class _WikiMixin:
                     now = utc_now_naive()
                     row = WikiPage(
                         owner_user_id=owner_user_id,
+                        scope_partition_key=storage_partition_key,
                         path=path,
                         content=content,
                         created_at=now,
                         updated_at=now,
                     )
                     session.add(row)
+
+                if maintenance_claim is not None:
+                    from framework.memory.maintenance_progress import record_maintenance_application_in_session
+
+                    await record_maintenance_application_in_session(session, maintenance_claim, outcome="wiki_updated")
 
                 await session.commit()
                 return "saved", self._wiki_page_to_data(row)
@@ -364,14 +464,20 @@ class _WikiMixin:
         owner_user_id: str,
         path: str,
         *,
+        scope_partition_key: str | None = None,
         expected_updated_at: datetime,
     ) -> WikiPageDeleteStatus:
         """Delete a wiki page guarded by ``updated_at`` CAS."""
         try:
             async with self.async_session_factory() as session:
+                storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 stmt = (
                     select(WikiPage)
-                    .where(WikiPage.owner_user_id == owner_user_id, WikiPage.path == path)
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                        WikiPage.path == path,
+                    )
                     .with_for_update()
                 )
                 result = await session.execute(stmt)
@@ -394,6 +500,7 @@ class _WikiMixin:
         source_path: str,
         destination_path: str,
         *,
+        scope_partition_key: str | None = None,
         expected_updated_at: datetime,
     ) -> tuple[WikiPageMoveStatus, WikiPageData | None]:
         """Atomically move a user-owned wiki page with source CAS and destination exclusion."""
@@ -401,20 +508,30 @@ class _WikiMixin:
             moved_at = _next_wiki_updated_at(expected_updated_at)
         except ValueError as exc:
             raise ValueError("expected_updated_at must be earlier than the maximum supported datetime") from exc
+        storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
         source = (
             select(WikiPage.updated_at)
-            .where(WikiPage.owner_user_id == owner_user_id, WikiPage.path == source_path)
+            .where(
+                WikiPage.owner_user_id == owner_user_id,
+                WikiPage.scope_partition_key == storage_partition_key,
+                WikiPage.path == source_path,
+            )
             .cte("wiki_move_source")
         )
         destination = (
             select(WikiPage.path)
-            .where(WikiPage.owner_user_id == owner_user_id, WikiPage.path == destination_path)
+            .where(
+                WikiPage.owner_user_id == owner_user_id,
+                WikiPage.scope_partition_key == storage_partition_key,
+                WikiPage.path == destination_path,
+            )
             .cte("wiki_move_destination")
         )
         moved = (
             update(WikiPage)
             .where(
                 WikiPage.owner_user_id == owner_user_id,
+                WikiPage.scope_partition_key == storage_partition_key,
                 WikiPage.path == source_path,
                 WikiPage.updated_at == expected_updated_at,
                 ~select(destination.c.path).exists(),
@@ -422,6 +539,7 @@ class _WikiMixin:
             .values(path=destination_path, updated_at=moved_at)
             .returning(
                 WikiPage.owner_user_id,
+                WikiPage.scope_partition_key,
                 WikiPage.path,
                 WikiPage.content,
                 WikiPage.created_at,
@@ -444,6 +562,7 @@ class _WikiMixin:
             select(
                 status_expression.label("status"),
                 moved.c.owner_user_id,
+                moved.c.scope_partition_key,
                 moved.c.path,
                 moved.c.content,
                 moved.c.created_at,
@@ -467,13 +586,22 @@ class _WikiMixin:
         status = row.status
         if status == "moved":
             if any(
-                value is None for value in (row.owner_user_id, row.path, row.content, row.created_at, row.updated_at)
+                value is None
+                for value in (
+                    row.owner_user_id,
+                    row.scope_partition_key,
+                    row.path,
+                    row.content,
+                    row.created_at,
+                    row.updated_at,
+                )
             ):
                 raise RuntimeError("wiki move returned incomplete page data")
             return (
                 "moved",
                 WikiPageData(
                     owner_user_id=row.owner_user_id,
+                    scope_partition_key=_wiki_public_partition_key(row.scope_partition_key),
                     path=row.path,
                     content=row.content,
                     created_at=row.created_at,
@@ -491,6 +619,7 @@ class _WikiMixin:
     def _wiki_page_to_data(self, row: WikiPage) -> WikiPageData:
         return WikiPageData(
             owner_user_id=row.owner_user_id,
+            scope_partition_key=_wiki_public_partition_key(row.scope_partition_key),
             path=row.path,
             content=row.content,
             created_at=row.created_at,

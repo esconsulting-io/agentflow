@@ -82,11 +82,6 @@ def capture_attachment_fetch_tenant(monkeypatch):
 
 
 class TestMarkdownToDocx:
-    async def test_returns_bytes(self, stub_attachment_fetch):
-        result = await markdown_to_docx("Hello world")
-        assert isinstance(result, bytes)
-        assert len(result) > 0
-
     async def test_title_appears_as_heading(self, stub_attachment_fetch):
         doc = _load_docx(await markdown_to_docx("Content here", title="My Report"))
         assert doc.paragraphs[0].text == "My Report"

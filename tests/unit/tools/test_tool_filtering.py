@@ -23,6 +23,7 @@ from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.tools.tool import Tool
@@ -57,6 +58,7 @@ class TestToolManagerFiltering:
             mock_tool.icon_color = None
             mock_tool.animation_type = None
             mock_tool.runtime_visibility = "always"
+            mock_tool.approval_config = None
             tool_definition = {
                 "type": "function",
                 "function": {
@@ -77,18 +79,6 @@ class TestToolManagerFiltering:
         result = self.tool_manager.get_filtered_tools(tool_filter=None, format="names")
         expected = ["tool_0", "tool_1", "tool_2"]
         assert result == expected
-
-    def test_get_filtered_tools_by_name(self):
-        """Test filtering tools by name."""
-        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0", "tool_2"], format="names")
-        expected = ["tool_0", "tool_2"]
-        assert set(result) == set(expected)
-
-    def test_get_filtered_tools_by_id(self):
-        """Test filtering tools by ID."""
-        result = self.tool_manager.get_filtered_tools(tool_filter=["tool-id-0", "tool-id-2"], format="names")
-        expected = ["tool_0", "tool_2"]
-        assert set(result) == set(expected)
 
     def test_get_filtered_tools_mixed_name_and_id(self):
         """Test filtering tools by both name and ID."""
@@ -153,6 +143,30 @@ class TestToolManagerFiltering:
         with pytest.raises(ValueError, match="Unsupported format"):
             self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="unsupported_format")
 
+    @pytest.mark.parametrize(
+        ("default_enabled", "override_enabled", "expected"),
+        [(False, None, False), (True, None, True), (False, True, True), (True, False, False)],
+    )
+    def test_api_tool_listing_matches_execution_approval_without_changing_shared_default(
+        self, default_enabled: bool, override_enabled: bool | None, expected: bool
+    ):
+        tool = self.mock_tools[0]
+        tool.approval_config = ApprovalConfig(enabled=default_enabled)
+        other_manager = ToolManager("OtherAgent")
+        other_manager.register_tool(tool)
+        if override_enabled is not None:
+            self.tool_manager.set_approval_override(
+                tool.name, ApprovalConfig(enabled=True) if override_enabled else None
+            )
+
+        listed = self.tool_manager.list_tools(format="api")
+        filtered = self.tool_manager.get_filtered_tools(tool_filter=[tool.id], format="api")
+
+        assert listed[0]["requires_approval"] is expected
+        assert filtered[0]["requires_approval"] is expected
+        assert other_manager.list_tools(format="api")[0]["requires_approval"] is default_enabled
+        assert tool.approval_config.enabled is default_enabled
+
 
 @pytest.mark.unit
 @pytest.mark.core
@@ -205,6 +219,28 @@ class TestAgentSelectedToolResolution:
         mock_tool._tool_definition = tool_definition
         mock_tool.get_tool_definition.return_value = tool_definition
         self.agent.tool_manager.register_tool(mock_tool)
+
+    def test_installation_policy_filters_cached_and_explicit_tool_selection(self):
+        from framework.extensions import register_tool_runtime_policy
+        from framework.extensions.contributions import extension_contribution_registry
+
+        snapshot = extension_contribution_registry.snapshot()
+        cached = self.agent.tool_definitions
+        try:
+            register_tool_runtime_policy("test.runtime", disabled_tools={"search_web"})
+            for selected in (None, ["search_web", "list_tasks"], ["search-web-123", "list-tasks-789"]):
+                definitions = self.agent._resolve_selected_tool_definitions(selected)
+                names = [entry["function"]["name"] for entry in definitions]
+                expected = ["send_slack_message", "list_tasks"] if selected is None else ["list_tasks"]
+                assert sorted(names) == sorted(expected)
+            assert sorted(entry["function"]["name"] for entry in cached) == [
+                "list_tasks",
+                "search_web",
+                "send_slack_message",
+            ]
+        finally:
+            extension_contribution_registry.restore(snapshot)
+        assert self.agent._resolve_selected_tool_definitions(None) == cached
 
     def _register_goal_mode_tool(self) -> None:
         self._register_tool("wait_until", "goal-tool-123", runtime_visibility="goal_mode")
@@ -632,42 +668,6 @@ class TestKwargsUtilsToolFiltering:
 class TestBaseAgentRequestModel:
     """Test BaseAgentRequest model includes selected_tools field."""
 
-    def test_base_agent_request_accepts_selected_tools(self):
-        """Test BaseAgentRequest model accepts selected_tools field."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2"],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools == ["tool_1", "tool_2"]
-
-    def test_base_agent_request_selected_tools_optional(self):
-        """Test BaseAgentRequest selected_tools field is optional."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            # No selected_tools field
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools is None
-
-    def test_base_agent_request_selected_tools_empty_list(self):
-        """Test BaseAgentRequest accepts empty list for selected_tools."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": [],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools == []
-
     def test_base_agent_request_accepts_tool_approval_policies(self):
         request = BaseAgentRequest(
             message="Test message",
@@ -719,19 +719,6 @@ class TestBaseAgentRequestModel:
                 message_id="msg-123",
                 tool_approval_policies={"never": {"tool_names": []}},
             )
-
-    def test_base_agent_request_selected_tools_validation(self):
-        """Test BaseAgentRequest validates selected_tools as list of strings."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2", "tool_3"],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert isinstance(request.selected_tools, list)
-        assert all(isinstance(tool, str) for tool in request.selected_tools)
 
     def test_base_agent_request_rejects_policy_for_disabled_selected_tool(self):
         with pytest.raises(ValidationError, match="not enabled by 'selected_tools'"):

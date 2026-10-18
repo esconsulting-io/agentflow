@@ -20,6 +20,7 @@ Benefits:
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Callable
 import contextlib
 from datetime import datetime, timezone
 import time
@@ -29,10 +30,7 @@ import uuid
 import litellm
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
-from framework.billing.bedrock_billing_dimensions import (
-    BedrockBillingDimensionError,
-    bedrock_pricing_model_id,
-)
+from framework.billing.bedrock_billing_dimensions import BedrockBillingDimensionError, bedrock_pricing_model_id
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import (
     PROVIDER_COST_RECEIPT_HIDDEN_KEY,
@@ -143,9 +141,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         self.resolve_tenant_model_policy = resolve_tenant_model_policy
         self._embedding_dim = self._dimension_for_model(model)
 
-        # Retain configured-model introspection for compatibility. Request
-        # shaping checks the resolved effective model on every call because a
-        # tenant policy can remap this model to a different provider.
+        # Detect if model supports asymmetric embeddings
         self.supports_input_type = self._check_input_type_support(model)
 
         # LRU cache for query embeddings, keyed by (model, query). Including
@@ -365,8 +361,6 @@ class LiteLLMEmbedder(BaseEmbedder):
         Prefer LiteLLM's model metadata when available to avoid stale hardcoded
         mappings as providers add new embedding model variants.
         """
-        # Prefer LiteLLM metadata first (works for provider-prefixed model ids
-        # and Bedrock geo/global inference-profile ids).
         metadata_models = [model]
         if model.startswith(("bedrock/", "bedrock/converse/")):
             with contextlib.suppress(BedrockBillingDimensionError):
@@ -643,6 +637,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         resolved_model: "ResolvedTenantModel",
         emit_cache_metric: bool = True,
         reserve_budget: bool = True,
+        on_provider_dispatch: Callable[[], None] | None = None,
     ) -> list[float]:
         if not query or not query.strip():
             return []
@@ -703,6 +698,8 @@ class LiteLLMEmbedder(BaseEmbedder):
                 resolved_model_name=resolved_model.model,
             )
             provider_started = True
+            if on_provider_dispatch is not None:
+                on_provider_dispatch()
             response = await aembedding_with_exact_provider_receipt(**kwargs)
         except (asyncio.CancelledError, Exception) as exc:
             provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(type(exc).__name__)
@@ -768,7 +765,7 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         return embedding
 
-    async def embed_query(self, query: str) -> list[float]:
+    async def embed_query(self, query: str, *, on_provider_dispatch: Callable[[], None] | None = None) -> list[float]:
         """
         Embed a single query using LiteLLM.
 
@@ -799,6 +796,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 query,
                 tenant_id=tenant_id,
                 resolved_model=resolved_model,
+                on_provider_dispatch=on_provider_dispatch,
             )
 
         except RuntimeError:

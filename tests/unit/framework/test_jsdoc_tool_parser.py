@@ -78,21 +78,60 @@ export function multiply(a, b) {
     assert tools[1].description == "Multiply two numbers"
 
 
+@requires_deno
+def test_uploaded_typescript_objects_preserve_nested_and_record_argument_types() -> None:
+    source = """
+export function echo(
+  options: { blocking: boolean; label?: string; nested: { count: number }; list: { id: string }[] },
+  flags: Record<string, boolean>,
+  optionalFlags?: Record<string, { enabled: boolean }>,
+) { return { options, flags, optionalFlags }; }
+"""
+    tool = parse_sandbox_tools_from_source(source)[0]
+    assert tool.args_schema() == {
+        "type": "object",
+        "properties": {
+            "options": {
+                "type": "object",
+                "properties": {
+                    "blocking": {"type": "boolean"},
+                    "label": {"type": "string"},
+                    "nested": {
+                        "type": "object",
+                        "properties": {"count": {"type": "number"}},
+                        "required": ["count"],
+                    },
+                    "list": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"id": {"type": "string"}},
+                            "required": ["id"],
+                        },
+                    },
+                },
+                "required": ["blocking", "nested", "list"],
+            },
+            "flags": {"type": "object", "additionalProperties": {"type": "boolean"}},
+            "optionalFlags": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {"enabled": {"type": "boolean"}},
+                    "required": ["enabled"],
+                },
+            },
+        },
+        "required": ["options", "flags"],
+    }
+
+
 def test_parse_jsdoc_metadata_reads_timeline_source_tag() -> None:
     metadata = _parse_jsdoc_metadata(
         {"doc": "Echo", "tags": [{"kind": "unsupported", "value": "@timelineSource emails"}]},
         "customer_echo",
     )
     assert metadata["timeline_source"] == "emails"
-
-
-@pytest.mark.parametrize("removed_tag", ["@sourceType", "@source_type"])
-def test_parse_jsdoc_metadata_rejects_removed_source_tags(removed_tag: str) -> None:
-    with pytest.raises(JSDocToolParserError, match="rename it to @timelineSource"):
-        _parse_jsdoc_metadata(
-            {"doc": "Echo", "tags": [{"kind": "unsupported", "value": f"{removed_tag} emails"}]},
-            "customer_echo",
-        )
 
 
 @requires_deno

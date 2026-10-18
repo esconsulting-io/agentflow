@@ -207,7 +207,14 @@ async def _apply_llm_usage_with_lease(
         logger.warning(
             "Outbox LLM-usage apply failed; worker will retry",
             event="outbox.llm_usage.handler_failed",
-            data={"source": source, "row_id": row_id, "attempts": attempts, "error": str(exc)},
+            data={
+                "source": source,
+                "row_id": row_id,
+                "attempts": attempts,
+                "error": str(exc),
+                "usage_event_key": payload.get("usage_event_key"),
+                "usage_event_digest": payload.get("usage_event_digest"),
+            },
         )
         return False
 

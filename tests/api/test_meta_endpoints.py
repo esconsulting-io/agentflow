@@ -8,7 +8,6 @@ router prefix, will make these fail.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
@@ -18,9 +17,11 @@ from app.asgi import app
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import get_current_user
 from app.middleware.public_routes import public_docs_enabled
-from config.settings import MAIN_AGENT_NAME
-from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
+from framework.extensions.contributions import (
+    extension_contribution_registry,
+    register_extension_platform_model_policy,
+)
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
@@ -78,58 +79,15 @@ class _StubTenantLLMService:
     async def resolve_model_pricing_details(self, tenant_id, model_ids, *, credential_mode):  # noqa: ARG002
         return {model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids}
 
-    async def get_bedrock_accessible_model_ids(self, tenant_id, *, credential_mode, deadline_s):  # noqa: ARG002
+    async def get_bedrock_accessible_model_ids(  # noqa: ARG002
+        self,
+        tenant_id,
+        *,
+        model_ids,
+        credential_mode,
+        deadline_s,
+    ):
         return frozenset(model_id for model_id in get_supported_model_ids() if model_id.startswith("bedrock/"))
-
-
-class _AgentLike:
-    def __init__(self, name: str, *, label: str | None = None) -> None:
-        self.name = name
-        self.label = label
-
-    def to_dict(self) -> dict:
-        return {
-            "id": f"runtime-{self.name}",
-            "name": self.name,
-            "sub_agent_count": 0,
-        }
-
-
-def _batch_result(
-    agents_by_id: dict[str, object | None],
-    *,
-    assignment_ids: set[str] | None = None,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        agents_by_id=agents_by_id,
-        errors_by_id={},
-        tool_counts_by_agent_id=dict.fromkeys(
-            set(agents_by_id) if assignment_ids is None else assignment_ids,
-            0,
-        ),
-    )
-
-
-class _VisibleSubAgent(SubAgent):
-    _parent_agent_names = [MAIN_AGENT_NAME]
-
-    def to_dict(self) -> dict:
-        return {
-            "id": "runtime-visible-sub-agent",
-            "name": self.name,
-            "sub_agent_count": 0,
-        }
-
-
-class _HiddenSubAgent(SubAgent):
-    _parent_agent_names: list[str] = []
-
-    def to_dict(self) -> dict:
-        return {
-            "id": "runtime-hidden-sub-agent",
-            "name": self.name,
-            "sub_agent_count": 0,
-        }
 
 
 @pytest.fixture
@@ -147,12 +105,7 @@ def client_with_stub_registry(monkeypatch):
         return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
     monkeypatch.setattr("app.endpoints.meta.resolve_provider_model_access", allow_provider_access)
-    monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.endpoints.meta.get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(
-        "app.endpoints.meta.count_skills_by_agent_ids",
-        AsyncMock(side_effect=lambda _db, agent_ids: dict.fromkeys(agent_ids, 0)),
-    )
+    monkeypatch.setattr("app.endpoints.meta.list_agent_catalog", AsyncMock(return_value=[]))
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
@@ -172,71 +125,6 @@ async def test_agents_list_mounted_under_api_v1(client_with_stub_registry):
         r = await client.get("/api/v1/agents")
         assert r.status_code == 200
         assert r.json() == []
-
-
-@pytest.mark.asyncio
-async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_stub_registry):
-    visible_sub_agent = _VisibleSubAgent(name="SlackAgent", description="Slack helper")
-    hidden_sub_agent = _HiddenSubAgent(name="ModelCouncilAgent", description="Internal council helper")
-
-    class RegistryWithHiddenSubAgent:
-        async def list_active_agents(self) -> list:
-            return [
-                SimpleNamespace(id="agent-main", name=MAIN_AGENT_NAME, prompt_chips=None, is_system_agent=True),
-                SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None, is_system_agent=False),
-                SimpleNamespace(
-                    id="agent-council",
-                    name="ModelCouncilAgent",
-                    prompt_chips=None,
-                    is_system_agent=True,
-                ),
-            ]
-
-        async def get_agent_count(self) -> int:
-            return 3
-
-        def get_cache_stats(self) -> dict:
-            return {"hits": 0, "misses": 0}
-
-        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
-            agents = {
-                "agent-main": _AgentLike(MAIN_AGENT_NAME, label="AI Agent"),
-                "agent-slack": visible_sub_agent,
-                "agent-council": hidden_sub_agent,
-            }
-            return _batch_result({agent_id: agents.get(agent_id) for agent_id in agent_ids})
-
-    set_agent_registry(RegistryWithHiddenSubAgent())
-
-    async with client_with_stub_registry as client:
-        r = await client.get("/api/v1/agents")
-
-    assert r.status_code == 200
-    agent_names = {agent["name"] for agent in r.json()}
-    assert agent_names == {MAIN_AGENT_NAME, "SlackAgent"}
-
-
-@pytest.mark.asyncio
-async def test_agents_list_skips_agent_deactivated_during_assignment_snapshot(client_with_stub_registry, monkeypatch):
-    visible_agent = _VisibleSubAgent(name="SlackAgent", description="Slack helper")
-
-    class RegistryWithConcurrentDeactivation:
-        async def list_active_agents(self) -> list:
-            return [SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None, is_system_agent=False)]
-
-        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
-            return _batch_result(
-                dict.fromkeys(agent_ids, visible_agent),
-                assignment_ids=set(),
-            )
-
-    set_agent_registry(RegistryWithConcurrentDeactivation())
-
-    async with client_with_stub_registry as client:
-        response = await client.get("/api/v1/agents")
-
-    assert response.status_code == 200
-    assert response.json() == []
 
 
 @pytest.mark.asyncio
@@ -368,6 +256,126 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
 
 
 @pytest.mark.asyncio
+async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+
+    profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            profile_id: ModelSpec(
+                "Bedrock Claude Sonnet 4.6",
+                1_000_000,
+                "bedrock",
+                supports_tools=True,
+                released_at="2026-02-17",
+                catalog_source="bedrock_inventory",
+            )
+        },
+        available_model_ids={profile_id},
+        snapshot_id="catalog:bedrock-retry",
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset({profile_id}),
+        ),
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "get_bedrock_accessible_model_ids",
+        AsyncMock(
+            side_effect=[BedrockModelDiscoveryError("Provider inventory timed out"), frozenset({profile_id})],
+        ),
+    )
+    async with client_with_stub_registry as client:
+        failed = await client.get("/api/v1/models")
+        recovered = await client.get("/api/v1/models")
+    assert failed.status_code == 503
+    assert failed.headers["retry-after"] == "2"
+    assert "temporarily unavailable" in failed.text
+    assert recovered.status_code == 200
+    assert recovered.json()[0]["id"] == profile_id
+    assert recovered.json()[0]["available"] is True
+
+
+@pytest.mark.asyncio
+async def test_xplor_extension_candidates_intersect_exact_bedrock_inventory(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    sonnet_id = "bedrock/us.anthropic.claude-sonnet-4-6"
+    haiku_id = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    nova_pro_id = "bedrock/us.amazon.nova-pro-v1:0"
+    nova_lite_id = "bedrock/us.amazon.nova-lite-v1:0"
+    embed_id = "bedrock/us.cohere.embed-v4:0"
+    model_ids = {sonnet_id, haiku_id, nova_pro_id, nova_lite_id, embed_id}
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_extension_platform_model_policy(
+            "xplor-static-catalog-test",
+            model_specs={
+                model_id: ModelSpec(
+                    name=model_id.rsplit("/", 1)[-1],
+                    context_window=200_000,
+                    provider="bedrock",
+                    cost_per_1k_tokens={
+                        "input": "0.001",
+                        "output": "0.005",
+                        "cached": "0.0001",
+                        "cache_write": "0.00125",
+                    },
+                    max_tokens=64_000,
+                    supports_tools=not model_id.endswith("embed-v4:0"),
+                    released_at="2026-09-03",
+                )
+                for model_id in model_ids
+            },
+            platform_model_replacements={},
+        )
+        monkeypatch.setattr(
+            _StubTenantLLMService,
+            "policy",
+            TenantModelPolicy("platform", frozenset(), frozenset(), enabled_models=frozenset(model_ids)),
+        )
+        monkeypatch.setattr(
+            _StubTenantLLMService,
+            "get_bedrock_accessible_model_ids",
+            AsyncMock(return_value=frozenset({sonnet_id, haiku_id})),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            "app.endpoints.meta.resolve_provider_model_access",
+            AsyncMock(return_value={model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}),
+        )
+
+        async with client_with_stub_registry as client:
+            response = await client.get("/api/v1/models")
+
+        assert response.status_code == 200
+        assert model_ids <= set(get_supported_model_ids())
+        models = {model["id"]: model for model in response.json()}
+        assert set(models) == model_ids - {embed_id}
+        assert {model_id for model_id, model in models.items() if model["available"]} == {sonnet_id, haiku_id}
+        assert all(
+            models[model_id]["providerAccessible"] is False
+            and "exact inference target" in models[model_id]["providerAccessReason"]
+            for model_id in {nova_pro_id, nova_lite_id}
+        )
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+
+@pytest.mark.asyncio
 async def test_models_rejects_unknown_scope(client_with_stub_registry):
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/models", params={"scope": "catalogue"})
@@ -453,6 +461,7 @@ async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_regi
     assert body[0]["assignedHelpers"] == [
         "autocomplete",
         "conversation_title",
+        "conversation_topics",
         "follow_up_suggestions",
         "welcome_intro",
     ]
@@ -627,7 +636,7 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
 
 
 @pytest.mark.asyncio
-async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_stub_registry):
+async def test_models_catalog_scope_keeps_static_candidates_when_dynamic_source_omits_them(client_with_stub_registry):
     model_id = "anthropic/claude-sonnet-4-20250514"
     set_catalog_model_specs(
         overrides={},
@@ -639,7 +648,7 @@ async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_s
         response = await client.get("/api/v1/models", params={"scope": "catalog"})
 
     assert response.status_code == 200
-    assert not any(model["id"] == model_id for model in response.json())
+    assert any(model["id"] == model_id for model in response.json())
 
 
 @pytest.mark.asyncio

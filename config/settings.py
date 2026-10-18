@@ -6,8 +6,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 from dataclasses import dataclass
 import math
 import os
-from typing import Annotated, Any, Literal
-from uuid import UUID
+from typing import Annotated, Any
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
@@ -61,28 +60,12 @@ def _unit_fraction_env(name: str, default: str) -> float:
     return value
 
 
-def _installation_id_env(control_database_url: str) -> str:
-    """Require one canonical, non-nil UUID for a configured installation store."""
-    installation_id = os.getenv("AGENTFLOW_INSTALLATION_ID", "").strip()
-    if not control_database_url:
-        return installation_id
-    if not installation_id:
-        raise RuntimeError("AGENTFLOW_INSTALLATION_ID is required when AGENTFLOW_CONTROL_DATABASE_URL is configured")
-    try:
-        parsed = UUID(installation_id)
-    except ValueError as exc:
-        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical UUID") from exc
-    if parsed.int == 0 or str(parsed) != installation_id:
-        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical non-nil UUID")
-    return installation_id
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS = frozenset({"anthropic", "google", "openai", "openrouter", "xai"})
 
 
-_STANDARD_LIST_DIRECT_PROVIDER_IDS = frozenset({"anthropic", "bedrock", "google", "openai", "xai"})
-
-
-def _platform_standard_list_pricing_providers() -> frozenset[str]:
-    """Read the exact direct-provider allowlist authorized to use public list rates."""
-    name = "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS"
+def _platform_catalog_credential_providers() -> frozenset[str]:
+    """Read providers whose platform credentials may enrich the global model catalog."""
+    name = "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"
     raw = os.getenv(name)
     if raw is None or raw == "":
         return frozenset()
@@ -91,17 +74,13 @@ def _platform_standard_list_pricing_providers() -> frozenset[str]:
         raise ValueError(f"{name} must be a comma-separated list of exact lowercase provider IDs")
     if len(set(providers)) != len(providers):
         raise ValueError(f"{name} cannot contain duplicate provider IDs")
-    unsupported = sorted(set(providers) - _STANDARD_LIST_DIRECT_PROVIDER_IDS)
+    unsupported = sorted(set(providers) - _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)
     if unsupported:
         raise ValueError(
-            f"{name} supports only direct providers {sorted(_STANDARD_LIST_DIRECT_PROVIDER_IDS)}; got {unsupported}"
+            f"{name} supports only authenticated catalog providers "
+            f"{sorted(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)}; got {unsupported}"
         )
     return frozenset(providers)
-
-
-def platform_provider_pricing_authorization(provider: str) -> Literal["standard_list", "scope_bound"]:
-    """Return the operator-authorized pricing policy for one platform provider account."""
-    return "standard_list" if provider in AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS else "scope_bound"
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
@@ -336,6 +315,10 @@ LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
 # ============ PER-TENANT LLM BUDGET ============
+_chat_budget_enforcement = os.getenv("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", "false")
+if _chat_budget_enforcement not in {"true", "false"}:
+    raise ValueError("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED must be true or false")
+AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED = _chat_budget_enforcement == "true"
 LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
 LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
 LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
@@ -366,13 +349,9 @@ AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS = _positive_int_env(
     "1000",
 )
 
-# ============ MODEL CATALOG AUTO-REFRESH ============
-# Periodic refresh of model pricing / context-limit facts from external
-# catalogs (LiteLLM raw map as primary, xAI first-party API for xai/* models,
-# models.dev as a warn-only cross-check), overlaid onto the code-owned model
-# registry via framework.llm.model_catalog. Kill switch: when false, no
-# background refresh task runs, refreshes are rejected, and the code registry
-# serves unmodified specs.
+# ============ LEGACY CATALOG MAINTENANCE ============
+# Retained for offline verification and historical snapshot maintenance.
+# Runtime startup does not refresh, project, restore, or poll database prices.
 MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").strip().lower() in {
     "1",
     "true",
@@ -380,22 +359,17 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
     "on",
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
-MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS", "30")
 # Expand/contract activation boundary. Keep every deployment on schema 7 until
 # all serving replicas report schema-8 reader support; setting this to 8 is a
 # separately authorized rollout action.
 MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION = _model_catalog_snapshot_write_schema_version_env()
-# LiteLLM is a compatibility adapter for provider-rate-card facts, not the
-# accounting authority. Keep this enabled so unsupported LiteLLM model IDs can
-# still be priced by code paths that consume ``litellm.model_cost``.
+# Offline snapshot projection only; paid runtime paths use code schedules.
 MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED", "true"
 ).strip().lower() in {"1", "true", "yes", "on"}
-# Tenant-agnostic installation state. The database is shared by replicas of one
-# AgentFlow installation and must never be used as a tenant database.
+# The retired URL is accepted only to exclude its database from tenant discovery.
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
-AGENTFLOW_INSTALLATION_ID = _installation_id_env(AGENTFLOW_CONTROL_DATABASE_URL)
-AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS = _platform_standard_list_pricing_providers()
+AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
     "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
@@ -474,6 +448,25 @@ AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_
 # last status write is older than this threshold.
 KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
+
+
+# Operational containment for both memory and Wiki maintenance. This does not
+# disable interactive memory reads/writes or provider accounting settlement.
+def _sleep_time_switch(name: str) -> bool:
+    value = os.getenv(name, "false")
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be exactly true or false")
+    return value == "true"
+
+
+AGENTFLOW_SLEEP_TIME_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_ENABLED")
+# Resume newly active conversations separately from the historical recovery scan.
+AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED")
+# Evidence-based reconciliation of interrupted maintenance claims. It makes no
+# provider call and can never complete an interval whose call is not shown to
+# have settled, so it is independent of the two spend switches above; it still
+# fails closed so a rollout can enable claim repair deliberately.
+AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
@@ -610,6 +603,7 @@ AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
 AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
+AGENTFLOW_LEGACY_M2M_AUTH_ENABLED = _env_bool("AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", default=True)
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_RESOLVER_PROVIDER = os.getenv("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default").strip() or "default"
@@ -634,7 +628,8 @@ AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED = _env_bool(
 )
 KB_CREATION_OPERATIONS_ENABLED = _env_bool("KB_CREATION_OPERATIONS_ENABLED", default=False)
 KB_CREATION_MAX_ACTIVE_PER_TENANT = int(os.getenv("KB_CREATION_MAX_ACTIVE_PER_TENANT", "10"))
-KB_CREATION_RETENTION_DAYS = int(os.getenv("KB_CREATION_RETENTION_DAYS", "7"))
+KB_CREATION_RETENTION_DAYS = _positive_int_env("KB_CREATION_RETENTION_DAYS", "7")
+KB_CREATION_STORAGE_RETENTION_GRACE_DAYS = 2
 KB_CREATION_STALE_SECONDS = int(os.getenv("KB_CREATION_STALE_SECONDS", "900"))
 KB_CREATION_CLEANUP_MAX_RETRIES = int(os.getenv("KB_CREATION_CLEANUP_MAX_RETRIES", "8"))
 
@@ -845,11 +840,11 @@ def _validate_production_security_config() -> None:
         return
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
-    required = {
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES,
-        "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
-        "ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY"),
-    }
+    required: dict[str, object] = {"ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY")}
+    if AGENTFLOW_ADMIN_AUTH_PROVIDER in ("default", "noop"):
+        required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
+    if AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
+        required["AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES
     missing = [name for name, value in required.items() if not value]
     if missing:
         raise RuntimeError(
@@ -873,6 +868,7 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
+    "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
     "AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS",
     "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
@@ -965,14 +961,13 @@ __all__ = [
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
     "AGENTFLOW_CONTROL_DATABASE_URL",
-    "AGENTFLOW_INSTALLATION_ID",
-    "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
+    "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
     "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
-    "MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
+    "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
     "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
     "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
@@ -987,6 +982,7 @@ __all__ = [
     "KB_CREATION_OPERATIONS_ENABLED",
     "KB_CREATION_MAX_ACTIVE_PER_TENANT",
     "KB_CREATION_RETENTION_DAYS",
+    "KB_CREATION_STORAGE_RETENTION_GRACE_DAYS",
     "KB_CREATION_STALE_SECONDS",
     "KB_CREATION_CLEANUP_MAX_RETRIES",
     # Main agent name
@@ -994,7 +990,6 @@ __all__ = [
     "LOCAL_DEVELOPMENT_ENVIRONMENTS",
     # Settings instance
     "local_development_features_enabled",
-    "platform_provider_pricing_authorization",
     "production_like_environment",
     "settings",
 ]

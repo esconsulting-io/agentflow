@@ -204,3 +204,48 @@ def test_integration_dependencies_payload_translates_validation_error_to_422() -
 
     assert exc_info.value.status_code == 422
     assert "Invalid integration_dependencies for JavaScript tools" in exc_info.value.detail
+
+
+@requires_deno
+@pytest.mark.parametrize("reference", ["3612cdfe-9e6c-4396-97ef-499012fc1974", "customer_api"])
+def test_custom_api_example_preserves_declared_dependency_and_network(reference) -> None:
+    source = """
+import { integration } from "@agentflow/sandbox";
+/**
+ * @tool
+ * @name call_api
+ * @description Call the saved API.
+ * @integrationDependencies.3612cdfe-9e6c-4396-97ef-499012fc1974 required
+ * @allowNet api.example.com
+ */
+export async function call_api() {
+  const connection = await integration.credential("3612cdfe-9e6c-4396-97ef-499012fc1974");
+  const response = await fetch(connection.base_url + "/endpoint", {
+    headers: { [connection.auth_header_name]: connection.api_key },
+  });
+  if (!response.ok) throw new Error(`API returned HTTP ${response.status}`);
+  return await response.json();
+}
+"""
+    source = source.replace("3612cdfe-9e6c-4396-97ef-499012fc1974", reference)
+    resolved = resolve_deno_tool_registration(
+        name="call_api",
+        description="Call the saved API.",
+        function_code=source,
+        sandbox_mode="deno",
+        args_schema={"type": "object", "properties": {}},
+    )
+    assert resolved.integration_dependencies == [{"integration_id": reference, "mode": "required"}]
+    assert resolved.network_allowlist == ["api.example.com"]
+    assert resolved.supports_async is False
+
+
+@requires_deno
+def test_background_execution_requires_explicit_registration_capability() -> None:
+    resolved = resolve_deno_tool_registration(
+        name="add_a_number",
+        description="Add two numbers",
+        function_code=_ADD_SOURCE,
+        supports_async=True,
+    )
+    assert resolved.supports_async is True

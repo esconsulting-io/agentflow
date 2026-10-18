@@ -10,7 +10,6 @@ from scripts.eval.fixture_objects import (
     ReadInteraction,
     _account_information_payload,
     _account_record_payload,
-    _compact_fixture_contact,
     _contact_record_payload,
     _email_detail_payload,
     _email_search_item,
@@ -287,7 +286,7 @@ def build_record_interactions(
         interactions.append(
             read_interaction(
                 "get_contact_information",
-                {"contact": _compact_fixture_contact(contact_id, contact)},
+                {"contact": _contact_record_payload(contact_id, contact)},
                 is_default=True,
             )
         )
@@ -380,14 +379,6 @@ def build_knowledge_interactions(
     listings = knowledge.get("wiki_listings", {})
     memories = knowledge.get("memories", {})
     interactions: list[dict[str, Any]] = []
-
-    interactions.append(
-        read_interaction(
-            "list_knowledge_bases",
-            {"knowledge_bases": knowledge["knowledge_bases"]},
-            is_default=True,
-        )
-    )
 
     default_wiki_path = "security/incident-response.md"
     default_page = wiki_pages[default_wiki_path]

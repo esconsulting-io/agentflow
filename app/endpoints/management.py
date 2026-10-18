@@ -325,6 +325,7 @@ def _integration_dependencies_payload(deps: list[dict[str, Any]] | None) -> list
 def _resolve_tool_registration_runtime(
     request: ToolRegistrationRequest,
 ) -> dict[str, Any]:
+    from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
     from framework.tools.sandbox.registration import (
         DenoToolRegistrationError,
         resolve_deno_tool_registration,
@@ -344,6 +345,8 @@ def _resolve_tool_registration_runtime(
             network_allowlist=request.network_allowlist,
             supports_async=request.supports_async,
         )
+    except DenoValidationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except DenoToolRegistrationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
@@ -835,6 +838,8 @@ async def _require_custom_tool_delete_permission(current_user: AuthenticatedPrin
 
 
 async def _require_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for agent control-plane changes.")
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent control-plane changes."
     )
@@ -944,7 +949,9 @@ def _runtime_tools_for_unloaded_assignments(
         persisted = assignment.persisted_tool
         if persisted is not None:
             try:
-                resolved[persisted.name] = tool_runtime_from_data(persisted)
+                runtime_tool = _runtime_tool_from_catalog_row(persisted)
+                if runtime_tool is not None:
+                    resolved[persisted.name] = runtime_tool
             except ValueError as exc:
                 logger.warning(
                     f"Skipping unloaded tool '{persisted.name}' with invalid persisted runtime config: {exc}"
@@ -955,6 +962,8 @@ def _runtime_tools_for_unloaded_assignments(
 
 def _runtime_tool_from_catalog_row(persisted_tool):
     """Resolve a persisted global catalog row to a live runtime tool."""
+    if not persisted_tool.runtime_available:
+        return None
     runtime_tool = tool_registry.get_tool(persisted_tool.name)
     if runtime_tool is not None:
         return runtime_tool
@@ -1773,6 +1782,43 @@ async def update_tool_enabled(
 # =============================================================================
 
 
+@router.post("/{id}/tools/validate")
+async def validate_tool_draft(
+    request: dict[str, Any],
+    id: str = Path(..., description="The agent ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Check registration structure without executing, persisting, or assigning a tool."""
+    from framework.tools.draft import ToolDraftContent
+
+    await _require_agent_control_plane_admin(current_user)
+    require_tool_scope_for_machine(current_user, "tools:write")
+    try:
+        registration = ToolRegistrationRequest.model_validate(request)
+        ToolDraftContent.model_validate(
+            {key: value for key, value in request.items() if key in ToolDraftContent.model_fields}
+        )
+    except ValidationError as exc:
+        return {
+            "valid": False,
+            "errors": [{"field": str(error["loc"][0]), "message": redact_text(error["msg"])} for error in exc.errors()],
+        }
+    try:
+        _require_catalog_exposed_tool(registration.name, registration.name)
+        if registration.secure_execution is not True:
+            raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
+        await asyncio.to_thread(_resolve_tool_registration_runtime, registration)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            return {"valid": False, "unavailable": True, "errors": [], "message": str(exc.detail)}
+        if exc.status_code != 422:
+            raise
+        message = str(exc.detail)
+        field = "args_schema" if "args_schema" in message else "function_code"
+        return {"valid": False, "errors": [{"field": field, "message": redact_text(message)}]}
+    return {"valid": True, "errors": [], "execution_tested": False}
+
+
 @router.post("/{id}/tools")
 async def register_tool(
     request: ToolRegistrationRequest,
@@ -1863,6 +1909,19 @@ async def register_tool(
                 status_code=409,
                 detail=f"A tool named '{request.name}' already exists in this tenant",
             ) from exc
+
+    if not request.assign_to_agent:
+        tool = tool_runtime_from_data(tool_data)
+        await _invalidate_runtime_caches(tools=True)
+        return {
+            "message": f"Tool '{request.name}' created without agent assignment",
+            "tool_id": tool.id,
+            "persisted_tool_id": tool_data.id,
+            "persisted": True,
+            "tool": (await _build_tool_info(tool, None, None, persisted_tool=tool_data, assigned_agents=[])).model_dump(
+                mode="json"
+            ),
+        }
 
     # Persist the assignment and runtime registration after the tool row exists.
     # Roll back all partial state if assignment or runtime registration fails.

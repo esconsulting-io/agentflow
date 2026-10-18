@@ -52,6 +52,7 @@ import json
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from framework.billing.budget_reservation_release import (
@@ -64,8 +65,10 @@ from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     release_stale_provider_dispatch_attempt,
 )
+from framework.billing.rejected_admission_usage import archive_rejected_admission_usage
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import LLMRequestBlob
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
@@ -304,7 +307,23 @@ async def _insert_llm_usage_event_exactly(session: Any, usage_event: LlmUsageOut
     await insert_llm_usage_event_in_session(session, usage_event)
 
 
-async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> None:
+def _rejected_admission_archive_ack(usage_event: LlmUsageOutboxPayload) -> OutboxPostCommit:
+    async def report_ack() -> None:
+        logger.info(
+            "Rejected-admission usage archived and outbox acknowledgement committed",
+            event="outbox.llm_usage.rejected_admission_archived",
+            data={
+                "tenant_name": usage_event.tenant_name,
+                "usage_event_key": usage_event.usage_event_key,
+                "usage_event_digest": usage_event.usage_event_digest,
+                "error_type": usage_event.error_type,
+            },
+        )
+
+    return OutboxPostCommit(callback=report_ack, description="Rejected-admission archive acknowledgement")
+
+
+async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:
     """Insert one row into ``llm_usage_events`` for the current tenant.
 
     The producer and this handler decode through ``LlmUsageOutboxPayload``;
@@ -322,15 +341,22 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
       matching ``persistence_outbox.payload`` in ``outbox_service.py``.
     """
     usage_event = LlmUsageOutboxPayload.decode(payload)
+    if get_current_tenant() != usage_event.tenant_name:
+        raise ValueError("LLM usage payload tenant must match the active worker tenant")
     release_payload = budget_reservation_release_payload(usage_event)
 
     if session is not None:
+        if await archive_rejected_admission_usage(session, usage_event, payload):
+            return _rejected_admission_archive_ack(usage_event)
         await _insert_llm_usage_event_exactly(session, usage_event)
         if release_payload is not None:
             await enqueue_outbox_in_session(session, HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, release_payload)
     else:
         db = await get_database()
         async with db.async_session_factory() as db_session:
+            if await archive_rejected_admission_usage(db_session, usage_event, payload):
+                await db_session.commit()
+                return _rejected_admission_archive_ack(usage_event)
             await _insert_llm_usage_event_exactly(db_session, usage_event)
             if release_payload is not None:
                 await enqueue_outbox_in_session(
@@ -373,24 +399,10 @@ def _missing_llm_request_snapshot_fields(payload: dict[str, Any], fields: tuple[
     return [field for field in fields if field not in payload or payload[field] is None or payload[field] == ""]
 
 
-async def _upsert_request_blob(session: Any, *, blob_hash_hex: str, blob_b64: str, byte_size: Any) -> None:
-    """Content-addressed blob upsert. ``hash`` is the SHA-256 of the uncompressed
-    content; ``content`` is the gzip-compressed bytes; ``byte_size`` is the
-    uncompressed logical size. Idempotent via ``ON CONFLICT (hash) DO NOTHING``
-    so prompt-prefix/tool blobs shared across a conversation are stored once."""
+def _request_blob_values(*, blob_hash_hex: str, blob_b64: str, byte_size: Any) -> dict[str, Any]:
     if type(byte_size) is not int or byte_size < 0:
         raise ValueError(f"record_llm_request_snapshot blob byte_size must be a non-negative int, got {byte_size!r}")
-    await session.execute(
-        sa.text(
-            "INSERT INTO llm_request_blobs (hash, content, byte_size) "
-            "VALUES (:hash, :content, :byte_size) ON CONFLICT (hash) DO NOTHING"
-        ),
-        {
-            "hash": bytes.fromhex(blob_hash_hex),
-            "content": base64.b64decode(blob_b64),
-            "byte_size": byte_size,
-        },
-    )
+    return {"hash": bytes.fromhex(blob_hash_hex), "content": base64.b64decode(blob_b64), "byte_size": byte_size}
 
 
 async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any | None = None) -> None:
@@ -425,34 +437,29 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
     if history_scope is not None and history_scope not in {"conversation", "delegated"}:
         raise ValueError(f"record_llm_request_snapshot history_scope has invalid value {history_scope!r}")
 
-    async def _apply(active_session: Any) -> None:
-        await _upsert_request_blob(
-            active_session,
-            blob_hash_hex=payload["system_hash"],
-            blob_b64=payload["system_blob_b64"],
-            byte_size=payload["system_byte_size"],
+    blob_kinds = ["system"]
+    if has_message_blob:
+        blob_kinds.append("messages")
+    if tools_hash_hex is not None:
+        if not tools_hash_hex:
+            raise KeyError("record_llm_request_snapshot payload has blank tools_hash")
+        missing_tools = _missing_llm_request_snapshot_fields(payload, ("tools_blob_b64", "tools_byte_size"))
+        if missing_tools:
+            raise KeyError(f"record_llm_request_snapshot payload missing required tool fields: {sorted(missing_tools)}")
+        blob_kinds.append("tools")
+    blobs = [
+        _request_blob_values(
+            blob_hash_hex=payload[f"{kind}_hash"],
+            blob_b64=payload[f"{kind}_blob_b64"],
+            byte_size=payload[f"{kind}_byte_size"],
         )
-        if has_message_blob:
-            await _upsert_request_blob(
-                active_session,
-                blob_hash_hex=payload["messages_hash"],
-                blob_b64=payload["messages_blob_b64"],
-                byte_size=payload["messages_byte_size"],
-            )
-        if tools_hash_hex is not None:
-            if not tools_hash_hex:
-                raise KeyError("record_llm_request_snapshot payload has blank tools_hash")
-            missing_tools = _missing_llm_request_snapshot_fields(payload, ("tools_blob_b64", "tools_byte_size"))
-            if missing_tools:
-                raise KeyError(
-                    f"record_llm_request_snapshot payload missing required tool fields: {sorted(missing_tools)}"
-                )
-            await _upsert_request_blob(
-                active_session,
-                blob_hash_hex=tools_hash_hex,
-                blob_b64=payload["tools_blob_b64"],
-                byte_size=payload["tools_byte_size"],
-            )
+        for kind in blob_kinds
+    ]
+
+    async def _apply(active_session: Any) -> None:
+        await active_session.execute(
+            pg_insert(LLMRequestBlob.__table__).values(blobs).on_conflict_do_nothing(index_elements=["hash"])
+        )
 
         snapshot_params: dict[str, Any] = {
             "usage_event_key": payload["usage_event_key"],

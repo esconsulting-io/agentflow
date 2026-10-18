@@ -1,0 +1,514 @@
+"""Paid-work safety: real PostgreSQL claims, catalog commits, and provider failure boundaries."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from framework.conversation_topics import runner, store
+from framework.conversation_topics.models import Classification, NewTopic, TopicSettings, TopicWrite
+from framework.database.connection import get_async_session
+from tests.fixtures.principals import canonical_test_user_id
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
+
+
+async def sql(statement, **params):
+    async with get_async_session() as session:
+        result = await session.execute(text(statement), params)
+        rows = result.mappings().all() if result.returns_rows else []
+        await session.commit()
+        return rows
+
+
+@pytest.fixture
+async def conversation(processing_tenant):
+    await sql("DELETE FROM conversation_topic_progress")
+    await sql("DELETE FROM conversation_topic_assignments")
+    await sql("DELETE FROM conversation_topics WHERE id <> 'other'")
+    await sql("UPDATE conversation_topic_settings SET enabled=false, last_run_at=NULL, revision=0")
+    identity = uuid4().hex
+    await sql(
+        """INSERT INTO conversations(id,owner_user_id,last_message_at,next_conversation_part_seq)
+        VALUES (:id,:user,now()-interval '30 days',2)""",
+        id=identity,
+        user=canonical_test_user_id(identity),
+    )
+    await sql(
+        """INSERT INTO conversation_parts(id,conversation_id,part_type,seq,content)
+        VALUES (:id || '-user',:id,'user',0,'How do I reset my password?'),
+               (:id || '-agent',:id,'agent_text',1,'Use the reset link.')""",
+        id=identity,
+    )
+    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
+    try:
+        yield identity
+    finally:
+        await sql("DELETE FROM conversations WHERE id=:id OR id LIKE :id || '-more-%'", id=identity)
+
+
+async def prepared(identity):
+    token = await store.claim(identity)
+    rows = await store.transcript(identity)
+    _, _, revision = await store.catalog()
+    assert await store.prepare(identity, token, rows, "openai/gpt-5.4-mini", revision)
+    return token, rows, revision
+
+
+async def test_historical_claim_concurrency_and_success_never_replays(conversation, processing_tenant):
+    identity = conversation
+    assert identity in await store.candidates(10)
+    claims = await asyncio.gather(*(store.claim(identity) for _ in range(8)))
+    assert sum(c is not None for c in claims) == 1
+    token = next(c for c in claims if c is not None)
+    rows = await store.transcript(identity)
+    _, _, revision = await store.catalog()
+    assert await store.prepare(identity, token, rows, "test", revision)
+    result = Classification(
+        existing_topic_ids=[], new_topic=NewTopic(name="Account access", description="Login and password help.")
+    )
+    # Appended messages do not invalidate the reviewed snapshot or trigger another paid call.
+    await sql(
+        """INSERT INTO conversation_parts(id,conversation_id,part_type,seq,content)
+        VALUES (:id || '-continued',:id,'user',2,'Thank you')""",
+        id=identity,
+    )
+    # An unchanged settings save must not discard a paid result or postpone the schedule.
+    schedule = await sql("SELECT next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'")
+    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
+    assert await sql("SELECT next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'") == schedule
+    await store.apply_result(identity, token, result, rows, revision)
+    await store.apply_result(identity, token, result, rows, revision)
+    assert await store.claim(identity) is None
+    assert identity not in await store.candidates(10)
+    topics = (await store.assignments([identity]))[identity]
+    assert [t.name for t in topics] == ["Account access"]
+    await store.save_topic(
+        TopicWrite(name=topics[0].name, description=topics[0].description, active=False), topics[0].id
+    )
+    assert (await store.assignments([identity]))[identity][0].active is False
+    assert await store.claim(identity) is None
+    await sql("DELETE FROM conversations WHERE id=:id", id=identity)
+    assert not await sql("SELECT * FROM conversation_topic_progress WHERE conversation_id=:id", id=identity)
+    assert not await store.assignments([identity])
+
+
+@pytest.mark.parametrize("change", ["source", "catalog"])
+async def test_concurrent_edit_rejects_atomic_application(conversation, change):
+    token, rows, revision = await prepared(conversation)
+    if change == "source":
+        await sql("UPDATE conversation_parts SET content='edited' WHERE id=:id || '-user'", id=conversation)
+    else:
+        await store.save_topic(TopicWrite(name="Support", description="Support requests"))
+    with pytest.raises(ValueError, match="changed"):
+        await store.apply_result(
+            conversation,
+            token,
+            Classification(existing_topic_ids=[], new_topic=NewTopic(name="Login", description="Login requests")),
+            rows,
+            revision,
+        )
+    assert not await store.assignments([conversation])
+    assert await store.claim(conversation) is None
+
+
+async def test_daily_gate_and_due_retry_fence(conversation):
+    assert sum(await asyncio.gather(*(store.begin_run() for _ in range(8)))) == 1
+    token = await store.claim(conversation)
+    await store.finish(conversation, token, "retry", "pre-dispatch failure")
+    assert await store.claim(conversation) is None
+    await sql(
+        "UPDATE conversation_topic_progress SET retry_not_before=now()-interval '1 second' WHERE conversation_id=:id",
+        id=conversation,
+    )
+    replacement = await store.claim(conversation)
+    assert replacement and replacement != token
+    await store.finish(conversation, token, "failed")
+    assert (await sql("SELECT status FROM conversation_topic_progress WHERE conversation_id=:id", id=conversation))[0][
+        "status"
+    ] == "claimed"
+    await store.finish(conversation, replacement, "retry")
+    await sql(
+        "UPDATE conversation_topic_progress SET failure_streak=8,retry_not_before=now()-interval '1 day' "
+        "WHERE conversation_id=:id",
+        id=conversation,
+    )
+    assert await store.claim(conversation) is None
+
+
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_provider_failure_retries_only_when_no_dispatch(conversation, monkeypatch, dispatched):
+    monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
+    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+
+    async def provider(**kwargs):
+        if dispatched:
+            kwargs["_on_provider_dispatch"]()
+        raise TimeoutError("provider timeout")
+
+    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=provider))
+    outcome = await runner.classify_one(conversation, "test", SimpleNamespace(model="openai/gpt-5.4-mini"), service)
+    assert outcome == ("uncertain" if dispatched else "retry")
+    await sql(
+        "UPDATE conversation_topic_progress SET retry_not_before=now()-interval '1 day' WHERE conversation_id=:id",
+        id=conversation,
+    )
+    assert (await store.claim(conversation) is None) is dispatched
+    assert service.create_chat_completion.await_count == 1
+
+
+async def test_first_model_topic_is_available_to_next_conversation(conversation, monkeypatch):
+    monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
+    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+
+    async def provider(**kwargs):
+        kwargs["_on_provider_dispatch"]()
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=(
+                            '{"existing_topic_ids":[],"new_topic":{"name":"Login","description":"Account access help"}}'
+                        )
+                    )
+                )
+            ]
+        )
+
+    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=provider))
+    assert (
+        await runner.classify_one(conversation, "test", SimpleNamespace(model="openai/gpt-5.4-mini"), service)
+        == "succeeded"
+    )
+    assert (
+        await runner.classify_one(conversation, "test", SimpleNamespace(model="openai/gpt-5.4-mini"), service)
+        == "deferred"
+    )
+    settings, topics, _ = await store.catalog()
+    assert [t.name for t in topics] == ["Login", "Other"]
+    assert service.create_chat_completion.await_count == 1
+    assert (await sql("SELECT count(*) AS count FROM conversation_topic_progress WHERE status='succeeded'"))[0][
+        "count"
+    ] == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["last_message_at=now()", "is_active=false", "scope_partition_key='automation:test'", "origin_type='system_chat'"],
+)
+async def test_selection_and_claim_reject_ineligible_conversations(conversation, change):
+    await sql(f"UPDATE conversations SET {change} WHERE id=:id", id=conversation)
+    assert conversation not in await store.candidates(10)
+    assert await store.claim(conversation) is None
+
+
+async def test_oversized_input_is_terminal_without_provider_call(conversation, monkeypatch):
+    monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
+    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 40000)
+    service = SimpleNamespace(create_chat_completion=AsyncMock())
+    assert (
+        await runner.classify_one(conversation, "test", SimpleNamespace(model="openai/gpt-5.4-mini"), service)
+        == "too_large"
+    )
+    service.create_chat_completion.assert_not_awaited()
+    assert await store.claim(conversation) is None
+
+
+async def test_disable_stops_scheduler_and_preserves_completion_gate(conversation, processing_tenant):
+    assert await store.begin_run()
+    await store.save_settings(TopicSettings(enabled=False), processing_tenant)
+    assert not await store.begin_run()
+    assert not (await sql("SELECT active FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0]["active"]
+    await store.save_settings(TopicSettings(enabled=True, cadence="weekly"), processing_tenant)
+    assert not await store.begin_run()
+    assert (await sql("SELECT schedule FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0][
+        "schedule"
+    ] == "0 3 * * 1"
+
+
+async def test_budget_deferral_does_not_exhaust_conversation_retries(conversation, monkeypatch):
+    monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
+    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+    await sql(
+        "INSERT INTO conversation_topic_progress(conversation_id,status,claim_token,failure_streak,retry_not_before) "
+        "VALUES (:id,'retry',gen_random_uuid(),7,now()-interval '1 day')",
+        id=conversation,
+    )
+    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=runner.BudgetLimitReached()))
+    assert (
+        await runner.classify_one(conversation, "test", SimpleNamespace(model="openai/gpt-5.4-mini"), service)
+        == "budget_deferred"
+    )
+    row = (
+        await sql(
+            "SELECT status,failure_streak FROM conversation_topic_progress WHERE conversation_id=:id", id=conversation
+        )
+    )[0]
+    assert dict(row) == {"status": "retry", "failure_streak": 7}
+
+
+async def test_replicas_share_run_limit_and_each_call_sees_committed_topics(
+    conversation, processing_tenant, monkeypatch
+):
+    import json
+
+    await sql(
+        """INSERT INTO conversations(id,owner_user_id,last_message_at,next_conversation_part_seq)
+        SELECT :id || '-more-' || i,:user,now()-interval '30 days',1 FROM generate_series(1,11) i""",
+        id=conversation,
+        user=canonical_test_user_id(conversation),
+    )
+    await sql(
+        """INSERT INTO conversation_parts(id,conversation_id,part_type,seq,content)
+        SELECT :id || '-more-part-' || i,:id || '-more-' || i,'user',0,'Help me log in' FROM generate_series(1,11) i""",
+        id=conversation,
+    )
+    monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
+    monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
+    calls = []
+
+    async def provider(**kwargs):
+        kwargs["_on_provider_dispatch"]()
+        props = kwargs["response_format"]["json_schema"]["schema"]["properties"]
+        ids = props["existing_topic_ids"]["items"]["enum"]
+        calls.append(ids)
+        if len(calls) == 1:
+            assert ids == ["other"]
+            result = {
+                "existing_topic_ids": [],
+                "new_topic": {"name": "Login", "description": "Signing in and passwords"},
+            }
+        else:
+            assert len(ids) == 2
+            assert "Login — Signing in and passwords" in props["existing_topic_ids"]["description"]
+            result = {"existing_topic_ids": [i for i in ids if i != "other"], "new_topic": None}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(result)))])
+
+    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=provider))
+    helper = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")))
+    monkeypatch.setattr(runner, "get_tenant_llm_service", lambda: helper)
+    monkeypatch.setattr(runner.ServiceRegistry, "get", lambda *_: service)
+    outcomes = await asyncio.gather(*(runner.run(processing_tenant, {}) for _ in range(3)))
+    assert sum(r.get("succeeded", 0) for r in outcomes) == 10
+    assert len(calls) == 10
+    assert len(await store.candidates(10)) == 2
+    helper.resolve_helper_model.assert_awaited_once()
+
+
+async def test_run_deadline_cancels_stalled_preflight_without_dispatch(conversation, processing_tenant, monkeypatch):
+    async def stalled(*_):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runner, "RUN_SECONDS", 0.1)
+    monkeypatch.setattr(runner, "get_tenant_llm_service", lambda: SimpleNamespace(resolve_helper_model=stalled))
+    service = SimpleNamespace(create_chat_completion=AsyncMock())
+    monkeypatch.setattr(runner.ServiceRegistry, "get", lambda *_: service)
+    with pytest.raises(TimeoutError):
+        await runner.run(processing_tenant, {})
+    service.create_chat_completion.assert_not_awaited()
+    assert (await sql("SELECT last_error FROM conversation_topic_settings"))[0][
+        "last_error"
+    ] == "Conversation tagging run reached its time limit."
+    assert await store.claim(conversation) is not None
+
+
+async def test_topic_filter_matches_count_pagination_and_archived_assignments(conversation):
+    from framework.services.conversation_service import ConversationService
+
+    await store.save_topic(TopicWrite(name="Archived topic", description="Historical support", active=False))
+    topic = (await sql("SELECT id FROM conversation_topics WHERE name='Archived topic'"))[0]["id"]
+    # Multiple labels must never duplicate a conversation or inflate the count.
+    await sql(
+        "INSERT INTO conversation_topic_assignments(conversation_id,topic_id) VALUES (:id,:topic),(:id,'other')",
+        id=conversation,
+        topic=topic,
+    )
+    rows = await ConversationService.list_conversations(topic_id=topic, limit=1)
+    assert [row.id for row in rows] == [conversation]
+    assert await ConversationService.count_conversations(topic_id=topic) == 1
+    assert await ConversationService.list_conversations(topic_id=topic, limit=1, offset=1) == []
+    assert await ConversationService.list_conversations(topic_id="missing-topic") == []
+    assert await ConversationService.count_conversations(topic_id="missing-topic") == 0
+
+
+async def test_color_edit_preserves_inflight_classification_and_completed_progress(conversation):
+    await store.save_topic(TopicWrite(name="Support", description="Product help", color="#7E57C2"))
+    _, catalog, _ = await store.catalog()
+    topic = next(t for t in catalog if t.name == "Support")
+    token, rows, revision = await prepared(conversation)
+    await store.save_topic(TopicWrite(name=topic.name, description=topic.description, color="#0A8043"), topic.id)
+    assert (await store.catalog())[2] == revision
+    await store.apply_result(
+        conversation, token, Classification(existing_topic_ids=[topic.id], new_topic=None), rows, revision
+    )
+    assigned = (await store.assignments([conversation]))[conversation]
+    assert [(t.id, t.color) for t in assigned] == [(topic.id, "#0A8043")]
+    await store.save_topic(TopicWrite(name=topic.name, description=topic.description, color="#EF6C00"), topic.id)
+    assert await store.claim(conversation) is None
+    assert (await store.assignments([conversation]))[conversation][0].color == "#EF6C00"
+
+
+async def test_haiku_preflight_preserves_unpaid_conversation(conversation, monkeypatch):
+    """A supported helper must fit the output cap before financial admission."""
+    from framework.llm import litellm_service as llm
+    from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
+    from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
+
+    name = "anthropic/claude-haiku-4-5-20251001"
+    helpers = default_agentflow_helper_models()
+    helpers["conversation_topics"] = name
+    policy = TenantModelPolicy(
+        mode="platform", configured_providers=frozenset(), allowed_models=frozenset(), enabled_models=frozenset({name})
+    )
+    model = TenantLLMService.helper_model_for_policy(policy, helpers, AgentFlowLLMHelper.CONVERSATION_TOPICS)
+    assert model is not None
+    monkeypatch.setattr(llm, "require_provider_execution_accounting", lambda **_: None)
+    monkeypatch.setattr(llm, "_install_shared_http_client_for_request", lambda **_: None)
+    admission = AsyncMock(side_effect=runner.BudgetLimitReached())
+    monkeypatch.setattr(llm, "_resolve_cached_litellm_credentials", admission)
+    provider = AsyncMock()
+    monkeypatch.setattr(llm.litellm, "acompletion", provider)
+    service = llm.LiteLLMService.__new__(llm.LiteLLMService)
+    service.default_model = name
+    service.request_timeout = 45
+    service.enable_cost_tracking = True
+
+    assert await runner.classify_one(conversation, "test", model, service) == "budget_deferred"
+    admission.assert_awaited_once()
+    provider.assert_not_awaited()
+    row = (
+        await sql(
+            "SELECT status,failure_streak FROM conversation_topic_progress WHERE conversation_id=:id", id=conversation
+        )
+    )[0]
+    assert dict(row) == {"status": "retry", "failure_streak": 0}
+
+
+@pytest.mark.parametrize("interruption", ["cancel", "error"])
+async def test_interrupted_claim_acquisition_releases_only_unpaid_claim(conversation, monkeypatch, interruption):
+    from contextlib import asynccontextmanager
+
+    real_sessions = store.get_async_session
+    committed = asyncio.Event()
+    release_commit = asyncio.Event()
+    session_count = 0
+
+    @asynccontextmanager
+    async def interrupted_sessions():
+        nonlocal session_count
+        session_count += 1
+        async with real_sessions() as session:
+            if session_count == 1:
+                real_commit = session.commit
+
+                async def interrupted_commit():
+                    await real_commit()
+                    committed.set()
+                    if interruption == "cancel":
+                        await release_commit.wait()
+                    else:
+                        raise RuntimeError("after commit")
+
+                session.commit = interrupted_commit
+            yield session
+
+    monkeypatch.setattr(store, "get_async_session", interrupted_sessions)
+    provider = AsyncMock()
+    task = asyncio.create_task(
+        runner.classify_one(
+            conversation,
+            "test",
+            SimpleNamespace(model="openai/gpt-5.4-mini"),
+            SimpleNamespace(create_chat_completion=provider),
+        )
+    )
+    await committed.wait()
+    if interruption == "cancel":
+        task.cancel()
+        release_commit.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        with pytest.raises(RuntimeError, match="after commit"):
+            await task
+    provider.assert_not_awaited()
+    row = (
+        await sql(
+            "SELECT status,failure_streak FROM conversation_topic_progress WHERE conversation_id=:id", id=conversation
+        )
+    )[0]
+    assert dict(row) == {"status": "retry", "failure_streak": 0}
+    await sql(
+        "UPDATE conversation_topic_progress SET retry_not_before=now()-interval '1 second' WHERE conversation_id=:id",
+        id=conversation,
+    )
+    assert conversation in await store.candidates(10)
+    assert await store.claim(conversation) is not None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_topic_schedule_is_owned_by_settings(conversation, processing_tenant, enabled):
+    from framework.services.scheduled_job_service import (
+        UnknownScheduledJobTypeError,
+        activate_scheduled_job,
+        find_catalog_drift,
+    )
+
+    await store.save_settings(TopicSettings(enabled=enabled, cadence="weekly"), processing_tenant)
+    assert all(item["job_type"] != "conversation_topics" for item in await find_catalog_drift(processing_tenant))
+    before = await sql("SELECT schedule,active,next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'")
+    with pytest.raises(UnknownScheduledJobTypeError):
+        await activate_scheduled_job("conversation_topics")
+    assert (
+        await sql("SELECT schedule,active,next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'")
+        == before
+    )
+    assert before[0]["schedule"] == "0 3 * * 1"
+    assert before[0]["active"] is enabled
+
+
+async def test_incompatible_reasoning_blocks_run_before_claiming(conversation, processing_tenant, monkeypatch):
+    from dataclasses import replace
+
+    from framework.llm.model_registry import get_model_spec
+
+    name = "anthropic/claude-haiku-4-5-20251001"
+    spec = get_model_spec(name)
+    assert spec is not None and spec.reasoning is not None
+    incompatible = replace(spec, reasoning=replace(spec.reasoning, supports_disabled=False))
+    monkeypatch.setattr(runner, "get_model_spec", lambda _: incompatible)
+    helper = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model=name)))
+    monkeypatch.setattr(runner, "get_tenant_llm_service", lambda: helper)
+    with pytest.raises(runner.ReasoningNotSupportedError):
+        await runner.run(processing_tenant, {})
+    assert not await sql("SELECT * FROM conversation_topic_progress WHERE conversation_id=:id", id=conversation)
+    assert (await sql("SELECT last_error FROM conversation_topic_settings"))[0]["last_error"]
+
+
+async def test_reasoning_drift_stops_run_without_terminalizing_backlog(conversation, processing_tenant, monkeypatch):
+    provider = AsyncMock(side_effect=runner.ReasoningNotSupportedError("Model configuration changed"))
+    helper = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")))
+    monkeypatch.setattr(runner, "get_tenant_llm_service", lambda: helper)
+    monkeypatch.setattr(runner.ServiceRegistry, "get", lambda *_: SimpleNamespace(create_chat_completion=provider))
+    with pytest.raises(runner.ReasoningNotSupportedError, match="Model configuration changed"):
+        await runner.run(processing_tenant, {})
+    provider.assert_awaited_once()
+    row = (
+        await sql(
+            "SELECT status,failure_streak FROM conversation_topic_progress WHERE conversation_id=:id", id=conversation
+        )
+    )[0]
+    assert dict(row) == {"status": "retry", "failure_streak": 0}
+    assert (await sql("SELECT last_error FROM conversation_topic_settings"))[0][
+        "last_error"
+    ] == "Model configuration changed"
+
+
+async def test_reserved_other_explains_create_versus_edit(conversation):
+    with pytest.raises(ValueError, match="reserved topic name"):
+        await store.save_topic(TopicWrite(name="Other", description="Anything else"))
+    with pytest.raises(ValueError, match="cannot be edited"):
+        await store.save_topic(TopicWrite(name="Renamed", description="Anything else"), "other")

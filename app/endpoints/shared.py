@@ -37,6 +37,7 @@ from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
     ToolApprovalPoliciesRequest,
+    validate_exact_non_empty_string,
     validate_selected_tools as _validate_selected_tools,
     validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
     validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
@@ -65,8 +66,8 @@ from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningEffortValue,
     SupportedModelId,
-    supports_json_schema_response_format,
     validate_llm_config_update,
+    validate_model_response_format,
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging.enhanced_logger import get_logger
@@ -381,22 +382,8 @@ def _validate_callback_url(url: str) -> None:
         raise ValueError("'callback_url' must not embed credentials")
 
 
-def _validate_exact_non_empty_string(value: str | None, field_name: str, *, required: bool) -> str | None:
-    if value is None:
-        if required:
-            raise ValueError(f"'{field_name}' is required")
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"'{field_name}' must be a string")
-    if not value:
-        raise ValueError(f"'{field_name}' cannot be empty")
-    if value != value.strip():
-        raise ValueError(f"'{field_name}' cannot include leading or trailing whitespace")
-    return value
-
-
 def _validate_optional_call_id(value: str | None) -> str | None:
-    value = _validate_exact_non_empty_string(value, "call_id", required=False)
+    value = validate_exact_non_empty_string(value, "call_id", required=False)
     if value is None:
         return None
     if len(value) > CALL_ID_MAX_LENGTH:
@@ -1049,7 +1036,7 @@ class RootAgentChatConfigurationChangeRequest(BaseModel):
     @field_validator("from_id", "to_id")
     @classmethod
     def validate_exact_ids(cls, value: str, info: ValidationInfo) -> str:
-        validated = _validate_exact_non_empty_string(
+        validated = validate_exact_non_empty_string(
             value,
             info.field_name or "chat_configuration_change_id",
             required=True,
@@ -1102,13 +1089,8 @@ class AgentRuntimeOverrides(BaseModel):
     def validate_model_capabilities(self) -> Self:
         if self.reasoning is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-        if (
-            self.response_format is not None
-            and self.response_format["type"] == "json_schema"
-            and self.model is not None
-            and not supports_json_schema_response_format(self.model)
-        ):
-            raise ValueError(f"Model {self.model!r} does not support strict JSON Schema responses")
+        if self.model is not None:
+            validate_model_response_format(self.model, self.response_format)
         return self
 
 
@@ -1265,7 +1247,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @classmethod
     def validate_required_client_id(cls, v: str, info):
         """Reject malformed required client-owned IDs without repairing them."""
-        return _validate_exact_non_empty_string(v, info.field_name, required=True)
+        return validate_exact_non_empty_string(v, info.field_name, required=True)
 
     @field_validator("title")
     @classmethod
@@ -1281,7 +1263,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @classmethod
     def validate_optional_conversation_id(cls, v: str | None):
         """Reject malformed conversation_id while allowing None for new threads."""
-        return _validate_exact_non_empty_string(v, "conversation_id", required=False)
+        return validate_exact_non_empty_string(v, "conversation_id", required=False)
 
     @field_validator("call_id")
     @classmethod
@@ -1291,7 +1273,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @field_validator("regenerate_after_user_part_id")
     @classmethod
     def validate_regenerate_after_user_part_id(cls, v: str | None):
-        return _validate_exact_non_empty_string(v, "regenerate_after_user_part_id", required=False)
+        return validate_exact_non_empty_string(v, "regenerate_after_user_part_id", required=False)
 
     @field_validator("origin_type", "origin_id")
     @classmethod
@@ -1433,7 +1415,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
         if self.callback_url is None:
             return self
         for field_name in ("callback_url", "callback_secret"):
-            _validate_exact_non_empty_string(getattr(self, field_name), field_name, required=True)
+            validate_exact_non_empty_string(getattr(self, field_name), field_name, required=True)
         if len(self.callback_secret) < CALLBACK_SECRET_MIN_CHARS:
             raise ValueError(f"'callback_secret' must be at least {CALLBACK_SECRET_MIN_CHARS} characters")
         # Only the buffered path registers a callback. Accepting the field on a
@@ -1471,7 +1453,7 @@ class ToolCallRequest(BaseModel):
     @classmethod
     def validate_optional_ids(cls, v: str | None, info):
         """Reject malformed IDs while allowing direct one-shot calls."""
-        return _validate_exact_non_empty_string(v, info.field_name, required=False)
+        return validate_exact_non_empty_string(v, info.field_name, required=False)
 
     @field_validator("arguments")
     @classmethod
@@ -1556,12 +1538,12 @@ class ReflectionCapabilityRequest(BaseModel):
     @field_validator("original_query", "response")
     @classmethod
     def validate_reflection_text(cls, value: str, info: ValidationInfo) -> str:
-        return cast(str, _validate_exact_non_empty_string(value, info.field_name, required=True))
+        return cast(str, validate_exact_non_empty_string(value, info.field_name, required=True))
 
     @field_validator("conversation_id")
     @classmethod
     def validate_optional_conversation_id(cls, v: str | None):
-        return _validate_exact_non_empty_string(v, "conversation_id", required=False)
+        return validate_exact_non_empty_string(v, "conversation_id", required=False)
 
     @field_validator("call_id")
     @classmethod
@@ -1582,6 +1564,8 @@ class ToolRegistrationRequest(BaseModel):
     """Request model for registering tools."""
 
     model_config = ConfigDict(extra="forbid")
+
+    assign_to_agent: StrictBool = Field(default=True, description="Assign the created tool to the target agent")
 
     name: str = Field(..., max_length=128)
     description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
@@ -2116,11 +2100,61 @@ class PromptConfigurationResponse(BaseModel):
         return validate_prompt_block_ids(value, field_name=info.field_name)
 
 
+class AgentPromptPreviewDefinition(BaseModel):
+    """Exact editor definition used only for a read-only prompt preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_type: Literal["agent", "sub_agent"] = "agent"
+    name: str = Field(max_length=255)
+    description: str
+    voice: str
+    style: str
+    verbosity: str
+    tool_ids: list[str] = Field(default_factory=list)
+    kb_ids: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    artifact_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_setting(cls, value: str) -> str:
+        return validate_voice(value)
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_setting(cls, value: str) -> str:
+        return validate_style(value)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str) -> str:
+        return validate_verbosity(value)
+
+    @field_validator("tool_ids")
+    @classmethod
+    def validate_tool_ids(cls, value: list[str]) -> list[str]:
+        return (
+            validate_resource_uuid_ids(
+                value,
+                "tool_ids",
+                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+            )
+            or []
+        )
+
+    @field_validator("kb_ids", "skill_ids", "artifact_ids")
+    @classmethod
+    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        return validate_resource_uuid_ids(value, info.field_name) or []
+
+
 class SystemPromptPreviewRequest(BaseModel):
     """Request model for previewing the full system prompt."""
 
     model_config = ConfigDict(extra="forbid")
 
+    agent_draft: AgentPromptPreviewDefinition | None = None
     message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
@@ -2159,56 +2193,13 @@ class SystemPromptPreviewRequest(BaseModel):
         return _validate_session_context(v)
 
 
-class ProspectiveSystemPromptPreviewRequest(BaseModel):
+class ProspectiveSystemPromptPreviewRequest(AgentPromptPreviewDefinition):
     """Full prompt preview for a not-yet-persisted agent definition."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(max_length=255)
-    description: str
-    voice: str
-    style: str
-    verbosity: str
-    tool_ids: list[str] = Field(default_factory=list)
-    kb_ids: list[str] = Field(default_factory=list)
-    skill_ids: list[str] = Field(default_factory=list)
-    artifact_ids: list[str] = Field(default_factory=list)
     invocation_mode: AgentInvocationMode
     prompt_config: PromptConfigurationDraft
     message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
     client_timezone: str | None = None
-
-    @field_validator("voice")
-    @classmethod
-    def validate_voice_setting(cls, value: str) -> str:
-        return validate_voice(value)
-
-    @field_validator("style")
-    @classmethod
-    def validate_style_setting(cls, value: str) -> str:
-        return validate_style(value)
-
-    @field_validator("verbosity")
-    @classmethod
-    def validate_verbosity_setting(cls, value: str) -> str:
-        return validate_verbosity(value)
-
-    @field_validator("tool_ids")
-    @classmethod
-    def validate_tool_ids(cls, value: list[str]) -> list[str]:
-        return (
-            validate_resource_uuid_ids(
-                value,
-                "tool_ids",
-                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
-            )
-            or []
-        )
-
-    @field_validator("kb_ids", "skill_ids", "artifact_ids")
-    @classmethod
-    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
-        return validate_resource_uuid_ids(value, info.field_name) or []
 
     @model_validator(mode="after")
     def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":
@@ -2417,7 +2408,7 @@ async def invalidate_agent_runtime_cache(
 async def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
     try:
-        validated_agent_id = _validate_exact_non_empty_string(agent_id, "agent_id", required=True)
+        validated_agent_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
     except ValueError:
         raise HTTPException(status_code=400, detail="Agent ID is required") from None
     assert validated_agent_id is not None
@@ -2427,6 +2418,11 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     agent = await registry.get_agent_by_id(validated_agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_agent_id}' not found")
+    from framework.agents.access import agent_is_accessible
+    from framework.context.tool_context import get_auth_principal
+
+    if not agent_is_accessible(agent.name, get_auth_principal()):
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
     return agent
 
 
@@ -2506,7 +2502,7 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
         Sub-agent instance or None if not found
     """
     try:
-        validated_subagent_id = _validate_exact_non_empty_string(subagent_id, "subagent_id", required=True)
+        validated_subagent_id = validate_exact_non_empty_string(subagent_id, "subagent_id", required=True)
     except ValueError:
         raise HTTPException(status_code=400, detail="Sub-agent ID is required") from None
     assert validated_subagent_id is not None

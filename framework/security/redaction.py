@@ -87,6 +87,21 @@ def is_sensitive_key(key: Any) -> bool:
     return any(normalized.endswith(f"_{suffix}") or compact.endswith(suffix) for suffix in _SENSITIVE_KEY_SUFFIXES)
 
 
+def truncate_text(text: str, *, max_chars: int) -> tuple[str, int]:
+    """Bound ``text`` to ``max_chars`` and report how many characters were omitted.
+
+    The ``...<truncated N chars>`` marker counts toward ``max_chars``. A bound too
+    small to hold the marker plus any kept text cuts to ``max_chars`` without one.
+    """
+    if len(text) <= max_chars:
+        return text, 0
+    kept = max_chars - len(f"...<truncated {len(text)} chars>")
+    if kept <= 0:
+        kept = max(max_chars, 0)
+        return text[:kept], len(text) - kept
+    return f"{text[:kept]}...<truncated {len(text) - kept} chars>", len(text) - kept
+
+
 def redact_text(value: str, *, max_chars: int = 4096) -> str:
     """Redact obvious secret values and bound string size."""
     text = value
@@ -95,9 +110,8 @@ def redact_text(value: str, *, max_chars: int = 4096) -> str:
     text = _INLINE_SECRET_PAIR_RE.sub(r"\1\2[REDACTED]", text)
     for pattern in SENSITIVE_VALUE_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
-    if len(text) > max_chars:
-        return f"{text[:max_chars]}...<truncated {len(text) - max_chars} chars>"
-    return text
+    bounded, _omitted = truncate_text(text, max_chars=max_chars)
+    return bounded
 
 
 def error_payload_from_exception(exc: Exception) -> dict[str, str]:

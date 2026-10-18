@@ -44,12 +44,12 @@ dependencies = [
     "jiter>=0.14.0",
     "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
-    "litellm==1.84.10",
+    "litellm==1.88.6",
     "markdown>=3.5",
     "model2vec==0.8.2",
     "jsonschema[format-nongpl]>=4.23.0",
     "numpy>=2.0,<3.0",
-    "mcp>=1.28.1,<2",
+    "mcp>=1.30.0,<2",
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
@@ -58,9 +58,9 @@ dependencies = [
     "pydub>=0.25.1",
     "pydantic>=2",
     "pydantic-settings>=2.0.0",
-    "pyjwt>=2.13.0",
+    "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.15.0",
+    "pypdf>=6.19.0",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -69,7 +69,7 @@ dependencies = [
     "redis[hiredis]>=5.0.0",
     "reportlab>=4.4.0",
     "requests",
-    "restrictedpython>=8.0",
+    "restrictedpython>=8.5",
     "slack-bolt>=1.23.0",
     "sqlalchemy[asyncio]>=2.0.0",
     "sqlglot>=25.0.0",
@@ -103,9 +103,15 @@ constraint-dependencies = [
     # CVE-2026-7246: click.edit() command injection. Reaches us through
     # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
     "click>=8.3.3",
+    # CVE-2026-104851: ReferenceFileSystem renders untrusted templates without
+    # sandboxing. Reaches us through huggingface-hub.
+    "fsspec>=2026.6.0",
     # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
     # attributes. Reaches us via lxml[html-clean] through extruct / html-text.
     "lxml-html-clean>=0.4.5",
+    # CVE-2026-104874: Items-view set operations leak references in the C
+    # extension. Reaches us through aiohttp.
+    "multidict>=6.9.1",
     # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.
@@ -137,7 +143,7 @@ exclude = ["tests*", "scripts*"]
 [tool.setuptools.package-data]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
-framework = ["mcp/catalog_manifests/*.yaml"]
+framework = ["mcp/catalog_manifests/*.yaml", "llm/catalog/*.json", "llm/catalog/*.md", "llm/catalog/PI_LICENSE"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
@@ -155,8 +161,7 @@ lint = [
 ]
 security = [
     "bandit>=1.7.0",
-    "nltk>=3.10.0",
-    "safety>=3.0.0",
+    "pip-audit>=2.10.1",
 ]
 test = [
     "psutil>=5.9.0",
