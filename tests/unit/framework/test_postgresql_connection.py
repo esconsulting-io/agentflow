@@ -27,7 +27,9 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
     monkeypatch.setattr(postgresql_module, "create_async_engine", fake_create_async_engine)
     monkeypatch.setattr(postgresql_module, "sessionmaker", fake_sessionmaker)
     monkeypatch.setattr(
-        postgresql_module, "install_connection_metrics", lambda engine: captured.update(metrics_engine=engine)
+        postgresql_module,
+        "install_connection_metrics",
+        lambda engine, **_kwargs: captured.update(metrics_engine=engine),
     )
 
     db = PostgreSQLDatabase(

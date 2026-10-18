@@ -88,7 +88,7 @@ class TestExplicitRoot:
         [skill] = load_skill_defaults(root=tmp_path, strict=True)
         assert skill.required_tools == ["create_podcast_episode"]
 
-    def test_requires_any_tools_field_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
+    def test_requires_any_tools_is_preserved_without_runtime_requirements(self, tmp_path: Path):
         skill_dir = tmp_path / "visual-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -99,10 +99,11 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import load_skill_defaults
 
-        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_any_tools"):
-            load_skill_defaults(root=tmp_path, strict=True)
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.frontmatter == {"requires_any_tools": ["create_html_canvas", "create_motion_html_canvas"]}
+        assert skill.required_tools == []
 
-    def test_legacy_requires_tools_verb_key_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
+    def test_requires_tools_is_preserved_without_runtime_requirements(self, tmp_path: Path):
         skill_dir = tmp_path / "legacy-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -112,8 +113,9 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import load_skill_defaults
 
-        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_tools"):
-            load_skill_defaults(root=tmp_path, strict=True)
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.frontmatter == {"requires_tools": ["create_podcast_episode"]}
+        assert skill.required_tools == []
 
     def test_folder_name_must_match_the_exact_contract(self, tmp_path: Path):
         decomposed = "café-skill"  # "café-skill" with combining acute
@@ -606,9 +608,8 @@ class TestTagsField:
         assert load_skill_defaults(root=tmp_path) == []
         assert any(f"exceeds {MAX_TAG_LENGTH} chars" in m for m in warnings)
 
-    def test_unknown_frontmatter_field_still_rejected_alongside_tags(self, monkeypatch, tmp_path: Path):
-        """tags is now in ALLOWED_FRONTMATTER_FIELDS but other unknown keys
-        must still be rejected — confirms the allowlist didn't widen further."""
+    def test_unknown_frontmatter_is_preserved_with_warning_alongside_tags(self, monkeypatch, tmp_path: Path):
+        """Vendor metadata survives discovery without changing runtime fields."""
         _write_skill_with_frontmatter(
             tmp_path,
             "extra-key-skill",
@@ -619,8 +620,10 @@ class TestTagsField:
         from framework.skills.defaults import load_skill_defaults
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert load_skill_defaults(root=tmp_path) == []
-        assert any("Unexpected frontmatter fields" in m for m in warnings)
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.frontmatter == {"foo": "bar"}
+        assert skill.tags == ["ok"]
+        assert any("without applying them: ['foo']" in message for message in warnings)
 
 
 class TestEnabledEnvField:

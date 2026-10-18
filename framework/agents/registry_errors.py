@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from sqlalchemy.exc import SQLAlchemyError
+
+# Infrastructure failures every registry-backed read reports as a retryable 503.
+DATABASE_UNAVAILABLE_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
+
 
 class AgentRegistryError(Exception):
     """Base class for agent registry failures."""

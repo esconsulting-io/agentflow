@@ -53,6 +53,66 @@ async def _empty_ids() -> list[str]:
     return []
 
 
+@pytest.mark.asyncio
+async def test_signed_customer_session_cannot_discover_or_execute_resource_author(configured_runtime, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from agents.main_agent import MainAgent
+    from agents.resource_author_agent import ResourceAuthorAgent
+    from app.endpoints import execution, meta, shared
+
+    main = MainAgent()
+    author = ResourceAuthorAgent()
+    main_id = main.config.id
+    author_id = author.config.id
+    assert main_id is not None and author_id is not None
+    execute = Mock(side_effect=AssertionError("Denied authoring must never execute"))
+    monkeypatch.setattr(author, "run", execute)
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
+    monkeypatch.setattr(
+        meta,
+        "list_agent_catalog",
+        AsyncMock(
+            return_value=[
+                (main, {"id": main_id, "name": main.name}),
+                (author, {"id": author_id, "name": author.name}),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        shared,
+        "get_agent_registry",
+        lambda: SimpleNamespace(
+            get_agent_by_id=AsyncMock(return_value=author),
+        ),
+    )
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
+    app.include_router(meta.router, prefix="/api/v1")
+    app.include_router(execution.router, prefix="/api/v1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        headers = {"Authorization": f"Bearer {exchanged.json()['accessToken']}"}
+        catalog = await client.get("/api/v1/agents", headers=headers)
+        assert catalog.status_code == 200
+        assert catalog.json() == [{"id": main_id, "name": main.name}]
+        denied = await client.post(
+            f"/api/v1/agent/{author_id}/chat",
+            headers=headers,
+            json={
+                "message": "Create a tool",
+                "message_id": "customer-authoring-denied",
+                "stream": False,
+            },
+        )
+        assert denied.status_code == 403, denied.text
+        assert denied.json() == {"detail": "Tenant admin permission required for this agent."}
+    execute.assert_not_called()
+
+
 class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -688,7 +748,11 @@ async def test_runtime_request_admission_fails_closed_during_scope_provider_outa
 
 
 @pytest.mark.asyncio
-async def test_runtime_request_admission_allows_an_explicit_tenant_level_session(configured_runtime):
+@pytest.mark.parametrize("partition_enabled", [False, True])
+async def test_runtime_request_admission_allows_an_explicit_tenant_level_session(
+    configured_runtime, monkeypatch, partition_enabled
+):
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
     configured_runtime.assert_scope = False
     configured_runtime.tenant_name = "runtime_tenant"
     plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
@@ -1550,3 +1614,228 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
             assert apply_tool_approval_policy("enabled_tool", ApprovalConfig(enabled=True)) is None
     finally:
         set_tool_approval_policies(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal_type", ["user", "machine"])
+@pytest.mark.parametrize("account_override", [False, True])
+@pytest.mark.parametrize("selected_account", ["account", "sibling"])
+async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
+    configured_runtime, monkeypatch, principal_type, account_override, selected_account
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.endpoints import direct_runs, execution, meta
+    from framework.models.enums import ExecutionType
+    from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
+
+    agent_id = "715e1fe7-8543-42b1-b620-3f6001bcbb37"
+    product = ScopeRef(provider="fake", scope_type="product", scope_id="product")
+    hq = ScopeRef(provider="fake", scope_type="hq", scope_id="hq")
+    account = ScopeRef(provider="fake", scope_type="account", scope_id=selected_account)
+    path = ScopePath(
+        segments=(
+            ScopeOption(ref=product, display_name="Product"),
+            ScopeOption(ref=hq, display_name="HQ", parent_ref=product),
+            ScopeOption(ref=account, display_name="Account", parent_ref=hq),
+        )
+    )
+    bindings = [
+        _resource_binding(
+            binding_id="hq-disable",
+            scope_type="hq",
+            scope_id="hq",
+            resource_type="sub_agent",
+            resource_id=agent_id,
+            binding_action="remove",
+        )
+    ]
+    if account_override:
+        bindings.append(
+            _resource_binding(
+                binding_id="account-enable",
+                scope_type="account",
+                scope_id="account",
+                resource_type="sub_agent",
+                resource_id=agent_id,
+                binding_action="add",
+            )
+        )
+    service = ScopedConfigEffectiveService()
+    monkeypatch.setattr(service, "_list_overrides_for_path", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        service,
+        "_list_bindings_for_path",
+        AsyncMock(
+            side_effect=lambda **kwargs: [
+                binding
+                for binding in bindings
+                if any(
+                    ref.scope_type == binding.scope_type and ref.scope_id == binding.scope_id for ref in kwargs["path"]
+                )
+            ]
+        ),
+    )
+    monkeypatch.setattr(configured_runtime.scope_resolver, "resolve_validated_scope_path", AsyncMock(return_value=path))
+    principal = AuthPrincipal(
+        provider="fake",
+        issuer="https://issuer.example",
+        subject=f"{principal_type}-parity",
+        principal_type=principal_type,
+        tenant_name="runtime_tenant",
+        scopes=("agentflow:agent:chat",),
+        asserted_scope=path,
+    )
+    effective, budget = await runtime_sessions.prepare_runtime_context(
+        principal=principal,
+        tenant_name="runtime_tenant",
+        scope_path=path,
+        effective_service=service,
+        knowledge_base_catalog_loader=_empty_ids,
+    )
+    context = runtime_sessions.build_runtime_scoped_context(
+        principal=principal,
+        tenant_name="runtime_tenant",
+        mapping=None,
+        scope_path=path,
+        effective_config=effective,
+        budget_context=budget,
+        warnings=[],
+    )
+    session = await runtime_sessions.issue_runtime_session(
+        principal=principal,
+        tenant_name="runtime_tenant",
+        scoped_context=context,
+        budget_context=budget,
+    )
+    agent = SimpleNamespace(
+        id=agent_id,
+        _db_agent_id=agent_id,
+        name="GymStudioReport",
+        label="Gym Studio Report",
+        role=ExecutionType.SUB_AGENT,
+        to_dict=lambda: {"name": "GymStudioReport", "role": "sub_agent"},
+    )
+    registry = object()
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(
+        meta, "list_agent_catalog", AsyncMock(return_value=[(agent, {"id": agent_id, **agent.to_dict()})])
+    )
+    parent_id = "b5f1b616-12ec-4f92-9b06-03e83a0f3a41"
+    parent = SimpleNamespace(_db_agent_id=parent_id, name="ParentAgent", role=ExecutionType.AGENT)
+    load_agent = AsyncMock(side_effect=lambda target_id: parent if target_id == parent_id else agent)
+    monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    app = _test_app(_FakeEffectiveConfigService())
+    app.include_router(meta.router, prefix="/api/v1")
+    app.include_router(execution.router, prefix="/api/v1")
+    monkeypatch.setattr(direct_runs, "get_agent_by_id", load_agent)
+    monkeypatch.setattr(direct_runs, "require_sub_agent", AsyncMock(return_value=agent))
+    lifecycle = execution._ExecutionLifecycle(tenant_name="runtime_tenant")
+    acquire = AsyncMock(return_value=lifecycle)
+    monkeypatch.setattr(execution, "_acquire_request_lock_and_slot", acquire)
+    resolve_conversation = AsyncMock()
+    monkeypatch.setattr(execution, "_resolve_chat_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_runs, "_resolve_or_create_conversation", resolve_conversation)
+    execute = AsyncMock(side_effect=AssertionError("denied agent must not execute"))
+    agent.run = execute
+
+    @app.post("/api/v1/admission/{target_id}")
+    async def admission(target_id: str, current_user=Depends(get_current_principal)):
+        # Exercise the exact shared chat/direct-subagent admission, stopping before paid execution.
+        await execution._init_authenticated_request(
+            current_user=current_user,
+            credentials=None,
+            agent_id=target_id,
+        )
+        return {"admitted": True}
+
+    @app.post("/api/v1/delegated")
+    async def delegated(current_user=Depends(get_current_principal)):
+        from unittest.mock import Mock
+
+        from fastapi import HTTPException
+
+        from framework.agents.tool_executor import ToolExecutor
+        from framework.tools.tool import Tool
+        from framework.tools.tool_manager import ToolManager
+
+        target = Mock(spec=Tool)
+        target.id = agent_id
+        target.name = agent.name
+        target.role = ExecutionType.SUB_AGENT
+        manager = ToolManager("MainAgent")
+        manager.register_tool(target)
+        executor = ToolExecutor(tool_manager=manager, memory_manager=SimpleNamespace(), agent_name="MainAgent")
+        try:
+            executor._resolve_tool_call_for_execution(tool_name=target.name, raw_args="{}")
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        target.run.assert_not_called()
+        return {"admitted": True}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"Authorization": f"Bearer {session.accessToken}"}
+        catalog = await client.get("/api/v1/agents", headers=headers)
+        admitted = await client.post(f"/api/v1/admission/{agent_id}", headers=headers)
+        allowed = account_override and selected_account == "account"
+        delegated_result = await client.post("/api/v1/delegated", headers=headers)
+        assert delegated_result.status_code == (200 if allowed else 403), delegated_result.text
+        if not allowed:
+            for route in (
+                f"agent/{agent_id}/chat",
+                f"agent/{agent_id}/prewarm",
+                f"agent/{agent_id}/tools/tool/run",
+                f"agent/{agent_id}/subagents/{agent_id}/run",
+            ):
+                denied = await client.post(
+                    f"/api/v1/{route}",
+                    json={"message": "test", "stream": False, "message_id": str(uuid.uuid4())}
+                    if "/tools/" not in route
+                    else {"arguments": {}},
+                    headers=headers,
+                )
+                assert denied.status_code == 404, (route, denied.text)
+                assert denied.json() == {"detail": f"Agent with ID '{agent_id}' not found"}
+            denied_child = await client.post(
+                f"/api/v1/agent/{parent_id}/subagents/{agent_id}/run",
+                json={"message": "test", "message_id": str(uuid.uuid4()), "stream": False},
+                headers=headers,
+            )
+            assert denied_child.status_code == 404, denied_child.text
+            assert denied_child.json() == {"detail": f"Sub-agent '{agent_id}' not found"}
+            acquire.assert_not_awaited()
+            resolve_conversation.assert_not_awaited()
+        bypass = await client.get("/api/v1/agents?include_scope_disabled=true", headers=headers)
+        assert bypass.status_code == 403
+    execute.assert_not_called()
+    assert catalog.status_code == 200, catalog.text
+    assert [item["id"] for item in catalog.json()] == ([agent_id] if allowed else [])
+    assert admitted.status_code == (200 if allowed else 404), admitted.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["empty_path", "missing_detail", "missing_decisions", "invalid_decisions"])
+async def test_scoped_snapshot_cannot_lose_policy_and_become_unscoped(configured_runtime, damage):
+    app = _test_app(_FakeEffectiveConfigService())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200
+        claims = jwt.decode(exchanged.json()["accessToken"], options={"verify_signature": False})
+        runtime = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])].context_document[
+            "runtime"
+        ]
+        if damage == "empty_path":
+            runtime["scopePath"] = []
+        elif damage == "missing_detail":
+            runtime.pop("effectiveConfigDetail")
+        elif damage == "missing_decisions":
+            runtime["effectiveConfigDetail"].pop("resourceDecisions")
+        else:
+            runtime["effectiveConfigDetail"]["resourceDecisions"] = [{"enabled": False}]
+        denied = await client.get(
+            "/api/v1/probe", headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"}
+        )
+    assert denied.status_code == 401, denied.text

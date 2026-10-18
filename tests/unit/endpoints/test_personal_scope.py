@@ -7,6 +7,7 @@ import pytest
 from starlette.requests import Request
 
 from app.endpoints import personal_scope
+from framework.context.tool_context import clear_context, set_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
@@ -21,6 +22,7 @@ def _principal(*, token_use: str | None = None, scope_path: tuple[dict, ...] = (
         ),
         tenant_name="tenant-a",
         token_use=token_use,
+        runtime_provider="xplor" if scope_path else None,
         runtime_scope_path=scope_path,
         account_id="downtown",
     )
@@ -73,13 +75,18 @@ async def test_activation_rejects_non_runtime_requests_without_a_verified_scope(
     resolve_principal.assert_awaited_once()
 
 
-async def test_existing_runtime_session_keeps_its_frozen_partition_after_operator_rollback(monkeypatch):
-    resolved = _principal(token_use="runtime_session")
+@pytest.mark.parametrize("activation_enabled", [True, False], ids=["activated", "operator-rollback"])
+async def test_existing_runtime_session_keeps_its_frozen_partition(monkeypatch, activation_enabled):
     partition = "scope:v1:sha256:" + "a" * 64
-    monkeypatch.setattr(personal_scope, "get_scoped_personal_principal", AsyncMock(return_value=resolved))
-    monkeypatch.setattr(personal_scope, "current_runtime_scope_partition", lambda: partition)
-    monkeypatch.setattr(personal_scope.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    resolved = _principal(token_use="runtime_session").model_copy(
+        update={"token_claims": {"scope_partition": partition, "scope_partition_enforced": True}}
+    )
+    monkeypatch.setattr(personal_scope.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", activation_enabled)
+    set_auth_principal(resolved)
+    try:
+        context = await personal_scope.get_personal_resource_context(_request(), resolved)
+    finally:
+        clear_context()
 
-    context = await personal_scope.get_personal_resource_context(_request(), resolved)
-
+    assert context.principal is resolved
     assert context.scope_partition_key == partition

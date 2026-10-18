@@ -52,6 +52,7 @@ async def test_unknown_provider_access_is_retryable_not_an_empty_catalog(monkeyp
 async def test_agent_model_selector_filters_models_without_tool_support(monkeypatch) -> None:
     unsupported_model = "openrouter/example/no-tools"
     supported_model = "openai/gpt-5.4-mini"
+    schema_only_model = "anthropic/claude-sonnet-4-6"
     set_catalog_model_specs(
         overrides={},
         discovered={
@@ -69,8 +70,8 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
     )
     policy = TenantModelPolicy(
         mode="byo",
-        configured_providers=frozenset({"openai", "openrouter"}),
-        allowed_models=frozenset({supported_model, unsupported_model}),
+        configured_providers=frozenset({"openai", "openrouter", "anthropic"}),
+        allowed_models=frozenset({supported_model, unsupported_model, schema_only_model}),
     )
 
     class _TenantService:
@@ -98,16 +99,21 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
 
-    assert [model["id"] for model in models] == [supported_model]
-    assert models[0]["capabilities"]["supportsTools"] is True
-    assert models[0]["capabilities"]["supportsJsonSchemaResponseFormat"] is True
-    assert models[0]["capabilities"]["supportedSamplingParameters"] == [
+    by_id = {model["id"]: model for model in models}
+    assert set(by_id) == {supported_model, schema_only_model}
+    assert by_id[schema_only_model]["capabilities"]["supportsJsonObjectResponseFormat"] is False
+    assert by_id[schema_only_model]["capabilities"]["supportsJsonSchemaResponseFormat"] is True
+    capabilities = by_id[supported_model]["capabilities"]
+    assert capabilities["supportsTools"] is True
+    assert capabilities["supportsJsonObjectResponseFormat"] is True
+    assert capabilities["supportsJsonSchemaResponseFormat"] is True
+    assert capabilities["supportedSamplingParameters"] == [
         "frequency_penalty",
         "presence_penalty",
         "temperature",
     ]
-    assert "supportsSamplingParameters" not in models[0]["capabilities"]
-    assert "supportsTopP" not in models[0]["capabilities"]
+    assert "supportsSamplingParameters" not in capabilities
+    assert "supportsTopP" not in capabilities
 
 
 async def test_tenant_model_selector_does_not_resolve_billing_prices(monkeypatch) -> None:

@@ -191,6 +191,7 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
     select_mock.assert_awaited_once_with(
         "u1",
         [0.1, 0.2],
+        query_embedding_model="openai/text-embedding-3-small",
         scope="user",
         limit=sleep_time.ARCHIVAL_CANDIDATE_LIMIT,
         partition=None,

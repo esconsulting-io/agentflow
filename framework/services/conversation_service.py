@@ -1080,7 +1080,7 @@ class ConversationService:
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List conversation runs, newest first."""

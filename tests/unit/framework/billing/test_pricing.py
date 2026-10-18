@@ -15,6 +15,40 @@ from framework.llm.model_registry import get_model_spec
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.mark.parametrize(
+    ("model", "input_tokens", "tier", "expected_total"),
+    [
+        ("openai/gpt-6.1-sol", 272000, "default", "0.554"),
+        ("openai/gpt-6.1-sol", 272001, "default", "1.103004"),
+        ("openai/gpt-6.1-sol", 272001, "flex", "0.551502"),
+        ("openai/gpt-6.1-sol", 272001, "batch", "0.551502"),
+        ("anthropic/claude-haiku-5-5", 100000, "default", "0.0105"),
+        ("anthropic/claude-haiku-5-5", 100001, "default", "0.0525005"),
+        ("xai/grok-4.7", 199999, "default", "0.405998"),
+        ("xai/grok-4.7", 200000, "default", "0.812"),
+    ],
+)
+def test_current_model_request_prices_honor_context_boundaries(model, input_tokens, tier, expected_total):
+    """New releases must charge the full request at the published context/tier rates."""
+    result = compute_cost(model_name=model, input_tokens=input_tokens, output_tokens=1000, service_tier=tier)
+    assert result["total_cost_usd"] == Decimal(expected_total)
+
+
+@pytest.mark.parametrize(
+    ("model", "tokens", "ttl", "expected_total"),
+    [
+        ("openai/gpt-6.1-sol", 1000, None, "0.0025"),
+        ("anthropic/claude-haiku-5-5", 100000, "1h", "0.02"),
+        ("anthropic/claude-haiku-5-5", 100001, "1h", "0.100001"),
+    ],
+)
+def test_current_model_cache_writes_use_published_rates(model, tokens, ttl, expected_total):
+    result = compute_cost(
+        model_name=model, input_tokens=0, output_tokens=0, cache_write_tokens=tokens, cache_write_ttl=ttl
+    )
+    assert result["total_cost_usd"] == Decimal(expected_total)
+
+
 @pytest.fixture
 def estimated_rate_buckets(monkeypatch) -> list[str]:
     """Buckets the current test billed at a conservative substitute rate.

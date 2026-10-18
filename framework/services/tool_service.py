@@ -189,6 +189,14 @@ class ToolData:
         if self.updated_at is None:
             self.updated_at = utc_now_naive()
 
+    @property
+    def runtime_available(self) -> bool:
+        if self.source != MCP_SERVER_TOOL_SOURCE:
+            return True
+        from framework.mcp.models import parse_mcp_tool_configuration
+
+        return parse_mcp_tool_configuration(self.configuration).catalog_status == "active"
+
 
 def tool_runtime_from_data(tool_data: "ToolData"):
     """Build a runtime Tool from a persisted ToolData row.

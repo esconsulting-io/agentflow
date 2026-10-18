@@ -159,7 +159,7 @@ async def test_runtime_session_creation_uses_signed_leaf_owner() -> None:
         ),
     )
 
-    selected, scoped_principal = await helpers.selected_knowledge_base_creation_scope(_unscoped_request(), principal)
+    selected, scoped_principal = await helpers.selected_knowledge_base_operation_scope(_unscoped_request(), principal)
 
     assert selected == (account,)
     assert scoped_principal is principal
@@ -196,7 +196,7 @@ async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypa
             return _Principal({**self.values, **update})
 
     principal = _Principal()
-    selected, scoped_principal = await helpers.selected_knowledge_base_creation_scope(  # type: ignore[arg-type]
+    selected, scoped_principal = await helpers.selected_knowledge_base_operation_scope(  # type: ignore[arg-type]
         _request(), principal
     )
 

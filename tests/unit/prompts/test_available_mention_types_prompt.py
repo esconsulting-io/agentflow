@@ -18,10 +18,10 @@ pytestmark = pytest.mark.unit
 class _FakeDb:
     """Tenant DB stub with no custom mention types and no availability overrides."""
 
-    async def list_db_mention_types(self):
+    async def list_db_mention_types(self, *, session=None):
         return []
 
-    async def list_db_mention_type_availability(self):
+    async def list_db_mention_type_availability(self, *, session=None):
         return {}
 
 

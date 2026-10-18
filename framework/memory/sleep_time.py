@@ -888,7 +888,7 @@ async def _select_archival_candidates(
     nothing to consolidate against, so the LLM sees core rows only. Embedding
     failures propagate so the cycle fails loudly rather than consolidating blind.
     """
-    from framework.memory.embedding import embed_memory_query
+    from framework.memory.embedding import embed_memory_query, resolve_memory_embedding_model
     from framework.memory.memory_service import select_archival_candidates
 
     slice_text = conversation_text.strip()
@@ -908,10 +908,14 @@ async def _select_archival_candidates(
         if on_provider_dispatch is not None:
             on_provider_dispatch()
 
-    embedding = await embed_memory_query(embedding_query, on_provider_dispatch=report_provider_dispatch)
+    embedding_model = await resolve_memory_embedding_model()
+    embedding = await embed_memory_query(
+        embedding_query, model=embedding_model, on_provider_dispatch=report_provider_dispatch
+    )
     user_candidates = await select_archival_candidates(
         user_id,
         embedding,
+        query_embedding_model=embedding_model,
         scope="user",
         limit=ARCHIVAL_CANDIDATE_LIMIT,
         partition=partition,
@@ -921,6 +925,7 @@ async def _select_archival_candidates(
     agent_candidates = await select_archival_candidates(
         user_id,
         embedding,
+        query_embedding_model=embedding_model,
         scope="agent",
         agent_id=agent_id,
         limit=ARCHIVAL_CANDIDATE_LIMIT,

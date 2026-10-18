@@ -75,7 +75,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_weather_forecast",
         "get_youtube_transcript",
         "list_directory",
-        "list_knowledge_bases",
         "list_youtube_videos",
         "model_council",
         "model_election",
@@ -89,6 +88,9 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
+    "ResourceAuthorAgent": frozenset(
+        {"load_skill", "load_artifact_spec", "read_conversation", "read_file", "search_attachments"}
+    ),
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
     # small set of read-only context tools: search and read conversations, load
     # artifact specs and skills, search the web/wiki for reference material,
@@ -112,7 +114,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     ),
     # The council is an internal tool implementation, not a normal delegated
     # worker. Keep its catalog exactly aligned with its read-only prompt.
-    "ModelCouncilAgent": frozenset({"get_url_context", "list_knowledge_bases", "retrieval", "search_web"}),
+    "ModelCouncilAgent": frozenset({"get_url_context", "retrieval", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",

@@ -59,7 +59,7 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
     kb = _FakeFileKB()
 
     async def fake_get_authorized_kb_from_database(
-        _id: str, _current_user, *, request: Request, write: bool = False
+        _id: str, _current_user, *, request: Request, write: bool = False, management: bool = False
     ) -> _FakeFileKB:
         assert request.url.path == "/api/v1/knowledge-bases/kb-id"
         assert write is True

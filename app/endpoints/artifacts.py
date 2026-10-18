@@ -17,6 +17,7 @@ from app.endpoints._artifact_action_helpers import (
 )
 from app.endpoints._artifact_response import ArtifactResponse, artifact_to_response as _artifact_to_response
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
+from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -69,7 +70,11 @@ async def _require_artifact(artifact_id: str) -> ArtifactData:
     return artifact
 
 
-router = APIRouter(prefix="/artifacts", tags=["artifacts"])
+router = APIRouter(
+    prefix="/artifacts",
+    tags=["artifacts"],
+    dependencies=[Depends(bind_selected_scope_partition)],
+)
 _MAX_ARTIFACT_STATE_UPDATE_BYTES = 16 * 1024
 
 

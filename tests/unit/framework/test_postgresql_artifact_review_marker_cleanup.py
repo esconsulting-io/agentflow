@@ -83,7 +83,7 @@ async def test_artifact_write_projection_requires_the_locked_catalog_version() -
     assert locked_projector is projector
     sql, params = session.executed[0]
     assert "FOR SHARE" in sql
-    assert params == {"artifact_type": "draft_email"}
+    assert params == {"artifact_type": "draft_email", "include_archived": False}
 
 
 @pytest.mark.asyncio
@@ -115,7 +115,7 @@ async def test_internal_artifact_projection_requires_catalog_absence() -> None:
     assert projector is None
     sql, params = session.executed[0]
     assert "FOR SHARE" in sql
-    assert params == {"artifact_type": "approval_request"}
+    assert params == {"artifact_type": "approval_request", "include_archived": False}
 
 
 @pytest.mark.asyncio

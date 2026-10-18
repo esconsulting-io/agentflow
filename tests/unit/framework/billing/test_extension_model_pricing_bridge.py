@@ -219,7 +219,9 @@ async def test_catalog_readiness_ignores_legacy_scope_marker(monkeypatch) -> Non
 
 
 async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatchable(monkeypatch) -> None:
+    from framework.budget.context import BudgetContext, BudgetSubject
     from framework.llm import litellm_service
+    from framework.observability.usage_context import LLMUsageContext
 
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
@@ -248,11 +250,14 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
             price_snapshot=litellm_service.AttemptPriceSnapshot.from_payload(snapshot),
         )
 
-    mark = AsyncMock()
+    mark = AsyncMock(return_value=True)
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
-    monkeypatch.setattr("framework.budget.funder_admission.claim_unenforced_attempt", mark)
+    monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", mark)
     monkeypatch.setattr(config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
-    monkeypatch.setattr("framework.budget.funder_runtime.recover_runtime_authority", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.budget.funder_runtime.recover_runtime_authority", AsyncMock(return_value=object()))
+    monkeypatch.setattr("framework.budget.funder_first_use.ensure_runtime_fence", AsyncMock(return_value=object()))
+    monkeypatch.setattr(litellm_service.litellm, "token_counter", lambda **_: 1000)
+    subject = BudgetSubject(provider="xplor", subject_type="tenant", subject_id="tenant-xplor")
     reservations = litellm_service._BudgetReservationBundle()
 
     attempt = await litellm_service.arm_provider_dispatch_accounting(
@@ -261,17 +266,21 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
         usage_event_key="event-1",
         budget_reservations=reservations,
         charge_plan=plan,
+        request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
+        context=LLMUsageContext(
+            budget_context=BudgetContext(provider="xplor", attribution_subject=subject, funder_subject=subject)
+        ),
     )
 
     assert attempt is not None and attempt.price_snapshot is not None
     assert attempt.price_snapshot.model_name == _MODEL
     assert attempt.price_snapshot.conservative is False
-    assert attempt.price_snapshot.ceiling_usd == Decimal(0)
+    assert attempt.price_snapshot.ceiling_usd == Decimal("0.0045")
     assert attempt.price_snapshot.source_reference == plan.rate_card_id
     assert attempt.price_snapshot.source_version == "xplor-bedrock-2026-08-01"
     assert attempt.price_snapshot.digest
     mark.assert_awaited_once()
-    assert mark.await_args.args[1] is attempt
+    assert mark.await_args.args[2] is attempt
 
 
 async def test_success_pricing_uses_captured_schedule_after_registry_becomes_unavailable(monkeypatch) -> None:

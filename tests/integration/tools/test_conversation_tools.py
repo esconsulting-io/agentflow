@@ -27,7 +27,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.memory.auto_recall import auto_recall_conversations
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MemoryPolicy
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from framework.services.settings_service import SettingsPatch, SettingsService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
@@ -83,6 +83,16 @@ async def _conversation(env: Tenant, title: str, *, owner: str = _USER, agent: s
             owner_user_id=owner, agent_id=agent or env.agent, title=title
         )
     return conversation.id
+
+
+async def _header(env: Tenant, conversation_id: str, title: str) -> str:
+    async with tenant_context(env.name):
+        conversation = await ConversationService.get_conversation(conversation_id)
+    assert conversation is not None
+    return (
+        f'[Conversation] id="{conversation_id}" title="{title}" '
+        f'created_at="{conversation.created_at.isoformat()}" updated_at="{conversation.updated_at.isoformat()}"'
+    )
 
 
 async def _part(env: Tenant, conversation_id: str, seq: int, part_type: str, **fields: Any) -> None:
@@ -183,7 +193,7 @@ def _user_id(label: str) -> str:
 
 async def _set_memory(env: Tenant, user: str, *, enabled: bool) -> None:
     async with tenant_context(env.name):
-        await SettingsService().update_user_settings(
+        await SettingsService().update_settings(
             user, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": enabled}})
         )
 
@@ -473,7 +483,7 @@ async def test_search_current_conversation_returns_merged_match_windows_in_rank_
         [
             _PREFACE,
             "",
-            f'[Conversation] title="Fleet planning" id="{conversation_id}"',
+            await _header(tenant, conversation_id, "Fleet planning"),
             _filler_line(4),
             _filler_line(5),
             _user_line(6, "The Kestrel warranty is 37 months.", "match"),
@@ -512,7 +522,7 @@ async def test_search_current_conversation_matches_tool_args_and_keeps_tool_pair
         '[seq:2 | Tool:search_web] args={"query": "kumquat pricing"}',
         '[seq:3 | ToolResult:search_web] {"answer": "none"}',
     ]
-    header = f'[Conversation] title="Invoices" id="{conversation_id}"'
+    header = await _header(tenant, conversation_id, "Invoices")
     assert by_args == "\n".join(
         [
             _PREFACE,
@@ -606,7 +616,7 @@ async def test_search_current_conversation_scopes_a_sub_agent_to_its_own_thread(
         [
             _PREFACE,
             "",
-            f'[Conversation] title="Delegation" id="{conversation_id}"',
+            await _header(tenant, conversation_id, "Delegation"),
             '[seq:12 | ToolResult:ResearchAgent | match] {"finding": "quasar-sub-agent-result zephyr"}',
         ]
     )
@@ -629,7 +639,7 @@ async def test_search_current_conversation_never_shows_hidden_records(tenant: Te
         [
             _PREFACE,
             "",
-            f'[Conversation] title="Hidden" id="{conversation_id}"',
+            await _header(tenant, conversation_id, "Hidden"),
             _user_line(0, "When does Acme renewal close?", "match"),
             _assistant_line(4, "It closes in May."),
         ]
@@ -719,10 +729,10 @@ async def _acme_conversation(env: Tenant, user: str, *, agent: str | None = None
     return conversation_id
 
 
-def _acme_section(conversation_id: str, title: str = "Acme renewal") -> str:
+async def _acme_section(env: Tenant, conversation_id: str, title: str = "Acme renewal") -> str:
     return "\n".join(
         [
-            f'[Conversation] title="{title}" id="{conversation_id}"',
+            await _header(env, conversation_id, title),
             _user_line(0, "What discount did Acme get?"),
             _assistant_line(1, "Acme renewal pricing: 8% discount for a two-year term.", "match"),
             _user_line(2, "Thanks."),
@@ -739,7 +749,7 @@ async def test_search_past_conversations_returns_the_scoped_section(tenant: Tena
 
     body = _result(await _search_past(tenant, {"query": "Acme renewal pricing"}, user))
 
-    assert body == f"{_PREFACE}\n\n{_acme_section(own)}"
+    assert body == f"{_PREFACE}\n\n{await _acme_section(tenant, own)}"
 
 
 async def test_search_past_conversations_ranks_all_term_matches_first_and_signals_more(tenant: Tenant) -> None:
@@ -779,7 +789,7 @@ async def test_search_past_conversations_date_window_and_current_exclusion(tenan
     )
     only_current = _result(await _search_past(tenant, {"query": "Zephyrine"}, user, conversation_id=current))
 
-    assert inside == f"{_PREFACE}\n\n{_acme_section(past)}"
+    assert inside == f"{_PREFACE}\n\n{await _acme_section(tenant, past)}"
     assert (outside, only_current) == (empty, empty)
 
 
@@ -850,7 +860,7 @@ async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: T
     user = _user_id("auto-recall")
     own = await _acme_conversation(tenant, user)
     other = await _acme_conversation(tenant, user, agent=tenant.other_agent)
-    policy = MemoryPolicy(conversation_auto_recall=True, conversation_limit=1, min_score=0.0)
+    policy = MemoryPolicy(conversation_auto_recall=True)
 
     async with tenant_context(tenant.name):
         own_matches = await auto_recall_conversations(
@@ -863,4 +873,32 @@ async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: T
 
     assert [match.conversation.id for match in own_matches or []] == [own]
     assert [match.conversation.id for match in other_matches or []] == [other]
-    assert reminder == f"{_PREFACE}\n\n{_acme_section(own)}"
+    assert reminder == f"{_PREFACE}\n\n{await _acme_section(tenant, own)}"
+
+    for seq in range(3, 10):
+        await _user(tenant, own, seq, f"Unrelated planning turn {seq}")
+    await _user(tenant, own, 10, "The final approver is Mira.")
+    async with tenant_context(tenant.name):
+        excerpt = await format_conversation_recall(own_matches, max_total_chars=500, max_matches=1)
+        system = await ConversationService.create_conversation(
+            owner_user_id=user, agent_id=tenant.agent, origin_type=SYSTEM_CHAT_ORIGIN_TYPE
+        )
+        await ConversationService.add_user_message_part(
+            conversation_id=system.id, content="Acme renewal pricing", seq=0
+        )
+        excluded = await auto_recall_conversations(
+            memory_policy=policy,
+            user_id=user,
+            agent_id=tenant.agent,
+            query="Acme renewal pricing",
+            exclude_conversation_id=own,
+        )
+        disabled = await auto_recall_conversations(
+            memory_policy=MemoryPolicy(), user_id=user, agent_id=tenant.agent, query="Acme renewal pricing"
+        )
+    assert excerpt is not None
+    assert re.findall(r'\[Conversation\] id="([^"]+)"', excerpt) == [own]
+    assert "The final approver is Mira." not in excerpt
+    page = _result(await _run(read_conversation, {"target_conversation_id": own}, tenant, user=user))
+    assert "The final approver is Mira." in page and page.endswith("[end_of_conversation]")
+    assert excluded == [] and disabled is None
