@@ -19,7 +19,6 @@ from framework.memory.memory_service import (
     recall_archival_matches,
 )
 from framework.memory.sleep_time import suppress_memory_creation
-from framework.security.redaction import redact_text
 from framework.services.settings_service import SettingsService
 
 logger = get_logger()
@@ -121,7 +120,8 @@ def _log_memory_database_failure(tool_name: str, error: SQLAlchemyError) -> None
     logger.error(
         f"{tool_name} database failure",
         event=f"{tool_name}_database_failure",
-        data={"error_type": type(error).__name__, "message": redact_text(str(error))},
+        data={"error_type": type(error).__name__},
+        exc_info=False,
     )
 
 
