@@ -21,6 +21,7 @@ from app.endpoints.knowledge_bases import helpers as kb_helpers, list_get as kb_
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.knowledge import system_kbs as system_kbs_module
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
 from framework.services import knowledge_base_scope_service
@@ -37,6 +38,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regress
 
 _PRE_OWNER_REVISION = "0227_funder_recovery_role"
 _OWNER_REVISION = "0224_scoped_knowledge_base_ownership"
+_PRE_SCOPE_LOCAL_NAMES_REVISION = "0244_maintenance_claim_scope_partition"
+_SCOPE_LOCAL_NAMES_REVISION = "0245_scope_local_knowledge_base_names"
+_PRE_UPLOAD_CUSTODY_REVISION = "0247_merge_kb_topic_heads"
+_UPLOAD_CUSTODY_REVISION = "0248_kb_upload_custody_lease"
 
 
 def _sync_url() -> str:
@@ -401,6 +406,8 @@ async def test_reviewed_manifest_assigns_or_quarantines_every_unknown_without_in
         assert after["unclassified_kb_ids"] == []
         assert after["ok_for_strict_read"] is True
 
+        # Historical ownership migration checks above precede current catalog behavior.
+        await _alembic(database_url, "upgrade", "head")
         async_engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"), poolclass=sa.pool.NullPool)
 
         class AsyncDatabase(_ContentCatalogMixin):
@@ -638,11 +645,339 @@ async def test_owner_downgrade_refuses_quarantine_only_and_creation_intent_only(
 
 
 @pytest.mark.asyncio
+async def test_scope_local_name_upgrade_allows_siblings_and_downgrade_refuses_duplicates() -> None:
+    """Same names are valid across owners, but never within one owner or a lossy downgrade."""
+
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _PRE_SCOPE_LOCAL_NAMES_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        shared_name = f"shared-parking-{uuid4().hex}"
+
+        def insert_kb(connection: sa.Connection, *, scope_id: str | None) -> None:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO knowledge_bases (
+                        id, name, config, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), :name, '{}'::jsonb, :provider, :scope_type, :scope_id
+                    )
+                    """
+                ),
+                {
+                    "id": str(uuid4()),
+                    "name": shared_name,
+                    "provider": "xplor" if scope_id is not None else None,
+                    "scope_type": "account" if scope_id is not None else None,
+                    "scope_id": scope_id,
+                },
+            )
+
+        def insert_operation(connection: sa.Connection, *, scope_id: str | None) -> None:
+            operation_id = str(uuid4())
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_operations (
+                        id, tenant_id, target_kb_id, name, normalized_name, source_type,
+                        created_by_user_id, idempotency_key, request_fingerprint, status,
+                        owner_protocol_version, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
+                        :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'staging',
+                        :protocol_version, :provider, :scope_type, :scope_id
+                    )
+                    """
+                ),
+                {
+                    "id": operation_id,
+                    "target_kb_id": str(uuid4()),
+                    "name": shared_name,
+                    "idempotency_key": f"key-{operation_id}",
+                    "fingerprint": uuid4().hex + uuid4().hex,
+                    "protocol_version": 1 if scope_id is not None else None,
+                    "provider": "xplor" if scope_id is not None else None,
+                    "scope_type": "account" if scope_id is not None else None,
+                    "scope_id": scope_id,
+                },
+            )
+
+        with engine.begin() as connection:
+            insert_kb(connection, scope_id="downtown")
+            insert_operation(connection, scope_id="downtown")
+
+        # Model the residue PostgreSQL leaves when a concurrent unique-index
+        # build is cancelled or fails. A retry must remove the INVALID index
+        # instead of letting IF NOT EXISTS accept it as protection.
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.execute(sa.text("DROP INDEX uq_kb_creation_operations_active_name"))
+        with engine.begin() as connection:
+            insert_operation(connection, scope_id="downtown")
+        with (
+            pytest.raises(sa.exc.IntegrityError),
+            engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection,
+        ):
+            connection.execute(
+                sa.text(
+                    "CREATE UNIQUE INDEX CONCURRENTLY uq_kb_creation_operations_active_scoped_name "
+                    "ON kb_creation_operations "
+                    "(tenant_id, owner_provider, owner_scope_type, owner_scope_id, normalized_name) "
+                    "WHERE owner_provider IS NOT NULL AND dismissed_at IS NULL "
+                    "AND status NOT IN ('ready', 'expired')"
+                )
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text("DELETE FROM kb_creation_operations WHERE normalized_name = :name"),
+                {"name": shared_name},
+            )
+            insert_operation(connection, scope_id="downtown")
+
+        await _alembic(database_url, "upgrade", _SCOPE_LOCAL_NAMES_REVISION)
+
+        with engine.begin() as connection:
+            insert_kb(connection, scope_id="airport")
+            insert_kb(connection, scope_id=None)
+            insert_operation(connection, scope_id="airport")
+            insert_operation(connection, scope_id=None)
+
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_kb(connection, scope_id="downtown")
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_operation(connection, scope_id="downtown")
+
+        refusal = await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_SCOPE_LOCAL_NAMES_REVISION,
+            expected_returncode=1,
+        )
+        assert "cannot restore tenant-global knowledge-base name uniqueness" in refusal
+
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "DELETE FROM kb_creation_operations "
+                    "WHERE normalized_name = :name AND owner_scope_id IS DISTINCT FROM 'downtown'"
+                ),
+                {"name": shared_name},
+            )
+            connection.execute(
+                sa.text(
+                    "DELETE FROM knowledge_bases WHERE name = :name AND owner_scope_id IS DISTINCT FROM 'downtown'"
+                ),
+                {"name": shared_name},
+            )
+
+        # A failed downgrade attempt can leave the legacy replacement index
+        # present but INVALID. The next retry must remove and rebuild it.
+        with engine.begin() as connection:
+            insert_kb(connection, scope_id="airport")
+        with (
+            pytest.raises(sa.exc.IntegrityError),
+            engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection,
+        ):
+            connection.execute(
+                sa.text("CREATE UNIQUE INDEX CONCURRENTLY uq_knowledge_bases_name_restore ON knowledge_bases (name)")
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text("DELETE FROM knowledge_bases WHERE name = :name AND owner_scope_id = 'airport'"),
+                {"name": shared_name},
+            )
+
+        await _alembic(database_url, "downgrade", _PRE_SCOPE_LOCAL_NAMES_REVISION)
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_kb(connection, scope_id="airport")
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_operation(connection, scope_id="airport")
+
+        # Model interruption after the restore index has already been attached
+        # as the global constraint but before scoped indexes are removed. A
+        # repeated downgrade must recognize that partial completion.
+        await _alembic(database_url, "upgrade", _SCOPE_LOCAL_NAMES_REVISION)
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.execute(
+                sa.text("CREATE UNIQUE INDEX CONCURRENTLY uq_knowledge_bases_name_restore ON knowledge_bases (name)")
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "ALTER TABLE knowledge_bases ADD CONSTRAINT uq_knowledge_bases_name "
+                    "UNIQUE USING INDEX uq_knowledge_bases_name_restore"
+                )
+            )
+
+        await _alembic(database_url, "downgrade", _PRE_SCOPE_LOCAL_NAMES_REVISION)
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_upload_custody_downgrade_requires_explicit_destructive_override() -> None:
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _UPLOAD_CUSTODY_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        operation_id = str(uuid4())
+        resource_id = str(uuid4())
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_operations (
+                        id, tenant_id, target_kb_id, name, normalized_name, source_type,
+                        created_by_user_id, idempotency_key, request_fingerprint, status,
+                        owner_protocol_version, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
+                        :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'ready',
+                        1, 'xplor', 'account', 'downtown'
+                    )
+                    """
+                ),
+                {
+                    "id": operation_id,
+                    "target_kb_id": str(uuid4()),
+                    "name": f"custody-operation-{operation_id}",
+                    "idempotency_key": f"custody-key-{operation_id}",
+                    "fingerprint": "c" * 64,
+                },
+            )
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_resource_ledger (
+                        id, operation_id, resource_type, resource_key, ownership, status,
+                        upload_lease_token, upload_lease_expires_at
+                    ) VALUES (
+                        CAST(:id AS uuid), CAST(:operation_id AS uuid), 'retained_input',
+                        'uploads/live.txt', 'input', 'uploading', :token, now() + interval '5 minutes'
+                    )
+                    """
+                ),
+                {"id": resource_id, "operation_id": operation_id, "token": "lease-token"},
+            )
+
+        refusal = await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_UPLOAD_CUSTODY_REVISION,
+            expected_returncode=1,
+        )
+        assert "refusing to discard active knowledge-base upload custody" in refusal
+
+        await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_UPLOAD_CUSTODY_REVISION,
+            env_overrides={"ALLOW_DESTRUCTIVE_KB_UPLOAD_CUSTODY_DOWNGRADE": "1"},
+        )
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    sa.text("SELECT status FROM kb_creation_resource_ledger WHERE id = CAST(:id AS uuid)"),
+                    {"id": resource_id},
+                )
+                == "cleanup_pending"
+            )
+            assert (
+                connection.scalar(
+                    sa.text(
+                        """
+                    SELECT count(*)
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'kb_creation_resource_ledger'
+                      AND column_name IN ('upload_lease_token', 'upload_lease_expires_at')
+                    """
+                    )
+                )
+                == 0
+            )
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", "head")
+        async_engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"), poolclass=sa.pool.NullPool)
+        session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
+
+        class AsyncDatabase(_ContentCatalogMixin):
+            async_session_factory = session_factory
+
+        database = AsyncDatabase()
+        spec_id = str(uuid4())
+        spec = SystemKBSpec(
+            id=spec_id,
+            name=f"serialized-system-kb-{spec_id}",
+            description="Catalog lock proof",
+            agents=(),
+        )
+        skipped_spec_id = str(uuid4())
+        skipped_spec = SystemKBSpec(
+            id=skipped_spec_id,
+            name=f"skipped-system-kb-{skipped_spec_id}",
+            description="Catalog contention proof",
+            agents=(),
+        )
+        reached_transaction_tail = asyncio.Event()
+        release_transaction = asyncio.Event()
+
+        async def pause_before_commit(_db, *, session) -> None:
+            reached_transaction_tail.set()
+            await release_transaction.wait()
+
+        monkeypatch.setattr(
+            system_kbs_module,
+            "sync_knowledge_base_capability_assignments",
+            pause_before_commit,
+        )
+        contender: asyncio.Task[dict[str, int]] | None = None
+        try:
+            contender = asyncio.create_task(sync_system_kb_catalog(database, specs=[spec]))
+            await asyncio.wait_for(reached_transaction_tail.wait(), timeout=10)
+
+            monkeypatch.setattr(system_kbs_module, "_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS", 0.1)
+            skipped = await sync_system_kb_catalog(database, specs=[skipped_spec])
+            assert skipped["skipped_locked"] == 1
+
+            async with session_factory() as observer:
+                acquired = await observer.scalar(
+                    sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                    {"lock_key": "agentflow:system-kb-catalog-sync:v1"},
+                )
+                skipped_row_count = await observer.scalar(
+                    sa.text("SELECT count(*) FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
+                    {"id": skipped_spec_id},
+                )
+                await observer.rollback()
+            assert acquired is False
+            assert skipped_row_count == 0
+
+            release_transaction.set()
+            await asyncio.wait_for(contender, timeout=10)
+            async with session_factory() as verifier:
+                row_count = await verifier.scalar(
+                    sa.text("SELECT count(*) FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
+                    {"id": spec_id},
+                )
+            assert row_count == 1
+        finally:
+            release_transaction.set()
+            if contender is not None and not contender.done():
+                contender.cancel()
+            if contender is not None:
+                await asyncio.gather(contender, return_exceptions=True)
+            await async_engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_postgres(monkeypatch) -> None:
     """Compatibility may read legacy rows, but cannot recover a sibling by omitting scope."""
     monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
     async with _disposable_migration_database() as database_url:
-        await _alembic(database_url, "upgrade", _OWNER_REVISION)
+        await _alembic(database_url, "upgrade", "head")
         engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"))
         legacy_id, scoped_id = str(uuid4()), str(uuid4())
         try:
@@ -676,7 +1011,6 @@ async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_p
             monkeypatch.setattr(kb_catalog, "get_database", AsyncMock(return_value=database))
             monkeypatch.setattr(kb_helpers, "get_database", AsyncMock(return_value=database))
             monkeypatch.setattr(knowledge_base_scope_service, "get_database", AsyncMock(return_value=database))
-            monkeypatch.setattr(kb_helpers, "_is_tenant_admin", AsyncMock(return_value=True))
             principal = authenticated_principal_fixture(
                 user_id="reviewer", email="review@example.com", tenant_name="review"
             )

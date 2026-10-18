@@ -89,20 +89,50 @@ owner. Receipts live in dedicated control-plane columns, never tenant metadata,
 chunk metadata, or cache fingerprints. Replaying the same manifest is
 idempotent.
 
+## Legacy local-upload quarantine
+
+Old releases staged uploads in a name-keyed shared directory. The delete path
+now removes only tracked files, reports any remaining directory as unverified,
+and never recursively deletes a directory that could contain another tenant's
+same-name files. Audit every resolved tenant before promotion:
+
+```bash
+python scripts/quarantine_legacy_kb_uploads.py
+```
+
+After reviewing the JSON report, move only verified ownerless directories into
+a recoverable quarantine location (never delete them in place):
+
+```bash
+python scripts/quarantine_legacy_kb_uploads.py --apply --change-id SEC-1234
+```
+
+The apply mode leaves active names, names present in more than one tenant,
+symlinks, and non-directory entries untouched for manual review. Retain the
+quarantine until the rollout owner approves deletion under the normal data
+retention process.
+
 ## Promotion order
 
-1. Disable KB creation at ingress and drain non-terminal creation operations.
-2. Stop every old API, worker, scheduler, and recovery process.
-3. Apply core and extension migrations to every tenant database.
-4. Require the exact-head audit to pass everywhere.
-5. Capture the read-only owner inventory and obtain reviewed classifications.
-6. Apply the manifest in bounded batches; investigate any stale-row failure.
-7. Require zero unknowns and zero ownerless non-terminal
+1. Run `python scripts/audit_kb_binding_canonicalization.py` while services are
+   live. With no `--tenant`, the script requires full PostgreSQL discovery and
+   refuses tenant-filtering environment variables. Resolve every reported
+   policy conflict and unresolved deny by mapping it to a canonical UUID;
+   orphaned grants and identical duplicates are handled by migration 0249.
+2. Disable KB creation at ingress and drain non-terminal creation operations.
+3. Stop every old API, worker, scheduler, and recovery process.
+4. Apply core and extension migrations to every tenant database.
+5. Require the exact-head audit to pass everywhere.
+6. Capture the read-only owner inventory and obtain reviewed classifications.
+7. Apply the manifest in bounded batches; investigate any stale-row failure.
+8. Require zero unknowns and zero ownerless non-terminal
    operations.
-8. Deploy only owner-aware API and worker images, then enable strict creation.
-9. Enable strict reads and run product/HQ/account/sibling canaries through the
+9. Run the legacy local-upload audit and quarantine reviewed ownerless
+   directories under a recorded change ID.
+10. Deploy only owner-aware API and worker images, then enable strict creation.
+11. Enable strict reads and run product/HQ/account/sibling canaries through the
    exact composed image.
-10. Observe denial, quarantine, ownerless, snapshot-revocation, and cache
+12. Observe denial, quarantine, ownerless, snapshot-revocation, and cache
     telemetry before advancing rollout.
 
 Do not roll back to an image that treats null ownership as tenant-global. A

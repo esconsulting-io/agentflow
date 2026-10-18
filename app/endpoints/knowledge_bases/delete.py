@@ -9,7 +9,7 @@ from framework.knowledge.kb_lifecycle import delete_kb_resources
 
 @router.delete("/{id}", response_model=MessageResponse)
 async def delete_knowledge_base(
-    request: Request = None,
+    request: Request,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):

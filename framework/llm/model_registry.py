@@ -10,13 +10,17 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
-from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
+
+if TYPE_CHECKING:
+    from framework.extensions.contributions import ExtensionModelPricingProvenance
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
@@ -255,6 +259,7 @@ class ModelSpec:
     # Native function/tool calling support. ``None`` means the provider has
     # not published capability metadata; it is distinct from explicit false.
     supports_tools: bool | None = False
+    supports_json_object_response_format: bool = False
     supports_json_schema_response_format: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
@@ -421,6 +426,23 @@ class ReasoningConfig(BaseModel):
         return cls(mode="effort", effort=reasoning_effort)
 
 
+def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig | None:
+    """The reasoning intent an agent's ``llm_config`` selects, or ``None`` for the model default.
+
+    ``llm_config`` may carry ``reasoning`` (a :class:`ReasoningConfig` or its
+    payload) or the legacy ``reasoning_effort`` key, never both.
+    """
+    configured = llm_config.get("reasoning")
+    legacy_effort = llm_config.get("reasoning_effort")
+    if configured is not None and legacy_effort is not None:
+        raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+    if configured is not None:
+        return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
+    if legacy_effort is not None:
+        return ReasoningConfig.from_legacy(legacy_effort)
+    return None
+
+
 @dataclass(frozen=True)
 class ReasoningDecision:
     """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""
@@ -571,8 +593,24 @@ def background_reasoning_for_model(model: str) -> ReasoningConfig:
     The pin is computed against the model the caller names. If tenant model
     policy later remaps the request to a model that cannot honour it, the
     dispatch boundary rejects it loudly rather than quietly changing the intent.
+
+    Budget-thinking models are the exception to ``"low"``: there the effort is a
+    1024-token extended-thinking budget that must fit under ``max_tokens``, and
+    helper calls routinely cap output far below that (titles at 100, query
+    rewriting at 300). Pinning ``"low"`` rejects those calls at dispatch, so
+    background work turns thinking off on budget models that can stop reasoning.
     """
-    efforts = request_reasoning_efforts(getattr(get_model_spec(model), "reasoning", None))
+    spec = get_model_spec(model)
+    capabilities = getattr(spec, "reasoning", None)
+    if (
+        spec is not None
+        and spec.thinking_mechanism == "budget"
+        and capabilities is not None
+        and capabilities.state == "supported"
+        and capabilities.supports_disabled
+    ):
+        return ReasoningConfig(mode="disabled")
+    efforts = request_reasoning_efforts(capabilities)
     if not efforts:
         return ReasoningConfig()
     if BACKGROUND_REASONING_EFFORT in efforts:
@@ -737,6 +775,7 @@ _STATIC_REASONING_FIELDS = frozenset(item.name for item in fields(ReasoningCapab
 _STATIC_BOOLEAN_FIELDS = frozenset(
     {
         "supports_vision",
+        "supports_json_object_response_format",
         "supports_json_schema_response_format",
         "supports_prompt_caching",
         "top_p_max_inclusive",
@@ -986,7 +1025,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.00002"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-small"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-01-25",
     ),
     "openai/text-embedding-3-large": ModelSpec(
@@ -994,7 +1038,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.00013"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-large"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-01-25",
     ),
     "openai/text-embedding-ada-002": ModelSpec(
@@ -1002,7 +1051,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.0001"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-ada-002"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2022-12-15",
     ),
     "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(
@@ -1010,6 +1064,14 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8192,
         "bedrock",
         "Amazon Bedrock text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_price
+            * Decimal("1000")
+            / OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_size,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-05-30",
     ),
     "openrouter/openai/text-embedding-3-small": ModelSpec(
@@ -1130,6 +1192,15 @@ def _platform_model_replacements() -> dict[str, str]:
     from framework.extensions.contributions import extension_contribution_registry
 
     return extension_contribution_registry.platform_model_replacements()
+
+
+def get_extension_model_pricing_provenance(
+    model_id: str,
+) -> "ExtensionModelPricingProvenance | None":
+    """Return explicit production ModelSpec pricing authority for an exact model ID."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.production_model_pricing_for_model(model_id)
 
 
 def _code_model_specs() -> dict[str, ModelSpec]:
@@ -1302,7 +1373,16 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     return _code_model_specs()[canonical_id]
 
 
-_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset({"openai/gpt-5.6-sol", "openai/gpt-5.6-terra", "openai/gpt-5.6-luna"})
+_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset(
+    {
+        "openai/gpt-5.6-sol",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-luna",
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+    }
+)
 _GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(
     {
         "gemini/gemini-3.1-pro-preview",
@@ -1539,7 +1619,9 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    if model in _extension_model_specs():
+    from framework.extensions.contributions import extension_contribution_registry
+
+    if extension_contribution_registry.platform_model_spec(model) is not None:
         return model
     alias = _MODEL_ID_ALIASES.get(model)
     if alias is not None:
@@ -1606,7 +1688,9 @@ SupportedModelId: TypeAlias = Annotated[
 ]
 
 
-def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> None:
+def _validate_llm_config_values(
+    config: Mapping[str, Any], field_name: str, *, check_response_format_model: bool = True
+) -> None:
     if "model" in config:
         normalize_supported_model_id(
             config["model"],
@@ -1649,12 +1733,8 @@ def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> N
     if response_format is not None:
         validate_response_format(response_format)
         model = config.get("model")
-        if (
-            response_format["type"] == "json_schema"
-            and isinstance(model, str)
-            and not supports_json_schema_response_format(model)
-        ):
-            raise ValueError(f"{field_name}.model '{model}' does not support strict JSON Schema response_format")
+        if check_response_format_model and isinstance(model, str):
+            validate_model_response_format(model, response_format)
 
 
 def build_llm_config(
@@ -1662,6 +1742,7 @@ def build_llm_config(
     *,
     field_name: str = "llm_config",
     defaults: Mapping[str, Any] | None = None,
+    check_response_format_model: bool = True,
 ) -> dict[str, Any]:
     """Build a newly authored LLM config, omitting optional null values."""
     if not isinstance(config, dict):
@@ -1674,7 +1755,7 @@ def build_llm_config(
         raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
 
     merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
-    _validate_llm_config_values(merged, field_name)
+    _validate_llm_config_values(merged, field_name, check_response_format_model=check_response_format_model)
     if merged.get("top_p") is not None and isinstance(merged.get("model"), str):
         validate_top_p_capability(merged["model"], field_name=field_name)
     return merged
@@ -1754,6 +1835,26 @@ def supports_tools(model: str) -> bool:
     """Check if a model supports native function/tool calling."""
     spec = get_model_spec(model)
     return spec.supports_tools is True if spec else False
+
+
+def supports_json_object_response_format(model: str) -> bool:
+    """Check declared support for unrestricted JSON-object responses."""
+    spec = get_model_spec(model)
+    return spec.supports_json_object_response_format if spec else False
+
+
+def validate_model_response_format(model: str, response_format: Mapping[str, Any] | None) -> None:
+    """Reject a response format the selected model cannot enforce."""
+    if response_format is None:
+        return
+    if response_format["type"] == "json_object":
+        supported, label = supports_json_object_response_format(model), "JSON object"
+    elif response_format["type"] == "json_schema":
+        supported, label = supports_json_schema_response_format(model), "strict JSON Schema"
+    else:
+        raise ValueError(f"Unsupported response format: {response_format['type']!r}")
+    if not supported:
+        raise ValueError(f"Model {model!r} does not support {label} responses")
 
 
 def supports_json_schema_response_format(model: str) -> bool:
@@ -1839,7 +1940,12 @@ def get_model_spec(model: str) -> ModelSpec | None:
     discovered = _CATALOG_REGISTRY.get(canonical_model)
     if discovered is not None:
         return discovered
-    return _code_model_specs()[canonical_model]
+    from framework.extensions.contributions import extension_contribution_registry
+
+    contributed = extension_contribution_registry.platform_model_spec(canonical_model)
+    if contributed is not None:
+        return contributed
+    return _CANONICAL_REGISTRY.get(canonical_model)
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:

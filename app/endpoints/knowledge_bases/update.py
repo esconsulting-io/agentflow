@@ -3,12 +3,13 @@ import json
 from pathlib import Path as PathLib
 from typing import Literal, Self, cast
 from urllib.parse import urlparse
+from uuid import UUID
 
 from fastapi import Body, Depends, File, Form, HTTPException, Path, Request, UploadFile  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, request_scope_kwargs
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
     MAX_KB_CRAWL_DELAY_SECONDS,
@@ -20,8 +21,12 @@ from app.endpoints.knowledge_bases.processors import (
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.icon_contract import validate_kb_icon
+from framework.knowledge.source_files import source_custody_exists
+from framework.knowledge.sources.image_text import ImageTextConfig
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.file_utils import resolve_kb_upload_dir, resolve_path_under_root
 
@@ -140,9 +145,9 @@ def _parse_remove_filenames_form(value: str | None) -> list[str]:
     return names
 
 
-def _validate_kb_update_file_paths(paths_raw: list[str], *, kb_name: str) -> list[str]:
+def _validate_kb_update_file_paths(paths_raw: list[str], *, tenant: str, kb_id: str) -> list[str]:
     """Resolve append/replace paths and keep them inside this KB's upload directory."""
-    kb_root = resolve_kb_upload_dir(kb_name)
+    kb_root = resolve_kb_upload_dir(tenant=tenant, kb_id=kb_id)
 
     validated: list[str] = []
     for raw_path in paths_raw:
@@ -178,13 +183,15 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     Every field is optional. For scalar fields, a non-None value means
     "update this field" and ``null`` / omission both mean "leave
     unchanged" — same as the old ``request.get(...) is not None``
-    pattern. Two exceptions distinguish "field was sent" (via
+    pattern. Exceptions distinguish "field was sent" (via
     ``model_fields_set``) from "field omitted": ``chunk_size``, where
     ``null`` sets auto sizing and omission leaves the value unchanged,
     and ``include_patterns`` / ``exclude_patterns``, where ``null`` and
     ``[]`` both clear the patterns, matching the old
-    ``_coerce_pattern_list(None) -> []`` semantic. Bounds match the
-    previous coerce helpers (``_coerce_int_at_least`` /
+    ``_coerce_pattern_list(None) -> []`` semantic. ``image_text`` uses
+    null to disable image extraction and omission to preserve it.
+    ``reranker_model`` likewise distinguishes disable from omission.
+    Bounds match the previous coerce helpers (``_coerce_int_at_least`` /
     ``_coerce_float_at_least``).
     """
 
@@ -206,6 +213,23 @@ class UpdateKnowledgeBaseRequest(BaseModel):
         ),
     )
     overlap_percentage: float | None = Field(default=None, ge=0.0, lt=1.0, allow_inf_nan=False)
+    image_text: ImageTextConfig | None = Field(
+        default=None,
+        description="Pinned file-image extraction policy. Null disables image extraction; omit to leave unchanged.",
+    )
+    reranker_model: StrictStr | None = Field(
+        default=None,
+        description=(
+            "Pinned rerank model. Null disables reranking; omit to leave unchanged. Does not require reindexing."
+        ),
+    )
+
+    @field_validator("reranker_model")
+    @classmethod
+    def _reranker_is_supported(cls, value: str | None) -> str | None:
+        if value is not None and value not in SUPPORTED_RERANK_MODEL_IDS:
+            raise ValueError("Choose a supported rerank model")
+        return value
 
     website_url: str | None = None
     max_crawl_depth: int | None = Field(default=None, ge=0, le=MAX_KB_CRAWL_DEPTH)
@@ -280,18 +304,35 @@ class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
 
 @router.put("/{id}", response_model=KnowledgeBaseUpdateResponse, response_model_exclude_none=True)
 async def update_knowledge_base(
+    request: Request,
     body: UpdateKnowledgeBaseRequest = Body(...),
-    request: Request = None,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user, write=True, **request_scope_kwargs(request))
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True, management=True)
 
     # ``model_fields_set`` lets us distinguish "field was sent" from
     # "field defaulted to None", so callers can intentionally clear a
     # list-typed field by sending [].
     sent = body.model_fields_set
     updated_fields: list[str] = []
+    if "reranker_model" in sent and body.reranker_model is not None:
+        try:
+            await resolve_tenant_model(current_user.tenant_name, body.reranker_model, allow_fallback=False)
+        except TenantModelPolicyError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if "image_text" in sent and (
+        kb.source_type not in {"file", "pdf", "docx", "powerpoint", "excel"} or body.website_url is not None
+    ):
+        raise HTTPException(status_code=400, detail="Image processing settings require a file knowledge base")
+
+    if "image_text" in sent and body.image_text is not None:
+        try:
+            await resolve_tenant_model(
+                current_user.tenant_name, body.image_text.model, allow_fallback=False, require_vision=True
+            )
+        except TenantModelPolicyError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     for field in ("description", "tags", "group", "icon", "icon_color", "animation_type"):
         value = getattr(body, field)
@@ -301,6 +342,19 @@ async def update_knowledge_base(
     # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
     # They are passed to kb.search() method, not stored on the KB instance
     changed_indexing_settings: set[str] = set()
+    if "image_text" in sent:
+        source_config = dict(kb.source_config)
+        file_config = dict(source_config.get("file", {}))
+        policy = body.image_text.model_dump() if body.image_text is not None else None
+        if file_config.get("image_text") != policy:
+            if policy is None:
+                file_config.pop("image_text")
+            else:
+                file_config["image_text"] = policy
+            source_config["file"] = file_config
+            kb.source_config = source_config
+            changed_indexing_settings.add("image_text")
+        updated_fields.append("image_text")
     # ``chunk_size`` sent as null means "switch to auto sizing", so this field
     # keys off ``model_fields_set`` instead of the is-not-None pattern.
     if "chunk_size" in sent:
@@ -381,6 +435,10 @@ async def update_knowledge_base(
             source_config["website"] = website_config
         kb.source_config = source_config
 
+    if "reranker_model" in sent:
+        kb.reranker_model = body.reranker_model
+        kb._reranker = None
+        updated_fields.append("reranker_model")
     kb.updated_at = utc_now_naive()
     # System-KB rows are seeded without a tenant in their config (see
     # framework/knowledge/system_kbs.py), so an admin edit must backfill it
@@ -410,9 +468,20 @@ async def update_knowledge_base(
     return result
 
 
+async def _reject_retained_source_update(kb_id: str) -> None:
+    if await source_custody_exists(kb_id=UUID(kb_id)):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "retained_source_action_required",
+                "message": "Use retained source identities and generations to update these files.",
+            },
+        )
+
+
 @router.post("/{id}/update-files")
 async def update_kb_files(
-    request: Request = None,
+    request: Request,
     id: str = Path(...),
     action: str = Form(...),  # append | replace | remove
     files: list[UploadFile] | None = File(None),
@@ -420,6 +489,7 @@ async def update_kb_files(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
+    await _reject_retained_source_update(kb.id)
 
     new_paths: list[str] = []
     if action in ("append", "replace"):
@@ -428,7 +498,7 @@ async def update_kb_files(
         from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
         await validate_uploaded_files(files)
-        saved = await save_uploaded_files(files, kb.name)
+        saved = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)
         new_paths.extend(saved)
     elif action == "remove":
         if files:
@@ -482,8 +552,8 @@ async def update_kb_files(
 
 @router.post("/{id}/update-files-json")
 async def update_kb_files_json(
+    http_request: Request,
     request: UpdateKnowledgeBaseFilesJsonRequest = Body(...),
-    http_request: Request = None,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
@@ -498,6 +568,7 @@ async def update_kb_files_json(
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
     kb = await get_authorized_kb_from_database(id, current_user, request=http_request, write=True)
+    await _reject_retained_source_update(kb.id)
 
     # Set updated_at BEFORE the lifecycle call so the internal
     # ``save_to_database`` inside add_content / replace_files /
@@ -518,7 +589,11 @@ async def update_kb_files_json(
 
     elif request.action in ("append", "replace"):
         file_paths = cast(list[str], request.file_paths)
-        validated_paths = _validate_kb_update_file_paths(file_paths, kb_name=kb.name)
+        validated_paths = _validate_kb_update_file_paths(
+            file_paths,
+            tenant=current_user.tenant_name,
+            kb_id=kb.id,
+        )
 
         if request.action == "append":
             for path in validated_paths:

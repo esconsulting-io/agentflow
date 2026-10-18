@@ -21,6 +21,7 @@ from framework.agents.identity import is_main_agent
 from framework.context.tool_context import get_is_tenant_admin
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.extensions.registry import extension_registry
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     apply_llm_config_update,
@@ -390,14 +391,14 @@ def _setting_values(data: dict[str, Any], paths: list[str]) -> list[SettingValue
     return values
 
 
-async def _update_user_settings(
+async def _update_settings(
     user_id: str,
     changes: list[EditSettingChange],
 ) -> EditUserSettingsResult:
     try:
         settings_service = await get_settings_service()
         updated = SettingsDocument.model_validate(
-            await settings_service.update_user_settings(user_id, _user_patch(changes))
+            await settings_service.update_settings(user_id, _user_patch(changes))
         ).model_dump(mode="python", by_alias=True)
         return EditUserSettingsResult(
             values=_setting_values(updated, [change.path for change in changes]),
@@ -757,7 +758,12 @@ async def edit_settings(
     _validate_request(scope, agent_id, changes, expected_revision)
 
     if scope == "user":
-        return await _update_user_settings(user_id, changes)
+        if extension_registry.uses_tenant_chat_settings():
+            raise ToolError(
+                "Chat settings are shared by this tenant. Use the tenant-admin settings API to change them.",
+                tool_name=_TOOL_NAME,
+            )
+        return await _update_settings(user_id, changes)
     if not get_is_tenant_admin():
         raise ToolError("Tenant admin permission is required to edit agent settings.", tool_name=_TOOL_NAME)
 

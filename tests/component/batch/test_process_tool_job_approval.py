@@ -258,3 +258,46 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
     assert update_marker.await_args.kwargs["value"]["request_id"] == "approval_1"
     assert update_marker.await_args.kwargs["value"]["escalated"] is True
     resolve_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation():
+    from framework.extensions import register_tool_runtime_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.tools.tool import Tool
+
+    calls = []
+
+    def queued_tool() -> str:
+        calls.append("executed")
+        return "unexpected"
+
+    tool = Tool(name="queued_policy_tool", description="fixture", func=queued_tool)
+    runtime_snapshot = ToolRuntimeSnapshot()
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_tool_runtime_policy("test.worker", disabled_tools={tool.name})
+        with (
+            patch("framework.batch.processor.mark_processing", new=AsyncMock()),
+            patch("framework.batch.processor.save_results", new=AsyncMock()),
+            patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
+            patch("framework.batch.processor._finalize_background_job", new=AsyncMock()) as finalize,
+        ):
+            await process_tool_job(
+                job_id="queued-policy-job",
+                tool_obj=tool,
+                raw_args="{}",
+                tool_call_id="queued-policy-call",
+                tool_name=tool.name,
+                conversation_id=None,
+                message_id=None,
+                parent_call_id="parent-call",
+                root_call_id="parent-call",
+                runtime_snapshot=runtime_snapshot,
+            )
+        assert calls == []
+        finalize.assert_awaited_once()
+        assert finalize.await_args.kwargs["success"] is False
+        assert finalize.await_args.kwargs["background_result"]["error_type"] == "TOOL_DISABLED_BY_POLICY"
+    finally:
+        extension_contribution_registry.restore(snapshot)

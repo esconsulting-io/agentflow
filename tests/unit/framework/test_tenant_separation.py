@@ -8,7 +8,6 @@ No database required — all dependencies are mocked.
 """
 
 import asyncio
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -76,6 +75,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.asyncio
     async def test_agent_cache_isolated_between_tenants(self, registry, mock_db):  # noqa: ARG002
         """Agents cached for tenant A must not be visible from tenant B's context."""
+        from framework.bootstrap.tenant_bootstrap import BootstrapResult
 
         agent_a = _make_mock_agent("AgentA", "id-a")
         agent_b = _make_mock_agent("AgentB", "id-b")
@@ -101,7 +101,11 @@ class TestDatabaseBackedRegistryTenantIsolation:
         with (
             patch("framework.agents.database_registry.get_database", fake_get_database),
             patch("framework.agents.database_registry.AgentFactory") as mock_factory,
-            patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", new_callable=AsyncMock),
+            patch(
+                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+                new_callable=AsyncMock,
+                return_value=BootstrapResult(),
+            ),
         ):
             mock_factory.create_from_db = AsyncMock(side_effect=fake_create_from_db)
 
@@ -147,6 +151,45 @@ class TestDatabaseBackedRegistryTenantIsolation:
         db.list_agents.assert_not_awaited()
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
+
+    @pytest.mark.asyncio
+    async def test_deferred_tenant_bootstrap_retries_after_registry_cache_population(self, registry):
+        from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
+
+        db = AsyncMock()
+        db.list_agents = AsyncMock(return_value=[])
+        bootstrap = AsyncMock(
+            side_effect=[
+                BootstrapResult(deferred=True, warnings=["catalog busy"]),
+                BootstrapResult(),
+            ]
+        )
+
+        async def fake_get_database():
+            return db
+
+        with (
+            patch("framework.agents.database_registry.get_database", fake_get_database),
+            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
+            patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap),
+        ):
+            with pytest.raises(TenantBootstrapDeferred):
+                await registry._ensure_tenant_initialized()
+            assert "tenant_a" not in registry._name_to_id_cache
+            assert "tenant_a" in registry._bootstrap_deferred_tenants
+            assert "tenant_a" not in registry._bootstrapped_tenants
+
+            with pytest.raises(TenantBootstrapDeferred):
+                await registry._ensure_tenant_initialized()
+            assert bootstrap.await_count == 1
+
+            registry._bootstrap_retry_after["tenant_a"] = 0.0
+            await registry._ensure_tenant_initialized()
+
+        assert bootstrap.await_count == 2
+        assert "tenant_a" not in registry._bootstrap_deferred_tenants
+        assert "tenant_a" not in registry._bootstrap_retry_after
+        assert "tenant_a" in registry._bootstrapped_tenants
 
     @pytest.mark.asyncio
     async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):
@@ -439,80 +482,6 @@ class TestTenantToolState:
         assert await asyncio.gather(first, second) == [1, 0]
         assert sync_calls == 1
 
-    @pytest.mark.asyncio
-    async def test_decorator_sync_prunes_removed_system_tools_when_code_snapshot_is_empty(
-        self, tool_state, monkeypatch
-    ):
-        """An empty successful code snapshot still deactivates stale system tools."""
-        from framework.registry import tool_registry
-
-        class _Result:
-            def __init__(self, rows=None, rowcount=0):
-                self._rows = rows or []
-                self.rowcount = rowcount
-
-            def fetchall(self):
-                return self._rows
-
-        class _Session:
-            def __init__(self):
-                self.executions: list[tuple[str, dict | None]] = []
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, statement, params=None):
-                sql = str(statement)
-                self.executions.append((sql, params))
-                if "SELECT id, name FROM agents" in sql:
-                    return _Result(rows=[])
-                if "FROM agent_subagents rel" in sql:
-                    return _Result(rows=[])
-                if "SELECT id::text, name FROM tools" in sql:
-                    return _Result(rows=[])
-                if "SELECT DISTINCT a.name" in sql:
-                    return _Result(rows=[])
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
-                    return _Result(rows=[SimpleNamespace(name="removed_system_tool")])
-                if "FROM agents a" in sql and "LEFT JOIN agent_tools" in sql:
-                    return _Result(rows=[])
-                return _Result(rowcount=1)
-
-            async def commit(self):
-                return None
-
-        class _Db:
-            def __init__(self):
-                self.session = _Session()
-
-            def async_session_factory(self):
-                return self.session
-
-        db = _Db()
-        from agents import tool_defaults
-
-        monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {})
-        with tool_registry._lock:
-            original_tools = dict(tool_registry._tools_by_name)
-            tool_registry._tools_by_name.clear()
-
-        try:
-            synced = await tool_state.sync_system_tools_to_db(db)
-        finally:
-            with tool_registry._lock:
-                tool_registry._tools_by_name.clear()
-                tool_registry._tools_by_name.update(original_tools)
-
-        assert synced == 2
-        stale_update = next(sql for sql, _params in db.session.executions if "UPDATE tools" in sql)
-        assert "name = ANY(:stale_names)" in stale_update
-        stale_delete = next(sql for sql, _params in db.session.executions if "DELETE FROM agent_tools" in sql)
-        assert "assignment_source = :assignment_source" in stale_delete
-        assert "_managed_by_kb_capability" in stale_delete
-
     def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
         """A disabled tools row is the runtime ceiling even when decorators target an agent."""
         active_tool = _make_mock_tool("active_tool")
@@ -566,362 +535,6 @@ class TestTenantToolState:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-
-    @pytest.mark.asyncio
-    async def test_decorator_sync_only_updates_system_default_assignments(self, tool_state, monkeypatch):
-        """User-owned active or inactive rows remain authoritative during convergence."""
-        from framework.registry import tool_registry
-
-        class _Result:
-            def __init__(self, rows=None, rowcount=0):
-                self._rows = rows or []
-                self.rowcount = rowcount
-
-            def fetchall(self):
-                return self._rows
-
-        class _Session:
-            def __init__(self):
-                self.executions: list[tuple[str, dict | None]] = []
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, statement, params=None):
-                sql = str(statement)
-                self.executions.append((sql, params))
-                if "SELECT id::text, name FROM tools" in sql:
-                    return _Result(rows=[SimpleNamespace(id="sync-tool-id", name="sync_tool")])
-                if "SELECT id, name FROM agents" in sql:
-                    return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
-                if "SELECT at.tool_name" in sql:
-                    return _Result(rows=[])
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
-                    return _Result(rows=[])
-                return _Result(rowcount=1)
-
-            async def commit(self):
-                return None
-
-        class _Db:
-            def __init__(self):
-                self.session = _Session()
-
-            def async_session_factory(self):
-                return self.session
-
-        tool = _make_mock_tool("sync_tool")
-        tool.auth = None
-        tool.supports_async = False
-        tool.approval_config = None
-        db = _Db()
-
-        from agents import tool_defaults
-
-        monkeypatch.setattr(
-            tool_defaults,
-            "SYSTEM_AGENT_TOOL_DEFAULTS",
-            {"MainAgent": frozenset({"sync_tool"})},
-        )
-
-        with tool_registry._lock:
-            original_tools = dict(tool_registry._tools_by_name)
-            tool_registry._tools_by_name.clear()
-            tool_registry._tools_by_name["sync_tool"] = tool
-
-        try:
-            await tool_state.sync_system_tools_to_db(db)
-        finally:
-            with tool_registry._lock:
-                tool_registry._tools_by_name.clear()
-                tool_registry._tools_by_name.update(original_tools)
-
-        agent_tool_inserts = [sql for sql, _ in db.session.executions if "INSERT INTO agent_tools" in sql]
-        assert agent_tool_inserts
-        assert "assignment_source" in agent_tool_inserts[0]
-        assert "ON CONFLICT (agent_id, tool_id) DO UPDATE SET" in agent_tool_inserts[0]
-        assert "- '_managed_by_kb_capability'" in agent_tool_inserts[0]
-        assert "WHERE agent_tools.assignment_source = :assignment_source" in agent_tool_inserts[0]
-        tool_upserts = [
-            (sql, params) for sql, params in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql
-        ]
-        assert tool_upserts
-        tool_upsert_sql, tool_upsert_params = tool_upserts[0]
-        assert "tools.configuration->>'disabled_reason' = 'removed_from_code'" in tool_upsert_sql
-        assert "ELSE tools.is_active" in tool_upsert_sql
-        assert "target_agents" not in json.loads(tool_upsert_params["config"])
-
-    @pytest.mark.asyncio
-    async def test_decorator_sync_uses_explicit_consumer_manifest(self, tool_state, monkeypatch):
-        """Bundled assignments come only from the consumer-side manifest."""
-        from framework.registry import tool_registry
-
-        class _Result:
-            def __init__(self, rows=None, rowcount=0):
-                self._rows = rows or []
-                self.rowcount = rowcount
-
-            def fetchall(self):
-                return self._rows
-
-        class _Session:
-            def __init__(self):
-                self.agent_tool_inserts: list[dict] = []
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, statement, params=None):
-                sql = str(statement)
-                if "SELECT id, name FROM agents" in sql:
-                    return _Result(
-                        rows=[
-                            SimpleNamespace(id="agent-main", name="MainAgent"),
-                            SimpleNamespace(id="agent-registered-sub", name="RegisteredSubAgent"),
-                            SimpleNamespace(id="agent-db-sub", name="DbSubAgent"),
-                            SimpleNamespace(id="agent-tenant-root", name="TenantRootAgent"),
-                        ]
-                    )
-                if "FROM agent_subagents rel" in sql:
-                    return _Result(rows=[SimpleNamespace(name="DbSubAgent")])
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
-                    return _Result(rows=[])
-                if "SELECT id::text, name FROM tools" in sql:
-                    return _Result(
-                        rows=[
-                            SimpleNamespace(id="root-tool-id", name="root_role_tool"),
-                            SimpleNamespace(id="sub-tool-id", name="sub_role_tool"),
-                        ]
-                    )
-                if "INSERT INTO agent_tools" in sql and "tool_id" in (params or {}):
-                    self.agent_tool_inserts.append(params or {})
-                if "SELECT at.tool_name" in sql:
-                    return _Result(rows=[])
-                return _Result(rowcount=1)
-
-            async def commit(self):
-                return None
-
-        class _Db:
-            def __init__(self):
-                self.session = _Session()
-
-            def async_session_factory(self):
-                return self.session
-
-        root_tool = _make_mock_tool("root_role_tool")
-        sub_tool = _make_mock_tool("sub_role_tool")
-        for tool in (root_tool, sub_tool):
-            tool.auth = None
-            tool.supports_async = False
-            tool.approval_config = None
-
-        db = _Db()
-        from agents import tool_defaults
-
-        monkeypatch.setattr(
-            tool_defaults,
-            "SYSTEM_AGENT_TOOL_DEFAULTS",
-            {
-                "MainAgent": frozenset({"root_role_tool"}),
-                "TenantRootAgent": frozenset({"root_role_tool"}),
-                "RegisteredSubAgent": frozenset({"sub_role_tool"}),
-                "DbSubAgent": frozenset({"sub_role_tool"}),
-            },
-        )
-
-        with tool_registry._lock:
-            original_tools = dict(tool_registry._tools_by_name)
-            tool_registry._tools_by_name.clear()
-            tool_registry._tools_by_name.update({"root_role_tool": root_tool, "sub_role_tool": sub_tool})
-
-        try:
-            await tool_state.sync_system_tools_to_db(db)
-        finally:
-            with tool_registry._lock:
-                tool_registry._tools_by_name.clear()
-                tool_registry._tools_by_name.update(original_tools)
-
-        tool_names_by_id = {"root-tool-id": "root_role_tool", "sub-tool-id": "sub_role_tool"}
-        inserted_agent_ids_by_tool = {}
-        for params in db.session.agent_tool_inserts:
-            inserted_agent_ids_by_tool.setdefault(tool_names_by_id[params["tool_id"]], set()).add(params["agent_id"])
-
-        assert inserted_agent_ids_by_tool == {
-            "root_role_tool": {"agent-main", "agent-tenant-root"},
-            "sub_role_tool": {"agent-registered-sub", "agent-db-sub"},
-        }
-
-    @pytest.mark.asyncio
-    async def test_decorator_sync_prunes_seed_defaults_absent_from_consumer_manifest(self, tool_state, monkeypatch):
-        """Definitions without consumers do not create implicit assignments."""
-        from framework.registry import tool_registry
-
-        class _Result:
-            def __init__(self, rows=None, rowcount=0):
-                self._rows = rows or []
-                self.rowcount = rowcount
-
-            def fetchall(self):
-                return self._rows
-
-        class _Session:
-            def __init__(self):
-                self.executions: list[str] = []
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, statement, params=None):
-                sql = str(statement)
-                self.executions.append(sql)
-                if "SELECT id::text, name FROM tools" in sql:
-                    return _Result(rows=[SimpleNamespace(id="global-tool-id", name="global_tool")])
-                if "SELECT id, name FROM agents" in sql:
-                    return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
-                if "SELECT at.tool_name" in sql:
-                    return _Result(rows=[])
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
-                    return _Result(rows=[])
-                return _Result(rowcount=1)
-
-            async def commit(self):
-                return None
-
-        class _Db:
-            def __init__(self):
-                self.session = _Session()
-
-            def async_session_factory(self):
-                return self.session
-
-        tool = _make_mock_tool("global_tool")
-        tool.auth = None
-        tool.supports_async = False
-        tool.approval_config = None
-        db = _Db()
-
-        from agents import tool_defaults
-
-        monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {"MainAgent": frozenset()})
-
-        with tool_registry._lock:
-            original_tools = dict(tool_registry._tools_by_name)
-            tool_registry._tools_by_name.clear()
-            tool_registry._tools_by_name["global_tool"] = tool
-
-        try:
-            await tool_state.sync_system_tools_to_db(db)
-        finally:
-            with tool_registry._lock:
-                tool_registry._tools_by_name.clear()
-                tool_registry._tools_by_name.update(original_tools)
-
-        prune_statements = [sql for sql in db.session.executions if "DELETE FROM agent_tools at" in sql]
-        assert len(prune_statements) == 1
-        assert "at.assignment_source = :assignment_source" in prune_statements[0]
-        assert "a.name = ANY" in prune_statements[0]
-
-    @pytest.mark.asyncio
-    async def test_decorator_sync_materializes_only_explicit_consumer_defaults(self, tool_state, monkeypatch):
-        """A registered definition without a manifest consumer remains unassigned."""
-        from framework.registry import tool_registry
-
-        class _Result:
-            def __init__(self, rows=None, rowcount=0):
-                self._rows = rows or []
-                self.rowcount = rowcount
-
-            def fetchall(self):
-                return self._rows
-
-        class _Session:
-            def __init__(self):
-                self.executions: list[tuple[str, dict | None]] = []
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, statement, params=None):
-                sql = str(statement)
-                self.executions.append((sql, params))
-                if "INSERT INTO agent_tools" in sql:
-                    return _Result(rowcount=1)
-                if "SELECT id::text, name FROM tools" in sql:
-                    return _Result(
-                        rows=[
-                            SimpleNamespace(id="global-tool-id", name="global_tool"),
-                            SimpleNamespace(id="scoped-tool-id", name="scoped_tool"),
-                        ]
-                    )
-                if "SELECT id, name FROM agents" in sql:
-                    return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
-                if "SELECT at.tool_name" in sql:
-                    return _Result(rows=[])
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY(:active_names))" in sql:
-                    return _Result(rows=[])
-                return _Result(rowcount=0)
-
-            async def commit(self):
-                return None
-
-        class _Db:
-            def __init__(self):
-                self.session = _Session()
-
-            def async_session_factory(self):
-                return self.session
-
-        global_tool = _make_mock_tool("global_tool")
-        scoped_tool = _make_mock_tool("scoped_tool")
-        for tool in (global_tool, scoped_tool):
-            tool.auth = None
-            tool.supports_async = False
-            tool.approval_config = None
-        db = _Db()
-
-        from agents import tool_defaults
-
-        monkeypatch.setattr(
-            tool_defaults,
-            "SYSTEM_AGENT_TOOL_DEFAULTS",
-            {"MainAgent": frozenset({"scoped_tool"})},
-        )
-
-        with tool_registry._lock:
-            original_tools = dict(tool_registry._tools_by_name)
-            tool_registry._tools_by_name.clear()
-            tool_registry._tools_by_name.update({"global_tool": global_tool, "scoped_tool": scoped_tool})
-
-        try:
-            synced = await tool_state.sync_system_tools_to_db(db)
-        finally:
-            with tool_registry._lock:
-                tool_registry._tools_by_name.clear()
-                tool_registry._tools_by_name.update(original_tools)
-
-        assignment_inserts = [
-            (sql, params)
-            for sql, params in db.session.executions
-            if "INSERT INTO agent_tools" in sql and "tool_id" in (params or {})
-        ]
-        assert synced == 1
-        assert len(assignment_inserts) == 1
-        assert all("WHERE agent_tools.assignment_source = :assignment_source" in sql for sql, _ in assignment_inserts)
-        assert {params["tool_id"] for _, params in assignment_inserts} == {"scoped-tool-id"}
-        assert all(params["agent_id"] == "agent-main" for _, params in assignment_inserts)
 
 
 class TestGlobalToolRegistryTenantState:

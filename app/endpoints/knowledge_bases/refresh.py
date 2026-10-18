@@ -23,6 +23,10 @@ from app.endpoints.knowledge_bases.response_models import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import get_results, get_status, parse_job_metadata
+from framework.execution.scoped_runtime import (
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
+)
 from framework.knowledge.refresh import (
     KB_REFRESH_OPERATION,
     KB_REINDEX_OPERATION,
@@ -32,6 +36,7 @@ from framework.knowledge.refresh import (
     submit_refresh_job,
     submit_reindex_job,
 )
+from framework.knowledge.source_files import SourceGenerationConflict
 from framework.security.redaction import redact_text
 
 MAX_REFRESH_ERROR_LENGTH = 1000
@@ -245,11 +250,12 @@ async def _submitted_job_response(
         status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_409_CONFLICT: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": KnowledgeBaseRefreshApiError},
     },
 )
 async def refresh_knowledge_base(
+    request: Request,
     id: Annotated[UUID, Path(description="Knowledge base ID")],
-    request: Request = None,
     force: bool = Query(False, description="Accepted for API compatibility; a refresh always recrawls the source."),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
@@ -259,11 +265,19 @@ async def refresh_knowledge_base(
     # KB is distinct from a missing refresh job and must not be reported as
     # the latter to clients.
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    if current_user.runtime_budget_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_job_error(
+                "refresh_budget_unavailable", "Budget context is unavailable for knowledge-base refresh."
+            ),
+        )
     try:
         submission = await submit_refresh_job(
             kb=kb,
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
+            budget_context=current_user.runtime_budget_context,
         )
     except IndexJobConflictError as exc:
         raise HTTPException(
@@ -291,23 +305,34 @@ async def refresh_knowledge_base(
         status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_409_CONFLICT: {"model": KnowledgeBaseRefreshApiError},
         status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": KnowledgeBaseRefreshApiError},
     },
 )
 async def reindex_knowledge_base(
+    request: Request,
     id: Annotated[UUID, Path(description="Knowledge base ID")],
-    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Re-chunk and re-embed every stored source file with the KB's current settings."""
     kb_id = str(id)
-    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
+    if current_user.runtime_budget_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_job_error(
+                "reindex_budget_unavailable", "Budget context is unavailable for knowledge-base reindex."
+            ),
+        )
     try:
         submission = await submit_reindex_job(
             kb=kb,
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
+            budget_context=current_user.runtime_budget_context,
+            denied_document_ids=tuple(runtime_denied_managed_file_document_ids(current_user, kb_id=kb.id)),
+            denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
         )
-    except IndexJobConflictError as exc:
+    except (IndexJobConflictError, SourceGenerationConflict) as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=_job_error("reindex_conflict", redact_text(str(exc))),
@@ -333,9 +358,9 @@ async def reindex_knowledge_base(
     },
 )
 async def get_knowledge_base_refresh_status(
+    request: Request,
     id: Annotated[UUID, Path(description="Knowledge base ID")],
     job_id: Annotated[UUID, Path(description="Durable refresh job ID")],
-    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return queued, processing, completed, failed, or cancelled job state."""
@@ -369,9 +394,9 @@ async def get_knowledge_base_refresh_status(
     },
 )
 async def get_knowledge_base_reindex_status(
+    request: Request,
     id: Annotated[UUID, Path(description="Knowledge base ID")],
     job_id: Annotated[UUID, Path(description="Durable reindex job ID")],
-    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return queued, processing, completed, failed, or cancelled job state."""
@@ -391,7 +416,7 @@ async def get_knowledge_base_reindex_status(
 
 @router.post("/{id}/documents/{document_id}/refresh")
 async def refresh_single_document(
-    request: Request = None,
+    request: Request,
     id: str = Path(..., description="Knowledge base ID"),
     document_id: str = Path(..., description="Document ID to refresh"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),

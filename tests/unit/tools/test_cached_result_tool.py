@@ -81,6 +81,8 @@ def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, 
         assert conversation_id == "conv_current"
         assert call_id == cache_id
         return SimpleNamespace(
+            status="completed",
+            tool_name="search_records",
             call_id=cache_id,
             output_data=payload,
             part_type="tool_response",
@@ -141,7 +143,13 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
     if outcome == "not_ready":
 
         async def _response(_conversation_id: str, _call_id: str):
-            return SimpleNamespace(call_id="call_refetch", output_data=None, part_type="tool_response")
+            return SimpleNamespace(
+                status="completed",
+                tool_name="search_records",
+                call_id="call_refetch",
+                output_data=None,
+                part_type="tool_response",
+            )
 
         monkeypatch.setattr(
             "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -402,7 +410,13 @@ async def test_get_cached_result_returns_persisted_execution_response_without_re
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_persisted"
-        return SimpleNamespace(call_id="call_persisted", output_data=output_data, part_type=part_type)
+        return SimpleNamespace(
+            status="completed",
+            tool_name="search_records",
+            call_id="call_persisted",
+            output_data=output_data,
+            part_type=part_type,
+        )
 
     async def _pending_request(_conversation_id: str, _call_id: str):
         raise AssertionError("request lookup should not run after the response row exists")
@@ -419,6 +433,78 @@ async def test_get_cached_result_returns_persisted_execution_response_without_re
     assert await get_cached_result("call_persisted", runtime=_runtime()) == output_data
 
 
+async def test_refetching_a_knowledge_base_search_returns_the_model_view(monkeypatch):
+    """Rehydrating an evicted search gives the model what the live tool message gave it,
+    not the full UI result with scores, paths and internal identifiers."""
+    search_result = {
+        "results": [
+            {
+                "kb_id": "kb-1",
+                "kb_name": "Docs",
+                "score": 0.4,
+                "chunk": {
+                    "id": "kb-1:doc-1:0",
+                    "content": "answer",
+                    "chunk_index": 0,
+                    "citation_id": "kb-1:kb-1:doc-1:0:0",
+                    "source": "kb://kb-1/doc-1",
+                    "source_file": "/tmp/ingest/guide.md",
+                    "metadata": {"file_name": "guide.md", "kb_cache_fingerprint": "abc"},
+                },
+            }
+        ],
+        "total_results": 1,
+        "search_metadata": {"truncated": False, "errors": None, "query": "answer"},
+    }
+
+    async def _response(_conversation_id: str, _call_id: str):
+        return SimpleNamespace(
+            status="completed",
+            tool_name="retrieval",
+            call_id="call_search",
+            output_data=search_result,
+            part_type="tool_response",
+        )
+
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _response,
+    )
+
+    assert await get_cached_result("call_search", runtime=_runtime()) == {
+        "results": [
+            {
+                "source": "kb://kb-1/doc-1",
+                "chunks": [
+                    {"content": "answer", "chunk_index": 0, "citation_id": "kb-1:kb-1:doc-1:0:0", "matched": True}
+                ],
+            }
+        ],
+        "documents": {"kb://kb-1/doc-1": {"kb_name": "Docs", "file_name": "guide.md"}},
+        "truncated": False,
+    }
+
+
+async def test_refetching_a_failed_knowledge_base_search_returns_its_error(monkeypatch):
+    error_payload = {"error_message": "Retrieval failed: timeout", "error_type": "RETRIEVAL_TIMEOUT", "retryable": True}
+
+    async def _response(_conversation_id: str, _call_id: str):
+        return SimpleNamespace(
+            status="failed",
+            tool_name="retrieval",
+            call_id="call_search",
+            output_data=error_payload,
+            part_type="tool_response",
+        )
+
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _response,
+    )
+
+    assert await get_cached_result("call_search", runtime=_runtime()) == error_payload
+
+
 @pytest.mark.parametrize(
     ("part_type", "expected_source"),
     [
@@ -433,7 +519,9 @@ async def test_get_cached_result_raises_retryable_error_for_response_without_out
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_without_output"
-        return SimpleNamespace(call_id="call_without_output", output_data=None, part_type=part_type)
+        return SimpleNamespace(
+            tool_name="search_records", call_id="call_without_output", output_data=None, part_type=part_type
+        )
 
     async def _pending_request(_conversation_id: str, _call_id: str):
         raise AssertionError("request lookup should not run after the response row exists")
@@ -461,6 +549,8 @@ async def test_get_cached_result_raises_retryable_error_for_response_without_out
 async def test_get_cached_result_exposes_not_ready_through_the_tool_error_envelope(monkeypatch):
     async def _response(_conversation_id: str, _call_id: str):
         return SimpleNamespace(
+            status="completed",
+            tool_name="search_records",
             call_id="call_without_output",
             output_data=None,
             part_type="tool_response",
@@ -493,7 +583,12 @@ async def test_get_cached_result_rejects_unknown_persisted_response_part_type(mo
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_persisted_unknown"
-        return SimpleNamespace(call_id="call_persisted_unknown", output_data={"answer": "nope"}, part_type="agent_text")
+        return SimpleNamespace(
+            tool_name="search_records",
+            call_id="call_persisted_unknown",
+            output_data={"answer": "nope"},
+            part_type="agent_text",
+        )
 
     async def _pending_request(_conversation_id: str, _call_id: str):
         raise AssertionError("request lookup should not run after the response row exists")
@@ -534,7 +629,9 @@ async def test_get_cached_result_raises_retryable_error_when_live_hint_races_res
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending"
-        return SimpleNamespace(call_id="call_pending", part_type=request_part_type, status="completed")
+        return SimpleNamespace(
+            tool_name="search_records", call_id="call_pending", part_type=request_part_type, status="completed"
+        )
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -565,7 +662,7 @@ async def test_get_cached_result_rejects_unknown_pending_request_part_type(monke
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending_unknown"
-        return SimpleNamespace(call_id="call_pending_unknown", part_type="agent_text")
+        return SimpleNamespace(tool_name="search_records", call_id="call_pending_unknown", part_type="agent_text")
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -626,7 +723,9 @@ async def test_get_cached_result_running_request_raises_not_ready_without_waitin
     async def _running_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_inflight"
-        return SimpleNamespace(call_id="call_inflight", part_type="tool_request", status="running")
+        return SimpleNamespace(
+            tool_name="search_records", call_id="call_inflight", part_type="tool_request", status="running"
+        )
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -657,7 +756,9 @@ async def test_get_cached_result_unknown_request_status_raises_not_ready_without
         return None
 
     async def _unknown_status_request(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(call_id="call_unknown_status", part_type="tool_request", status=None)
+        return SimpleNamespace(
+            tool_name="search_records", call_id="call_unknown_status", part_type="tool_request", status=None
+        )
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -688,13 +789,17 @@ async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_res
         if lookups["count"] < 2:
             return None
         return SimpleNamespace(
+            status="completed",
+            tool_name="search_records",
             call_id="call_outbox",
             part_type="tool_response",
             output_data={"rows": [1]},
         )
 
     async def _completed_request(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(call_id="call_outbox", part_type="tool_request", status="completed")
+        return SimpleNamespace(
+            tool_name="search_records", call_id="call_outbox", part_type="tool_request", status="completed"
+        )
 
     async def _capture_cursor(_conversation_id: str):
         return object()
@@ -726,13 +831,17 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
         if lookups["count"] < 3:
             return None
         return SimpleNamespace(
+            status="completed",
+            tool_name="search_records",
             call_id="call_outbox",
             part_type="tool_response",
             output_data={"rows": [1]},
         )
 
     async def _completed_request(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(call_id="call_outbox", part_type="tool_request", status="completed")
+        return SimpleNamespace(
+            tool_name="search_records", call_id="call_outbox", part_type="tool_request", status="completed"
+        )
 
     async def _capture_cursor(_conversation_id: str):
         return object()

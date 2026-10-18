@@ -47,6 +47,12 @@ class AuthPrincipal(_StrictContractModel):
     #: Provider vocabulary is provider-owned: core forwards exactly these keys and
     #: never interprets their names. A provider that declares none exposes none.
     public_metadata_keys: tuple[str, ...] = ()
+    #: Sanitized identity metadata required to revalidate a runtime session.
+    #: Providers must include every metadata key consumed by their tenant mapper
+    #: or scope resolver; omitting one can make refresh fail closed. These values
+    #: remain in the server-owned snapshot and must never include the upstream
+    #: bearer token. Public keys are the compatibility fallback.
+    runtime_metadata_keys: tuple[str, ...] | None = None
 
     @field_validator("provider", "issuer", "subject")
     @classmethod
@@ -67,11 +73,13 @@ class AuthPrincipal(_StrictContractModel):
             _non_empty(scope, field_name="scopes")
         return value
 
-    @field_validator("public_metadata_keys")
+    @field_validator("public_metadata_keys", "runtime_metadata_keys")
     @classmethod
-    def _public_metadata_key_values(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+    def _metadata_key_values(cls, value: tuple[str, ...] | None, info) -> tuple[str, ...] | None:
+        if value is None:
+            return None
         for key in value:
-            _non_empty(key, field_name="public_metadata_keys")
+            _non_empty(key, field_name=info.field_name)
         return value
 
 

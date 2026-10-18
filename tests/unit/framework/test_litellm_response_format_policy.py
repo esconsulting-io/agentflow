@@ -28,7 +28,8 @@ def _service() -> LiteLLMService:
 
 
 @pytest.mark.parametrize("method_name", ["create_chat_completion", "create_response"])
-async def test_strict_response_format_constrains_tenant_model_fallback(method_name: str) -> None:
+@pytest.mark.parametrize("response_format", [{"type": "json_object"}, STRICT_RESPONSE_FORMAT])
+async def test_response_format_constrains_tenant_model_fallback(method_name: str, response_format: dict) -> None:
     service = _service()
     resolve_model = AsyncMock(side_effect=RuntimeError("stop after policy resolution"))
 
@@ -41,7 +42,7 @@ async def test_strict_response_format_constrains_tenant_model_fallback(method_na
             model="openai/gpt-5.4-mini",
             temperature=0,
             stream=False,
-            response_format=STRICT_RESPONSE_FORMAT,
+            response_format=response_format,
             tenant_id="tenant-a",
         )
 
@@ -51,5 +52,11 @@ async def test_strict_response_format_constrains_tenant_model_fallback(method_na
         allow_fallback=True,
         require_vision=False,
         require_tools=False,
-        require_json_schema=True,
+        require_json_object=response_format["type"] == "json_object",
+        require_json_schema=response_format["type"] == "json_schema",
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
+    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)

@@ -8,7 +8,6 @@ router prefix, will make these fail.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
@@ -18,8 +17,6 @@ from app.asgi import app
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import get_current_user
 from app.middleware.public_routes import public_docs_enabled
-from config.settings import MAIN_AGENT_NAME
-from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
 from framework.extensions.contributions import (
     extension_contribution_registry,
@@ -93,56 +90,6 @@ class _StubTenantLLMService:
         return frozenset(model_id for model_id in get_supported_model_ids() if model_id.startswith("bedrock/"))
 
 
-class _AgentLike:
-    def __init__(self, name: str, *, label: str | None = None) -> None:
-        self.name = name
-        self.label = label
-
-    def to_dict(self) -> dict:
-        return {
-            "id": f"runtime-{self.name}",
-            "name": self.name,
-            "sub_agent_count": 0,
-        }
-
-
-def _batch_result(
-    agents_by_id: dict[str, object | None],
-    *,
-    assignment_ids: set[str] | None = None,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        agents_by_id=agents_by_id,
-        errors_by_id={},
-        tool_counts_by_agent_id=dict.fromkeys(
-            set(agents_by_id) if assignment_ids is None else assignment_ids,
-            0,
-        ),
-    )
-
-
-class _VisibleSubAgent(SubAgent):
-    _parent_agent_names = [MAIN_AGENT_NAME]
-
-    def to_dict(self) -> dict:
-        return {
-            "id": "runtime-visible-sub-agent",
-            "name": self.name,
-            "sub_agent_count": 0,
-        }
-
-
-class _HiddenSubAgent(SubAgent):
-    _parent_agent_names: list[str] = []
-
-    def to_dict(self) -> dict:
-        return {
-            "id": "runtime-hidden-sub-agent",
-            "name": self.name,
-            "sub_agent_count": 0,
-        }
-
-
 @pytest.fixture
 def client_with_stub_registry(monkeypatch):
     # Surgical teardown: pop only the override we installed so we don't
@@ -158,12 +105,7 @@ def client_with_stub_registry(monkeypatch):
         return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
     monkeypatch.setattr("app.endpoints.meta.resolve_provider_model_access", allow_provider_access)
-    monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.endpoints.meta.get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(
-        "app.endpoints.meta.count_skills_by_agent_ids",
-        AsyncMock(side_effect=lambda _db, agent_ids: dict.fromkeys(agent_ids, 0)),
-    )
+    monkeypatch.setattr("app.endpoints.meta.list_agent_catalog", AsyncMock(return_value=[]))
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
@@ -183,71 +125,6 @@ async def test_agents_list_mounted_under_api_v1(client_with_stub_registry):
         r = await client.get("/api/v1/agents")
         assert r.status_code == 200
         assert r.json() == []
-
-
-@pytest.mark.asyncio
-async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_stub_registry):
-    visible_sub_agent = _VisibleSubAgent(name="SlackAgent", description="Slack helper")
-    hidden_sub_agent = _HiddenSubAgent(name="ModelCouncilAgent", description="Internal council helper")
-
-    class RegistryWithHiddenSubAgent:
-        async def list_active_agents(self) -> list:
-            return [
-                SimpleNamespace(id="agent-main", name=MAIN_AGENT_NAME, prompt_chips=None, is_system_agent=True),
-                SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None, is_system_agent=False),
-                SimpleNamespace(
-                    id="agent-council",
-                    name="ModelCouncilAgent",
-                    prompt_chips=None,
-                    is_system_agent=True,
-                ),
-            ]
-
-        async def get_agent_count(self) -> int:
-            return 3
-
-        def get_cache_stats(self) -> dict:
-            return {"hits": 0, "misses": 0}
-
-        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
-            agents = {
-                "agent-main": _AgentLike(MAIN_AGENT_NAME, label="AI Agent"),
-                "agent-slack": visible_sub_agent,
-                "agent-council": hidden_sub_agent,
-            }
-            return _batch_result({agent_id: agents.get(agent_id) for agent_id in agent_ids})
-
-    set_agent_registry(RegistryWithHiddenSubAgent())
-
-    async with client_with_stub_registry as client:
-        r = await client.get("/api/v1/agents")
-
-    assert r.status_code == 200
-    agent_names = {agent["name"] for agent in r.json()}
-    assert agent_names == {MAIN_AGENT_NAME, "SlackAgent"}
-
-
-@pytest.mark.asyncio
-async def test_agents_list_skips_agent_deactivated_during_assignment_snapshot(client_with_stub_registry, monkeypatch):
-    visible_agent = _VisibleSubAgent(name="SlackAgent", description="Slack helper")
-
-    class RegistryWithConcurrentDeactivation:
-        async def list_active_agents(self) -> list:
-            return [SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None, is_system_agent=False)]
-
-        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
-            return _batch_result(
-                dict.fromkeys(agent_ids, visible_agent),
-                assignment_ids=set(),
-            )
-
-    set_agent_registry(RegistryWithConcurrentDeactivation())
-
-    async with client_with_stub_registry as client:
-        response = await client.get("/api/v1/agents")
-
-    assert response.status_code == 200
-    assert response.json() == []
 
 
 @pytest.mark.asyncio
@@ -584,6 +461,7 @@ async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_regi
     assert body[0]["assignedHelpers"] == [
         "autocomplete",
         "conversation_title",
+        "conversation_topics",
         "follow_up_suggestions",
         "welcome_intro",
     ]

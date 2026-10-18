@@ -49,19 +49,22 @@ class AgentFactory:
         )
         from framework.services.tool_service import ToolService, tool_runtime_from_data
 
+        registered_tools = {name: tool_registry.get_tool(name) for name in tool_names}
+        missing_names = [name for name in tool_names if registered_tools[name] is None]
+        persisted_tools = {tool.name: tool for tool in await ToolService.list_tools_by_names(missing_names)}
         tools = []
         for tool_name in tool_names:
-            tool = tool_registry.get_tool(tool_name)
+            tool = registered_tools[tool_name]
             if tool is None:
-                persisted_tool = await ToolService.get_tool_by_name(tool_name)
+                persisted_tool = persisted_tools.get(tool_name)
                 tool = tool_runtime_from_data(persisted_tool) if persisted_tool is not None else None
             if tool is None:
                 raise ValueError(
                     f"Active assignment for tool '{tool_name}' on agent '{agent.name}' has no catalog tool"
                 )
             tools.append(tool)
-        agent._integration_dependent_tool_names = frozenset(
-            tool.name for tool in tools if _required_integration_dependencies_for_tool(tool)
+        agent._integration_dependent_tools = tuple(
+            tool for tool in tools if _required_integration_dependencies_for_tool(tool)
         )
         available_tools = await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
         agent._active_available_tool_names = frozenset(tool.name for tool in available_tools)
@@ -407,15 +410,22 @@ class AgentFactory:
                 )
 
     @staticmethod
-    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+    def metadata_requires_approval(agent_data: Any) -> bool | None:
         metadata = {} if agent_data.metadata is None else agent_data.metadata
         if not isinstance(metadata, dict):
             raise ValueError("agents.metadata must be an object or null")
         if "require_approval" not in metadata:
-            return
+            return None
         require_approval = metadata["require_approval"]
         if not isinstance(require_approval, bool):
             raise ValueError("agents.metadata.require_approval must be a boolean")
+        return require_approval
+
+    @staticmethod
+    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+        require_approval = AgentFactory.metadata_requires_approval(agent_data)
+        if require_approval is None:
+            return
         if not require_approval:
             agent.approval_config = None
             return
@@ -584,7 +594,7 @@ class AgentFactory:
         scoped._active_agent_updated_at = sub_agent._active_agent_updated_at
         scoped._active_sub_agent_fingerprints = sub_agent._active_sub_agent_fingerprints
         scoped._active_available_tool_names = sub_agent._active_available_tool_names
-        scoped._integration_dependent_tool_names = sub_agent._integration_dependent_tool_names
+        scoped._integration_dependent_tools = sub_agent._integration_dependent_tools
         scoped._active_available_sub_agent_ids = sub_agent._active_available_sub_agent_ids
         scoped._id = sub_agent.id
         scoped._registered_knowledge_bases = list(sub_agent._registered_knowledge_bases)
@@ -651,6 +661,12 @@ class AgentFactory:
         cls.ensure_implementations_registered()
         impl_class = cls._implementations.get(agent_name)
         return bool(getattr(impl_class, "_inherit_parent_tools", False))
+
+    @classmethod
+    def is_admin_only(cls, agent_name: str) -> bool:
+        """Read access restrictions from code, never mutable tenant metadata."""
+        cls.ensure_implementations_registered()
+        return getattr(cls._implementations.get(agent_name), "_admin_only", False) is True
 
     @classmethod
     def clear_registrations(cls) -> None:

@@ -198,7 +198,7 @@ async def test_converged_bundle_is_visible_to_manifest_and_direct_run_authority(
                     tool_name=name,
                     assignment_config={},
                     catalog_config={},
-                    tool_updated_at="2026-07-13T00:00:00",
+                    tool_contract={"source": "system", "function_code": None},
                 )
                 for name in KB_CAPABILITY_TOOL_NAMES
             ]
@@ -233,7 +233,7 @@ async def test_direct_run_authority_rejects_user_disabled_capability():
                     tool_name="retrieval",
                     assignment_config={},
                     catalog_config={},
-                    tool_updated_at="2026-07-13T00:00:00",
+                    tool_contract={"source": "system", "function_code": None},
                 )
             ]
 

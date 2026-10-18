@@ -10,7 +10,7 @@ from framework.utils.file_utils import get_file_metadata
 
 @router.get("/{id}/summary")
 async def get_kb_content_summary(
-    request: Request = None,
+    request: Request,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):

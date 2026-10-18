@@ -420,6 +420,7 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
 @tool(
     name="get_sub_agent_progress",
     label="Get Sub-agent Progress",
+    requires_sub_agents=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="progress-circle-3-of-4",
@@ -573,6 +574,7 @@ async def get_sub_agent_progress(
 
 @tool(
     label="Message Sub-agent",
+    requires_sub_agents=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="chat_bubble_left_right",
@@ -1027,6 +1029,7 @@ async def message_parent(
 
 @tool(
     label="Stop Sub-agent",
+    requires_sub_agents=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="x_circle",

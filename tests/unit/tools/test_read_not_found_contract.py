@@ -123,3 +123,19 @@ async def test_read_kb_document_miss_is_not_found_with_exact_source_guidance(mon
     assert "exact source URI" in message
     assert "retrieval" not in message
     assert "list_knowledge_bases" not in message
+
+
+async def test_read_kb_document_accepts_returned_encoded_source_beyond_workspace_path_limit(monkeypatch):
+    """Opaque document IDs expand when encoded; a KB URI is not a 512-character workspace path."""
+    from framework.knowledge.citation_locator import build_kb_document_locator
+
+    document_id = "档" * 100
+    source = build_kb_document_locator(_ENTITY_UUID, document_id)
+    reader = AsyncMock(return_value="source text")
+    monkeypatch.setattr(file_operations, "_read_kb_document", reader)
+    events = await _run(_READ_KB, {"source": source})
+    assert not [event for event in events if event.type == EventType.ERROR]
+    terminal = [event for event in events if event.type == EventType.END]
+    assert len(terminal) == 1
+    assert terminal[0].content["result"] == "source text"
+    reader.assert_awaited_once_with(_ENTITY_UUID, document_id, max_lines=0, start_line=1, tool_name="read_kb_document")

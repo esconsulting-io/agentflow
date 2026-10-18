@@ -94,6 +94,36 @@ def scope_refs_from_runtime_path(path: object) -> tuple[ScopeRef, ...]:
     return tuple(refs)
 
 
+def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | None) -> bool:
+    """Apply the ownership ceiling for runtime and legacy unscoped callers."""
+    from framework.context.tool_context import get_knowledge_base_scope
+    from framework.execution.scoped_runtime import has_runtime_scope_context
+
+    projection = get_knowledge_base_scope()
+    if projection is not None:
+        if not projection.authority.can_read_owner(owner_scope):
+            return False
+        if not has_runtime_scope_context(principal):
+            return True
+    if not has_runtime_scope_context(principal):
+        return owner_scope is None
+    selected_path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
+    return bool(selected_path) and KnowledgeBaseScopeAuthority(selected_path=selected_path).can_read_owner(owner_scope)
+
+
+def runtime_principal_can_read_knowledge_base(principal: object, kb_id: str, owner_scope: ScopeRef | None) -> bool:
+    """Intersect the principal's owner ceiling with a saved execution projection."""
+    from framework.context.tool_context import get_knowledge_base_scope
+    from framework.execution.scoped_runtime import has_runtime_scope_context
+
+    if not runtime_principal_can_read_owner(principal, owner_scope):
+        return False
+    projection = get_knowledge_base_scope()
+    if projection is not None:
+        return projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=False)
+    return not strict_knowledge_base_reads_enabled() or has_runtime_scope_context(principal)
+
+
 @dataclass(frozen=True, slots=True)
 class KnowledgeBaseScopeAuthority:
     """Owner relation at one canonical provider path.
@@ -173,8 +203,10 @@ class KnowledgeBaseScopeProjection:
             return True
 
         effective_ids = self.effective_kb_ids or frozenset()
+        if self.exact_projection:
+            return kb_id in effective_ids
         if self.runtime:
-            return not self.exact_projection or kb_id in effective_ids
+            return True
         if self.bound_kb_ids is not None:
             return kb_id not in self.bound_kb_ids or kb_id in effective_ids
         return True
@@ -255,4 +287,6 @@ __all__ = [
     "scope_refs_from_runtime_path",
     "strict_knowledge_base_creation_enabled",
     "strict_knowledge_base_reads_enabled",
+    "runtime_principal_can_read_owner",
+    "runtime_principal_can_read_knowledge_base",
 ]

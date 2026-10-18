@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import hashlib
 from typing import Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -16,6 +17,8 @@ KBSourceObjectIntegrityReason = Literal[
     "missing_object",
     "invalid_metadata",
     "invalid_content",
+    "size_mismatch",
+    "checksum_mismatch",
 ]
 
 
@@ -100,6 +103,8 @@ async def read_kb_source_object(
     document_id: str,
     s3_key: str | None,
     max_bytes: int | None = None,
+    expected_size_bytes: int | None = None,
+    expected_checksum_sha256: str | None = None,
     s3_service_factory: Callable[[str], Any] | None = None,
 ) -> KBSourceObject:
     """Read one authoritative KB source object without indexed-content fallbacks."""
@@ -123,6 +128,8 @@ async def read_kb_source_object(
         if max_bytes is not None and raw_size > max_bytes:
             raise KBSourceObjectTooLargeError(size=raw_size, max_bytes=max_bytes)
 
+        if expected_size_bytes is not None and raw_size != expected_size_bytes:
+            raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="size_mismatch")
         content = await source_store.download_file(source_key, return_content=True)
     except ClientError as exc:
         if is_s3_object_missing_error(exc):
@@ -140,6 +147,11 @@ async def read_kb_source_object(
     content_size = len(content)
     if max_bytes is not None and content_size > max_bytes:
         raise KBSourceObjectTooLargeError(size=content_size, max_bytes=max_bytes)
+
+    if content_size != raw_size:
+        raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="size_mismatch")
+    if expected_checksum_sha256 is not None and hashlib.sha256(content).hexdigest() != expected_checksum_sha256:
+        raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="checksum_mismatch")
 
     raw_content_type = metadata.get("content_type")
     content_type = raw_content_type if isinstance(raw_content_type, str) and raw_content_type else None

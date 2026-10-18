@@ -317,12 +317,10 @@ def test_migration_constraint_fences_legacy_and_current_success_contracts(
     assert sql.count("success IS FALSE") == 1
 
 
-def test_runtime_schema_metadata_matches_0215_attempt_price_snapshot_migration() -> None:
+def test_runtime_schema_metadata_matches_current_charge_constraint() -> None:
     from sqlalchemy import CheckConstraint
 
     from framework.database.migration_models import LLMUsageEvent
-
-    migration = importlib.reload(importlib.import_module("migrations.versions.0215_attempt_price_snapshots"))
 
     version_column = LLMUsageEvent.__table__.c.accounting_contract_version
     assert version_column.server_default is None
@@ -332,10 +330,10 @@ def test_runtime_schema_metadata_matches_0215_attempt_price_snapshot_migration()
         if isinstance(constraint, CheckConstraint)
         and constraint.name == "llm_usage_events_execution_charge_envelope_check"
     )
-    migration_constraint = migration._CHARGE_CONSTRAINT
+    migration_constraint = importlib.import_module("migrations.versions.0240_optional_installation").charge_constraint()
 
     def normalize(value: object) -> str:
-        return " ".join(str(value).split())
+        return "".join(str(value).split())
 
     assert normalize(model_constraint.sqltext) == normalize(migration_constraint)
 

@@ -51,12 +51,16 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
         "results": [
             {
                 "kb_name": "AcmeKB",
-                "chunk": {"content": "KB fact about widgets", "source_file": "widgets.txt", "chunk_index": 0},
+                "chunk": {
+                    "content": "KB fact about widgets",
+                    "chunk_index": 0,
+                    "metadata": {"file_name": "widgets.txt"},
+                },
                 "score": 0.9,
             },
             {
                 "kb_name": "AcmeKB",
-                "chunk": {"content": "More KB facts", "source_file": "widgets.txt", "chunk_index": 1},
+                "chunk": {"content": "More KB facts", "chunk_index": 1, "metadata": {"file_name": "widgets.txt"}},
                 "score": 0.8,
             },
         ],
@@ -76,7 +80,7 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
         "results": [
             {
                 "kb_name": "AcmeKB",
-                "chunk": {"content": "KB content here", "source_file": "doc.txt", "chunk_index": 0},
+                "chunk": {"content": "KB content here", "chunk_index": 0, "metadata": {"file_name": "doc.txt"}},
                 "score": 0.9,
             }
         ],
@@ -122,7 +126,7 @@ def test_pack_context_escapes_xml_like_attributes():
             {
                 "kb_id": 'kb"1',
                 "kb_name": "Acme & Sons <Source>",
-                "chunk": {"id": "chunk&1", "content": "safe body", "source_file": 'bad"name<&.txt'},
+                "chunk": {"content": "safe body", "chunk_index": 0, "metadata": {"file_name": 'bad"name<&.txt'}},
             }
         ],
     }
@@ -141,8 +145,8 @@ def test_pack_context_escapes_xml_like_attributes():
 
     assert 'name="Acme &amp; Sons &lt;Source&gt;"' in packed.llm_input
     assert 'uuid="kb&quot;1"' in packed.llm_input
-    assert 'filename="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
-    assert 'file="bad&quot;name&lt;&amp;.txt"' not in packed.llm_input
+    assert 'file="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
+    assert 'filename="bad&quot;name&lt;&amp;.txt"' not in packed.llm_input
     assert 'id="file&quot;1"' in packed.llm_input
     assert 'file="report&lt;&amp;.txt"' in packed.llm_input
     assert 'id="001&lt;&amp;"' in packed.llm_input
@@ -161,15 +165,16 @@ def test_pack_does_not_invent_kb_source_locator_from_document_id() -> None:
                     "kb_name": "KB",
                     "chunk": {
                         "content": "body",
+                        "chunk_index": 0,
                         "document_id": "a1b2c3d4e5f6789012345678abcdef01",
-                        "source_file": "guide.md",
+                        "metadata": {"file_name": "guide.md"},
                     },
                 }
             ],
         },
     )
     assert "kb://" not in packed.llm_input
-    assert 'filename="guide.md"' in packed.llm_input
+    assert 'file="guide.md"' in packed.llm_input
 
 
 def test_pack_connected_source_bodies_cannot_close_context_wrappers():
@@ -178,7 +183,7 @@ def test_pack_connected_source_bodies_cannot_close_context_wrappers():
         message="Use context",
         kb_results={
             "total_results": 1,
-            "results": [{"kb_name": "KB", "chunk": {"content": injected, "source_file": "doc.md"}}],
+            "results": [{"kb_name": "KB", "chunk": {"content": injected, "chunk_index": 0, "metadata": {}}}],
         },
         file_contents=[
             {
@@ -200,7 +205,13 @@ def test_pack_connected_source_bodies_cannot_close_context_wrappers():
     assert "<\\/resolved_mention>" in packed.llm_input
 
 
-def test_pack_kb_results_copies_canonical_locator_to_result_id():
+def test_pack_kb_result_tag_carries_exactly_the_model_view_attributes():
+    """A <result> tag carries the chunk's model view and nothing internal.
+
+    The id is the exact citation_id, the file attribute is the document's file name
+    (never the ingestion path), and the kb, chunk and document identifiers the
+    full search result carries stay out of the prompt.
+    """
     kb_results = {
         "total_results": 1,
         "results": [
@@ -208,22 +219,39 @@ def test_pack_kb_results_copies_canonical_locator_to_result_id():
                 "kb_id": "kb-1",
                 "kb_name": "AcmeKB",
                 "chunk": {
-                    "id": "chunk-7",
+                    "id": "kb-1:chunk-7",
                     "content": "answer",
-                    "source_file": "guide.md",
+                    "source_file": "/tmp/ingest_x1/guide.md",
                     "chunk_index": 3,
-                    "citation_id": "kb-1:chunk-7:3",
+                    "citation_id": "kb-1:kb-1:chunk-7:3",
+                    "source": "kb://kb-1/doc-9",
+                    "document_id": "doc-9",
+                    "kb_id": "kb-1",
+                    "metadata": {
+                        "file_name": "guide.md",
+                        "source_file": "/tmp/ingest_x1/guide.md",
+                        "Header 2": "Setup",
+                        "Header 1": "Guide",
+                    },
                 },
             }
         ],
     }
 
-    packed = build_llm_input_with_context_tags(
-        message="cite this",
-        kb_results=kb_results,
-    )
+    packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
 
-    assert 'id="kb-1:chunk-7:3"' in packed.llm_input
+    tag = re.search(r"<result ([^>]*)>", packed.llm_input)
+    assert tag is not None
+    assert dict(re.findall(r'([a-z_]+)="([^"]*)"', tag.group(1))) == {
+        "index": "1",
+        "file": "guide.md",
+        "type": "kb",
+        "id": "kb-1:kb-1:chunk-7:3",
+        "chunk_index": "3",
+        "source": "kb://kb-1/doc-9",
+        "section": "Guide &gt; Setup",
+    }
+    assert "/tmp/ingest_x1" not in packed.llm_input
     assert "read_kb_document" not in packed.llm_input
 
 
@@ -234,16 +262,61 @@ def test_pack_kb_results_omits_locator_when_only_display_index_exists():
             {
                 "kb_id": "kb-1",
                 "kb_name": "AcmeKB",
-                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3},
+                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3, "metadata": {}},
             }
         ],
     }
 
     packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
 
-    assert 'id="kb-1:chunk-7:3"' not in packed.llm_input
-    assert 'chunk_id="chunk-7"' in packed.llm_input
+    assert ' id="' not in packed.llm_input.split("<result", 1)[1].split(">", 1)[0]
+    assert "chunk_id=" not in packed.llm_input
     assert 'chunk_index="3"' in packed.llm_input
+
+
+def test_pack_kb_results_with_free_form_metadata_never_fail_the_turn():
+    """Frontmatter lists, numeric titles, odd dates and a hit without text must not fail chat preparation."""
+    kb_results = {
+        "total_results": 2,
+        "results": [
+            {
+                "kb_id": "kb-1",
+                "kb_name": "AcmeKB",
+                "chunk": {"content": None, "chunk_index": 0, "metadata": {}},
+            },
+            {
+                "kb_id": "kb-1",
+                "kb_name": "AcmeKB",
+                "chunk": {
+                    "content": "answer",
+                    "chunk_index": 2,
+                    "source": "kb://kb-1/doc-9",
+                    "source_file": "https://example.com/guide",
+                    "metadata": {
+                        "document_author": ["Alice", "Bob"],
+                        "document_title": 2024,
+                        "modified_date": "03/04/2024",
+                        "headers": [1, {"x": 2}],
+                        "Header 1": 3,
+                        "tenant_tags": {"a": [1, 2]},
+                    },
+                },
+            },
+        ],
+    }
+
+    packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
+
+    tags = re.findall(r"<result ([^>]*)>", packed.llm_input)
+    assert len(tags) == 1
+    assert dict(re.findall(r'([a-z_]+)="([^"]*)"', tags[0])) == {
+        "index": "1",
+        "file": "https://example.com/guide",
+        "type": "kb",
+        "chunk_index": "2",
+        "source": "kb://kb-1/doc-9",
+        "section": "3",
+    }
 
 
 def test_pack_entities_are_bounded_by_aggregate_total():

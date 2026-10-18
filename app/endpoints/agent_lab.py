@@ -22,12 +22,13 @@ from app.endpoints.conversation_title_generation import (
     title_service,
 )
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
+from framework.budget.context import BudgetContext
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -37,7 +38,13 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.database.connection import get_database
-from framework.llm.model_registry import LLM_CONFIG_KEYS, build_llm_config, get_model_spec, supports_top_p
+from framework.llm.model_registry import (
+    LLM_CONFIG_KEYS,
+    build_llm_config,
+    get_model_spec,
+    supported_reasoning_efforts_payload,
+    supports_top_p,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
@@ -71,6 +78,7 @@ from framework.services.agent_lab_recommendation_jobs import (
     remove_agent_lab_recommendation_evidence,
 )
 from framework.services.agent_lab_recommendations import (
+    AgentLabEvidenceTooLarge,
     agent_lab_auto_state,
     build_evidence_snapshot,
     update_agent_lab_auto_state,
@@ -525,11 +533,27 @@ def _agent_lab_should_auto_title(conversation: ConversationData) -> bool:
     return _conversation_title(conversation).strip() in {_DEFAULT_CONVERSATION_TITLE, _DEFAULT_AGENT_LAB_TITLE}
 
 
+def _agent_lab_list_title(conversation: ConversationData, first_prompt: str | None) -> str:
+    """Use a persisted first prompt to identify an auto-titled lab in lists."""
+    title = _conversation_title(conversation).strip()
+    payload = _agent_lab_payload(conversation)
+    if payload.get("title_mode") == _TITLE_MODE_MANUAL:
+        return title or _DEFAULT_AGENT_LAB_TITLE
+    if title and title not in {_DEFAULT_CONVERSATION_TITLE, _DEFAULT_AGENT_LAB_TITLE, "Compare agents"}:
+        return title
+
+    prompt = " ".join(first_prompt.split()) if isinstance(first_prompt, str) else ""
+    if prompt:
+        return prompt[:_TITLE_MAX_CHARS].rstrip()
+    return title or _DEFAULT_AGENT_LAB_TITLE
+
+
 async def _schedule_agent_lab_title_generation(
     conversation: ConversationData,
     seed_message: str,
     *,
     user_id: str,
+    budget_context: BudgetContext | None,
 ) -> None:
     if not _agent_lab_should_auto_title(conversation):
         return
@@ -547,7 +571,7 @@ async def _schedule_agent_lab_title_generation(
             return
 
     fire_and_forget(
-        generate_title_background(conversation.id, seed_message),
+        generate_title_background(conversation.id, seed_message, budget_context=budget_context),
         description="generate conversation title",
         on_error=on_error,
     )
@@ -862,11 +886,6 @@ async def _load_agent_lab_seed(
     await require_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required to test responses in Agent Lab.",
-    )
-    await require_conversation_access(
-        request.source_conversation_id,
-        current_user.user_id,
-        required_access_level="viewer",
     )
     source_conversation = await ConversationService.get_conversation(request.source_conversation_id)
     if source_conversation is None:
@@ -1261,11 +1280,8 @@ async def _build_agent_lab_recommendation_evidence(
     source_conversation = await ConversationService.get_conversation(seed.source_conversation_id)
     if source_conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source conversation not found")
-    await require_conversation_access(
-        source_conversation.id,
-        current_user.user_id,
-        required_access_level="viewer",
-    )
+    if not await is_tenant_admin_principal(current_user, detail="Tenant admin permission required"):
+        await require_conversation_access(source_conversation.id, current_user.user_id, required_access_level="viewer")
     source_agent_id = source_conversation.agent_id or seed.source_agent_id
     tenant_id = getattr(current_user, "tenant_name", None)
     if not isinstance(tenant_id, str) or not tenant_id:
@@ -1425,8 +1441,9 @@ async def _build_agent_lab_recommendation_evidence(
             "min_temperature": spec.min_temperature,
             "max_temperature": spec.max_temperature,
             "supports_top_p": spec.supports_top_p,
-            "supported_reasoning_efforts": spec.supported_reasoning_efforts,
+            "supported_reasoning_efforts": supported_reasoning_efforts_payload(spec.reasoning),
             "supports_tools": spec.supports_tools,
+            "supports_json_object_response_format": spec.supports_json_object_response_format,
             "supports_json_schema_response_format": spec.supports_json_schema_response_format,
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,
         }
@@ -1446,28 +1463,31 @@ async def _build_agent_lab_recommendation_evidence(
             },
         }
     )
-    return build_evidence_snapshot(
-        session_id=conversation.id,
-        source_conversation_id=source_conversation.id,
-        source_agent_id=source_agent_id,
-        source_agent_name=source_agent.name,
-        source_user_part_id=seed.source_user_part_id,
-        source_assistant_part_id=seed.source_assistant_part_id,
-        source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
-        current_agent_config=current_agent_config,
-        source_trace=source_trace,
-        observed_request_snapshot=observed_request_snapshot,
-        feedback=feedback,
-        messages=evidence_messages,
-        available_options={
-            "models": available_models,
-            "model_details": model_details,
-            "tools": tool_options,
-            "skills": skill_options,
-            "artifacts": artifact_options,
-            "prompt_blocks": prompt_block_options,
-        },
-    )
+    try:
+        return build_evidence_snapshot(
+            session_id=conversation.id,
+            source_conversation_id=source_conversation.id,
+            source_agent_id=source_agent_id,
+            source_agent_name=source_agent.name,
+            source_user_part_id=seed.source_user_part_id,
+            source_assistant_part_id=seed.source_assistant_part_id,
+            source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
+            current_agent_config=current_agent_config,
+            source_trace=source_trace,
+            observed_request_snapshot=observed_request_snapshot,
+            feedback=feedback,
+            messages=evidence_messages,
+            available_options={
+                "models": available_models,
+                "model_details": model_details,
+                "tools": tool_options,
+                "skills": skill_options,
+                "artifacts": artifact_options,
+                "prompt_blocks": prompt_block_options,
+            },
+        )
+    except AgentLabEvidenceTooLarge as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
 async def _resolve_agent_lab_effective_config(
@@ -1535,12 +1555,16 @@ async def _resolve_agent_lab_effective_config(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Recommendation runtime settings require a configured model",
         )
-    effective_response_format = config.runtime_overrides.get(
-        "response_format",
-        source_llm_config.get("response_format"),
+    effective_response_format = (
+        runtime_overrides.response_format
+        if runtime_overrides.response_format is not None
+        else source_llm_config.get("response_format")
     )
     require_json_schema = (
         isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_schema"
+    )
+    require_json_object = (
+        isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_object"
     )
     require_tools = bool(selected_tools if selected_tools is not None else allowed_tool_ids)
     try:
@@ -1549,6 +1573,7 @@ async def _resolve_agent_lab_effective_config(
             requested_model,
             allow_fallback=False,
             require_tools=require_tools,
+            require_json_object=require_json_object,
             require_json_schema=require_json_schema,
         )
     except TenantModelPolicyError as exc:
@@ -2153,21 +2178,36 @@ async def list_agent_lab_sessions(
             viewer_user_id=current_user.user_id,
         ),
     )
+    first_prompts = await ConversationService.get_first_conversation_part_contents(
+        [conversation.id for conversation in sessions],
+        part_type="system_event",
+        extra_metadata_contains={_AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT},
+        content_limit=_TITLE_MAX_CHARS,
+    )
     candidate_agent_ids = {
         candidate.agent_id for conversation in sessions for candidate in _stored_candidates(conversation)
     }
     db = await get_database()
     assignments_by_agent_id = await get_active_agent_tool_assignments(db, candidate_agent_ids)
     available_agent_ids = await _available_agent_lab_agent_ids()
-    return AgentLabSessionListResponse(
-        sessions=[
+    response_sessions = []
+    for conversation in sessions:
+        response_sessions.append(
             _conversation_to_session(
                 conversation,
                 assignments_by_agent_id,
                 available_agent_ids=available_agent_ids,
+            ).model_copy(
+                update={
+                    "title": _agent_lab_list_title(
+                        conversation,
+                        first_prompts.get(conversation.id),
+                    ),
+                }
             )
-            for conversation in sessions
-        ],
+        )
+    return AgentLabSessionListResponse(
+        sessions=response_sessions,
         total=total,
         limit=limit,
         offset=offset,
@@ -2677,7 +2717,9 @@ async def create_agent_lab_message(
         prompt=request.message,
         stored_lanes=stored_lane_messages,
     )
-    await _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
+    await _schedule_agent_lab_title_generation(
+        conversation, request.message, user_id=current_user.user_id, budget_context=current_user.runtime_budget_context
+    )
     logger.info(
         f"Created Agent Lab message: {message_id}",
         event="agent_lab_message_created",

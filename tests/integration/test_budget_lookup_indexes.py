@@ -234,7 +234,7 @@ async def test_failed_concurrent_index_build_is_repaired_on_retry(monkeypatch):
 
 async def test_user_admission_scales_with_settled_history(monkeypatch):
     from framework.billing.attempt_funding import AttemptFundingEvidence
-    from framework.budget.user_admission import require_user_admission_in_session
+    from framework.budget.user_admission import user_cap_in_session
     from framework.database.migration_models import UserBudgetConfig
     from tests.integration.test_funder_cutover import cutover_stack
 
@@ -248,10 +248,8 @@ async def test_user_admission_scales_with_settled_history(monkeypatch):
 
             class CheckedSession:
                 async def scalar(self, statement, params):
-                    if "SELECT CASE WHEN EXISTS" in str(statement):
-                        plan = await session.scalar(sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(statement)), params)
-                        assert ledger_scan_work(plan) <= 16000
-                        checked.append(True)
+                    assert "llm_usage" not in str(statement)
+                    checked.append(True)
                     return await session.scalar(statement, params)
 
                 async def execute(self, statement, params):
@@ -264,7 +262,7 @@ async def test_user_admission_scales_with_settled_history(monkeypatch):
                 user_id="qa",
                 principal_type="human",
             )
-            await require_user_admission_in_session(CheckedSession(), funding=funding, period_start=fence.period_start)
+            assert await user_cap_in_session(CheckedSession(), funding=funding) == 1
             assert checked == [True]
 
 

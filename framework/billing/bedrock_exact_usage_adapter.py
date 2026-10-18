@@ -13,7 +13,7 @@ from litellm.litellm_core_utils.streaming_chunk_builder_utils import ChunkProces
 from litellm.llms.bedrock.chat.converse_transformation import AmazonConverseConfig
 from litellm.llms.bedrock.chat.invoke_handler import AWSEventStreamDecoder
 
-_PINNED_LITELLM_VERSION = "1.84.10"
+_PINNED_LITELLM_VERSION = "1.88.6"
 _TRANSFORM_USAGE_PARAMETERS = ("self", "usage", "reasoning_content")
 _CONVERSE_CHUNK_PARAMETERS = ("self", "chunk_data")
 _CALCULATE_USAGE_PARAMETERS = (

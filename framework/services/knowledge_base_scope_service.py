@@ -7,10 +7,21 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.context.tool_context import get_knowledge_base_scope
+from framework.context.tool_context import get_auth_principal, get_knowledge_base_scope
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
-from framework.knowledge.scope_policy import owner_scope_from_columns, strict_knowledge_base_reads_enabled
+from framework.execution.scoped_runtime import (
+    has_runtime_scope_context,
+    runtime_effective_resources,
+    runtime_resource_type_is_governed,
+)
+from framework.knowledge.scope_policy import (
+    KnowledgeBaseScopeAuthority,
+    KnowledgeBaseScopeProjection,
+    owner_scope_from_columns,
+    scope_refs_from_runtime_path,
+    strict_knowledge_base_reads_enabled,
+)
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     KnowledgeBaseAssignmentAuthorizer,
@@ -20,6 +31,19 @@ from framework.services.knowledge_base_assignments import (
 async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer | None:
     """Keep unsaved compatibility work inside the ownerless legacy namespace."""
     projection = get_knowledge_base_scope()
+    if projection is None:
+        # Direct SDK/tool callers may carry the trusted signed principal without
+        # an HTTP-created projection. Preserve that existing execution ceiling.
+        principal = get_auth_principal()
+        governed = runtime_resource_type_is_governed(principal, resource_type="knowledge_base")
+        if has_runtime_scope_context(principal) or governed:
+            path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
+            projection = KnowledgeBaseScopeProjection(
+                authority=KnowledgeBaseScopeAuthority(selected_path=path, deny_all=not path),
+                effective_kb_ids=frozenset(runtime_effective_resources(principal).knowledge_bases or ()),
+                exact_projection=governed,
+                runtime=True,
+            )
     if projection is None and strict_knowledge_base_reads_enabled():
 
         async def deny_all(

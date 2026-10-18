@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_knowledge_base_scope
+from framework.context.tool_context import clear_context, set_auth_principal, set_knowledge_base_scope
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import ScopeRef
 from framework.services.knowledge_base_scope_service import (
@@ -47,9 +47,31 @@ def _row(kb_id: str, owner: ScopeRef | None):
 
 
 @pytest.mark.asyncio
-async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_selection() -> None:
+@pytest.mark.parametrize("saved_scope", [False, True])
+async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_selection(saved_scope) -> None:
     projection = KnowledgeBaseScopeProjection(authority=KnowledgeBaseScopeAuthority((PRODUCT, HQ, ACCOUNT)))
-    set_knowledge_base_scope(projection)
+    if saved_scope:
+        set_knowledge_base_scope(projection)
+    else:
+        set_auth_principal(
+            SimpleNamespace(
+                runtime_provider="xplor",
+                runtime_scope_path=[
+                    {"provider": owner.provider, "scopeType": owner.scope_type, "scopeId": owner.scope_id}
+                    for owner in (PRODUCT, HQ, ACCOUNT)
+                ],
+                runtime_context={
+                    "effectiveConfigDetail": {
+                        "effectiveResourceBindings": [
+                            {"resource_type": "knowledge_base", "resource_id": kb_id, "binding_action": "add"}
+                            for kb_id in (HQ_KB, ACCOUNT_KB)
+                        ],
+                        "governedResourceTypes": ["knowledge_base"],
+                        "resourceDecisions": [],
+                    }
+                },
+            )
+        )
     try:
         authorizer = await runtime_knowledge_base_assignment_authorizer()
         assert authorizer is not None
@@ -87,3 +109,43 @@ async def test_compatible_worker_without_saved_scope_only_sees_ownerless_legacy(
     authorization = await authorizer([HQ_KB, ACCOUNT_KB, SIBLING_KB, OWNERLESS_KB], _Session())
     assert authorization.readable_ids == frozenset({OWNERLESS_KB})
     assert authorization.manageable_ids == frozenset({OWNERLESS_KB})
+
+
+@pytest.mark.asyncio
+async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from framework.agents import agent as agent_module
+    from framework.knowledge_bases import KnowledgeBase
+    from framework.services import knowledge_base_scope_service
+
+    catalog = [
+        KnowledgeBase(id=HQ_KB, name="Inherited but excluded", description=None, owner_scope=HQ),
+        KnowledgeBase(id=ACCOUNT_KB, name="Allowed", description=None, owner_scope=ACCOUNT),
+    ]
+    database = SimpleNamespace(async_session_factory=lambda: _SessionContext())
+    monkeypatch.setattr(agent_module, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(agent_module, "list_knowledge_bases", AsyncMock(return_value=catalog))
+    monkeypatch.setattr(knowledge_base_scope_service, "get_database", AsyncMock(return_value=database))
+    set_knowledge_base_scope(
+        KnowledgeBaseScopeProjection(
+            authority=KnowledgeBaseScopeAuthority((PRODUCT, HQ, ACCOUNT)),
+            effective_kb_ids=frozenset({ACCOUNT_KB}),
+            exact_projection=True,
+            runtime=True,
+        )
+    )
+    try:
+        agent = agent_module.Agent(name="Scoped recall")
+        agent._db_agent_id = "recall-agent"
+        assert [kb.id for kb in await agent.list_knowledge_bases()] == [ACCOUNT_KB]
+    finally:
+        clear_context()
+
+
+class _SessionContext(_Session):
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None

@@ -44,6 +44,7 @@ class _FakeNeighborVectorDB:
         freshness_half_life_days: float | None = None,
         title_alpha: float | None = None,
         field_alphas: dict[str, float] | None = None,
+        denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         self.search_kwargs.append({"top_k": top_k, "search_type": search_type})
         return self.hits[:top_k]
@@ -93,9 +94,20 @@ def _make_kb(hits: list[tuple[Document, float]]) -> tuple[KnowledgeBase, _FakeNe
 
 
 @pytest.mark.asyncio
-async def test_single_kb_expansion_attaches_neighbors_to_final_winners_only() -> None:
+@pytest.mark.parametrize("rerank", [False, True])
+async def test_single_kb_expansion_attaches_neighbors_to_final_winners_only(rerank: bool) -> None:
     hits = [_hit("docA", 0.9), _hit("docB", 0.8), _hit("docC", 0.7)]
     kb, vector_db = _make_kb(hits)
+
+    if rerank:
+
+        class _ReversingReranker:
+            async def rerank(self, query: str, documents: list[Document], top_n: int) -> list[Document]:
+                # The provider promotes B while the fused scores still favor A.
+                return [documents[1], documents[0], *documents[2:]][:top_n]
+
+        kb.reranker_model = "cohere/rerank-v4.0-fast"
+        kb._reranker = _ReversingReranker()  # type: ignore[assignment]
 
     params = SearchParams(
         query="q",
@@ -113,7 +125,7 @@ async def test_single_kb_expansion_attaches_neighbors_to_final_winners_only() ->
     neighbors = [doc for doc in results if doc.metadata.get("is_context_chunk")]
 
     assert len(primaries) == 2, f"top_k winners must be exactly 2, got {[d.id for d in primaries]}"
-    assert {doc.metadata["document_id"] for doc in primaries} == {"docA", "docB"}
+    assert [doc.metadata["document_id"] for doc in primaries] == (["docB", "docA"] if rerank else ["docA", "docB"])
     assert neighbors, "neighbors must be attached to the final winners"
     # Neighbors belong ONLY to winners — the cut docC never gets expanded.
     assert {doc.metadata["document_id"] for doc in neighbors} == {"docA", "docB"}

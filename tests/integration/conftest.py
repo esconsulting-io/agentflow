@@ -25,6 +25,27 @@ _PROCESSING_TENANT_PREFIX = "processing-test-"
 
 
 @pytest_asyncio.fixture
+async def source_kb(processing_tenant):
+    """A real KB and vector store shared by custody and ingestion regression tests."""
+    from framework.database.connection import get_async_session
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    kb = KnowledgeBase(
+        name=f"source-custody-{uuid.uuid4()}", description="Owned custody fixture", tenant=processing_tenant
+    )
+    await kb.save_to_database()
+    database = kb.vector_db
+    await database._bootstrap()
+    try:
+        yield kb, database
+    finally:
+        async with get_async_session() as session:
+            await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id = :id"), {"id": uuid.UUID(kb.id)})
+            await session.commit()
+        await database.close()
+
+
+@pytest_asyncio.fixture
 async def funded_processing_tenant(processing_tenant, monkeypatch):
     """Real admission for provider tests; the owning processing DB is disposable."""
     from config import settings as config
@@ -33,6 +54,8 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
     from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
     from framework.budget.funder_rebuild import initialize_funder
     from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+    from framework.budget.user_reconciliation import reconcile_users
+    from framework.budget.user_redis import UserCounter
 
     context = BudgetContext(
         provider="default",
@@ -52,6 +75,15 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
     async with FunderRedisAuthority.connect(url) as authority:
         db = await get_database()
         await initialize_funder(db.async_session_factory, authority, fence, actor="test", reason="provider integration")
+        # The deployed worker initializes both projections before enforced
+        # traffic. Exercise that real baseline, not a synthetic zero counter.
+        assert await reconcile_users(
+            db.async_session_factory,
+            authority,
+            tenant_id=processing_tenant,
+            shard=fence.shard,
+            period_start=fence.period_start,
+        )
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         try:
             yield context, fence, authority
@@ -59,6 +91,10 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
             keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
             if keys:
                 await authority.redis.delete(*keys)
+            user_prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
+            user_keys = [key async for key in authority.redis.scan_iter(match=user_prefix + ":*")]
+            if user_keys:
+                await authority.redis.delete(*user_keys)
             # Immutable attempts and audits survive until the fixture drops the
             # entire disposable processing database; no financial history reset.
 

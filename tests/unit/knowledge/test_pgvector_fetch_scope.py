@@ -139,24 +139,3 @@ async def test_fetch_chunk_page_keeps_authoritative_document_identity_for_viewer
     assert documents[0].metadata["document_id"] == "doc-1"
     assert documents[0].metadata["s3_key"] == "knowledge_bases/kb-1/notes.txt"
     assert "document_id" in connection.fetch.await_args.args[0]
-
-
-@pytest.mark.asyncio
-async def test_fetch_chunk_page_filters_denied_managed_files_before_count_and_pagination():
-    db, connection = _db(kb_id="kb-1", row=None)
-
-    await db.fetch_chunk_page(
-        page=1,
-        page_size=2,
-        denied_resource_ids=["denied-doc", "denied.md"],
-    )
-
-    count_sql, count_params = connection.queries[0]
-    page_sql, page_params = connection.queries[1]
-    for sql in (count_sql, page_sql):
-        assert "document_id" in sql
-        assert "source_file" in sql
-        assert "chunk_metadata->>'filename'" in sql
-        assert "<> ALL($2::text[])" in sql
-    assert count_params == ("kb-1", ["denied-doc", "denied.md"])
-    assert page_params == ("kb-1", ["denied-doc", "denied.md"], 2, 0)

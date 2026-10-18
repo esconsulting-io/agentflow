@@ -7,7 +7,6 @@ from fastapi import HTTPException, Request
 
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
-    request_scope_kwargs,
     visible_knowledge_base_ids,
 )
 from app.endpoints.knowledge_bases.scope_context import resolve_knowledge_base_scope_context
@@ -70,6 +69,7 @@ async def resolve_agent_knowledge_base_scope(
     requested_kb_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
     http_request: Request | None = None,
+    skip_not_found: bool = False,
 ) -> list[str] | None:
     """Return requested KB IDs after verifying assignment and caller read access."""
     requested = requested_kb_ids
@@ -101,16 +101,25 @@ async def resolve_agent_knowledge_base_scope(
             detail = "One or more requested knowledge bases are not assigned to this agent."
         raise HTTPException(status_code=403, detail=f"{detail} Denied knowledge base IDs: {denied_ids}")
 
-    await asyncio.gather(
-        *(
-            get_authorized_kb_from_database(
+    semaphore = asyncio.Semaphore(10)
+
+    async def authorize(kb_id: str):
+        async with semaphore:
+            await get_authorized_kb_from_database(
                 kb_id,
                 current_user,
                 require_available=True,
-                **request_scope_kwargs(http_request),
+                request=http_request,
             )
-            for kb_id in requested
-        )
-    )
 
+    results = await asyncio.gather(*(authorize(kb_id) for kb_id in requested), return_exceptions=skip_not_found)
+    if skip_not_found:
+        allowed = []
+        for kb_id, result in zip(requested, results, strict=True):
+            if isinstance(result, HTTPException) and result.status_code == 404:
+                continue
+            if isinstance(result, BaseException):
+                raise result
+            allowed.append(kb_id)
+        return allowed
     return requested

@@ -3,7 +3,8 @@
 from typing import Final, Literal
 import uuid
 
-MAX_ATTACHMENT_FILE_SIZE_BYTES: Final = 25 * 1024 * 1024
+# Binary units match multipart admission and the public client policy.
+MAX_ATTACHMENT_FILE_SIZE_BYTES: Final = 100 * 1024 * 1024
 MAX_ATTACHMENT_FILE_COUNT: Final = 25
 MAX_ATTACHMENT_CONTEXT_TOKENS: Final = 50_000
 

@@ -1091,8 +1091,8 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
 async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "pii_detection", "id": "uuid-pii", "available_in_catalog": True},
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "pii_detection", "id": "uuid-pii", "enabled": True, "available_in_catalog": True},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = ["roost_open_safety"]
 
@@ -1111,7 +1111,7 @@ async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_h
 async def test_validate_guardrail_ids_rejects_new_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = []
 
@@ -1443,3 +1443,45 @@ async def test_create_sub_agent_rolls_back_when_prompt_snapshot_fails(fake_datab
 
     assert all(agent.name != "Rollback Prompt Child" for agent in fake_database.agents.values())
     assert fake_database.prompt_snapshots == []
+
+
+async def test_empty_parent_set_detaches_without_disabling_agent(fake_database):
+    assert await SubAgentService.set_parent_agent_ids("child", []) == []
+    assert fake_database.session.edges[("parent", "child")] is False
+    assert fake_database.session.count_refreshes == ["parent"]
+    assert await SubAgentService.list_parent_agent_ids("child") == []
+    with pytest.raises(LookupError):
+        await SubAgentService.require_sub_agent("a", "child")
+    agent = await SubAgentService.require_sub_agent("a", "child", allow_unassigned=True)
+    assert agent.id == "child"
+
+
+async def test_create_parentless_agent_preserves_empty_set(fake_database, monkeypatch):
+    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock(return_value=0))
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Standalone",
+        description="No delegation parents",
+        parent_ids=[],
+        **_EMPTY_CREATE_RESOURCES,
+    )
+    assert not any(child == created.id and enabled for (_, child), enabled in fake_database.session.edges.items())
+    assert await SubAgentService.list_parent_agent_ids(created.id) == []
+
+
+async def test_unassigned_admin_catalog_excludes_main_agent(fake_database, monkeypatch):
+    root = AgentConfig(id="main", name="MainAgent")
+    standalone = AgentConfig(id="standalone", name="Standalone", is_system_agent=False)
+    monkeypatch.setattr(subagent_service, "agent_model_to_config", lambda row: row)
+    execute = AsyncMock(return_value=_Result(rows=[(root,), (standalone,)]))
+    monkeypatch.setattr(fake_database.session, "execute", execute)
+    assert [agent.id for agent in await SubAgentService.list_unassigned_agents()] == ["standalone"]
+    query = str(execute.call_args.args[0])
+    assert "NOT (EXISTS" in query
+    assert "agent_subagents.is_active IS true" in query
+
+
+async def test_unassigned_access_does_not_bypass_existing_parent_scope(fake_database):
+    with pytest.raises(LookupError):
+        await SubAgentService.require_sub_agent("a", "child", allow_unassigned=True)

@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-import json
 from typing import Any
 
 from fastapi import HTTPException, Request
 
-from app.endpoints.admin_scopes import require_resolved_scope_leaf
-from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, selected_scope_from_headers
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.execution.scoped_runtime import (
-    has_runtime_scope_context,
     runtime_effective_resources,
     runtime_resource_type_is_governed,
 )
@@ -22,17 +18,13 @@ from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeEnforcementError,
     KnowledgeBaseScopeProjection,
-    scope_refs_from_runtime_path,
     strict_knowledge_base_creation_enabled,
     strict_knowledge_base_reads_enabled,
 )
 from framework.plugins.contracts import ScopeRef
-from framework.services.scoped_config_effective_service import compute_effective_resource_bindings
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 
 _REQUEST_STATE_KEY = "_knowledge_base_scope_context"
 _REQUEST_STATE_LOCK_KEY = "_knowledge_base_scope_context_lock"
-_SCOPE_PATH_HEADER = "x-agentflow-scope-path"
 
 
 def _require_selected_scope(*, creation: bool) -> None:
@@ -70,92 +62,14 @@ class KnowledgeBaseScopeContext:
         )
 
 
-def _selected_scope_path_from_headers(
-    request: Request,
-    *,
-    selected: ScopeRef,
-) -> tuple[ScopeRef, ...] | None:
-    """Parse an asserted admin path without treating it as authority."""
-    raw = request.headers.get(_SCOPE_PATH_HEADER)
-    if not raw or not raw.strip():
-        return None
-    try:
-        decoded = json.loads(raw)
-        if not isinstance(decoded, list) or not decoded:
-            raise ValueError("scope path must be a non-empty array")
-        path: list[ScopeRef] = []
-        for segment in decoded:
-            if not isinstance(segment, dict):
-                raise ValueError("scope path segments must be objects")
-            provider = segment.get("provider")
-            scope_type = segment.get("scopeType")
-            scope_id = segment.get("scopeId")
-            if not all(isinstance(value, str) and value.strip() for value in (provider, scope_type, scope_id)):
-                raise ValueError("scope path fields must be non-empty strings")
-            path.append(
-                ScopeRef(
-                    provider=provider.strip(),
-                    scope_type=scope_type.strip(),
-                    scope_id=scope_id.strip(),
-                )
-            )
-    except (RecursionError, TypeError, ValueError) as exc:
-        raise HTTPException(status_code=403, detail="Selected scope path header is invalid.") from exc
-    if any(ref.provider != selected.provider for ref in path) or path[-1] != selected:
-        raise HTTPException(status_code=403, detail="Selected scope path header is invalid.")
-    return tuple(path)
-
-
 async def selected_knowledge_base_scope_path(
     request: Request,
     current_user: AuthenticatedPrincipal,
 ) -> tuple[ScopeRef, ...] | None:
-    """Resolve durable creation ownership from runtime authority or admin selection."""
-    if has_runtime_scope_context(current_user):
-        path = scope_refs_from_runtime_path(current_user.runtime_scope_path)
-        if not path:
-            raise HTTPException(status_code=403, detail="Runtime knowledge-base scope is unavailable.")
-        return path
-    selected = selected_scope_from_headers(request)
-    if selected is None:
-        return None
-    asserted_path = None
-    if await is_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for asserted scope paths."
-    ):
-        asserted_path = _selected_scope_path_from_headers(request, selected=selected)
-    return await require_resolved_scope_leaf(
-        provider_id=selected.provider,
-        scope_type=selected.scope_type,
-        scope_id=selected.scope_id,
-        current_principal=current_user,
-        asserted_path=list(asserted_path) if asserted_path is not None else None,
-    )
+    """Use the same verified owner path as current lifecycle and catalog routes."""
+    from app.endpoints.knowledge_bases.helpers import knowledge_base_owner_scope_path
 
-
-async def knowledge_base_creation_scope_path(
-    request: Request,
-    current_user: AuthenticatedPrincipal,
-) -> tuple[ScopeRef, ...] | None:
-    """Resolve owner intent without treating read selection as write authority."""
-    if has_runtime_scope_context(current_user):
-        return await selected_knowledge_base_scope_path(request, current_user)
-    selected = selected_scope_from_headers(request)
-    if selected is None:
-        _require_selected_scope(creation=True)
-        return None
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required to create a scoped knowledge base.",
-    )
-    asserted_path = _selected_scope_path_from_headers(request, selected=selected)
-    return await require_resolved_scope_leaf(
-        provider_id=selected.provider,
-        scope_type=selected.scope_type,
-        scope_id=selected.scope_id,
-        current_principal=current_user,
-        asserted_path=list(asserted_path) if asserted_path is not None else None,
-    )
+    return await knowledge_base_owner_scope_path(request, current_user)
 
 
 async def resolve_knowledge_base_scope_context(
@@ -178,44 +92,33 @@ async def resolve_knowledge_base_scope_context(
         if isinstance(cached, KnowledgeBaseScopeContext):
             return cached
 
-        if has_runtime_scope_context(current_user):
-            path = scope_refs_from_runtime_path(current_user.runtime_scope_path)
+        from app.endpoints.knowledge_bases.helpers import prepare_knowledge_base_scope_access
+        from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+
+        path = await selected_knowledge_base_scope_path(request, current_user)
+        if getattr(current_user, "token_use", None) == RUNTIME_SESSION_TOKEN_USE:
             governed = runtime_resource_type_is_governed(current_user, resource_type="knowledge_base")
             context = KnowledgeBaseScopeContext(
-                authority=KnowledgeBaseScopeAuthority(
-                    selected_path=path,
-                    deny_all=governed and not path,
-                ),
+                authority=KnowledgeBaseScopeAuthority(selected_path=path or (), deny_all=not path),
                 effective_kb_ids=frozenset(runtime_effective_resources(current_user).knowledge_bases or ()),
                 exact_projection=governed,
                 runtime=True,
             )
+        elif path is None:
+            _require_selected_scope(creation=False)
+            context = KnowledgeBaseScopeContext(authority=None)
         else:
-            path = await selected_knowledge_base_scope_path(request, current_user)
-            if path is None:
-                _require_selected_scope(creation=False)
-                # Explicit compatibility phase for clients released before
-                # scope selection became mandatory.
-                context = KnowledgeBaseScopeContext(authority=None)
-            else:
-                path_bindings = await ScopedResourceBindingService().list_bindings_for_path(
-                    provider=path[0].provider,
-                    path=path,
-                    resource_type="knowledge_base",
-                )
-                effective_bindings = compute_effective_resource_bindings(
-                    path_bindings,
-                    leaf_scope=path[-1],
-                )
-                context = KnowledgeBaseScopeContext(
-                    authority=KnowledgeBaseScopeAuthority(selected_path=path),
-                    effective_kb_ids=frozenset(
-                        binding.resource_id
-                        for binding in effective_bindings
-                        if binding.resource_type == "knowledge_base"
-                    ),
-                    bound_kb_ids=frozenset(binding.resource_id for binding in path_bindings),
-                )
+            await prepare_knowledge_base_scope_access(request, current_user)
+            effective = request.state._agentflow_kb_effective_scope_config
+            context = KnowledgeBaseScopeContext(
+                authority=KnowledgeBaseScopeAuthority(selected_path=path),
+                effective_kb_ids=frozenset(
+                    binding.resource_id
+                    for binding in effective.effective_resource_bindings
+                    if binding.resource_type == "knowledge_base"
+                ),
+                exact_projection=True,
+            )
         setattr(request.state, _REQUEST_STATE_KEY, context)
         return context
 
@@ -244,7 +147,6 @@ def foreign_knowledge_base(kb_id: str) -> HTTPException:
 __all__ = [
     "KnowledgeBaseScopeContext",
     "foreign_knowledge_base",
-    "knowledge_base_creation_scope_path",
     "resolve_knowledge_base_scope_context",
     "scope_context_allows_knowledge_base",
     "selected_knowledge_base_scope_path",

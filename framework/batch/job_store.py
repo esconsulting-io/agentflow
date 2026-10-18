@@ -1084,6 +1084,8 @@ async def mark_async_job_terminal_in_session(
 
 async def mark_failed(ownership: BatchJobOwnership, error: str) -> bool:
     """Mark job as failed when still processing."""
+    from framework.knowledge.source_jobs import fail_source_job_in_session
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -1104,6 +1106,8 @@ async def mark_failed(ownership: BatchJobOwnership, error: str) -> bool:
             ),
             {**_ownership_params(ownership), "error": error, "now": datetime.now(timezone.utc)},
         )
+        if (result.rowcount or 0) > 0:
+            await fail_source_job_in_session(session, job_id=ownership.job_id, error_message=error)
         await session.commit()
         return _owned_mutation_applied(result, ownership, "fail")
 
@@ -1629,6 +1633,8 @@ async def cancel_provider_batch_poll(
 
 async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
     """Mark job cancelled and cancel any pending items."""
+    from framework.knowledge.source_jobs import fail_source_job_in_session
+
     db = await get_database()
     now = datetime.now(timezone.utc)
     cancel_reason = reason or "Operation cancelled by user request"
@@ -1661,6 +1667,8 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
             if (status_result.rowcount or 0) == 0:
                 await session.commit()
                 return False
+
+            await fail_source_job_in_session(session, job_id=job_id, error_message=cancel_reason)
 
             await session.execute(
                 sa.text(
@@ -1821,28 +1829,27 @@ async def _write_results_in_session(session: Any, job_id: str, results: list[dic
     )
 
 
+async def lock_processing_claim_in_session(session: Any, ownership: BatchJobOwnership) -> None:
+    """Fence caller-owned mutations and serialize them with cancellation or claim takeover."""
+    owned = await session.execute(
+        sa.text(
+            "SELECT id FROM batch_jobs WHERE id = :job_id AND status = 'processing' "
+            "AND claim_token = :claim_token FOR UPDATE"
+        ),
+        _ownership_params(ownership),
+    )
+    if owned.first() is None:
+        raise BatchJobClaimLost(
+            f"Batch job {ownership.job_id!r} no longer belongs to claim generation {ownership.generation}"
+        )
+
+
 async def save_results(ownership: BatchJobOwnership, results: list[dict[str, Any]]) -> None:
     """Persist results only while the local processing claim is current."""
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
-            owned = await session.execute(
-                sa.text(
-                    """
-                    SELECT id
-                    FROM batch_jobs
-                    WHERE id = :job_id
-                      AND status = 'processing'
-                      AND claim_token = :claim_token
-                    FOR UPDATE
-                    """
-                ),
-                _ownership_params(ownership),
-            )
-            if owned.first() is None:
-                raise BatchJobClaimLost(
-                    f"Batch job {ownership.job_id!r} no longer belongs to claim generation {ownership.generation}"
-                )
+            await lock_processing_claim_in_session(session, ownership)
             await _write_results_in_session(session, ownership.job_id, results)
             await session.commit()
         except Exception:
@@ -1944,6 +1951,35 @@ async def count_item_statuses(job_id: str) -> dict[str, int]:
             {"job_id": job_id},
         )
         return {str(row.status): int(row.status_count or 0) for row in result.fetchall()}
+
+
+async def count_kb_ingest_outcomes(job_id: str) -> dict[str, int]:
+    """Read durable extraction outcomes without mistaking an empty file for an indexed one."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT COUNT(*) FILTER (WHERE status = 'failed') AS failed_items,
+                       COUNT(*) FILTER (
+                           WHERE status = 'completed'
+                             AND result @> '{"status": "skipped_empty", "chunk_count": 0}'::jsonb
+                       ) AS empty_items,
+                       COUNT(*) FILTER (
+                           WHERE status = 'completed'
+                             AND result->>'status' IN ('added', 'updated', 'skipped')
+                             AND CASE WHEN jsonb_typeof(result->'chunk_count') = 'number'
+                                      THEN (result->>'chunk_count')::numeric >= 1
+                                       AND mod((result->>'chunk_count')::numeric, 1) = 0
+                                      ELSE FALSE END
+                       ) AS indexed_items
+                FROM batch_job_items
+                WHERE job_id = :job_id
+                """
+            ),
+            {"job_id": job_id},
+        )
+        return dict(result.mappings().one())
 
 
 async def get_job(job_id: str) -> dict[str, Any] | None:
@@ -2886,6 +2922,7 @@ __all__ = [
     "create_claimed_job",
     "create_job_in_session",
     "count_item_statuses",
+    "count_kb_ingest_outcomes",
     "count_results",
     "delete_job",
     "find_job_by_idempotency_key",
@@ -2911,6 +2948,7 @@ __all__ = [
     "run_with_processing_lease",
     "run_with_provider_poll_lease",
     "save_results",
+    "lock_processing_claim_in_session",
     "reset_failed_job_to_queued",
     "reset_failed_job_to_queued_in_session",
     "get_status",

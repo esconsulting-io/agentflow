@@ -4,12 +4,14 @@ Writers must be stopped unless the caller explicitly accepts live legacy-writer
 risk in development. Existing authorities and historical prices are preserved.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import uuid
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.rejected_admission_usage import archive_rejected_admission_usage
 from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_cutover import cutover_funder, legacy_snapshot_in_session
@@ -21,6 +23,64 @@ from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
+
+
+async def retire_rejected_activation_deliveries(sessions: SessionFactory, *, context: BudgetContext) -> int:
+    """Retire at most 50 proven non-dispatch receipts, never replay pending usage.
+
+    Deployment and periodic enrollment share this recovery step. The inspector
+    stays read-only. Queue locks serialize with outbox workers; the existing
+    archive helper locks/rechecks retained attempt evidence. Archive and queue
+    acknowledgement commit together. Malformed, charged, or ambiguous receipts
+    remain pending and continue to block enrollment.
+    """
+    tenant = get_current_tenant()
+    require_tenant(tenant)
+    retired = 0
+    async with bounded_session(sessions) as session:
+        await require_recovery_role(session)
+        rows = (
+            (
+                await session.execute(
+                    sa.text("""
+                    SELECT o.id, o.payload FROM persistence_outbox o
+                    JOIN provider_attempt_evidence a
+                      ON a.usage_event_key=o.payload->>'usage_event_key' AND a.tenant_name=:tenant
+                    WHERE o.handler='record_llm_usage' AND a.phase='rejected'
+                      AND (o.usage_budget_subject_key=:subject
+                           OR (:unscoped AND o.usage_budget_subject_key IS NULL))
+                      AND NOT EXISTS (SELECT 1 FROM llm_usage_events u
+                                      WHERE u.usage_event_key=a.usage_event_key)
+                    ORDER BY o.id LIMIT 50 FOR UPDATE OF o SKIP LOCKED
+                """),
+                    {
+                        "tenant": tenant,
+                        "subject": canonical_budget_subject_key(context),
+                        "unscoped": context.funder_subject.subject_type == "tenant",
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in rows:
+            try:
+                event = LlmUsageOutboxPayload.decode(row["payload"])
+            except (TypeError, ValueError):
+                continue
+            if event.tenant_name != tenant:
+                continue
+            if await archive_rejected_admission_usage(session, event, row["payload"]):
+                await session.execute(sa.text("DELETE FROM persistence_outbox WHERE id=:id"), {"id": row["id"]})
+                retired += 1
+        await session.commit()
+    if retired:
+        get_logger().info(
+            "Proven non-dispatch receipts archived and acknowledged before budget enrollment",
+            event="budget.enrollment.rejected_deliveries_retired",
+            data={"tenant_name": tenant, "retired_records": retired},
+        )
+    return retired
 
 
 async def pending_usage_diagnostics(
@@ -98,7 +158,11 @@ async def provision_deployment_recovery_role(sessions: SessionFactory) -> None:
 
 
 async def inspect_tenant_activation(
-    sessions: SessionFactory, *, environment: str, context: BudgetContext | None = None
+    sessions: SessionFactory,
+    *,
+    environment: str,
+    context: BudgetContext | None = None,
+    period_start: date | None = None,
 ) -> tuple[FunderFence, dict]:
     """Read-only preflight, including actual history and unresolved accounting.
 
@@ -114,7 +178,11 @@ async def inspect_tenant_activation(
         context.override_path[-1] if context.override_path and not include_unscoped else None
     )
     subject = canonical_budget_subject_key(context)
-    period = BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
+    period = (
+        period_start if period_start is not None else BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
+    )
+    if period.day != 1:
+        raise ValueError("Budget enrollment period must start on the first of the month")
     shard = TenantShardIdentity.from_tenant_database(environment=environment, tenant_database=tenant)
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)
@@ -152,12 +220,16 @@ async def inspect_tenant_activation(
                 or row["cap_scope_provider"] != (cap_scope.provider if cap_scope else None)
                 or row["cap_scope_type"] != (cap_scope.scope_type if cap_scope else None)
                 or row["cap_scope_id"] != (cap_scope.scope_id if cap_scope else None)
-                or fence.policy_digest != policy.digest
                 or fence.cap_usd != cap
             ):
                 raise AuthorityUnavailable(
                     "Deployment cannot replace an existing tenant budget policy or retired authority"
                 )
+            # The authority digest is a dispatch fence, not the current policy
+            # document checksum. Cap edits deliberately issue a fresh revision
+            # (including A -> B -> A); other policy edits need not change it.
+            # Validate the funding identity and effective cap above, then keep
+            # the retained fence. Never reset a valid authority to policy.digest.
             return fence, {"status": row["status"], "epoch": row["epoch"], "lease_token": row["lease_token"]}
         pending = await pending_usage_diagnostics(session, subject=subject, include_unscoped=include_unscoped)
         if pending["sampled_records"]:
@@ -194,6 +266,7 @@ async def activate_tenant_budget(
     require_tenant(tenant)
     assert tenant is not None
     context = context if context is not None else tenant_budget_context(tenant)
+    await retire_rejected_activation_deliveries(sessions, context=context)
     fence, inventory = await inspect_tenant_activation(sessions, environment=environment, context=context)
     if inventory["status"] == "not_enrolled":
         tenant = get_current_tenant()

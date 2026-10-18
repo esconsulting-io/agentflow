@@ -357,3 +357,34 @@ async def test_tool_run_rejects_retired_agent_runtime_fields(field_name: str, fi
             runtime=build_tool_runtime_context(call_id="test_tool_run_262"), input="{}", **{field_name: field_value}
         ):
             pass
+
+
+@pytest.mark.asyncio
+async def test_installation_policy_blocks_existing_tool_before_side_effects():
+    from framework.exceptions import ToolExecutionError
+    from framework.extensions import register_catalog_exposure_policy, register_tool_runtime_policy
+    from framework.extensions.contributions import extension_contribution_registry
+
+    calls = []
+
+    async def record_call() -> str:
+        calls.append("executed")
+        return "ok"
+
+    instance = Tool(name="policy_fixture", description="fixture", func=record_call)
+    runtime = build_tool_runtime_context(call_id="policy-call")
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={instance.name})
+        events = [event async for event in instance.run(input="{}", runtime=runtime)]
+        assert calls == ["executed"]
+        assert any(event.type == EventType.END for event in events)
+        register_tool_runtime_policy("test.runtime", disabled_tools={instance.name})
+        with pytest.raises(ToolExecutionError) as caught:
+            [event async for event in instance.run(input="{}", runtime=runtime)]
+        assert caught.value.error_type == "TOOL_DISABLED_BY_POLICY"
+        assert caught.value.is_retryable is False
+        assert caught.value.execution_id == "policy-call"
+        assert calls == ["executed"]
+    finally:
+        extension_contribution_registry.restore(snapshot)

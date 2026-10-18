@@ -8,6 +8,7 @@ import pytest
 from framework.context.tool_context import clear_context, set_auth_principal
 from framework.knowledge_bases import KnowledgeBase
 from framework.mentions.providers import get_provider
+from framework.plugins.contracts import ScopeRef
 
 pytestmark = pytest.mark.unit
 
@@ -77,7 +78,16 @@ async def test_kb_mention_search_keeps_a_kb_inside_signed_scope(monkeypatch: pyt
     monkeypatch.setattr(
         _provider_module(),
         "list_knowledge_bases",
-        AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Allowed", description=None)]),
+        AsyncMock(
+            return_value=[
+                KnowledgeBase(
+                    id=kb_id,
+                    name="Allowed",
+                    description=None,
+                    owner_scope=ScopeRef(provider="external", scope_type="account", scope_id="account-1"),
+                )
+            ]
+        ),
     )
 
     results = await get_provider("knowledge_base").search(

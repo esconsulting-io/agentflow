@@ -282,6 +282,7 @@ def get_reflection_tool() -> Tool:
                 "is needed."
             ),
             func=reflection,
+            strict_runtime_contract=True,
             tags=["reflection", "evaluation"],
             group="Agent Capabilities",
             icon="magnifying_glass",

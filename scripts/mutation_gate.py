@@ -81,6 +81,97 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M55-kb-search-funding-context",
+        "app/endpoints/knowledge_bases/search.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "            search_results = await kb.search(query=params.query, params=params)",
+        "with budget_context_scope(None):\n"
+        "            search_results = await kb.search(query=params.query, params=params)",
+        "Search Preview embeds queries against the generic auth funder rather than the verified selected funder.",
+        ("tests/unit/endpoints/test_kb_search_budget_context.py",),
+    ),
+    Mutation(
+        "M56-multi-kb-search-funding-context",
+        "app/endpoints/knowledge_bases/search.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "            result = await search_multiple_kbs(",
+        "with budget_context_scope(None):\n            result = await search_multiple_kbs(",
+        "Concurrent multi-KB search loses the resolved funding identity at its embedding and rewrite boundary.",
+        ("tests/unit/endpoints/test_kb_search_budget_context.py",),
+    ),
+    Mutation(
+        "M57-background-title-funding-context",
+        "app/endpoints/conversation_title_generation.py",
+        "with budget_context_scope(budget_context):",
+        "with budget_context_scope(None):",
+        "Background conversation titles fall back to the authentication funder after the chat task handoff.",
+        ("tests/unit/endpoints/test_title_budget_context.py",),
+    ),
+    Mutation(
+        "M58-manual-title-funding-context",
+        "app/endpoints/conversations.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "        title = await title_service.generate_title(payload.seed_message, "
+        "conversation_id, force=payload.force)",
+        "with budget_context_scope(None):\n"
+        "        title = await title_service.generate_title(payload.seed_message, "
+        "conversation_id, force=payload.force)",
+        "Manual title regeneration bills the generic auth funder instead of the verified selected budget.",
+        ("tests/unit/endpoints/test_title_budget_context.py",),
+    ),
+    Mutation(
+        "M53-budget-tenant-scope-readiness",
+        "framework/budget/initialization_status.py",
+        'scoped_owner = context.funder_subject.subject_type != "tenant" or row["cap_scope_provider"] is not None',
+        'scoped_owner = context.funder_subject.subject_type != "tenant"',
+        "A healthy tenant-funded authority enrolled with a product owner is incorrectly reported unavailable.",
+        (
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enrollment[True]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M54-budget-template-digest-readiness",
+        "framework/budget/initialization_status.py",
+        "or fence.cap_usd != cap",
+        'or fence.cap_usd != cap or fence.policy_digest != row["document_digest"]',
+        "Completed cap edits are falsely reported unavailable when transition and template digests differ.",
+        (
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_completed_template_cap_edit_uses_transition_fence_not_document_digest",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M51-budget-worker-policy-initialization",
+        "framework/budget/funder_enrollment.py",
+        "await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())",
+        "pass  # Mutant: leave registered extension policies absent",
+        "Existing tenants cannot enroll when their extension policy was never persisted.",
+        (
+            "tests/integration/test_funder_initial_reconciliation.py::"
+            "test_worker_initializes_missing_registered_policy_before_enrollment",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M52-budget-readiness-without-redis",
+        "framework/budget/initialization_status.py",
+        "except (AuthorityUnavailable, OSError, TimeoutError):\n"
+        '        return outcome("present", state, "live_unavailable", "unavailable")',
+        "except (AuthorityUnavailable, OSError, TimeoutError):\n"
+        '        return outcome("present", state, "ready", "verified")',
+        "An active database row is falsely reported ready after Redis authority loss.",
+        (
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_ready_requires_compatible_durable_and_live_authority[digest]",
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_ready_requires_compatible_durable_and_live_authority[redis]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
         "M1-connection-reuse",
         "framework/llm/http_client.py",
         "keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,",
@@ -602,9 +693,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "M49-maintenance-dispatch-flag-threading",
         "framework/memory/sleep_time.py",
         "    archival_candidates, _ = await _select_archival_candidates(\n"
-        "        user_id, conversation_text, agent_id=None, on_provider_dispatch=on_provider_dispatch\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        on_provider_dispatch=on_provider_dispatch,\n"
+        "        partition=partition,\n"
         "    )\n",
-        "    archival_candidates, _ = await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n",
+        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        partition=partition,\n"
+        "    )\n",
         "The paid archival embedding no longer arms the dispatch flag, so a later failure or cancellation "
         "releases a claim whose provider call was already charged and a retry pays for it twice.",
         (

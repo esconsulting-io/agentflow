@@ -92,11 +92,12 @@ async def test_user_chat_continuation_allows_root_agent_switch(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enabled(monkeypatch):
+@pytest.mark.parametrize("stored_origin", ["user_chat", "embedded_chat"])
+async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enabled(monkeypatch, stored_origin):
     existing = _conversation(
         id="conv_abc12345",
         agent_id="OtherAgent",
-        origin_type="user_chat",
+        origin_type=stored_origin,
     )
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -117,11 +118,12 @@ async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enable
 
 
 @pytest.mark.asyncio
-async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatch):
+@pytest.mark.parametrize("stored_origin", ["user_chat", "embedded_chat"])
+async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatch, stored_origin):
     existing = _conversation(
         id="conv_abc12345",
         agent_id="OtherAgent",
-        origin_type="user_chat",
+        origin_type=stored_origin,
     )
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -142,12 +144,13 @@ async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch):
+@pytest.mark.parametrize("stored_origin", ["workflow_chat", "agent_lab", "direct_tool_chat", "direct_sub_agent_chat"])
+async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch, stored_origin):
     existing = _conversation(
         id="conv_abc12345",
         user_id=canonical_test_user_id("auth0|alice"),
         agent_id="OtherAgent",
-        origin_type="workflow_chat",
+        origin_type=stored_origin,
     )
     monkeypatch.setattr(
         execution_module.ConversationService,

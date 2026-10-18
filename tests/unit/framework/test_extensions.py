@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 import sys
 from types import ModuleType
@@ -41,6 +44,7 @@ from framework.extensions import (
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.extensions.contributions import (
     ExtensionContributionError,
+    ExtensionModelPricingSource,
     ExtensionReadinessError,
     extension_contribution_registry,
     register_agent_artifact_defaults,
@@ -57,6 +61,7 @@ from framework.llm.model_registry import (
     SupportedModelId,
     get_agentflow_model_catalog_ids,
     get_default_enabled_model_ids,
+    get_extension_model_pricing_provenance,
     get_model_spec,
     get_supported_model_ids,
     is_supported_model,
@@ -378,6 +383,10 @@ def test_extension_scheduled_jobs_require_async_handlers() -> None:
         ({"id": "Syncly", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
         ({"id": "syncly", "version": "latest", "register": lambda: None}, "semantic version"),
         ({"id": "syncly", "version": "1.0.0"}, "register, content_root, migrations"),
+        (
+            {"id": "test", "version": "1.0.0", "register": lambda: None, "tenant_chat_settings": "false"},
+            "must be a boolean",
+        ),
     ),
 )
 def test_extension_descriptor_rejects_ambiguous_identity(kwargs, message):
@@ -808,7 +817,7 @@ def test_extension_platform_model_policy_replaces_platform_ids_without_removing_
     assert direct_model_id in get_supported_model_ids()
     assert is_supported_model(direct_model_id)
     assert profile_model_id in get_supported_model_ids()
-    assert get_model_spec(profile_model_id) is profile_spec
+    assert get_model_spec(profile_model_id) == profile_spec
     assert direct_model_id not in get_agentflow_model_catalog_ids()
     assert profile_model_id in get_agentflow_model_catalog_ids()
     assert direct_model_id not in get_default_enabled_model_ids()
@@ -819,6 +828,205 @@ def test_extension_platform_model_policy_replaces_platform_ids_without_removing_
 
     assert _ExtensionModelRequest(model=profile_model_id).model == profile_model_id
     assert profile_model_id in _ExtensionModelRequest.model_json_schema()["properties"]["model"]["enum"]
+
+
+def _priced_extension_spec(
+    *,
+    input_rate: str = "0.003",
+    context_window: int = 200_000,
+    max_tokens: int = 64_000,
+) -> ModelSpec:
+    return ModelSpec(
+        name="Customer priced profile",
+        context_window=context_window,
+        provider="bedrock",
+        cost_per_1k_tokens={
+            "input": Decimal(input_rate),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
+        max_tokens=max_tokens,
+        supports_tools=True,
+        supports_prompt_caching=True,
+        supported_prompt_cache_ttls=frozenset({"5m", "1h"}),
+        supported_sampling_params=frozenset(),
+        released_at="2026-01-01",
+    )
+
+
+def _pricing_source(*, effective_at: datetime | None = None) -> ExtensionModelPricingSource:
+    return ExtensionModelPricingSource(
+        source_artifact="xplor/model_policy.py@pricing-2026-08-01",
+        effective_at=effective_at or datetime(2026, 8, 1, tzinfo=UTC),
+        source_version="xplor-bedrock-2026-08-01",
+    )
+
+
+def test_extension_model_pricing_is_default_deny() -> None:
+    unpriced_model_id = "bedrock/us.customer-unpriced"
+    priced_model_id = "bedrock/us.customer-priced"
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={
+            unpriced_model_id: _priced_extension_spec(),
+            priced_model_id: _priced_extension_spec(),
+        },
+        platform_model_replacements={},
+        production_model_pricing={priced_model_id: _pricing_source()},
+    )
+
+    assert get_extension_model_pricing_provenance(unpriced_model_id) is None
+    assert get_extension_model_pricing_provenance("openai/gpt-5.4-mini") is None
+
+    provenance = get_extension_model_pricing_provenance(priced_model_id)
+    assert provenance is not None
+    assert provenance.policy_id == "customer-bedrock"
+    assert provenance.model_id == priced_model_id
+    assert provenance.source_artifact == "xplor/model_policy.py@pricing-2026-08-01"
+    assert provenance.effective_at == datetime(2026, 8, 1, tzinfo=UTC)
+    assert provenance.source_version == "xplor-bedrock-2026-08-01"
+    assert len(provenance.content_digest) == 64
+
+
+def test_extension_model_pricing_digest_is_canonical_and_load_order_independent() -> None:
+    model_id = "bedrock/us.customer-priced"
+    register_extension_platform_model_policy(
+        "z-unrelated",
+        model_specs={"bedrock/us.unrelated": _priced_extension_spec()},
+        platform_model_replacements={},
+    )
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={model_id: _priced_extension_spec()},
+        platform_model_replacements={},
+        production_model_pricing={
+            model_id: _pricing_source(effective_at=datetime(2026, 7, 31, 20, tzinfo=timezone(timedelta(hours=-4))))
+        },
+    )
+    first = get_extension_model_pricing_provenance(model_id)
+    assert first is not None
+
+    extension_contribution_registry.restore(
+        replace(
+            extension_contribution_registry.snapshot(),
+            platform_model_policies={},
+        )
+    )
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={model_id: _priced_extension_spec(input_rate="0.0030")},
+        platform_model_replacements={},
+        production_model_pricing={model_id: _pricing_source()},
+    )
+    register_extension_platform_model_policy(
+        "a-unrelated",
+        model_specs={"bedrock/us.unrelated": _priced_extension_spec()},
+        platform_model_replacements={},
+    )
+    second = get_extension_model_pricing_provenance(model_id)
+
+    assert second is not None
+    assert second.content_digest == first.content_digest
+    assert second.effective_at == first.effective_at == datetime(2026, 8, 1, tzinfo=UTC)
+
+
+def test_extension_model_pricing_digest_changes_with_material_source_facts() -> None:
+    model_id = "bedrock/us.customer-priced"
+
+    def digest(
+        *,
+        input_rate: str = "0.003",
+        context_window: int = 200_000,
+        max_tokens: int = 64_000,
+        effective_at: datetime | None = None,
+    ) -> str:
+        extension_contribution_registry.restore(
+            replace(extension_contribution_registry.snapshot(), platform_model_policies={})
+        )
+        register_extension_platform_model_policy(
+            "customer-bedrock",
+            model_specs={
+                model_id: _priced_extension_spec(
+                    input_rate=input_rate,
+                    context_window=context_window,
+                    max_tokens=max_tokens,
+                )
+            },
+            platform_model_replacements={},
+            production_model_pricing={model_id: _pricing_source(effective_at=effective_at)},
+        )
+        provenance = get_extension_model_pricing_provenance(model_id)
+        assert provenance is not None
+        return provenance.content_digest
+
+    baseline = digest()
+    assert digest(input_rate="0.004") != baseline
+    assert digest(context_window=300_000) != baseline
+    assert digest(max_tokens=32_000) != baseline
+    assert digest(effective_at=datetime(2026, 8, 2, tzinfo=UTC)) != baseline
+
+
+def test_extension_model_pricing_rejects_conflicting_provenance_for_one_policy() -> None:
+    model_id = "bedrock/us.customer-priced"
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={model_id: _priced_extension_spec()},
+        platform_model_replacements={},
+        production_model_pricing={model_id: _pricing_source()},
+    )
+
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_extension_platform_model_policy(
+            "customer-bedrock",
+            model_specs={model_id: _priced_extension_spec()},
+            platform_model_replacements={},
+            production_model_pricing={
+                model_id: ExtensionModelPricingSource(
+                    source_artifact="xplor/model_policy.py@other-release",
+                    effective_at=datetime(2026, 8, 1, tzinfo=UTC),
+                    source_version="other-release",
+                )
+            },
+        )
+
+
+@pytest.mark.parametrize(
+    ("model_specs", "production_model_pricing", "message"),
+    [
+        ({}, {"bedrock/us.customer-priced": _pricing_source()}, "must be owned by the same policy"),
+        (
+            {"bedrock/us.customer-priced": _priced_extension_spec()},
+            {"bedrock/us.customer-priced": _pricing_source(effective_at=datetime(2026, 8, 1))},
+            "timezone-aware",
+        ),
+    ],
+)
+def test_extension_model_pricing_rejects_invalid_authorization(model_specs, production_model_pricing, message) -> None:
+    with pytest.raises(ExtensionContributionError, match=message):
+        register_extension_platform_model_policy(
+            "customer-bedrock",
+            model_specs=model_specs,
+            platform_model_replacements={},
+            production_model_pricing=production_model_pricing,
+        )
+
+
+@pytest.mark.parametrize("missing_bucket", ["cached", "cache_write"])
+def test_extension_model_pricing_requires_every_dispatch_rate_bucket(missing_bucket: str) -> None:
+    model_id = "bedrock/us.customer-priced"
+    spec = _priced_extension_spec()
+    assert spec.cost_per_1k_tokens is not None
+    incomplete_rates = dict(spec.cost_per_1k_tokens)
+    incomplete_rates[missing_bucket] = None
+
+    with pytest.raises(ExtensionContributionError, match="non-null input/output/cached/cache_write"):
+        register_extension_platform_model_policy(
+            "customer-bedrock",
+            model_specs={model_id: replace(spec, cost_per_1k_tokens=incomplete_rates)},
+            platform_model_replacements={},
+            production_model_pricing={model_id: _pricing_source()},
+        )
 
 
 def test_extension_platform_model_policy_rejects_duplicate_ownership_after_composition() -> None:
@@ -849,21 +1057,14 @@ def test_extension_platform_model_policy_rejects_duplicate_ownership_after_compo
 
 def test_extension_platform_model_policy_rejects_duplicate_spec_ownership_after_composition() -> None:
     profile_model_id = "bedrock/us.customer-profile"
-    profile_spec = ModelSpec(
-        name="Customer profile",
-        context_window=200_000,
-        provider="bedrock",
-        max_tokens=64_000,
-        supports_tools=True,
-        supported_sampling_params=frozenset(),
-        released_at="2026-01-01",
-    )
+    profile_spec = _priced_extension_spec()
 
     for policy_id in ("first-customer", "second-customer"):
         register_extension_platform_model_policy(
             policy_id,
             model_specs={profile_model_id: profile_spec},
             platform_model_replacements={},
+            production_model_pricing={profile_model_id: _pricing_source()},
         )
 
     with pytest.raises(ExtensionContributionError, match="model specs already have an owner"):
@@ -1080,3 +1281,27 @@ def test_extension_new_agent_skill_defaults_preserve_order_and_are_idempotent():
 def test_extension_new_agent_skill_defaults_reject_invalid_values(skill_names: list[str]):
     with pytest.raises(ExtensionContributionError):
         register_new_agent_skill_defaults(skill_names)
+
+
+def test_tool_runtime_policy_union_validation_and_rollback():
+    from framework.extensions import register_tool_runtime_policy
+
+    registry = extension_contribution_registry
+    snapshot = registry.snapshot()
+    try:
+        register_tool_runtime_policy("test.runtime-one", disabled_tools={"future_tool"})
+        register_tool_runtime_policy("test.runtime-one", disabled_tools={"future_tool"})
+        register_tool_runtime_policy("test.runtime-two", disabled_tools={"another_tool"})
+        assert not registry.is_tool_runtime_enabled("future_tool")
+        assert not registry.is_tool_runtime_enabled("another_tool")
+        assert registry.is_tool_runtime_enabled("ordinary_tool")
+        assert is_tool_exposed_in_catalog("future_tool")
+        with pytest.raises(ExtensionContributionError, match="already registered"):
+            register_tool_runtime_policy("test.runtime-one", disabled_tools={"different_tool"})
+        for names in ("one_tool", [], ["BAD"], ["same", "same"]):
+            with pytest.raises(ExtensionContributionError):
+                register_tool_runtime_policy("test.invalid", disabled_tools=names)
+    finally:
+        registry.restore(snapshot)
+    assert registry.is_tool_runtime_enabled("future_tool")
+    assert registry.is_tool_runtime_enabled("another_tool")

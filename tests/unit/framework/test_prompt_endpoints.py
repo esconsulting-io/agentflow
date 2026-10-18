@@ -429,8 +429,8 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
             credentials=None,
         )
 
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == f"Knowledge base '{kb_id}' not found"
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == f"Selected knowledge base ids are unavailable: {kb_id}"
     preview.assert_not_awaited()
 
 
@@ -469,7 +469,7 @@ async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decisio
             credentials=None,
         )
 
-    assert exc_info.value.status_code == 404
+    assert exc_info.value.status_code == 400
     preview.assert_not_awaited()
 
 

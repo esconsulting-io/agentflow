@@ -1,7 +1,7 @@
 """
 Paginated drill-in tool for past conversations.
 
-Companion to ``search_past_conversations``. The search tool returns a ±5
+Companion to auto-recall and ``search_past_conversations``. Recall returns a ±5
 window around the best-matching anchor; this tool reads arbitrary slices of a
 specific conversation by id when the windowed result isn't enough.
 
@@ -45,7 +45,7 @@ ConversationLimit = Annotated[int, Field(ge=_MIN_LIMIT, le=_MAX_LIMIT)]
     label="Read Past Conversation",
     description=(
         "Read messages from a past conversation that THIS agent had with the user. "
-        "Use after `search_past_conversations` when the windowed result doesn't have "
+        "Use a conversation id from auto-recall or `search_past_conversations` when the excerpt doesn't have "
         "enough context. The result is terminated by either `[next_seq: N]` (more "
         "available — pass that exact N back as `from_seq` to continue) or "
         "`[end_of_conversation]`. Returns ToolError if the conversation was not run "
@@ -65,7 +65,7 @@ async def read_conversation(
     Read a paginated slice of messages from a past conversation.
 
     Args:
-        target_conversation_id: The conversation id (as returned by `search_past_conversations`).
+        target_conversation_id: The conversation id from auto-recall or `search_past_conversations`.
         from_seq: Lowest `seq` to include (inclusive). ``None`` or ``0`` starts
             from the very first part. Must be non-negative. When paginating,
             pass the exact integer from a prior call's `[next_seq: N]` marker.

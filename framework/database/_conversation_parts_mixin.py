@@ -1005,6 +1005,53 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
 
+    async def get_first_conversation_part_contents(
+        self,
+        conversation_ids: Collection[str],
+        *,
+        part_type: str,
+        extra_metadata_contains: dict[str, Any],
+        content_limit: int,
+    ) -> dict[str, str | None]:
+        """Return the earliest matching active part content for each conversation in one query."""
+        if not conversation_ids:
+            return {}
+        if content_limit < 1:
+            raise ValueError("content_limit must be positive")
+
+        try:
+            async with self.async_session_factory() as session:
+                ranked_parts = (
+                    select(
+                        ConversationPart.conversation_id.label("conversation_id"),
+                        func.left(ConversationPart.content, content_limit).label("content"),
+                        func.row_number()
+                        .over(
+                            partition_by=ConversationPart.conversation_id,
+                            order_by=(
+                                ConversationPart.seq,
+                                ConversationPart.started_at,
+                                ConversationPart.id,
+                            ),
+                        )
+                        .label("part_rank"),
+                    )
+                    .where(
+                        ConversationPart.conversation_id.in_(conversation_ids),
+                        active_parts_filter(),
+                        ConversationPart.part_type == part_type,
+                        ConversationPart.extra_metadata.contains(extra_metadata_contains),
+                    )
+                    .subquery("first_conversation_parts")
+                )
+                result = await session.execute(
+                    select(ranked_parts.c.conversation_id, ranked_parts.c.content).where(ranked_parts.c.part_rank == 1)
+                )
+                return {str(conversation_id): content for conversation_id, content in result.all()}
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get first conversation part contents: {e}")
+            raise
+
     async def get_conversation_parts_around_seq(
         self,
         conversation_id: str,

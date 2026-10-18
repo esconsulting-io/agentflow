@@ -169,7 +169,9 @@ type-check: ## Run type checker (local)
 
 security: ## Run security tooling locally via uv
 	@echo -e "$(BLUE)Running security checks...$(NC)"
-	@$(UV_RUN) safety check --json
+	@set -eu; audit_requirements=$$(mktemp); trap 'rm -f "$$audit_requirements"' EXIT; \
+		uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$$audit_requirements"; \
+		$(UV_RUN) pip-audit --strict --no-deps --disable-pip --format json --requirement "$$audit_requirements"
 	@$(UV_RUN) bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high \
 		-f json -o bandit-report.json
 

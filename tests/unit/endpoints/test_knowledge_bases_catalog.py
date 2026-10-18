@@ -1,16 +1,20 @@
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
-from starlette.requests import Request
 
 from app.endpoints import knowledge_bases_catalog as catalog, shared as shared_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge_bases import KnowledgeBase
+from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
+
+
+def _request() -> Request:
+    return Request({"type": "http", "headers": []})
 
 
 def _user(*, admin: bool = False) -> AuthenticatedPrincipal:
@@ -46,8 +50,30 @@ def _agent():
     return SimpleNamespace(_db_agent_id="agent-db-id")
 
 
+@pytest.fixture(autouse=True)
+def isolate_owner_projection_boundary(monkeypatch):
+    # These route tests own signed-resource decisions and payloads; the owner
+    # projection has separate API/PostgreSQL and scaling coverage.
+    monkeypatch.setattr(catalog, "visible_knowledge_base_ids", AsyncMock(side_effect=lambda _req, _user, ids: ids))
+    monkeypatch.setattr(catalog, "knowledge_base_assignment_authorizer", AsyncMock(return_value=None))
+
+
+@pytest.fixture
+def count_database():
+    session = AsyncMock()
+    result = MagicMock()
+    result.mappings.return_value.all.return_value = [
+        {"id": "kb-1", "file_count": 0, "chunk_count": 0},
+        {"id": "kb-owned", "file_count": 0, "chunk_count": 0},
+    ]
+    session.execute.return_value = result
+    factory = MagicMock()
+    factory.return_value.__aenter__ = AsyncMock(return_value=session)
+    return SimpleNamespace(async_session_factory=factory)
+
+
 @pytest.mark.asyncio
-async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
+async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch, count_database):
     captured: dict[str, object] = {}
 
     async def _get_agent_by_id(agent_id: str):
@@ -55,7 +81,7 @@ async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
         return _agent()
 
     async def _get_database():
-        return object()
+        return count_database
 
     async def _list_knowledge_bases(**kwargs):
         captured.update(kwargs)
@@ -65,11 +91,13 @@ async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
     monkeypatch.setattr(catalog, "get_database", _get_database)
     monkeypatch.setattr(catalog, "list_knowledge_bases", _list_knowledge_bases)
 
-    result = await catalog.get_agent_knowledge_bases(id="MainAgent", current_user=_user())
+    result = await catalog.get_agent_knowledge_bases(request=_request(), id="MainAgent", current_user=_user())
 
     assert captured["agent_id"] == "agent-db-id"
     assert captured["enforce_read_policy"] is True
-    assert result == [{"id": "kb-1", "name": "Knowledge", "description": "Assigned KB"}]
+    assert result == [
+        {"id": "kb-1", "name": "Knowledge", "description": "Assigned KB", "file_count": 0, "chunk_count": 0}
+    ]
 
 
 @pytest.mark.asyncio
@@ -82,31 +110,40 @@ async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch: pytest.M
         AsyncMock(return_value=[KnowledgeBase(id="kb-denied", name="Denied", description=None)]),
     )
 
-    result = await catalog.get_agent_knowledge_bases(id="MainAgent", current_user=_scoped_user())
+    result = await catalog.get_agent_knowledge_bases(request=_request(), id="MainAgent", current_user=_scoped_user())
 
     assert result == []
 
 
 @pytest.mark.asyncio
-async def test_agent_kb_listing_uses_batched_owner_projection_for_selected_scope(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(
+    monkeypatch: pytest.MonkeyPatch, count_database
 ) -> None:
-    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "state": {}})
-    kb = KnowledgeBase(id="kb-local", name="Local", description="Account-owned")
-    visible = AsyncMock(return_value=[kb.id])
+    owner = ScopeRef(provider="external", scope_type="account", scope_id="account-1")
     monkeypatch.setattr(catalog, "get_agent_by_id", AsyncMock(return_value=_agent()))
-    monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(catalog, "list_knowledge_bases", AsyncMock(return_value=[kb]))
-    monkeypatch.setattr(catalog, "visible_knowledge_base_ids", visible)
-
-    result = await catalog.get_agent_knowledge_bases(
-        request=request,
-        id="MainAgent",
-        current_user=_user(admin=True),
+    monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=count_database))
+    monkeypatch.setattr(
+        catalog,
+        "list_knowledge_bases",
+        AsyncMock(
+            return_value=[
+                KnowledgeBase(
+                    id="kb-owned",
+                    name="Owned",
+                    description=None,
+                    owner_scope=owner,
+                )
+            ]
+        ),
     )
+    allows = AsyncMock(return_value=["kb-owned"])
+    monkeypatch.setattr(catalog, "visible_knowledge_base_ids", allows)
+    monkeypatch.setattr(catalog, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
 
-    assert result == [{"id": kb.id, "name": kb.name, "description": kb.description}]
-    visible.assert_awaited_once_with(request, ANY, [kb.id])
+    result = await catalog.get_agent_knowledge_bases(request=_request(), id="MainAgent", current_user=_scoped_user())
+
+    assert result == [{"id": "kb-owned", "name": "Owned", "description": None, "file_count": 0, "chunk_count": 0}]
+    assert allows.await_args.args[2] == ["kb-owned"]
 
 
 @pytest.mark.asyncio
@@ -126,12 +163,6 @@ async def test_agent_kb_assignment_validates_before_assigning_and_provisions(mon
         "get_authorized_kb_from_database",
         AsyncMock(return_value=KnowledgeBase(id="kb-1", name="Knowledge", description=None)),
     )
-    authorize_kb_assignment = AsyncMock()
-    monkeypatch.setattr(
-        catalog,
-        "knowledge_base_assignment_authorizer",
-        AsyncMock(return_value=authorize_kb_assignment),
-    )
     transaction = AsyncMock()
     monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
     runtime_cache = AsyncMock()
@@ -139,7 +170,7 @@ async def test_agent_kb_assignment_validates_before_assigning_and_provisions(mon
     monkeypatch.setattr(catalog, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     await catalog.attach_knowledge_base_to_agent(
-        id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
+        request=_request(), id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
     )
 
     transaction.assert_awaited_once_with(
@@ -147,7 +178,6 @@ async def test_agent_kb_assignment_validates_before_assigning_and_provisions(mon
         "agent-db-id",
         resource_type="knowledge_base",
         resource_id="kb-1",
-        authorize_kb_assignment=authorize_kb_assignment,
     )
     runtime_cache.assert_awaited_once_with(
         "agent-db-id",
@@ -178,6 +208,7 @@ async def test_agent_kb_assignment_rejects_globally_unavailable_kb(monkeypatch):
 
     with pytest.raises(HTTPException) as exc:
         await catalog.attach_knowledge_base_to_agent(
+            request=_request(),
             id="MainAgent",
             knowledge_base_id="kb-1",
             current_user=_user(admin=True),
@@ -201,6 +232,7 @@ async def test_agent_kb_attach_rejects_signed_scope_denial_without_mutation(monk
 
     with pytest.raises(HTTPException) as exc_info:
         await catalog.attach_knowledge_base_to_agent(
+            request=_request(),
             id="MainAgent",
             knowledge_base_id="kb-denied",
             current_user=_scoped_user(admin=True),
@@ -224,6 +256,7 @@ async def test_agent_kb_detach_rejects_signed_scope_denial_without_mutation(monk
 
     with pytest.raises(HTTPException) as exc_info:
         await catalog.detach_knowledge_base_from_agent(
+            request=_request(),
             id="MainAgent",
             knowledge_base_id="kb-denied",
             current_user=_scoped_user(admin=True),
@@ -245,6 +278,7 @@ async def test_agent_kb_detach_allows_an_unavailable_assigned_kb(monkeypatch: py
     monkeypatch.setattr(catalog, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     await catalog.detach_knowledge_base_from_agent(
+        request=_request(),
         id="MainAgent",
         knowledge_base_id="kb-1",
         current_user=_user(admin=True),
@@ -252,7 +286,7 @@ async def test_agent_kb_detach_allows_an_unavailable_assigned_kb(monkeypatch: py
 
     detach.assert_awaited_once()
     authorize.assert_awaited_once()
-    assert authorize.await_args.kwargs == {"write": True}
+    assert authorize.await_args.kwargs == {"request": ANY, "write": True}
     await detach.await_args.kwargs["unassign"]()
     db.unassign_knowledge_base.assert_awaited_once_with("agent-db-id", "kb-1")
 
@@ -292,7 +326,7 @@ async def test_agent_kb_assignment_409_leaves_assignment_unpersisted(monkeypatch
 
     with pytest.raises(HTTPException) as exc:
         await catalog.attach_knowledge_base_to_agent(
-            id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
+            request=_request(), id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
         )
 
     assert exc.value.status_code == 409
@@ -325,8 +359,10 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
         _kb_id: str,
         _current_user: AuthenticatedPrincipal,
         *,
+        request: Request,
         require_available: bool,
     ):
+        assert request.scope["type"] == "http"
         assert require_available is True
         return _Kb()
 
@@ -339,6 +375,7 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
     monkeypatch.setattr(catalog, "resolve_history_for_rewrite", _resolve_history_for_rewrite)
 
     result = await catalog.search_agent_knowledge_base(
+        http_request=_request(),
         request=catalog.KBSearchRequest(query="find renewal notes"),
         id="MainAgent",
         knowledge_base_id="kb-1",
@@ -376,7 +413,9 @@ async def test_agent_kb_search_results_carry_citation_identity(monkeypatch):
     async def _get_database():
         return _Db()
 
-    async def _get_authorized_kb_from_database(_kb_id, _current_user, *, require_available):  # noqa: ARG001
+    async def _get_authorized_kb_from_database(  # noqa: ARG001
+        _kb_id, _current_user, *, request: Request, require_available
+    ):
         return _Kb()
 
     async def _resolve_history_for_rewrite(**_kwargs):
@@ -388,6 +427,7 @@ async def test_agent_kb_search_results_carry_citation_identity(monkeypatch):
     monkeypatch.setattr(catalog, "resolve_history_for_rewrite", _resolve_history_for_rewrite)
 
     result = await catalog.search_agent_knowledge_base(
+        http_request=_request(),
         request=catalog.KBSearchRequest(query="find renewal notes", search_type="hybrid"),
         id="MainAgent",
         knowledge_base_id="kb-1",

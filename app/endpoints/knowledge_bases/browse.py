@@ -14,7 +14,7 @@ from framework.execution.scoped_runtime import (
 
 @router.get("/{id}/content")
 async def browse_kb_content(
-    request: Request = None,
+    request: Request,
     id: str = Path(...),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),

@@ -22,6 +22,7 @@ _DEPLOYED_REVISION_IDS = (
     "0223_merge_recovery_reconciliation",
     "0223_maintenance_workload_budget",
 )
+_MEMORY_EMBEDDING_PROVENANCE_REVISION = "0242_memory_embedding_provenance"
 
 
 def _script_directory() -> ScriptDirectory:
@@ -170,6 +171,12 @@ def test_exact_accounting_appends_to_the_deployed_chain_tip() -> None:
         step.revision.revision
         for step in script._upgrade_revs(_BYO_PRICING_AUTHORIZATION_REVISION, _DEPLOYED_TIP_REVISION)
     ] == [_EXACT_COST_REVISION, _EXECUTION_CHARGE_REVISION, _BYO_PRICING_AUTHORIZATION_REVISION]
+
+
+def test_memory_embedding_provenance_appends_to_the_current_head() -> None:
+    script = _script_directory()
+
+    assert _down_revisions(script.get_revision(_MEMORY_EMBEDDING_PROVENANCE_REVISION)) == ("0241_zero_priced_bindings",)
 
 
 def test_artifact_review_merge_runs_pending_backfill_after_database_telemetry() -> None:

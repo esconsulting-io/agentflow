@@ -1,6 +1,7 @@
 """One provider permission per prepared attempt, with no SQL lease during Redis I/O."""
 
 import asyncio
+from decimal import Decimal
 import uuid
 
 import sqlalchemy as sa
@@ -22,7 +23,8 @@ from framework.budget.funder_delivery import (
     enroll_funder_attempt_in_session,
     require_tenant,
 )
-from framework.budget.user_admission import lock_user_policy_in_session, require_user_admission_in_session
+from framework.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
+from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -62,10 +64,9 @@ def log_unenforced_budget(
 async def claim_unenforced_attempt(sessions: SessionFactory, attempt: ProviderDispatchAttempt) -> None:
     """Claim once without budget permission; retain spend and request reconciliation.
 
-    Unbound attempts use the existing unbound-ledger snapshot/triggers. Enabling
-    that tracking before dispatch prevents a previously initialized authority
-    from silently excluding this attempt. Bound attempts retain their binding,
-    including when the Redis reserve response was lost.
+    Disabling cap enforcement does not waive durable enrollment. A bound
+    attempt retains its captured hold even when the Redis reserve response is
+    lost; an unbound timeout would instead block the entire funding pool.
     """
     require_tenant(attempt.tenant_id)
     async with bounded_session(sessions) as session:
@@ -73,8 +74,9 @@ async def claim_unenforced_attempt(sessions: SessionFactory, attempt: ProviderDi
             (
                 await session.execute(
                     sa.text("""
-            SELECT phase, budget_subject_key, budget_period_start FROM provider_attempt_evidence
-            WHERE attempt_id=:id AND tenant_name=:tenant AND usage_event_key=:key FOR UPDATE
+            SELECT p.phase, p.budget_subject_key, p.budget_period_start, b.attempt_id AS binding_id
+            FROM provider_attempt_evidence p LEFT JOIN funder_attempt_bindings b USING(attempt_id)
+            WHERE p.attempt_id=:id AND p.tenant_name=:tenant AND p.usage_event_key=:key FOR UPDATE OF p
         """),
                     {"id": uuid.UUID(attempt.attempt_id), "tenant": attempt.tenant_id, "key": attempt.usage_event_key},
                 )
@@ -84,20 +86,24 @@ async def claim_unenforced_attempt(sessions: SessionFactory, attempt: ProviderDi
         )
         if row["phase"] != "pre_dispatch":
             raise AuthorityConflict("Attempt dispatch permission was already consumed")
+        if row["binding_id"] is None:
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "admission_did_not_authorize_dispatch"},
+            )
+            await session.commit()
+            raise AuthorityUnavailable("Provider dispatch requires a durable funder binding even with caps disabled")
         await session.execute(
             sa.text("""
-            UPDATE funder_authorities AS a SET
-                reconciled_at=NULL,
-                track_legacy=CASE WHEN b.attempt_id IS NULL THEN true ELSE a.track_legacy END,
-                legacy_dirty=CASE WHEN b.attempt_id IS NULL THEN true ELSE a.legacy_dirty END,
-                status=CASE WHEN b.attempt_id IS NULL THEN 'rebuilding' ELSE a.status END
-            FROM (SELECT CAST(:id AS uuid) AS id) AS request
-            LEFT JOIN funder_attempt_bindings b ON b.attempt_id=request.id
+            UPDATE funder_authorities AS a SET reconciled_at=NULL
             WHERE a.tenant_name=:tenant AND a.subject_key=:subject AND a.period_start=:period
                 AND a.status<>'retired'
         """),
             {
-                "id": attempt.attempt_id,
                 "tenant": attempt.tenant_id,
                 "subject": row["budget_subject_key"],
                 "period": row["budget_period_start"],
@@ -172,6 +178,12 @@ async def admit_prepared_attempt(
         await _admit_prepared_attempt(sessions, authority, attempt, fence, enforce=enforce)
     except AuthorityConflict:
         raise
+    except sa.exc.DBAPIError:
+        # The failed admission transaction has rolled back. This invocation
+        # never returned dispatch permission; retain a no-spend outcome rather
+        # than leaving its prepared attempt stranded after a lock timeout.
+        await await_cancellation_safe(_reject_before_dispatch(sessions, attempt))
+        raise
     except (ReservationDenied, AuthorityUnavailable) as exc:
         if enforce:
             raise
@@ -203,8 +215,9 @@ async def _admit_prepared_attempt(
 ) -> None:
     """Return provider permission only after reserve + a single durable dispatch CAS.
 
-    The attempt must contain a positive captured reservation. Chat holds are
-    request estimates, not certified worst-case spend bounds. A lost
+    The attempt must contain a captured reservation; a chat priced at zero
+    holds zero. Chat holds are request estimates, not certified worst-case
+    spend bounds. A lost
     reserve reply is not permission: a no-spend transition fences this owner and
     the existing delivery worker releases any hold idempotently. An `existing`
     reservation belongs to another invocation and never authorizes a replay.
@@ -229,8 +242,8 @@ async def _admit_prepared_attempt(
             raise AuthorityConflict("Admission requires an unclaimed pre-dispatch attempt")
         raw_snapshot = row["evidence"]["dispatch_evidence"].get("price_snapshot")
         snapshot = AttemptPriceSnapshot.from_payload(raw_snapshot) if raw_snapshot is not None else None
-        if snapshot is None or snapshot.ceiling_usd <= 0:
-            raise AuthorityConflict("Admission requires a positive captured request reservation")
+        if snapshot is None or (snapshot.conservative and snapshot.ceiling_usd <= 0):
+            raise AuthorityConflict("Admission requires a captured request reservation")
         if not snapshot.conservative:
             from framework.billing.request_price_ceiling import estimate_chat_reservation
 
@@ -255,11 +268,12 @@ async def _admit_prepared_attempt(
             fence=fence,
         )
         try:
-            await require_user_admission_in_session(session, funding=funding, period_start=fence.period_start)
+            user_cap = await user_cap_in_session(session, funding=funding)
         except AuthorityConflict:
             raise
         except (ReservationDenied, AuthorityUnavailable) as exc:
             if not enforce:
+                user_cap = None
                 log_unenforced_budget(
                     tenant_id=attempt.tenant_id,
                     attempt_id=attempt.attempt_id,
@@ -279,6 +293,36 @@ async def _admit_prepared_attempt(
                 raise
         await session.commit()
     try:
+        if funding.principal_type == "human" and funding.user_id is not None:
+            # Track users even when their cap is disabled. Financial charging
+            # remains solely on the funder; this is an additional limit.
+            user_result = await UserRedisCounter(authority.redis).reserve(
+                UserCounter(fence.shard, fence.period_start, funding.user_id),
+                attempt_id,
+                digest,
+                snapshot.ceiling_usd,
+                user_cap if user_cap is not None else Decimal("90071992.54740991"),
+                enforce=enforce and user_cap is not None,
+            )
+            if user_result == "applied_over_cap" and not enforce:
+                log_unenforced_budget(
+                    tenant_id=attempt.tenant_id,
+                    attempt_id=attempt.attempt_id,
+                    reason="user_capacity",
+                    accounting_available=True,
+                )
+            logger.info(
+                "User budget reservation recorded in Redis",
+                event="user_budget_redis_reservation_recorded",
+                data={
+                    "tenant_id": attempt.tenant_id,
+                    "attempt_id": attempt.attempt_id,
+                    "period": str(fence.period_start),
+                    "result": user_result,
+                    "chat_budget_enforcement_enabled": enforce,
+                    "user_cap_enabled": user_cap is not None,
+                },
+            )
         if enforce:
             reserved = await authority.reserve(fence, attempt_id, digest, snapshot.ceiling_usd)
         else:
@@ -310,7 +354,8 @@ async def _admit_prepared_attempt(
                 fence=fence,
             )
             try:
-                await require_user_admission_in_session(session, funding=funding, period_start=fence.period_start)
+                if await user_cap_in_session(session, funding=funding) != user_cap:
+                    raise AuthorityUnavailable("User cap changed during admission; retry with current policy")
             except AuthorityConflict:
                 raise
             except (ReservationDenied, AuthorityUnavailable) as exc:

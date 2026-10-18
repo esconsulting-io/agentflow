@@ -12,12 +12,14 @@ unscoped search) live under ``/knowledge-bases/*`` in
 
 from __future__ import annotations
 
+from typing import Annotated, Any
+
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
+from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
-    request_scope_kwargs,
     resolve_history_for_rewrite,
     visible_knowledge_base_ids,
 )
@@ -32,7 +34,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.execution.scoped_runtime import runtime_resource_decisions, runtime_resource_is_enabled
 from framework.knowledge.search_contract import score_kind_for_search
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -77,12 +79,13 @@ def _require_agent_db_id(agent, agent_label: str) -> str:
 @router.get(
     "/agents/{id}/knowledge-bases",
     summary="List Agent Knowledge Bases",
+    description="List readable attached knowledge bases with original-file and published-chunk counts.",
 )
 async def get_agent_knowledge_bases(
-    request: Request = None,
-    id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
+    request: Request,
+    id: Annotated[str, Path(description="The agent ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> list[dict[str, Any]]:
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
@@ -106,7 +109,30 @@ async def get_agent_knowledge_bases(
         if kb.id not in visible_ids:
             continue
         visible.append(_kb_to_dict(kb))
-    return visible
+    if not visible:
+        return []
+    denied_files = [
+        identifier
+        for (kind, identifier), decision in runtime_resource_decisions(current_user).items()
+        if kind == "managed_file" and decision.enabled is False
+    ]
+    async with db.async_session_factory() as session:
+        rows = await read_catalog_rows(
+            session,
+            where_clause="WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))",
+            params={
+                "kb_ids": [kb["id"] for kb in visible],
+                "limit": len(visible),
+                "offset": 0,
+                "denied_files": denied_files,
+            },
+        )
+    counts_by_id = {row["id"]: row for row in rows}
+    return [
+        {**kb, "file_count": counts["file_count"], "chunk_count": counts["chunk_count"]}
+        for kb in visible
+        if (counts := counts_by_id.get(kb["id"])) is not None
+    ]
 
 
 @router.post(
@@ -115,7 +141,7 @@ async def get_agent_knowledge_bases(
     response_model=MessageResponse,
 )
 async def attach_knowledge_base_to_agent(
-    request: Request = None,
+    request: Request,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -127,9 +153,9 @@ async def attach_knowledge_base_to_agent(
     kb = await get_authorized_kb_from_database(
         knowledge_base_id,
         current_user,
+        request=request,
         write=True,
         require_available=True,
-        **request_scope_kwargs(request),
     )
     _require_runtime_kb_access(kb, current_user)
     authorize_kb_assignment = await knowledge_base_assignment_authorizer(request, current_user)
@@ -151,7 +177,7 @@ async def attach_knowledge_base_to_agent(
     response_model=MessageResponse,
 )
 async def detach_knowledge_base_from_agent(
-    request: Request = None,
+    request: Request,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -163,8 +189,8 @@ async def detach_knowledge_base_from_agent(
     kb = await get_authorized_kb_from_database(
         knowledge_base_id,
         current_user,
+        request=request,
         write=True,
-        **request_scope_kwargs(request),
     )
     _require_runtime_kb_access(kb, current_user)
     await detach_agent_resource(
@@ -182,8 +208,8 @@ async def detach_knowledge_base_from_agent(
     summary="Search a Knowledge Base scoped to an Agent",
 )
 async def search_agent_knowledge_base(
+    http_request: Request,
     request: KBSearchRequest,
-    http_request: Request = None,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -201,8 +227,8 @@ async def search_agent_knowledge_base(
     kb = await get_authorized_kb_from_database(
         knowledge_base_id,
         current_user,
+        request=http_request,
         require_available=True,
-        **request_scope_kwargs(http_request),
     )
     history = await resolve_history_for_rewrite(
         conversation_id=request.conversation_id,

@@ -43,9 +43,12 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
+from framework.execution.scoped_runtime import (
+    runtime_managed_file_is_enabled,
+    runtime_resource_is_enabled,
+)
 from framework.knowledge.access_policy import can_read_knowledge_base
-from framework.knowledge.citation_locator import parse_kb_document_locator
+from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.kb_source_objects import (
@@ -54,6 +57,8 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
+from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
+from framework.knowledge.source_text import SourceTextReference
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
@@ -89,6 +94,7 @@ RAW_TEXT_ATTACHMENT_TYPES = frozenset({".txt", ".md", ".csv", ".json", ".html"})
 MAX_KB_DOCUMENT_READ_CHARS = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS
 MAX_FILE_WRITE_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_WRITE_CHARS", "262144"))
 MAX_FILE_PATH_CHARS = 512
+MAX_KB_SOURCE_URI_CHARS = 4096
 MAX_FILE_MAX_LINES = 10000
 MAX_KB_DOCUMENT_BYTES = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES
 MAX_KB_DOCUMENT_LINE_CHARS = 1024
@@ -110,6 +116,7 @@ DISALLOWED_PATH_PARTS = {"..", ".env", ".git", "__pycache__"}
 ALLOWED_DIRECTORY_PATTERNS = get_args(DirectoryPattern)
 
 FileToolPath = Annotated[str, Field(min_length=1, max_length=MAX_FILE_PATH_CHARS)]
+KBSourceURI = Annotated[str, Field(min_length=1, max_length=MAX_KB_SOURCE_URI_CHARS)]
 FileToolContent = Annotated[str, Field(max_length=MAX_FILE_WRITE_CHARS)]
 FileToolMaxLines = Annotated[int, Field(ge=0, le=MAX_FILE_MAX_LINES)]
 FileToolStartLine = Annotated[int, Field(ge=1, le=MAX_FILE_START_LINE)]
@@ -349,8 +356,9 @@ async def _read_kb_document(
     if not agent_id:
         raise ToolError(tool_name=tool_name, message="Agent context required for KB document access")
 
+    principal = get_auth_principal()
     if not runtime_resource_is_enabled(
-        get_auth_principal(),
+        principal,
         resource_type="knowledge_base",
         resource_name=kb_id,
         resource_id=kb_id,
@@ -365,45 +373,53 @@ async def _read_kb_document(
     assigned_kb_ids = await db.get_knowledge_bases(agent_id)
     if kb_id not in assigned_kb_ids:
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-    from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
-
-    if not await runtime_visible_knowledge_base_scope([kb_id]):
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-
     matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
     kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
-    if kb is None or not can_read_knowledge_base(
+    if kb is None:
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    if not runtime_principal_can_read_knowledge_base(principal, kb_id, getattr(kb, "owner_scope", None)):
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    if not can_read_knowledge_base(
         kb,
         user_id=get_user_id(),
         is_tenant_admin=get_is_tenant_admin(),
     ):
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
-    reference = await lookup_kb_document_reference(
-        kb_id=kb_id,
-        document_id=document_id,
-        file_path=None,
-    )
+    try:
+        reference = await lookup_kb_document_reference(
+            kb_id=kb_id,
+            document_id=document_id,
+            file_path=None,
+            source_is_readable=lambda source_id, source_file: runtime_managed_file_is_enabled(
+                principal,
+                kb_id=kb_id,
+                document_id=source_id,
+                resource_name=source_file,
+            ),
+        )
+    except KBSourceObjectIntegrityError as exc:
+        raise ToolError(
+            tool_name=tool_name,
+            message="KB document source text is unavailable. Reindex the knowledge base.",
+        ) from exc
     if reference is None:
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-    if not runtime_managed_file_is_enabled(
-        get_auth_principal(),
-        kb_id=kb_id,
-        document_id=reference["document_id"],
-        resource_name=str(reference.get("source_file") or reference.get("file_path") or document_id),
-    ):
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-
     tenant = get_tenant_id()
     if not tenant:
         raise ToolError(tool_name=tool_name, message="Tenant context required for KB document access")
+    source_text = (
+        SourceTextReference.model_validate_json(reference["source_text"]) if "source_text" in reference else None
+    )
     try:
         source_object = await read_kb_source_object(
             tenant_id=tenant,
             kb_id=kb_id,
             document_id=document_id,
-            s3_key=reference.get("s3_key"),
+            s3_key=source_text.object_key if source_text is not None else reference.get("s3_key"),
             max_bytes=MAX_KB_DOCUMENT_BYTES,
+            expected_size_bytes=source_text.size_bytes if source_text is not None else None,
+            expected_checksum_sha256=source_text.checksum_sha256 if source_text is not None else None,
             s3_service_factory=get_s3_service,
         )
     except KBSourceObjectTooLargeError as exc:
@@ -437,7 +453,11 @@ async def _read_kb_document(
     from framework.knowledge.sources.file import extract_file_bytes
 
     try:
-        text = await extract_file_bytes(content_bytes, source_name=source_name)
+        text = (
+            content_bytes.decode("utf-8")
+            if source_text is not None
+            else await extract_file_bytes(content_bytes, source_name=source_name)
+        )
     except UnicodeDecodeError:
         raise ToolError(tool_name=tool_name, message="KB document is not UTF-8 text") from None
     except Exception as exc:  # noqa: BLE001 - normalize parser-specific failures at the tool boundary
@@ -485,12 +505,20 @@ async def _read_kb_document(
         f"**Knowledge Base Document:** {reference['file_path']}",
         f"**KB ID:** {kb_id}",
         f"**Document ID:** {reference['document_id']}",
-        f"**Size:** {len(content_bytes):,} bytes",
+        f"**{'Extracted text size' if source_text is not None else 'Size'}:** {len(content_bytes):,} bytes",
         f"**Lines:** {start_line}-{end_index} of {len(source_lines)}",
-        "",
-        "**Content:**",
-        text,
     ]
+    if page_lines:
+        citation = {
+            "type": "kb_document",
+            "url": build_kb_document_locator(kb_id, reference["document_id"]),
+            "file": reference.get("file_name") or Path(reference["file_path"]).name,
+            "kb_name": kb.name,
+            "start_line": str(start_line),
+            "end_line": str(end_index),
+        }
+        header_lines.append(f"**Citation:** {json.dumps(citation, ensure_ascii=False)}")
+    header_lines.extend(["", "**Content:**", text])
     if truncated:
         header_lines.append(f"... [content truncated to first {MAX_KB_DOCUMENT_READ_CHARS} chars] ...")
     if has_more_lines:
@@ -537,19 +565,23 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
     label="Read Knowledge Base Document",
     description=(
         "Read source text from an assigned knowledge base using only a "
-        "kb://<kb_id>/<document_id> URI copied unchanged from a knowledge-base search result's `source` field. "
+        "kb://<kb_id>/<document_id> URI copied unchanged from retrieval or the KB catalog's `source` field. "
         "Never construct document IDs from filenames or slugs. "
         "Large sources are automatically truncated to the model's available context; use max_lines and start_line "
         "for smaller sequential reads. "
+        "Verify the requested file's identity; a matching title does not prove originality. "
+        "Copy the returned Citation unchanged, including its line bounds; "
+        "never invent a chunk ID or line range. "
+        "Continue reading when the returned lines do not establish the requested fact. "
         "This tool cannot read workspace files, attachments, or query results."
     ),
     tags=["read", "kb", "knowledge_base"],
     group="Agent Capabilities",
-    icon="aws_s3",
+    icon="database",
     evictable=True,
 )
 async def read_kb_document(
-    source: FileToolPath,
+    source: KBSourceURI,
     max_lines: FileToolMaxLines = 0,
     start_line: FileToolStartLine = 1,
 ) -> str:
@@ -558,7 +590,7 @@ async def read_kb_document(
         source,
         field_name="source",
         tool_name="read_kb_document",
-        max_chars=MAX_FILE_PATH_CHARS,
+        max_chars=MAX_KB_SOURCE_URI_CHARS,
         required=True,
         reject_surrounding_whitespace=True,
     )

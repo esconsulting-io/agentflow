@@ -25,6 +25,176 @@ from tests.integration.test_funder_cutover import cutover_stack, historical_even
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
+async def test_incomplete_tenant_does_not_block_healthy_tenant(monkeypatch):
+    from framework.database.connection import get_current_tenant, tenant_context
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
+    async with (
+        cutover_stack(monkeypatch) as (broken, _, _, _, authority),
+        cutover_stack(monkeypatch) as (healthy, _, _, _, _),
+    ):
+        async with broken() as session:
+            await session.execute(sa.text("DELETE FROM budget_policy_active"))
+            await session.commit()
+        factories = {"es437-incomplete": broken, "es437-healthy": healthy}
+        monkeypatch.setattr(worker, "get_async_session", lambda: factories[get_current_tenant()]())
+        token = worker._authority.set(authority)
+
+        async def run(tenant):
+            async with tenant_context(tenant):
+                return await worker._reconcile(tenant, {})
+
+        try:
+            blocked, ready = await asyncio.gather(*(run(tenant) for tenant in factories))
+            assert blocked["initialization"]["reason"] == "policy_inconsistent"
+            assert blocked["initialization"]["ready"] is False
+            assert ready["initialization"]["ready"] is True
+            assert ready["initialization"]["tenant_name"] == "es437-healthy"
+            async with broken() as session:
+                assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
+            async with healthy() as session:
+                row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+                assert row["tenant_name"] == "es437-healthy"
+        finally:
+            worker._authority.reset(token)
+            async with healthy() as session:
+                rows = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().all()
+            for row in rows:
+                keys = [key async for key in authority.redis.scan_iter(match=f"{fence_from_row(row).prefix}:*")]
+                if keys:
+                    await authority.redis.delete(*keys)
+
+
+@pytest.mark.parametrize("historical_spend", ["0", "0.63000001"])
+async def test_worker_initializes_missing_registered_policy_before_enrollment(monkeypatch, historical_spend):
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.extensions import budget_context as registry
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    template = "extension-" + uuid.uuid4().hex
+    context = tenant_budget_context("es268-disposable").model_copy(update={"policy_template_id": template})
+    monkeypatch.setattr(registry, "_policy_template_defaults", {template: BudgetPolicyDocument(monthly_cap_usd="137")})
+    from unittest.mock import AsyncMock
+
+    from framework.budget import funder_enrollment
+
+    monkeypatch.setattr(funder_enrollment, "resolve_budget_primary_context", AsyncMock(return_value=context))
+    async with cutover_stack(monkeypatch) as (sessions, _, _, fixture_fence, authority):
+        if historical_spend != "0":
+            await historical_event(
+                sessions, replace(fixture_fence, subject_key=canonical_budget_subject_key(context)), historical_spend
+            )
+        results = await asyncio.gather(
+            reconcile_missing_tenant_budget(sessions, authority),
+            reconcile_missing_tenant_budget(sessions, authority),
+            return_exceptions=True,
+        )
+        assert "initialized" in results
+        assert all(
+            result in ("initialized", "existing") or isinstance(result, AuthorityUnavailable) for result in results
+        )
+        async with sessions() as session:
+            row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+            assert row["policy_template_id"] == template
+            current = fence_from_row(row)
+            before = await session.scalar(sa.text("SELECT to_jsonb(a) FROM funder_authorities a"))
+        try:
+            assert current.cap_usd == Decimal("137")
+            assert (await authority.read(current)).settled_usd == Decimal(historical_spend)
+            assert await reconcile_missing_tenant_budget(sessions, authority) == "existing"
+            async with sessions() as session:
+                assert await session.scalar(sa.text("SELECT to_jsonb(a) FROM funder_authorities a")) == before
+        finally:
+            keys = [key async for key in authority.redis.scan_iter(match=f"{current.prefix}:*")]
+            if keys:
+                await authority.redis.delete(*keys)
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, delivered):
+    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+    from framework.budget.funder_policy_changes import deliver_due_policy_changes
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_store import append_budget_policy_version_in_session
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
+    async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
+        assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
+        async with database.begin() as conn:
+
+            def upgrade(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    importlib.import_module("migrations.versions.0214_budget_change_audit").upgrade()
+
+            await conn.run_sync(upgrade)
+        async with sessions() as session:
+            policy = await append_budget_policy_version_in_session(
+                session,
+                policy_id="default",
+                document=BudgetPolicyDocument(monthly_cap_usd=Decimal("500")),
+                expected_lock_version=1,
+                updated_by_user_id="qa",
+            )
+            await session.commit()
+        if delivered:
+            assert await deliver_due_policy_changes(sessions, authority) == {"applied": 1}
+        async with sessions() as session:
+            before = await session.scalar(sa.text("SELECT to_jsonb(a) FROM funder_authorities a"))
+            assert before["policy_digest"] != policy.digest
+        assert await reconcile_missing_tenant_budget(sessions, authority) == "existing"
+        from framework.budget.initialization_status import inspect_budget_initialization
+
+        status = await inspect_budget_initialization(
+            sessions,
+            context=tenant_budget_context("es268-disposable"),
+            environment=config.settings.ENVIRONMENT,
+            period_start=datetime.now(timezone.utc).date().replace(day=1),
+            live_reader=authority.read,
+        )
+        assert status.ready is delivered
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT to_jsonb(a) FROM funder_authorities a")) == before
+            current = fence_from_row(
+                (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+            )
+        keys = [key async for key in authority.redis.scan_iter(match=f"{current.prefix}:*")]
+        if keys:
+            await authority.redis.delete(*keys)
+
+
+@pytest.mark.parametrize("mismatch", ["cap", "policy", "retired", "shard", "override", "scope"])
+async def test_existing_enrollment_still_rejects_real_identity_mismatch(monkeypatch, mismatch):
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
+    async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+        assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
+        async with sessions() as session:
+            original = fence_from_row(
+                (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+            )
+            mutations = {
+                "cap": "cap_usd=99",
+                "policy": "policy_template_id='other'",
+                "retired": "status='retired'",
+                "shard": "environment='other'",
+                "override": "has_cap_override=true",
+                "scope": "cap_scope_provider='other',cap_scope_type='account',cap_scope_id='other'",
+            }
+            await session.execute(sa.text("UPDATE funder_authorities SET " + mutations[mismatch]))
+            await session.commit()
+        try:
+            with pytest.raises(AuthorityUnavailable):
+                await reconcile_missing_tenant_budget(sessions, authority)
+        finally:
+            keys = [key async for key in authority.redis.scan_iter(match=f"{original.prefix}:*")]
+            if keys:
+                await authority.redis.delete(*keys)
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("legacy_phase", ["dispatchable", "unknown", "settled"])
 async def test_worker_initializes_existing_spend_then_recovers_without_reset(monkeypatch, interrupted, legacy_phase):
@@ -33,7 +203,6 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
     from tests.integration.test_durable_attempt_evidence import record
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "dev-next")
-    monkeypatch.setattr(config, "AGENTFLOW_INSTALLATION_ID", "local-development")
     async with cutover_stack(monkeypatch, legacy_cutoff=False) as (sessions, database, _, fence, authority):
         fence = replace(
             fence,
@@ -128,6 +297,7 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
                 worker._reconcile("es268-disposable", {}), worker._reconcile("es268-disposable", {})
             )
             assert [result["enrollment"] for result in results] == ["existing", "existing"]
+            assert all(result["initialization"]["ready"] for result in results)
             async with sessions() as session:
                 after = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
                 assert fence_from_row(after) == current

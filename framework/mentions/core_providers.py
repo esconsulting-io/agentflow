@@ -9,6 +9,7 @@ from framework.attachments import get_attachment_metadata, search_attachment_fil
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_context
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases.registry import list_knowledge_bases
 from framework.mentions.models import (
     MentionDefinition,
@@ -93,6 +94,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             if (
                 match is None
                 or ref_id not in visible_ids
+                or not runtime_principal_can_read_owner(principal, match.owner_scope)
                 or not runtime_resource_is_enabled(
                     principal,
                     resource_type="knowledge_base",
@@ -130,7 +132,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         normalized_query = query.casefold().strip()
         results: list[MentionOption] = []
         for kb in knowledge_bases:
-            if kb.id not in visible_ids:
+            if kb.id not in visible_ids or not runtime_principal_can_read_owner(current_user, kb.owner_scope):
                 continue
             if not runtime_resource_is_enabled(
                 current_user,

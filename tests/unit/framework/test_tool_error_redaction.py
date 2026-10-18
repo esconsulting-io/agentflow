@@ -1,8 +1,12 @@
+import re
+
 import pytest
 
 from framework.exceptions import ToolError
 
 pytestmark = pytest.mark.unit
+
+_TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
 
 
 def test_tool_error_info_redacts_message_and_context_secrets():
@@ -244,3 +248,58 @@ def test_error_payload_from_exception_redacts_exception_messages():
         "error_type": "RuntimeError",
         "error_message": "request failed with api_key=[REDACTED]",
     }
+
+
+def test_redact_text_returns_text_at_the_bound_unchanged():
+    from framework.security.redaction import redact_text
+
+    text = "a" * 4096
+
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("length", "max_chars"),
+    [
+        (4097, 4096),  # one past the default bound
+        (100_001, 100_000),  # marker room is sized from the length, not the smaller omitted count
+        (99, 50),  # two-digit length
+        (100, 50),  # three-digit length: the marker grows
+        (100, 25),  # room for one kept character
+        (203, 128),  # 99 omitted
+        (204, 128),  # 100 omitted: the count grows a digit
+        (1974, 1000),  # 999 omitted
+        (1975, 1000),  # 1000 omitted
+    ],
+)
+def test_redact_text_truncation_fits_max_chars_and_counts_what_was_cut(length, max_chars):
+    from framework.security.redaction import redact_text
+
+    text = "a" * length
+    bounded = redact_text(text, max_chars=max_chars)
+
+    marker = _TRUNCATION_MARKER.search(bounded)
+    assert marker is not None, bounded
+    kept = bounded[: marker.start()]
+    assert len(bounded) <= max_chars
+    assert text.startswith(kept)
+    assert int(marker.group(1)) == length - len(kept)
+
+
+@pytest.mark.parametrize("max_chars", [0, 1, 20, 24])
+def test_redact_text_bound_too_small_for_the_marker_keeps_a_plain_prefix(max_chars):
+    """``...<truncated 100 chars>`` is 24 characters; smaller bounds still cap the output."""
+    from framework.security.redaction import redact_text
+
+    text = "abcdefghij" * 10
+
+    assert redact_text(text, max_chars=max_chars) == text[:max_chars]
+
+
+def test_redact_text_redacts_before_truncating_and_counts_the_redacted_text():
+    """Cutting first would keep ``sk-AAAAAAA``, too short for the key pattern to redact."""
+    from framework.security.redaction import redact_text
+
+    text = "a" * 29 + " sk-" + "A" * 40 + " " + "b" * 200
+
+    assert redact_text(text, max_chars=64) == "a" * 29 + " [REDACTED]...<truncated 201 chars>"

@@ -8,11 +8,12 @@ Leverages the legacy RestrictedPython infrastructure for safety.
 import ast
 import json
 import re
+import sys
 from typing import Any
 
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from framework.security.redaction import redact_text, truncate_text
 from framework.tools.secure_executor import SecureExecutor
 from framework.utils.validation import require_int_range
 from tools.data.load_data import quote_duckdb_identifier, require_duckdb_identifier
@@ -80,11 +81,16 @@ def _bound_result(value: Any) -> Any:
         encoded = str(value)
     if len(encoded) <= MAX_RESULT_CHARS:
         return value
+    return _truncated_result(type(value).__name__, encoded)
+
+
+def _truncated_result(original_type: str, encoded: str) -> dict[str, Any]:
+    preview, omitted_chars = truncate_text(redact_text(encoded, max_chars=sys.maxsize), max_chars=MAX_RESULT_CHARS)
     return {
         "truncated": True,
-        "original_type": type(value).__name__,
-        "preview": redact_text(encoded, max_chars=MAX_RESULT_CHARS),
-        "omitted_chars": len(encoded) - MAX_RESULT_CHARS,
+        "original_type": original_type,
+        "preview": preview,
+        "omitted_chars": omitted_chars,
     }
 
 
@@ -239,12 +245,7 @@ def python_analysis(
             # Parse last JSON blob (SecureExecutor already prints json.dumps(result))
             json_tail = output_lines[-1]
             if len(json_tail) > MAX_RESULT_CHARS:
-                final_result = {
-                    "truncated": True,
-                    "original_type": "json",
-                    "preview": redact_text(json_tail, max_chars=MAX_RESULT_CHARS),
-                    "omitted_chars": len(json_tail) - MAX_RESULT_CHARS,
-                }
+                final_result = _truncated_result("json", json_tail)
             else:
                 try:
                     final_result = json.loads(json_tail)

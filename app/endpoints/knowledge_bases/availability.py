@@ -22,8 +22,8 @@ class KnowledgeBaseAvailabilityUpdate(BaseModel):
 
 @router.patch("/{id}/availability", summary="Set Knowledge Base Availability")
 async def update_knowledge_base_availability(
+    http_request: Request,
     request: KnowledgeBaseAvailabilityUpdate,
-    http_request: Request = None,
     id: UUID = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
@@ -37,6 +37,7 @@ async def update_knowledge_base_availability(
         current_user,
         request=http_request,
         write=True,
+        management=True,
     )
     db = await get_database()
     try:

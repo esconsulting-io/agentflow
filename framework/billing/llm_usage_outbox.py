@@ -430,7 +430,7 @@ class LlmUsageOutboxPayload:
             if any(value is not None for value in charge_identity.values()):
                 raise ValueError("record_llm_usage payload cannot contain billing identity without an execution charge")
         else:
-            for field_name in ("installation_id", "billing_scope_id", "credential_version_id"):
+            for field_name in ("billing_scope_id", "credential_version_id"):
                 if charge_identity[field_name] is None:
                     raise ValueError(f"record_llm_usage payload execution charge requires {field_name}")
             if self._has_rate_card_allocation:

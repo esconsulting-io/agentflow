@@ -45,6 +45,7 @@ async def test_availability_update_preserves_assignments_and_invalidates_runtime
     monkeypatch.setattr(availability, "invalidate_tenant_runtime_caches", runtime_invalidation)
 
     response = await availability.update_knowledge_base_availability(
+        SimpleNamespace(),
         availability.KnowledgeBaseAvailabilityUpdate(available=False),
         id="kb-1",
         current_user=_admin(),
@@ -78,6 +79,7 @@ async def test_idempotent_availability_retry_repairs_cache_invalidation(monkeypa
     monkeypatch.setattr(availability, "invalidate_tenant_runtime_caches", runtime_invalidation)
 
     response = await availability.update_knowledge_base_availability(
+        SimpleNamespace(),
         availability.KnowledgeBaseAvailabilityUpdate(available=True),
         id="kb-1",
         current_user=_admin(),
@@ -101,6 +103,7 @@ async def test_availability_update_returns_not_found_for_missing_knowledge_base(
 
     with pytest.raises(HTTPException) as exc_info:
         await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
             availability.KnowledgeBaseAvailabilityUpdate(available=False),
             id="missing-kb",
             current_user=_admin(),
@@ -121,6 +124,7 @@ async def test_availability_update_returns_conflict_for_quarantined_knowledge_ba
 
     with pytest.raises(HTTPException) as exc_info:
         await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
             availability.KnowledgeBaseAvailabilityUpdate(available=True),
             id="kb-1",
             current_user=_admin(),
@@ -139,6 +143,7 @@ async def test_availability_update_rejects_non_admin_before_database_access(monk
 
     with pytest.raises(HTTPException) as exc_info:
         await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
             availability.KnowledgeBaseAvailabilityUpdate(available=False),
             id="kb-1",
             current_user=_admin(),
@@ -163,6 +168,7 @@ async def test_availability_update_rejects_signed_scope_denial_before_database_w
 
     with pytest.raises(HTTPException) as exc_info:
         await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
             availability.KnowledgeBaseAvailabilityUpdate(available=False),
             id="kb-denied",
             current_user=_admin(),

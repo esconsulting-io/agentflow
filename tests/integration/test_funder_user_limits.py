@@ -14,12 +14,44 @@ from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import deliver_funder_events
+from framework.budget.user_reconciliation import reconcile_users
 from framework.database.migration_models import UserBudgetConfig
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_cutover import cutover_stack, historical_event
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+async def user_baseline(sessions, authority, fence):
+    assert await reconcile_users(
+        sessions, authority, tenant_id="es268-disposable", shard=fence.shard, period_start=fence.period_start
+    )
+
+
+@pytest.mark.parametrize("cap,denied", [("6.50", False), ("6.49", True)])
+async def test_user_admission_counts_multiple_adjustments_once_and_excludes_other_users(monkeypatch, cap, denied):
+    async with recovery_stack(monkeypatch, user_cap=Decimal(cap)) as (sessions, _, context, fence, authority):
+        event = await historical_event(sessions, fence, "3", user_id="qa")
+        other = await historical_event(sessions, fence, "100", user_id="other")
+        async with sessions() as session:
+            for event_id, amount in ((event, "2"), (event, "0.5"), (other, "100")):
+                await session.execute(
+                    sa.text("""
+                    INSERT INTO llm_usage_adjustments
+                        (adjustment_key,usage_event_id,amount_usd,currency,actor_id,reason,adjustment_digest)
+                    VALUES (:key,:event,:amount,'USD','qa','correction',repeat('a',64))
+                """),
+                    {"key": uuid.uuid4().hex, "event": event_id, "amount": Decimal(amount)},
+                )
+            await session.commit()
+        await user_baseline(sessions, authority, fence)
+        attempt = await prepared(context)
+        if denied:
+            with pytest.raises(ReservationDenied, match="user_capacity"):
+                await admit_prepared_attempt(sessions, authority, attempt, fence)
+        else:
+            assert await admit_prepared_attempt(sessions, authority, attempt, fence)
 
 
 async def test_cutoff_never_exempts_already_enrolled_unresolved_calls(monkeypatch):
@@ -55,6 +87,7 @@ async def test_cutoff_never_exempts_already_enrolled_unresolved_calls(monkeypatc
                 )
                 == 0
             )
+        await user_baseline(sessions, authority, fence)
         denied = await prepared(context)
         with pytest.raises(ReservationDenied, match="user_capacity"):
             await admit_prepared_attempt(sessions, authority, denied, fence)
@@ -88,6 +121,7 @@ async def test_legacy_cutoff_allows_chat_but_preserves_user_cap_and_settlement(m
         target = await cutover_funder(
             sessions, authority, fence, actor="qa", reason="legacy exposure accepted", writers_quiesced=True
         )
+        await user_baseline(sessions, authority, target)
         first = await prepared(context, ceiling=Decimal("0.50"))
         await admit_prepared_attempt(sessions, authority, first, target)
         assert (await authority.read(target)).reserved_usd == Decimal("0.50")
@@ -171,10 +205,11 @@ async def test_user_without_override_uses_saved_policy_default(monkeypatch):
 
 
 async def test_unenrolled_unknown_user_attempt_cannot_be_treated_as_headroom(monkeypatch):
-    async with recovery_stack(monkeypatch, user_cap=Decimal("100")) as (sessions, _, context, fence, authority):
+    async with recovery_stack(monkeypatch, user_cap=Decimal("1")) as (sessions, _, context, fence, authority):
         await prepared(context, dispatchable=True)
+        await user_baseline(sessions, authority, fence)
         attempt = await prepared(context)
-        with pytest.raises(AuthorityUnavailable, match="User exposure"):
+        with pytest.raises(ReservationDenied, match="user_capacity"):
             await admit_prepared_attempt(sessions, authority, attempt, fence)
 
 
@@ -220,6 +255,7 @@ async def test_existing_user_spend_survives_cutover_and_denies_only_user_capacit
         target = await cutover_funder(
             sessions, authority, fence, actor="qa", reason="existing user limits and spend", writers_quiesced=True
         )
+        await user_baseline(sessions, authority, target)
         attempt = await prepared(context)
         with pytest.raises(ReservationDenied, match="user_capacity"):
             await admit_prepared_attempt(sessions, authority, attempt, target)
@@ -267,7 +303,7 @@ async def test_user_cap_lowered_during_workspace_reserve_blocks_dispatch(monkeyp
             return result
 
         monkeypatch.setattr(authority, "reserve", lower_cap_after_reserve)
-        with pytest.raises(ReservationDenied):
+        with pytest.raises(AuthorityUnavailable, match="User cap changed"):
             await admit_prepared_attempt(sessions, authority, attempt, fence)
         await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
         state = await authority.read(fence)

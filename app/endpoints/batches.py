@@ -20,6 +20,7 @@ from app.endpoints.files import submit_uploaded_batch_file
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
+    count_kb_ingest_outcomes,
     count_results,
     delete_job,
     get_failed_items,
@@ -127,6 +128,7 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
     public = dict(metadata_dict)
     public.pop("webhook_secret", None)
     public.pop("knowledge_base_scope", None)
+    public.pop("budget_context", None)
     config = public.get("config")
     if isinstance(config, dict):
         public_config = dict(config)
@@ -157,6 +159,7 @@ def _to_status_response(job: dict) -> JobStatusResponse:
         started_at=job["started_at"].isoformat() if job.get("started_at") else None,
         completed_at=job["completed_at"].isoformat() if job.get("completed_at") else None,
         error=job.get("error"),
+        failed_items=None,
         metadata=_public_metadata(job.get("metadata")),
     )
 
@@ -493,7 +496,13 @@ async def get_batch_status(
                     data={"job_id": batch_id, "error_type": type(exc).__name__},
                 )
 
-    return _to_status_response(job)
+    response = _to_status_response(job)
+    if metadata.get("operation") == "kb_ingest":
+        outcomes = await count_kb_ingest_outcomes(batch_id)
+        response.failed_items = outcomes["failed_items"]
+        response.empty_items = outcomes["empty_items"]
+        response.indexed_items = outcomes["indexed_items"]
+    return response
 
 
 async def _batch_status_events(batch_id: str, *, current_user: AuthenticatedPrincipal, poll_interval: float):

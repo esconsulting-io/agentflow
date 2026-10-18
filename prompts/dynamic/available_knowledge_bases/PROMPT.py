@@ -7,9 +7,15 @@ by the per-call ``get_knowledge_bases()`` scope contextvar.
 
 from __future__ import annotations
 
-from framework.context.tool_context import get_is_tenant_admin, get_knowledge_base_scope, get_knowledge_bases
+from framework.context.tool_context import (
+    get_auth_principal,
+    get_is_tenant_admin,
+    get_knowledge_base_scope,
+    get_knowledge_bases,
+)
 from framework.evals.context import active_prompt_fixture_set
 from framework.evals.dispatcher import get_fixture_initial_state_value
+from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import (
@@ -46,7 +52,10 @@ async def _list_readable_knowledge_bases(*, db, agent_id: str, scope: list[str] 
     from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
     visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in catalog]))
-    return [kb for kb in catalog if kb.id in visible_ids]
+    principal = get_auth_principal()
+    return [
+        kb for kb in catalog if kb.id in visible_ids and runtime_principal_can_read_owner(principal, kb.owner_scope)
+    ]
 
 
 def _knowledge_base_scope_key() -> str:

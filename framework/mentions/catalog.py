@@ -69,10 +69,10 @@ def _with_availability(definition: MentionDefinition, enabled: bool | None) -> M
     return definition if enabled is None else definition.model_copy(update={"is_enabled": enabled})
 
 
-async def list_mention_types(db, *, enabled_only: bool = False) -> list[MentionDefinition]:
-    custom_rows = await db.list_db_mention_types()
+async def list_mention_types(db, *, enabled_only: bool = False, session=None) -> list[MentionDefinition]:
+    custom_rows = await db.list_db_mention_types(session=session)
     definitions = [*get_builtin_mention_definitions(), *(_row_to_definition(row) for row in custom_rows)]
-    availability_by_key = await db.list_db_mention_type_availability()
+    availability_by_key = await db.list_db_mention_type_availability(session=session)
     definitions = [
         _with_availability(definition, availability_by_key.get(definition.key)) for definition in definitions
     ]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from framework.knowledge.scope_policy import (
@@ -7,6 +9,7 @@ from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeProjection,
     owner_scope_from_columns,
+    runtime_principal_can_read_owner,
     scope_refs_from_runtime_path,
 )
 from framework.plugins.contracts import ScopeRef
@@ -127,3 +130,55 @@ def test_signed_runtime_path_parser_denies_invalid_paths() -> None:
         )
         == ()
     )
+
+
+def test_runtime_owner_ceiling_treats_omitted_scope_as_ownerless_only() -> None:
+    principal = SimpleNamespace(runtime_provider=None, runtime_scope_path=())
+
+    assert runtime_principal_can_read_owner(principal, None) is True
+    assert runtime_principal_can_read_owner(principal, DOWNTOWN) is False
+
+
+def test_runtime_owner_ceiling_allows_ancestors_and_local_but_not_siblings_or_unknowns() -> None:
+    principal = SimpleNamespace(
+        runtime_provider="xplor",
+        runtime_scope_path=(
+            {"provider": "xplor", "scopeType": "product", "scopeId": "product-1"},
+            {"provider": "xplor", "scopeType": "hq", "scopeId": "national-hq"},
+            {"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},
+        ),
+    )
+
+    assert runtime_principal_can_read_owner(principal, PRODUCT) is True
+    assert runtime_principal_can_read_owner(principal, DOWNTOWN) is True
+    assert runtime_principal_can_read_owner(principal, AIRPORT) is False
+    assert runtime_principal_can_read_owner(principal, None) is False
+
+
+def test_runtime_owner_ceiling_denies_a_malformed_nonempty_path() -> None:
+    principal = SimpleNamespace(
+        runtime_provider="xplor",
+        runtime_scope_path=({"provider": "xplor", "scopeType": "account"},),
+    )
+
+    assert runtime_principal_can_read_owner(principal, DOWNTOWN) is False
+    assert runtime_principal_can_read_owner(principal, None) is False
+
+
+def test_loaded_kb_read_policy_checks_exact_saved_ids_within_the_owner_path() -> None:
+    from framework.context.tool_context import clear_context, set_knowledge_base_scope
+    from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
+
+    set_knowledge_base_scope(
+        KnowledgeBaseScopeProjection(
+            authority=KnowledgeBaseScopeAuthority((PRODUCT, NATIONAL_HQ, DOWNTOWN)),
+            effective_kb_ids=frozenset({"local"}),
+            exact_projection=True,
+            runtime=True,
+        )
+    )
+    try:
+        assert runtime_principal_can_read_knowledge_base(None, "local", DOWNTOWN)
+        assert not runtime_principal_can_read_knowledge_base(None, "not-granted", NATIONAL_HQ)
+    finally:
+        clear_context()
