@@ -106,7 +106,9 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
     monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", documents)
     monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_query", AsyncMock(return_value=[1.0] + [0.0] * 1023))
     partition = MemoryScopePartition("external:account:athens")
-    created = await memory_service.create_memory(user_id, "initial fact", "archival", partition=partition)
+    result = await memory_service.create_memory(user_id, "initial fact", "archival", partition=partition)
+    assert result.outcome == "created"
+    created = result.memory
     await memory_service.apply_memory_operations(
         user_id,
         [MemoryOperation(action="update", id=created.id, scope="user", content="updated fact")],
