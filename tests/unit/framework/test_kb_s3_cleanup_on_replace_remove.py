@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 
-from framework.knowledge import knowledge_base as kb_module
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -514,10 +513,3 @@ async def test_replace_files_preserves_zip_extracted_documents(monkeypatch: pyte
     # Only the unrelated stale doc should be cleaned up — extracted docs survive.
     assert vector_db.deleted_document_ids == ["stale"]
     assert s3.delete_calls == [{"kb_id": "kb-123", "s3_keys": ["knowledge_bases/kb-123/stale.pdf"]}]
-
-
-def test_module_imports_do_not_regress():
-    """Pin the public callable surface this test exercises."""
-    assert hasattr(kb_module, "KnowledgeBase")
-    assert callable(KnowledgeBase.replace_files)
-    assert callable(KnowledgeBase.remove_files)

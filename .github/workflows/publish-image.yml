@@ -82,6 +82,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Docker Buildx
@@ -153,6 +154,23 @@ jobs:
           docker push "${{ steps.image.outputs.image }}"
           docker push "${{ steps.image.outputs.latest_image }}"
 
+      - name: Resolve dev migration mode
+        id: dev-migration-mode
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DEPLOY_ENV == 'dev'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          migration_mode="compatible"
+          zero_sha="0000000000000000000000000000000000000000"
+
+          if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "$zero_sha" ] || \
+            ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- 'migrations/versions/*.py'; then
+            migration_mode="strict-maintenance"
+          fi
+
+          echo "migration_mode=$migration_mode" >> "$GITHUB_OUTPUT"
+
       - name: Trigger dev deploy
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DEPLOY_ENV == 'dev'
         uses: esconsulting-io/actions/workflow-dispatch@main
@@ -162,7 +180,7 @@ jobs:
           workflow: terraform-deploy.yml
           ref: main
           inputs-json: >-
-            {"environment":"dev","image_tag":"${{ steps.image.outputs.image_tag }}"}
+            {"environment":"dev","image_tag":"${{ steps.image.outputs.image_tag }}","migration_mode":"${{ steps.dev-migration-mode.outputs.migration_mode }}"}
           wait: "true"
           timeout-seconds: "5400"
 

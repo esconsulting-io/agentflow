@@ -42,14 +42,6 @@ def test_content_update_rejects_neither_content_nor_ops() -> None:
         ArtifactContentUpdate.model_validate({"expectedVersion": 1})
 
 
-def test_content_update_accepts_content_only() -> None:
-    body = ArtifactContentUpdate.model_validate({"content": {"a": 1}, "expectedVersion": 2})
-
-    assert body.ops is None
-    assert body.content == {"a": 1}
-    assert body.expected_version == 2
-
-
 def test_content_update_rejects_expected_version_with_ops() -> None:
     with pytest.raises(ValidationError, match="only valid with 'content'"):
         ArtifactContentUpdate.model_validate(

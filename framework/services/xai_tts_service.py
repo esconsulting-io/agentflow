@@ -11,16 +11,15 @@ import uuid
 
 import httpx
 
+from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.execution_charges import ExecutionCharge, as_estimated_ceiling
 from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch_attempt
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardStoreError,
-    get_effective_rate_card,
     price_provider_rate_card,
 )
 from framework.context.tool_context import get_tenant_id
-from framework.control_database import ControlDatabaseError, configured_installation_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import (
     LLMUsageAccountingError,
@@ -48,7 +47,7 @@ class XAITTSExecutionPlan:
     """Immutable billing identity and rate card captured before xAI dispatch."""
 
     api_key: str
-    installation_id: str
+    installation_id: str | None
     billing_scope_id: str
     credential_version_id: str
     effective_at: datetime
@@ -113,13 +112,8 @@ async def resolve_xai_tts_execution_plan(tenant_id: str | None) -> XAITTSExecuti
         )
     effective_at = datetime.now(timezone.utc)
     try:
-        installation_id = configured_installation_id()
-        rate_card = await get_effective_rate_card(
-            provider="xai",
-            billing_scope_id=credentials.billing_scope_id,
-            effective_at=effective_at,
-        )
-    except (ControlDatabaseError, ProviderRateCardStoreError, RuntimeError, ValueError) as exc:
+        rate_card = code_catalog_rate_card(model=XAI_TTS_MODEL, provider="xai", operation=XAI_TTS_OPERATION)
+    except (ProviderRateCardStoreError, RuntimeError, ValueError) as exc:
         logger.error(
             "Authoritative xAI TTS pricing could not be captured",
             event="podcast_episode.tts_pricing_unavailable",
@@ -137,7 +131,7 @@ async def resolve_xai_tts_execution_plan(tenant_id: str | None) -> XAITTSExecuti
 
     return XAITTSExecutionPlan(
         api_key=api_key,
-        installation_id=installation_id,
+        installation_id=None,
         billing_scope_id=credentials.billing_scope_id,
         credential_version_id=credentials.credential_version_id,
         effective_at=effective_at,
@@ -166,6 +160,7 @@ async def synthesize_xai_tts_segment(
         raise ToolError("xAI TTS credentials changed before provider dispatch.", tool_name=_TOOL_NAME)
     effective_usage_event_key = usage_event_key or f"xai_tts:{uuid.uuid4().hex}"
     provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+        context=usage_context,
         tenant_id=effective_tenant_id,
         model=XAI_TTS_MODEL,
         usage_event_key=effective_usage_event_key,

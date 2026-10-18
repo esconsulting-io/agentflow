@@ -44,19 +44,14 @@ def enrich_with_source_metadata(
     results: list[tuple[Document, float]],
     semantic_results: list[tuple[Document, float]],
     keyword_results: list[tuple[Document, float]],
-    get_doc_id_fn=None,
 ) -> list[tuple[Document, float]]:
     """
     Enrich fused search results with source metadata (semantic/keyword/both).
 
     Metadata is always a dict — no Pydantic model branching needed.
     """
-    if get_doc_id_fn:
-        sem_ids = {get_doc_id_fn(d) for d, _ in semantic_results}
-        kw_ids = {get_doc_id_fn(d) for d, _ in keyword_results}
-    else:
-        sem_ids = {d.id for d, _ in semantic_results}
-        kw_ids = {d.id for d, _ in keyword_results}
+    sem_ids = {d.id for d, _ in semantic_results}
+    kw_ids = {d.id for d, _ in keyword_results}
 
     # Build per-source score lookups
     sem_scores: dict[str, dict] = {}

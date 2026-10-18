@@ -167,7 +167,7 @@ async def test_returns_plain_string_not_dict_and_includes_seq_prefix():
         result = await spc.search_past_conversations("renewal", **_runtime_kwargs())
 
     assert isinstance(result, str)
-    assert '[Conversation] title="Renewal chat" id="conv_abc"' in result
+    assert '[Conversation] id="conv_abc" title="Renewal chat"' in result
     # Each rendered message line carries the underlying part seq from ``_seq``.
     assert "[seq:10 | User] When does Acme renewal close?" in result
     assert "[seq:11 | Assistant] Acme renewal closes Q3 this year." in result
@@ -315,7 +315,7 @@ async def test_render_drops_failed_matches_and_consumes_overfetched_candidates()
         )
 
     # Exactly three rendered sections — failures were skipped, not counted.
-    assert result.count('[Conversation] title="Renewal chat"') == 3
+    assert result.count("[Conversation] id=") == 3
     # The three successful matches are the last three (conv_2, conv_3, conv_4).
     assert 'id="conv_0"' not in result
     assert 'id="conv_1"' not in result

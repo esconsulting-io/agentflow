@@ -41,28 +41,6 @@ _summarize_model_council = get_summarizer("model_council")
 _summarize_model_election = get_summarizer("model_election")
 
 
-def test_inline_artifacts_do_not_auto_open_sidebar():
-    from framework.artifacts.defaults import _DEFAULTS
-
-    assert _DEFAULTS["magazine"].display_mode == "inline"
-    assert _DEFAULTS["magazine"].auto_open == "never"
-    assert _DEFAULTS["podcast_episode"].display_mode == "inline"
-    assert _DEFAULTS["podcast_episode"].auto_open == "never"
-
-
-def test_artifact_decorator_rejects_retired_canvas_display_mode():
-    with pytest.raises(ValueError, match="display_mode must be one of"):
-
-        @artifact(
-            artifact_type="retired_canvas_artifact",
-            label="Retired canvas artifact",
-            description="Used to verify that canvas is no longer an accepted display mode.",
-            display_mode="canvas",
-        )
-        def _summarize(_content: dict) -> dict:
-            return {}
-
-
 def test_artifact_decorator_requires_exact_backend_route_ownership():
     with pytest.raises(ValueError, match="must exactly match backend_actions"):
 
@@ -146,14 +124,6 @@ def test_model_council_is_tool_driven_not_xml_streamed():
 
 def test_model_election_is_tool_driven_not_xml_streamed():
     default = get_artifact_default("model_election")
-
-    assert default is not None
-    assert default.supports_streaming is False
-    assert default.auto_open == "on_complete"
-
-
-def test_draft_plan_is_tool_driven_not_global_xml_streamed():
-    default = get_artifact_default("draft_plan")
 
     assert default is not None
     assert default.supports_streaming is False
@@ -565,11 +535,6 @@ def _by_name() -> dict:
 
 
 class TestArtifactDefaults:
-    def test_all_expected_types_registered(self):
-        defaults = _by_name()
-        for name in EXPECTED_ARTIFACTS:
-            assert name in defaults, f"Missing artifact default: {name}"
-
     def test_calendar_artifact_is_not_registered_in_core(self):
         # The Syncly meetings/calendar domain lives in the extension repo;
         # core registers no calendar artifact type.
@@ -582,23 +547,19 @@ class TestArtifactDefaults:
         for field, value in expected.items():
             assert getattr(spec, field) == value, f"{name}.{field}: expected {value!r}, got {getattr(spec, field)!r}"
 
-    def test_all_summarizers_resolve(self):
-        from framework.artifacts.summarizers import _SUMMARIZERS
-
-        for name in EXPECTED_ARTIFACTS:
-            assert name in _SUMMARIZERS, f"{name} summarizer not registered"
-
-    def test_active_framework_artifacts_target_main_agent(self):
+    def test_customer_artifacts_target_main_agent(self):
         missing = sorted(
             name
             for name, spec in _by_name().items()
-            if name != "draft_artifact_renderer" and spec.default_agents and "MainAgent" not in spec.default_agents
+            if name not in {"draft_artifact_renderer", "draft_skill", "draft_tool"}
+            and spec.default_agents
+            and "MainAgent" not in spec.default_agents
         )
 
         assert missing == []
 
     def test_custom_artifact_draft_targets_dedicated_authoring_agent(self):
-        assert _by_name()["draft_artifact_renderer"].default_agents == ["ArtifactAuthorAgent"]
+        assert _by_name()["draft_artifact_renderer"].default_agents == ["ArtifactAuthorAgent", "ResourceAuthorAgent"]
 
     def test_specialist_artifacts_target_specialist_agents(self):
         defaults = _by_name()
@@ -609,19 +570,6 @@ class TestArtifactDefaults:
         missing = sorted(name for name, spec in _by_name().items() if spec.default_agents and not spec.body.strip())
 
         assert missing == []
-
-    def test_tool_owned_artifact_specs_reject_direct_xml_authoring(self):
-        defaults = _by_name()
-        expectations = {
-            "draft_plan": "planning capability",
-            "model_council": "model_council",
-            "model_election": "model_election",
-        }
-
-        for name, owner in expectations.items():
-            body = defaults[name].body.lower()
-            assert owner in body
-            assert "do not emit" in body
 
     def test_magazine_declares_progress_updates(self):
         magazine = _by_name()["magazine"]

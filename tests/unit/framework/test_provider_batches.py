@@ -29,11 +29,24 @@ from framework.batch.provider_batches import (
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.identity.principal import PrincipalRef
 from framework.llm.litellm_service import ProviderChargePlan
-from framework.llm.model_registry import ReasoningConfig
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.mark.parametrize("entrypoint", ["validate", "submit"])
+async def test_funder_admission_blocks_native_batch_before_model_resolution_or_provider_io(monkeypatch, entrypoint):
+    resolve = AsyncMock(side_effect=AssertionError("must fail before model or credential resolution"))
+    monkeypatch.setattr(provider_batches, "_resolved_batch_model", resolve)
+    request = CompletionRequest(items=[{"text": "hello"}], model="openai/gpt-4.1-mini")
+    with pytest.raises(ProviderBatchError, match="no provider submission"):
+        if entrypoint == "validate":
+            await provider_batches.validate_provider_batch_request(request, "qa")
+        else:
+            await provider_batches.submit_provider_batch(job_id="old-queued-job", request=request, tenant_id="qa")
+    resolve.assert_not_awaited()
+
 
 _BATCH_OWNER_ID = PrincipalRef(
     provider="auth0",
@@ -226,142 +239,6 @@ class _BatchPollClient:
         if not self._responses:
             raise AssertionError("unexpected provider GET")
         return self._responses.pop(0)
-
-
-async def test_validate_provider_batch_request_resolves_tenant_model_without_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[dict[str, Any]] = []
-
-    async def _resolve_tenant_model(tenant_id: str, model: str, *, allow_fallback: bool):
-        calls.append(
-            {
-                "tenant_id": tenant_id,
-                "model": model,
-                "allow_fallback": allow_fallback,
-            }
-        )
-        return SimpleNamespace(model="openai/gpt-4.1")
-
-    async def _require_api_key(*, provider: str, model: str, tenant_id: str | None) -> str:
-        assert provider == "openai"
-        assert model == "openai/gpt-4.1"
-        assert tenant_id == "tenant-a"
-        return "sk-test"
-
-    monkeypatch.setattr(provider_batches, "resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr(provider_batches, "_require_api_key", _require_api_key)
-
-    await provider_batches.validate_provider_batch_request(
-        _request(model="tenant-default-model", operation="sentiment"),
-        tenant_id="tenant-a",
-    )
-
-    assert calls == [
-        {
-            "tenant_id": "tenant-a",
-            "model": "tenant-default-model",
-            "allow_fallback": False,
-        }
-    ]
-
-
-async def test_validate_provider_batch_request_uses_tenant_default_when_model_is_omitted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[dict[str, Any]] = []
-
-    async def _resolve_tenant_model(tenant_id: str, model: str, *, allow_fallback: bool):
-        calls.append(
-            {
-                "tenant_id": tenant_id,
-                "model": model,
-                "allow_fallback": allow_fallback,
-            }
-        )
-        return SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")
-
-    async def _require_api_key(*, provider: str, model: str, tenant_id: str | None) -> str:
-        assert provider == "anthropic"
-        assert model == "anthropic/claude-sonnet-4-20250514"
-        assert tenant_id == "tenant-a"
-        return "sk-ant-test"
-
-    monkeypatch.setattr(provider_batches, "resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr(provider_batches, "_require_api_key", _require_api_key)
-
-    await provider_batches.validate_provider_batch_request(
-        _request(model=None, operation="sentiment"),
-        tenant_id="tenant-a",
-    )
-
-    assert calls == [
-        {
-            "tenant_id": "tenant-a",
-            "model": provider_batches.DEFAULT_TOOL_LLM_MODEL,
-            "allow_fallback": True,
-        }
-    ]
-
-
-async def test_submit_provider_batch_uses_resolved_tenant_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _resolve_tenant_model(tenant_id: str, model: str, *, allow_fallback: bool):
-        assert tenant_id == "tenant-a"
-        assert model == "tenant-default-model"
-        assert allow_fallback is False
-        return SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")
-
-    async def _submit_anthropic_batch(**kwargs: Any) -> dict[str, Any]:
-        request = kwargs["request"]
-        assert request.model == "anthropic/claude-sonnet-4-20250514"
-        assert [item.custom_id for item in kwargs["work_items"]] == ["item_0"]
-        return {
-            "provider": "anthropic",
-            "model": request.model,
-            "provider_batch_id": "msgbatch_123",
-            "provider_status": "in_progress",
-        }
-
-    monkeypatch.setattr(provider_batches, "resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr(provider_batches, "_submit_anthropic_batch", _submit_anthropic_batch)
-
-    submission = await provider_batches.submit_provider_batch(
-        job_id="job-1",
-        request=_request(model="tenant-default-model", operation="purpose"),
-        tenant_id="tenant-a",
-    )
-
-    assert submission.provider_metadata["provider"] == "anthropic"
-    assert submission.provider_metadata["model"] == "anthropic/claude-sonnet-4-20250514"
-    assert submission.provider_metadata["provider_batch_id"] == "msgbatch_123"
-    assert submission.provider_metadata["item_count"] == 1
-
-
-async def test_validate_provider_batch_request_rejects_unsupported_provider() -> None:
-    with pytest.raises(ProviderBatchError, match="not supported"):
-        await provider_batches.validate_provider_batch_request(_request(model="cohere/command-r"), tenant_id=None)
-
-
-async def test_validate_provider_batch_request_rejects_reasoning_instead_of_silently_dropping_it() -> None:
-    with pytest.raises(ProviderBatchError, match="does not yet support canonical reasoning controls"):
-        await provider_batches.validate_provider_batch_request(
-            _request(reasoning=ReasoningConfig(mode="effort", effort="high")),
-            tenant_id=None,
-        )
-
-
-async def test_vertex_provider_batch_is_rejected_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    create_file = AsyncMock()
-    monkeypatch.setattr(provider_batches.litellm, "acreate_file", create_file)
-
-    with pytest.raises(ProviderBatchError, match="not supported"):
-        await provider_batches.submit_provider_batch(
-            job_id="job-1",
-            request=_request(model="vertex_ai/gemini-2.5-flash"),
-            tenant_id=None,
-        )
-
-    create_file.assert_not_awaited()
 
 
 async def test_sentiment_operation_builds_json_work_item() -> None:
@@ -569,9 +446,14 @@ async def test_litellm_submission_maps_authoritative_bad_request_to_not_accepted
     monkeypatch.setattr(provider_batches.litellm, "acreate_file", AsyncMock(side_effect=rejection))
 
     with pytest.raises(provider_batches.ProviderBatchNotAcceptedError, match="invalid batch payload"):
-        await provider_batches.submit_provider_batch(
+        request = _request(model="openai/gpt-4.1-mini")
+        items, response_format = provider_batches.build_provider_batch_work_items(request)
+        await provider_batches._submit_litellm_batch(
+            provider="openai",
             job_id="job-1",
-            request=_request(model="openai/gpt-4.1-mini"),
+            request=request,
+            work_items=items,
+            response_format=response_format,
             tenant_id=None,
         )
 
@@ -1335,11 +1217,6 @@ async def test_production_provider_batch_rejects_tenantless_dispatch_before_clai
 ) -> None:
     from framework.llm import litellm_service
 
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
     mark_processing = AsyncMock()
     monkeypatch.setattr(processor, "mark_processing", mark_processing)
     submit = AsyncMock()

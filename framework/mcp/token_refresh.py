@@ -31,7 +31,7 @@ from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fe
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import McpCredentialRecord
 from framework.mcp.models import McpServerRecord, parse_oauth_expires_at
-from framework.mcp.oauth_flow import apply_client_authentication
+from framework.mcp.oauth_flow import McpOauthFlowError, apply_client_authentication, discover_authorization_server
 from framework.mcp.service import McpService, McpServiceError
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
@@ -147,6 +147,30 @@ def _is_definitive_invalid_grant(response: httpx.Response) -> bool:
     return False
 
 
+def _safe_oauth_error_code(response: httpx.Response) -> str:
+    """Expose only known protocol codes, never provider text or credential material."""
+    try:
+        body = response.json()
+    except ValueError:
+        return "unrecognized"
+    code = body.get("error") if isinstance(body, dict) else None
+    # Do not log error_description, error_uri, headers, or an arbitrary error
+    # string: providers can echo tokens in any of those fields.
+    if isinstance(code, str) and code in {
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "invalid_target",
+        "server_error",
+        "temporarily_unavailable",
+    }:
+        return code
+    return "unrecognized"
+
+
 def _next_payload_from_refresh(
     *,
     token: OAuthToken,
@@ -180,6 +204,8 @@ def _next_payload_from_refresh(
         "resource": previous_payload.get("resource"),
         "token_endpoint": previous_payload.get("token_endpoint"),
     }
+    if "grant_types_supported" in previous_payload:
+        payload["grant_types_supported"] = previous_payload["grant_types_supported"]
     if "expires_at" in tokens:
         # Defensive: McpService re-parses, but fail here with a clearer error.
         parse_oauth_expires_at(tokens["expires_at"])
@@ -226,6 +252,52 @@ async def _perform_refresh(
     payload = current.plaintext_payload()
     if not isinstance(payload, dict):
         raise McpTokenRefreshError("MCP OAuth credential payload is malformed")
+    # Legacy grants predate the capability snapshot. Resolve once under the
+    # same single-flight lock, then fence the write against reconnect/rotation.
+    if current.refreshable and "grant_types_supported" not in payload:
+        issuer = payload.get("authorization_server")
+        if isinstance(issuer, str) and issuer:
+            try:
+                async with asyncio.timeout(5):
+                    discovered = await discover_authorization_server(
+                        server, authorization_server_url=issuer, client=http
+                    )
+            except (McpOauthFlowError, TimeoutError):
+                # A metadata outage is not evidence that an existing refresh
+                # grant is unusable. Preserve the old refresh path and retry
+                # discovery at the next expiry rather than persist a guess.
+                logger.warning(
+                    "OAuth refresh capability discovery unavailable",
+                    event="mcp.oauth.capability_unavailable",
+                    data={"server_id": server.id},
+                )
+            else:
+                grants = discovered.grant_types_supported
+                payload["grant_types_supported"] = list(grants) if grants is not None else None
+                refreshed_capability = current.refreshable and (grants is None or "refresh_token" in grants)
+                updated = await McpService.update_credential(
+                    server_id=server.id,
+                    credential_id=current.id,
+                    auth_type="oauth",
+                    payload=payload,
+                    status="active",
+                    background_safe=current.background_safe,
+                    refreshable=refreshed_capability,
+                    expected_oauth_grant_id=current.oauth_grant_id,
+                    session=session,
+                )
+                if updated is None:
+                    raise McpTokenRefreshError("OAuth credential changed while its capabilities were resolving")
+                current = updated
+    grants = payload.get("grant_types_supported")
+    if not current.refreshable or (grants is not None and "refresh_token" not in grants):
+        if not oauth_token_needs_refresh(current, skew_seconds=0):
+            return current
+        if not await _mark_needs_reauth(server=server, credential=current, session=session):
+            raise McpTokenRefreshError("OAuth credential changed while its token was expiring")
+        raise McpReauthRequiredError(
+            server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
+        )
     tokens = payload.get("tokens")
     refresh_token = tokens.get("refresh_token") if isinstance(tokens, dict) else None
     if not isinstance(refresh_token, str) or not refresh_token:
@@ -256,6 +328,18 @@ async def _perform_refresh(
             await client.aclose()
 
     if response.status_code != 200:
+        oauth_error = _safe_oauth_error_code(response)
+        logger.warning(
+            "MCP OAuth token endpoint rejected refresh",
+            event="mcp.oauth.refresh_rejected",
+            data={
+                "server_id": server.id,
+                "credential_scope": current.credential_scope,
+                "http_status": response.status_code,
+                "oauth_error": oauth_error,
+                "reason": reason,
+            },
+        )
         if _is_definitive_invalid_grant(response):
             marked = await _mark_needs_reauth(server=server, credential=current, session=session)
             if not marked:
@@ -263,7 +347,9 @@ async def _perform_refresh(
             raise McpReauthRequiredError(
                 server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
             )
-        raise McpTokenRefreshError(f"OAuth token refresh failed: HTTP {response.status_code}")
+        raise McpTokenRefreshError(
+            f"OAuth token refresh failed: HTTP {response.status_code} (oauth_error={oauth_error})"
+        )
 
     try:
         token = OAuthToken.model_validate_json(response.content)
@@ -411,7 +497,7 @@ async def _await_other_refresh(
             raise McpReauthRequiredError(
                 server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
             )
-        if _expires_beyond_skew(current, skew_seconds=_DEFAULT_SKEW_SECONDS):
+        if _expires_beyond_skew(current, skew_seconds=_DEFAULT_SKEW_SECONDS if current.refreshable else 0):
             return current
         if asyncio.get_event_loop().time() >= deadline:
             # Holder stalled or its lock expired; surface a transient error so the

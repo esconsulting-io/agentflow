@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.eval import judge as eval_judge
-from scripts.eval.judge_prompts import JUDGE_RUBRIC, JUDGE_SYSTEM_PROMPT
 
 pytestmark = [pytest.mark.unit]
 
@@ -130,39 +129,6 @@ def test_neutralize_markdown_horizontal_rules_keeps_later_sections():
     assert neutralized.count("[markdown section break]") == 2
     assert "Northwind Trading" in neutralized
     assert "Acme Corp" in neutralized
-
-
-def test_judge_prompt_requires_full_response_read_before_incomplete():
-    assert "{actual_response_outline}" in JUDGE_RUBRIC
-    assert "do not invent omissions" in JUDGE_RUBRIC.lower()
-    assert "short, readable critique" in JUDGE_RUBRIC
-    assert "Do **not** open with a field-by-field" in JUDGE_RUBRIC
-    assert "Do not inventory or fail on UUIDs" in JUDGE_RUBRIC
-    assert "Write a short, readable critique a human can scan" in JUDGE_SYSTEM_PROMPT
-    assert 'Never set `primary_failure` to "incomplete" for an item you can quote' in JUDGE_RUBRIC
-    assert "Read the entire actual_response before judging completeness" in JUDGE_SYSTEM_PROMPT
-    assert "markdown horizontal rule" in JUDGE_SYSTEM_PROMPT
-    assert "[markdown section break]" in JUDGE_RUBRIC
-    assert "They do **not** end `actual_response`" in JUDGE_RUBRIC
-    instructions_end = JUDGE_RUBRIC.index("## Inputs")
-    response_start = JUDGE_RUBRIC.index("<actual_response>")
-    assert instructions_end < response_start
-
-
-def test_judge_prompt_treats_missing_record_fields_as_grounded_absence():
-    assert "honest absence is not hallucination" in JUDGE_RUBRIC.lower()
-    assert "Do not require a dedicated tool per missing field" in JUDGE_RUBRIC
-    assert 'Never use `primary_failure` = "hallucination" for honest absence reporting' in JUDGE_RUBRIC
-    assert "no ARR/revenue" in JUDGE_SYSTEM_PROMPT
-    assert "no open opportunities found" in JUDGE_RUBRIC
-    assert "not a claimed opportunities search" in JUDGE_RUBRIC
-    assert "list_tasks" in JUDGE_RUBRIC
-    assert "assigned-to-me" in JUDGE_RUBRIC
-    assert "eval session actor" in JUDGE_RUBRIC
-    assert "meeting attendee" in JUDGE_RUBRIC
-    assert "session context, not an invented person" in JUDGE_SYSTEM_PROMPT
-    assert "fixture-backed research is not live web" in JUDGE_RUBRIC.lower()
-    assert "Article dates that appear on search hits" in JUDGE_RUBRIC
 
 
 @pytest.mark.asyncio

@@ -55,7 +55,6 @@ class _FakeVectorDB:
         return None
 
     _parse_row_metadata = staticmethod(PGVectorDB._parse_row_metadata)
-    _metadata_value_expression = PGVectorDB._metadata_value_expression
 
     def _compile_filters(self, _filters: dict[str, Any] | None, *, start_param: int) -> tuple[str, list[Any]]:
         return f"chunk_metadata->>'category' = ${start_param}", ["Support"]
@@ -81,7 +80,7 @@ async def test_list_documents_sql_uses_schema_inferred_kb_id_parameter() -> None
     assert "custom" not in documents[0].metadata
     sql, params = kb._vector_db.conn.calls[0]
     assert "WHERE kb_id = $1 AND chunk_metadata->>'category' = $2" in sql
-    assert "ORDER BY CASE WHEN COALESCE((jsonb_typeof(chunk_metadata->'custom') = 'object'" in sql
-    assert "THEN chunk_metadata->'custom'->> $3::text ELSE chunk_metadata->> $3::text END DESC" in sql
+    assert "ORDER BY ((CASE WHEN COALESCE((jsonb_typeof(chunk_metadata->'custom') = 'object'" in sql
+    assert "THEN chunk_metadata->'custom'->$3::text ELSE chunk_metadata->$3::text END) #>> '{}') DESC" in sql
     assert "LIMIT $4 OFFSET $5" in sql
     assert params == ("ad760dc1-a344-4ab6-81d3-d85afcbe527b", "Support", "category", 10, 5)

@@ -48,8 +48,24 @@ class _Db:
         return _SessionContext(self.session)
 
 
-def _row(kb_id: str, name: str, *, available: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(id=kb_id, name=name, description=None, available=available)
+def _row(
+    kb_id: str,
+    name: str,
+    *,
+    available: bool = True,
+    owner_provider: str | None = None,
+    owner_scope_type: str | None = None,
+    owner_scope_id: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=kb_id,
+        name=name,
+        description=None,
+        available=available,
+        owner_provider=owner_provider,
+        owner_scope_type=owner_scope_type,
+        owner_scope_id=owner_scope_id,
+    )
 
 
 @pytest.mark.asyncio
@@ -74,6 +90,124 @@ async def test_agent_kb_registry_preserves_availability_value():
     result = await registry.list_knowledge_bases(db=_Db(session), agent_id="agent-db-id")
 
     assert result[0].available is False
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_registry_projects_immutable_owner_scope():
+    session = _Session(
+        [
+            _row(
+                "owned-kb",
+                "Owned KB",
+                owner_provider="xplor",
+                owner_scope_type="account",
+                owner_scope_id="account-1",
+            )
+        ]
+    )
+
+    result = await registry.list_knowledge_bases(db=_Db(session), agent_id="agent-db-id")
+
+    assert result[0].owner_scope is not None
+    assert result[0].owner_scope.model_dump() == {
+        "provider": "xplor",
+        "scope_type": "account",
+        "scope_id": "account-1",
+    }
+    assert "kb.owner_provider" in str(session.statements[0])
+
+
+@pytest.mark.asyncio
+async def test_name_lookup_fails_closed_when_name_is_ambiguous_across_scopes():
+    session = _Session(
+        [
+            _row(
+                "downtown-kb",
+                "Parking Policy",
+                owner_provider="xplor",
+                owner_scope_type="account",
+                owner_scope_id="downtown",
+            ),
+            _row(
+                "airport-kb",
+                "Parking Policy",
+                owner_provider="xplor",
+                owner_scope_type="account",
+                owner_scope_id="airport",
+            ),
+        ]
+    )
+
+    assert await registry.get_knowledge_base(_Db(session), "Parking Policy") is None
+    assert "LIMIT 2" in str(session.statements[0])
+
+
+@pytest.mark.asyncio
+async def test_name_lookup_prefers_ownerless_legacy_row_over_scoped_duplicate():
+    session = _Session(
+        [
+            _row("legacy-kb", "Parking Policy"),
+            _row(
+                "downtown-kb",
+                "Parking Policy",
+                owner_provider="xplor",
+                owner_scope_type="account",
+                owner_scope_id="downtown",
+            ),
+        ]
+    )
+
+    result = await registry.get_knowledge_base(_Db(session), "Parking Policy")
+
+    assert result is not None
+    assert result.id == "legacy-kb"
+    assert "(owner_provider IS NULL) DESC" in str(session.statements[0])
+
+
+@pytest.mark.asyncio
+async def test_name_lookup_does_not_return_a_sole_scoped_row_without_scope_context():
+    session = _Session(
+        [
+            _row(
+                "downtown-kb",
+                "Parking Policy",
+                owner_provider="xplor",
+                owner_scope_type="account",
+                owner_scope_id="downtown",
+            )
+        ]
+    )
+
+    assert await registry.get_knowledge_base(_Db(session), "Parking Policy") is None
+
+
+@pytest.mark.asyncio
+async def test_exact_id_lookup_wins_over_a_uuid_shaped_name_collision():
+    target_id = "7f9a6f4e-2a39-4e83-80f5-e9246ea5b8cc"
+    session = _Session(
+        [
+            _row(
+                "airport-kb",
+                target_id,
+                owner_provider="xplor",
+                owner_scope_type="account",
+                owner_scope_id="airport",
+            ),
+            _row(
+                target_id,
+                "Parking Policy",
+                owner_provider="xplor",
+                owner_scope_type="account",
+                owner_scope_id="downtown",
+            ),
+        ]
+    )
+
+    result = await registry.get_knowledge_base(_Db(session), target_id)
+
+    assert result is not None
+    assert result.id == target_id
+    assert "ORDER BY (id::text = :v) DESC" in str(session.statements[0])
 
 
 @pytest.mark.asyncio

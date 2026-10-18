@@ -7,6 +7,7 @@ from contextvars import copy_context
 
 import pytest
 
+from framework.budget.context import BudgetSubject
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
@@ -167,6 +168,12 @@ def test_build_internal_proxy_principal_sets_background_identity():
     assert principal.credential_identity.kind == "service"
     assert principal.token_scopes == ("agentflow:background_async",)
     assert principal.token_use == "internal_proxy"
+    assert principal.runtime_budget_context is not None
+    assert principal.runtime_budget_context.actor_subject == BudgetSubject(
+        provider=actor.provider,
+        subjectType="user",
+        subjectId=actor.user_id,
+    )
 
 
 def test_build_internal_proxy_principal_rejects_bare_subject():
@@ -575,4 +582,9 @@ def test_background_principals_carry_a_budget_context_without_awaiting():
     assert context is not None
     assert context.primary_subject.subject_type == "tenant"
     assert context.primary_subject.subject_id == "tenant-a"
+    assert context.actor_subject == BudgetSubject(
+        provider="agentflow",
+        subjectType="service",
+        subjectId=principal.identity.user_id,
+    )
     assert context.enabled_guardrail_kinds == ()

@@ -21,6 +21,7 @@ from framework.agents.identity import is_main_agent
 from framework.context.tool_context import get_is_tenant_admin
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.extensions.registry import extension_registry
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     apply_llm_config_update,
@@ -44,7 +45,10 @@ from framework.services.agent_resource_tool_requirements import (
     resolve_agent_tool_snapshot,
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
+from framework.services.knowledge_base_assignments import (
+    runtime_visible_knowledge_base_ids,
+    validate_knowledge_base_ids,
+)
 from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
@@ -381,14 +385,14 @@ def _setting_values(data: dict[str, Any], paths: list[str]) -> list[SettingValue
     return values
 
 
-async def _update_user_settings(
+async def _update_settings(
     user_id: str,
     changes: list[EditSettingChange],
 ) -> EditUserSettingsResult:
     try:
         settings_service = await get_settings_service()
         updated = SettingsDocument.model_validate(
-            await settings_service.update_user_settings(user_id, _user_patch(changes))
+            await settings_service.update_settings(user_id, _user_patch(changes))
         ).model_dump(mode="python", by_alias=True)
         return EditUserSettingsResult(
             values=_setting_values(updated, [change.path for change in changes]),
@@ -437,6 +441,9 @@ async def _load_agent_resource_values(db: Any, agent_id: str, paths: set[str]) -
         if assignments is None:
             raise RuntimeError("active agent tool assignments are unavailable")
         loaded["resources.toolIds"] = list(assignments.tool_ids)
+    knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
+    if knowledge_base_ids is not None:
+        loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
     return loaded
 
 
@@ -650,7 +657,9 @@ async def _update_agent_settings(
         if "tool_ids" in validated_resources:
             after_values["resources.toolIds"] = list(resolved_tool_ids or [])
         if "kb_ids" in validated_resources:
-            after_values["resources.knowledgeBaseIds"] = validated_resources["kb_ids"]
+            after_values["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(
+                validated_resources["kb_ids"]
+            )
         if "skill_ids" in validated_resources:
             after_values["resources.skillIds"] = validated_resources["skill_ids"]
         if "artifact_ids" in validated_resources:
@@ -724,7 +733,12 @@ async def edit_settings(
     _validate_request(scope, agent_id, changes, expected_revision)
 
     if scope == "user":
-        return await _update_user_settings(user_id, changes)
+        if extension_registry.uses_tenant_chat_settings():
+            raise ToolError(
+                "Chat settings are shared by this tenant. Use the tenant-admin settings API to change them.",
+                tool_name=_TOOL_NAME,
+            )
+        return await _update_settings(user_id, changes)
     if not get_is_tenant_admin():
         raise ToolError("Tenant admin permission is required to edit agent settings.", tool_name=_TOOL_NAME)
 

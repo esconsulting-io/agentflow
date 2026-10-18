@@ -31,6 +31,17 @@ def is_vision_file(file_content: dict[str, Any]) -> bool:
     return _normalized_file_type(file_content) in VISION_FILE_TYPES
 
 
+def is_ready_vision_file(file_content: dict[str, Any]) -> bool:
+    """Return True when an image attachment is ready to send to a vision model."""
+    metadata = file_content.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return False
+    processing_status = metadata.get("processing_status") or (
+        "processing" if metadata.get("processing", False) else "ready"
+    )
+    return processing_status == "ready" and is_vision_file(file_content)
+
+
 def _create_transient_image_content(file_content: dict[str, Any], detail_level: str) -> ImageContentPart | None:
     vision_image = file_content.get("vision_image")
     if not isinstance(vision_image, dict):
@@ -66,7 +77,7 @@ def create_vision_message(
         String for fallback or list of content parts for vision
     """
     # Check if we have images and can use vision
-    has_images = any(is_vision_file(content) for content in file_contents)
+    has_images = any(is_ready_vision_file(content) for content in file_contents)
 
     if not has_vision_model or not has_images:
         # Fallback to text-based formatting for non-vision models or no images
@@ -85,7 +96,7 @@ def create_vision_message(
     text_attachments = []
 
     for file_content in file_contents:
-        if is_vision_file(file_content):
+        if is_ready_vision_file(file_content):
             image_attachments.append(file_content)
         else:
             text_attachments.append(file_content)

@@ -10,6 +10,30 @@ import sqlalchemy as sa
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
 
 
+def runtime_visible_knowledge_base_ids(
+    knowledge_base_ids: list[str],
+    *,
+    principal: Any | None = None,
+) -> list[str]:
+    """Project durable assignments through the signed runtime KB ceiling."""
+    if principal is None:
+        from framework.context.tool_context import get_auth_principal
+
+        principal = get_auth_principal()
+    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+
+    return [
+        kb_id
+        for kb_id in knowledge_base_ids
+        if runtime_resource_is_enabled(
+            principal,
+            resource_type="knowledge_base",
+            resource_name=kb_id,
+            resource_id=kb_id,
+        )
+    ]
+
+
 async def validate_knowledge_base_ids(
     db: Any,
     knowledge_bases: list[str] | None,
@@ -23,7 +47,7 @@ async def validate_knowledge_base_ids(
         return []
     if not isinstance(knowledge_bases, list):
         raise ValueError("Knowledge base ids must be a list")
-    if not knowledge_bases:
+    if not knowledge_bases and agent_id is None:
         return []
 
     validated: list[str] = []
@@ -45,6 +69,27 @@ async def validate_knowledge_base_ids(
         seen.add(kb_id)
         validated.append(kb_id)
         uuid_ids.append(parsed)
+
+    # Runtime-auth scope is an execution ceiling for new assignments. Existing
+    # active registrations may remain attached while scoped off so an unrelated
+    # agent edit does not silently remove durable configuration; execution paths
+    # still filter those registrations through the signed runtime policy.
+    from framework.context.tool_context import get_auth_principal
+    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+
+    principal = get_auth_principal()
+
+    async def load_retained(active_session: Any) -> set[str]:
+        if agent_id is None:
+            return set()
+        query = sa.select(AgentKnowledgeBases.knowledge_base_id).where(
+            AgentKnowledgeBases.agent_id == agent_id,
+            AgentKnowledgeBases.is_active.is_(True),
+        )
+        if lock_for_assignment:
+            query = query.with_for_update(read=True)
+        rows = await active_session.execute(query)
+        return {str(kb_id) for kb_id in rows.scalars().all()}
 
     async def load_existing(active_session: Any) -> set[str]:
         availability = KnowledgeBaseModel.available.is_(True)
@@ -69,11 +114,46 @@ async def validate_knowledge_base_ids(
         rows = await active_session.execute(query)
         return {str(kb_id) for kb_id in rows.scalars().all()}
 
+    async def validate_in_session(active_session: Any) -> set[str]:
+        retained = await load_retained(active_session)
+        retained_denied = {
+            kb_id
+            for kb_id in retained
+            if not runtime_resource_is_enabled(
+                principal,
+                resource_type="knowledge_base",
+                resource_name=kb_id,
+                resource_id=kb_id,
+            )
+        }
+        denied_by_runtime_scope = [
+            kb_id
+            for kb_id in validated
+            if kb_id not in retained
+            and not runtime_resource_is_enabled(
+                principal,
+                resource_type="knowledge_base",
+                resource_name=kb_id,
+                resource_id=kb_id,
+            )
+        ]
+        if denied_by_runtime_scope:
+            raise ValueError(
+                "Knowledge base ids are unavailable in this execution scope: " + ", ".join(denied_by_runtime_scope)
+            )
+        for kb_id in sorted(retained_denied):
+            if kb_id in seen:
+                continue
+            seen.add(kb_id)
+            validated.append(kb_id)
+            uuid_ids.append(uuid.UUID(kb_id))
+        return await load_existing(active_session)
+
     if session is None:
         async with db.async_session_factory() as owned_session:
-            existing = await load_existing(owned_session)
+            existing = await validate_in_session(owned_session)
     else:
-        existing = await load_existing(session)
+        existing = await validate_in_session(session)
 
     missing = [kb_id for kb_id in validated if kb_id not in existing]
     if missing:

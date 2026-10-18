@@ -7,22 +7,33 @@ Each tenant gets their own S3 bucket:
 API verified: boto3 v1.x
 """
 
+import asyncio
 from collections.abc import Callable
-from datetime import datetime, timezone
+import contextlib
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import hashlib
 import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 import threading
+import time
 from typing import Any, Literal, overload
 import unicodedata
+from urllib.parse import urlparse
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectionError as BotoCoreConnectionError,
+    HTTPClientError,
+)
 
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.timeout_utils import run_with_timeout
+from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.timeout_utils import DEFAULT_TIMEOUTS, run_with_timeout
 
 logger = get_logger()
 _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
@@ -30,9 +41,144 @@ _S3_BUCKET_MAX_LENGTH = 63
 _S3_BUCKET_HASH_LENGTH = 8
 _S3_OBJECT_MISSING_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 _S3_BUCKET_MISSING_ERROR_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
+_S3_RETRYABLE_ERROR_CODES = frozenset(
+    {
+        "408",
+        "429",
+        "500",
+        "502",
+        "503",
+        "504",
+        "InternalError",
+        "RequestTimeout",
+        "RequestTimeoutException",
+        "ServiceUnavailable",
+        "SlowDown",
+        "Throttling",
+        "ThrottlingException",
+    }
+)
 _S3_DELETE_BATCH_SIZE = 1000
 _TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
 _DEFAULT_BUCKET_PREFIX = "agentflow"
+_TEMP_OBJECT_LIFECYCLE_RULE_ID = "agentflow-temporary-object-retention"
+_LOCAL_S3_COMPATIBILITY_ENVIRONMENTS = {"dev", "development", "local", "test", "testing"}
+_LOOPBACK_S3_COMPATIBILITY_HOSTS = {"127.0.0.1", "::1", "localhost"}
+_UNSUPPORTED_S3_HARDENING_ERROR_CODES = {"MalformedXML", "NotImplemented", "XNotImplemented"}
+_ARCHIVE_STORAGE_CLASSES = {"DEEP_ARCHIVE", "GLACIER"}
+_TEMPORARY_RETENTION_VALIDATION_TTL_SECONDS = 60.0
+
+
+def _temporary_object_retention_days(retention_days: int | None = None) -> int:
+    """Keep retained inputs beyond their configured retry window."""
+    if retention_days is None:
+        from config.settings import KB_CREATION_RETENTION_DAYS
+
+        retention_days = KB_CREATION_RETENTION_DAYS
+    if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days < 1:
+        raise ValueError("KB creation retention days must be a positive integer")
+    from config.settings import KB_CREATION_STORAGE_RETENTION_GRACE_DAYS
+
+    return retention_days + KB_CREATION_STORAGE_RETENTION_GRACE_DAYS
+
+
+def _lifecycle_rule_prefix(rule: dict[str, Any]) -> str | None:
+    """Return the effective prefix for an S3 lifecycle rule."""
+    legacy_prefix = rule.get("Prefix")
+    if isinstance(legacy_prefix, str):
+        return legacy_prefix
+    rule_filter = rule.get("Filter")
+    if not rule_filter:
+        return ""
+    if not isinstance(rule_filter, dict):
+        return ""
+    direct_prefix = rule_filter.get("Prefix")
+    if isinstance(direct_prefix, str):
+        return direct_prefix
+    conjunction = rule_filter.get("And")
+    if isinstance(conjunction, dict):
+        if isinstance(conjunction.get("Prefix"), str):
+            return conjunction["Prefix"]
+        if conjunction.get("Tags"):
+            return None
+    if rule_filter.get("Tag"):
+        return None
+    return ""
+
+
+def _rule_overlaps_temporary_objects(rule: dict[str, Any]) -> bool:
+    prefix = _lifecycle_rule_prefix(rule)
+    if prefix is None:
+        return False
+    return "temp/".startswith(prefix) or prefix.startswith("temp/")
+
+
+def _assert_no_shorter_temporary_object_rule(
+    lifecycle_rules: list[dict[str, Any]],
+    *,
+    required_days: int,
+) -> None:
+    """Reject enabled rules that could delete retained inputs too early."""
+    minimum_safe_date = datetime.now(timezone.utc) + timedelta(days=required_days)
+    for rule in lifecycle_rules:
+        if rule.get("Status") != "Enabled":
+            continue
+        if not _rule_overlaps_temporary_objects(rule):
+            continue
+        if rule.get("ID") != _TEMP_OBJECT_LIFECYCLE_RULE_ID:
+            expiration = rule.get("Expiration")
+            if isinstance(expiration, dict):
+                days = expiration.get("Days")
+                expiry_date = expiration.get("Date")
+                if isinstance(days, int) and not isinstance(days, bool) and days < required_days:
+                    raise RuntimeError(
+                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' expires temp/ objects after "
+                        f"{days} days, before the required {required_days}-day retention"
+                    )
+                if isinstance(expiry_date, datetime) and expiry_date <= minimum_safe_date:
+                    raise RuntimeError(
+                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' expires temp/ objects before "
+                        "the durable creation retention window closes"
+                    )
+            noncurrent = rule.get("NoncurrentVersionExpiration")
+            if isinstance(noncurrent, dict):
+                noncurrent_days = noncurrent.get("NoncurrentDays")
+                if (
+                    isinstance(noncurrent_days, int)
+                    and not isinstance(noncurrent_days, bool)
+                    and noncurrent_days < required_days
+                ):
+                    raise RuntimeError(
+                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' expires noncurrent temp/ objects after "
+                        f"{noncurrent_days} days, before the required {required_days}-day retention"
+                    )
+        transition_groups = (
+            ("Transitions", "Days", "Date"),
+            ("NoncurrentVersionTransitions", "NoncurrentDays", None),
+        )
+        for group_name, days_key, date_key in transition_groups:
+            transitions = rule.get(group_name)
+            if not isinstance(transitions, list):
+                continue
+            for transition in transitions:
+                if not isinstance(transition, dict) or transition.get("StorageClass") not in _ARCHIVE_STORAGE_CLASSES:
+                    continue
+                transition_days = transition.get(days_key)
+                if (
+                    isinstance(transition_days, int)
+                    and not isinstance(transition_days, bool)
+                    and transition_days < required_days
+                ):
+                    raise RuntimeError(
+                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' archives temp/ objects after "
+                        f"{transition_days} days, before the required {required_days}-day retention"
+                    )
+                transition_date = transition.get(date_key) if date_key is not None else None
+                if isinstance(transition_date, datetime) and transition_date <= minimum_safe_date:
+                    raise RuntimeError(
+                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' archives temp/ objects before "
+                        "the durable creation retention window closes"
+                    )
 
 
 class TenantStorageNotProvisioned(RuntimeError):
@@ -54,12 +200,51 @@ class TenantStorageNotProvisioned(RuntimeError):
         )
 
 
+class TenantStorageUnavailable(RuntimeError):
+    """Raised when tenant storage safety cannot be verified right now."""
+
+    def __init__(self, tenant: str, bucket_name: str, detail: str, *, retryable: bool) -> None:
+        self.tenant = tenant
+        self.bucket_name = bucket_name
+        self.retryable = retryable
+        super().__init__(f"Tenant '{tenant}' storage bucket '{bucket_name}' {detail}")
+
+
+@dataclass(frozen=True)
+class PendingS3FileUpload:
+    """A file upload whose executor remains observable after a deadline."""
+
+    s3_key: str
+    local_file_path: str
+    completion: asyncio.Task[None]
+
+
 def is_s3_object_missing_error(error: Exception) -> bool:
     """Return whether an S3 operation failed because its exact object key is absent."""
     if not isinstance(error, ClientError):
         return False
     error_code = str(error.response.get("Error", {}).get("Code", ""))
     return error_code in _S3_OBJECT_MISSING_ERROR_CODES
+
+
+def is_s3_bucket_missing_error(error: Exception) -> bool:
+    """Return whether an S3 operation failed because its tenant bucket is absent."""
+    if not isinstance(error, ClientError):
+        return False
+    error_code = str(error.response.get("Error", {}).get("Code", ""))
+    return error_code in _S3_BUCKET_MISSING_ERROR_CODES
+
+
+def is_s3_transport_error(error: BotoCoreError) -> bool:
+    """Return whether a botocore failure represents transient network transport."""
+    return isinstance(error, (BotoCoreConnectionError, HTTPClientError))
+
+
+def is_s3_error_retryable(error: ClientError) -> bool:
+    """Classify S3 failures without encouraging retries for operator faults."""
+    error_code = str(error.response.get("Error", {}).get("Code", ""))
+    status_code = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return error_code in _S3_RETRYABLE_ERROR_CODES or status_code in {408, 429, 500, 502, 503, 504}
 
 
 def _s3_bucket_tenant_segment(tenant: str, *, reserved_length: int) -> str:
@@ -157,6 +342,7 @@ class S3Service:
         self.tenant = tenant
         self.aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
+        self.aws_session_token = os.getenv("AWS_SESSION_TOKEN")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
 
         resolved_endpoint = endpoint_url or os.getenv("S3_ENDPOINT_URL") or os.getenv("AWS_ENDPOINT_URL_S3") or None
@@ -166,6 +352,7 @@ class S3Service:
 
         self.s3_client = None
         self._s3_client_lock = threading.Lock()
+        self._temporary_retention_valid_until = 0.0
 
         log_parts = [f"bucket={self.bucket_name}"]
         if self.endpoint_url:
@@ -180,6 +367,8 @@ class S3Service:
         if self.aws_access_key_id and self.aws_secret_access_key:
             kwargs["aws_access_key_id"] = self.aws_access_key_id
             kwargs["aws_secret_access_key"] = self.aws_secret_access_key
+            if self.aws_session_token:
+                kwargs["aws_session_token"] = self.aws_session_token
         return kwargs
 
     def _get_s3_client(self):
@@ -190,7 +379,14 @@ class S3Service:
                     self.s3_client = boto3.client("s3", **self._client_kwargs())
         return self.s3_client
 
-    async def ensure_bucket_provisioned(self) -> bool:
+    async def ensure_bucket_provisioned(
+        self,
+        *,
+        temp_object_retention_days: int | None = None,
+        create_if_missing: bool = True,
+        reconcile_bucket_hardening: bool = True,
+        configure_temp_lifecycle: bool | None = None,
+    ) -> bool:
         """Create and harden the tenant bucket if it does not already exist.
 
         Returns True when this call created the bucket, and False when the
@@ -201,11 +397,70 @@ class S3Service:
             client = self._get_s3_client()
             created = False
 
+            def is_local_unsupported(error: ClientError) -> bool:
+                error_code = str(error.response.get("Error", {}).get("Code", ""))
+                environment = os.getenv("ENVIRONMENT", "").strip().lower()
+                allow_unhardened = os.getenv("S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT", "").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
+                endpoint_host = urlparse(self.endpoint_url or "").hostname
+                configured_hosts = {
+                    host.strip().lower()
+                    for host in os.getenv("S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS", "").split(",")
+                    if host.strip()
+                }
+                allowed_hosts = _LOOPBACK_S3_COMPATIBILITY_HOSTS | configured_hosts
+                return bool(
+                    self.endpoint_url
+                    and allow_unhardened
+                    and environment in _LOCAL_S3_COMPATIBILITY_ENVIRONMENTS
+                    and endpoint_host in allowed_hosts
+                    and error_code in _UNSUPPORTED_S3_HARDENING_ERROR_CODES
+                )
+
+            def apply_hardening(operation: str, callback: Callable[[], Any]) -> None:
+                try:
+                    callback()
+                except ClientError as error:
+                    error_code = str(error.response.get("Error", {}).get("Code", ""))
+                    if is_local_unsupported(error):
+                        logger.warning(
+                            f"Local S3 endpoint does not support {operation}; bucket={self.bucket_name}, "
+                            f"error_code={error_code}"
+                        )
+                        return
+                    raise
+
+            def inspect_hardening(
+                operation: str,
+                callback: Callable[[], Any],
+                *,
+                missing_error_codes: set[str],
+            ) -> Any | None:
+                try:
+                    return callback()
+                except ClientError as error:
+                    error_code = str(error.response.get("Error", {}).get("Code", ""))
+                    if error_code in missing_error_codes:
+                        return None
+                    if is_local_unsupported(error):
+                        logger.warning(
+                            f"Local S3 endpoint does not support inspecting {operation}; "
+                            f"bucket={self.bucket_name}, error_code={error_code}"
+                        )
+                        return False
+                    raise
+
             try:
                 client.head_bucket(Bucket=self.bucket_name)
             except ClientError as e:
                 error_code = e.response["Error"]["Code"]
                 if error_code in ("404", "NoSuchBucket", "NotFound"):
+                    if not create_if_missing:
+                        raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from e
                     create_kwargs: dict[str, Any] = {"Bucket": self.bucket_name}
                     if self.aws_region != "us-east-1":
                         create_kwargs["CreateBucketConfiguration"] = {
@@ -227,32 +482,186 @@ class S3Service:
                 else:
                     raise
 
-            client.put_public_access_block(
-                Bucket=self.bucket_name,
-                PublicAccessBlockConfiguration={
-                    "BlockPublicAcls": True,
-                    "IgnorePublicAcls": True,
-                    "BlockPublicPolicy": True,
-                    "RestrictPublicBuckets": True,
-                },
+            public_access_configuration: Any | None = None
+            encryption_configuration: Any | None = None
+            if not created:
+                if not reconcile_bucket_hardening:
+                    public_access_configuration = inspect_hardening(
+                        "public-access blocking",
+                        lambda: client.get_public_access_block(Bucket=self.bucket_name),
+                        missing_error_codes={"NoSuchPublicAccessBlockConfiguration", "NoSuchPublicAccessBlock"},
+                    )
+                encryption_configuration = inspect_hardening(
+                    "bucket encryption",
+                    lambda: client.get_bucket_encryption(Bucket=self.bucket_name),
+                    missing_error_codes={"ServerSideEncryptionConfigurationNotFoundError", "NoSuchBucketEncryption"},
+                )
+
+            public_access_block = (
+                public_access_configuration.get("PublicAccessBlockConfiguration", {})
+                if isinstance(public_access_configuration, dict)
+                else {}
             )
-            client.put_bucket_encryption(
-                Bucket=self.bucket_name,
-                ServerSideEncryptionConfiguration={
-                    "Rules": [
-                        {
-                            "ApplyServerSideEncryptionByDefault": {
-                                "SSEAlgorithm": "AES256",
-                            },
-                        }
-                    ],
-                },
+            public_access_is_hardened = all(
+                public_access_block.get(key) is True
+                for key in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")
             )
+            should_write_public_access = created or reconcile_bucket_hardening or public_access_configuration is None
+            should_write_public_access = should_write_public_access or (
+                isinstance(public_access_configuration, dict) and not public_access_is_hardened
+            )
+            # Existing encryption is authoritative. In particular, never
+            # replace a tenant's SSE-KMS key with the AES256 default.
+            should_write_encryption = created or encryption_configuration is None
+
+            if should_write_public_access:
+                apply_hardening(
+                    "public-access blocking",
+                    lambda: client.put_public_access_block(
+                        Bucket=self.bucket_name,
+                        PublicAccessBlockConfiguration={
+                            "BlockPublicAcls": True,
+                            "IgnorePublicAcls": True,
+                            "BlockPublicPolicy": True,
+                            "RestrictPublicBuckets": True,
+                        },
+                    ),
+                )
+            if should_write_encryption:
+                apply_hardening(
+                    "bucket encryption",
+                    lambda: client.put_bucket_encryption(
+                        Bucket=self.bucket_name,
+                        ServerSideEncryptionConfiguration={
+                            "Rules": [
+                                {
+                                    "ApplyServerSideEncryptionByDefault": {
+                                        "SSEAlgorithm": "AES256",
+                                    },
+                                },
+                            ],
+                        },
+                    ),
+                )
+            should_configure_lifecycle = configure_temp_lifecycle
+            if should_configure_lifecycle is None:
+                from config.settings import KB_CREATION_OPERATIONS_ENABLED
+
+                should_configure_lifecycle = KB_CREATION_OPERATIONS_ENABLED
+            if not should_configure_lifecycle:
+                return created
+            try:
+                lifecycle = client.get_bucket_lifecycle_configuration(Bucket=self.bucket_name)
+                lifecycle_rules = list(lifecycle.get("Rules") or [])
+                transition_default = lifecycle.get("TransitionDefaultMinimumObjectSize")
+            except ClientError as error:
+                error_code = str(error.response.get("Error", {}).get("Code", ""))
+                if error_code != "NoSuchLifecycleConfiguration":
+                    raise
+                lifecycle_rules = []
+                transition_default = None
+            managed_rule = next(
+                (rule for rule in lifecycle_rules if rule.get("ID") == _TEMP_OBJECT_LIFECYCLE_RULE_ID),
+                None,
+            )
+            required_expiration_days = _temporary_object_retention_days(temp_object_retention_days)
+            requested_expiration_days = required_expiration_days
+            existing_expiration_days = (
+                managed_rule.get("Expiration", {}).get("Days") if isinstance(managed_rule, dict) else None
+            )
+            if (
+                isinstance(existing_expiration_days, int)
+                and not isinstance(existing_expiration_days, bool)
+                and isinstance(managed_rule, dict)
+                and _rule_overlaps_temporary_objects(managed_rule)
+            ):
+                requested_expiration_days = max(requested_expiration_days, existing_expiration_days)
+            _assert_no_shorter_temporary_object_rule(
+                lifecycle_rules,
+                required_days=required_expiration_days,
+            )
+            desired_rule = {
+                "ID": _TEMP_OBJECT_LIFECYCLE_RULE_ID,
+                "Status": "Enabled",
+                "Filter": {"Prefix": "temp/"},
+                "Expiration": {"Days": requested_expiration_days},
+                "NoncurrentVersionExpiration": {"NoncurrentDays": requested_expiration_days},
+            }
+            if managed_rule == desired_rule:
+                return created
+            lifecycle_rules = [rule for rule in lifecycle_rules if rule.get("ID") != _TEMP_OBJECT_LIFECYCLE_RULE_ID]
+            lifecycle_rules.append(desired_rule)
+            lifecycle_configuration: dict[str, Any] = {"Rules": lifecycle_rules}
+            lifecycle_put_kwargs: dict[str, Any] = {
+                "Bucket": self.bucket_name,
+                "LifecycleConfiguration": lifecycle_configuration,
+            }
+            if transition_default is not None:
+                lifecycle_put_kwargs["TransitionDefaultMinimumObjectSize"] = transition_default
+            client.put_bucket_lifecycle_configuration(**lifecycle_put_kwargs)
             return created
 
         created = await run_with_timeout(provision_sync, timeout_type="general", wrap_errors=False)
         logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
         return created
+
+    async def validate_temporary_object_retention(self, *, retention_days: int | None = None) -> None:
+        """Fail closed unless the bucket retains ``temp/`` for the retry window."""
+        if time.monotonic() < self._temporary_retention_valid_until:
+            return
+        required_days = _temporary_object_retention_days(retention_days)
+
+        def validate_sync() -> None:
+            client = self._get_s3_client()
+            try:
+                lifecycle = client.get_bucket_lifecycle_configuration(Bucket=self.bucket_name)
+            except ClientError as error:
+                if str(error.response.get("Error", {}).get("Code", "")) == "NoSuchLifecycleConfiguration":
+                    raise RuntimeError("Tenant storage is missing the durable creation lifecycle rule") from error
+                raise
+            lifecycle_rules = list(lifecycle.get("Rules") or [])
+            managed_rule = next(
+                (
+                    rule
+                    for rule in lifecycle_rules
+                    if rule.get("ID") == _TEMP_OBJECT_LIFECYCLE_RULE_ID and rule.get("Status") == "Enabled"
+                ),
+                None,
+            )
+            managed_days = managed_rule.get("Expiration", {}).get("Days") if isinstance(managed_rule, dict) else None
+            if not isinstance(managed_days, int) or isinstance(managed_days, bool) or managed_days < required_days:
+                raise RuntimeError(
+                    "Tenant storage lifecycle retention is shorter than the durable creation retry window"
+                )
+            _assert_no_shorter_temporary_object_rule(lifecycle_rules, required_days=required_days)
+
+        try:
+            await run_with_timeout(validate_sync, timeout_type="general", wrap_errors=False)
+        except ClientError as error:
+            if is_s3_bucket_missing_error(error):
+                raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
+            raise TenantStorageUnavailable(
+                self.tenant,
+                self.bucket_name,
+                "retention policy could not be verified.",
+                retryable=is_s3_error_retryable(error),
+            ) from error
+        except (BotoCoreError, TimeoutError) as error:
+            raise TenantStorageUnavailable(
+                self.tenant,
+                self.bucket_name,
+                "retention policy could not be verified.",
+                retryable=isinstance(error, TimeoutError)
+                or (isinstance(error, BotoCoreError) and is_s3_transport_error(error)),
+            ) from error
+        except RuntimeError as error:
+            raise TenantStorageUnavailable(
+                self.tenant,
+                self.bucket_name,
+                f"is not configured for durable creation: {error}",
+                retryable=False,
+            ) from error
+        self._temporary_retention_valid_until = time.monotonic() + _TEMPORARY_RETENTION_VALIDATION_TTL_SECONDS
 
     async def delete_bucket_and_all_objects(self) -> bool:
         """Permanently delete the tenant bucket and every object revision.
@@ -364,13 +773,55 @@ class S3Service:
 
     async def _run_upload(self, upload_sync: Callable[[], None]) -> None:
         """Run one blocking upload, naming a missing tenant bucket for what it is."""
+        completion = asyncio.create_task(asyncio.to_thread(upload_sync))
         try:
-            await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+            await asyncio.wait_for(asyncio.shield(completion), timeout=DEFAULT_TIMEOUTS["general"])
+        except (TimeoutError, asyncio.CancelledError):
+            await self._settle_storage_write(completion)
+            raise
         except ClientError as error:
             error_code = str(error.response.get("Error", {}).get("Code", ""))
             if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
                 raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
             raise
+
+    async def upload_bytes_if_absent(self, content: bytes, s3_key: str, *, content_type: str) -> bool:
+        """Create an immutable object; a concurrent winner is never overwritten."""
+        created = True
+
+        def upload_sync() -> None:
+            nonlocal created
+            try:
+                self._get_s3_client().put_object(
+                    Bucket=self.bucket_name, Key=s3_key, Body=content, ContentType=content_type, IfNoneMatch="*"
+                )
+            except ClientError as error:
+                if error.response["Error"]["Code"] != "PreconditionFailed":
+                    raise
+                created = False
+
+        await self._run_upload(upload_sync)
+        return created
+
+    async def download_bytes(self, s3_key: str, *, max_bytes: int) -> bytes:
+        """Read a bounded object and close its stream on every outcome."""
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise ValueError("max_bytes must be a positive integer")
+
+        def read_sync() -> bytes:
+            response = self._get_s3_client().get_object(Bucket=self.bucket_name, Key=s3_key)
+            body = response["Body"]
+            try:
+                if response["ContentLength"] > max_bytes:
+                    raise ValueError("Stored object exceeds its byte limit")
+                content = body.read(max_bytes + 1)
+                if len(content) > max_bytes or len(content) != response["ContentLength"]:
+                    raise ValueError("Stored object has an invalid size")
+                return content
+            finally:
+                body.close()
+
+        return await run_with_timeout(read_sync, timeout_type="general", wrap_errors=False)
 
     async def upload_file(
         self,
@@ -381,6 +832,43 @@ class S3Service:
         content_type: str | None = None,
     ) -> str:
         """Upload a file to S3. Returns S3 key."""
+        pending = self.start_file_upload(
+            local_file_path,
+            file_type,
+            *path_parts,
+            metadata=metadata,
+            content_type=content_type,
+        )
+        try:
+            return await self.await_file_upload(pending)
+        except (TimeoutError, asyncio.CancelledError):
+            self._observe_abandoned_file_upload(pending)
+            raise
+
+    def _observe_abandoned_file_upload(self, pending: PendingS3FileUpload) -> None:
+        """Retrieve and safely log a late executor failure after its caller leaves."""
+
+        def observe(completion: asyncio.Task[None]) -> None:
+            if completion.cancelled():
+                return
+            error = completion.exception()
+            if error is not None:
+                logger.warning(
+                    "S3 file upload failed after caller stopped waiting: "
+                    f"tenant={self.tenant}, key={pending.s3_key}, error_type={type(error).__name__}"
+                )
+
+        pending.completion.add_done_callback(observe)
+
+    def start_file_upload(
+        self,
+        local_file_path: str,
+        file_type: str,
+        *path_parts: str,
+        metadata: dict[str, str] | None = None,
+        content_type: str | None = None,
+    ) -> PendingS3FileUpload:
+        """Start an upload while retaining its real executor completion task."""
         s3_key = self._get_s3_key(file_type, *path_parts)
         local_path = Path(local_file_path)
         # Service callers pass paths created by AgentFlow upload/temp helpers;
@@ -412,10 +900,33 @@ class S3Service:
                     ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
                 )
 
-        await self._run_upload(upload_sync)
+        completion = asyncio.create_task(asyncio.to_thread(upload_sync))
+        return PendingS3FileUpload(
+            s3_key=s3_key,
+            local_file_path=local_file_path,
+            completion=completion,
+        )
+
+    async def await_file_upload(
+        self,
+        pending: PendingS3FileUpload,
+        *,
+        timeout: float | None = None,
+    ) -> str:
+        """Wait for an upload deadline without cancelling executor work."""
+        if timeout is None:
+            timeout = DEFAULT_TIMEOUTS["general"]
+        try:
+            await asyncio.wait_for(asyncio.shield(pending.completion), timeout=timeout)
+        except ClientError as error:
+            error_code = str(error.response.get("Error", {}).get("Code", ""))
+            if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
+            raise
         # codeql[py/path-injection]
-        logger.info(f"Uploaded to S3: {s3_key} ({local_path.stat().st_size:,} bytes)")
-        return s3_key
+        size = Path(pending.local_file_path).stat().st_size
+        logger.info(f"Uploaded to S3: {pending.s3_key} ({size:,} bytes)")
+        return pending.s3_key
 
     @overload
     async def download_file(
@@ -428,7 +939,12 @@ class S3Service:
     async def download_file(
         self, s3_key: str, local_file_path: str | None = None, return_content: bool = False
     ) -> str | bytes:
-        """Download a file from S3. Returns local path or bytes if return_content=True."""
+        """Download a file from S3.
+
+        Returns bytes when ``return_content`` is true; otherwise returns the
+        requested local path. When no local path is supplied, the caller owns
+        the generated temporary file and must remove it after consuming it.
+        """
         if return_content:
 
             def get_object_sync():
@@ -436,18 +952,36 @@ class S3Service:
 
             return await run_with_timeout(get_object_sync, timeout_type="general", wrap_errors=False)
 
+        owns_temp_file = False
         if local_file_path is None:
             import tempfile
 
-            temp_dir = tempfile.mkdtemp(prefix="agentflow_s3_")
-            local_file_path = str(Path(temp_dir) / PurePosixPath(s3_key).name)
+            fd, local_file_path = tempfile.mkstemp(
+                prefix="agentflow_s3_",
+                suffix=Path(PurePosixPath(s3_key).name).suffix,
+            )
+            os.close(fd)
+            owns_temp_file = True
 
         Path(local_file_path).parent.mkdir(parents=True, exist_ok=True)
 
         def download_sync():
             return self._get_s3_client().download_file(self.bucket_name, s3_key, local_file_path)
 
-        await run_with_timeout(download_sync, timeout_type="general", wrap_errors=False)
+        completion = asyncio.create_task(asyncio.to_thread(download_sync))
+        try:
+            try:
+                await asyncio.wait_for(asyncio.shield(completion), timeout=DEFAULT_TIMEOUTS["general"])
+            except (TimeoutError, asyncio.CancelledError):
+                await self._settle_storage_write(completion)
+                raise
+        except BaseException:
+            if owns_temp_file:
+                try:
+                    os.remove(local_file_path)
+                except OSError:
+                    logger.warning("Failed to clean up temporary S3 download", exc_info=True)
+            raise
         logger.info(f"Downloaded from S3: {s3_key}")
         return local_file_path
 
@@ -535,18 +1069,39 @@ class S3Service:
             "metadata": response.get("Metadata", {}),
         }
 
-    async def upload_kb_file(self, kb_id: str, local_file_path: str) -> str:
+    async def upload_kb_file(self, kb_id: str, local_file_path: str, *, original_filename: str | None = None) -> str:
         """Upload a KB source file under knowledge_bases/{kb_id}/ and return its s3_key."""
         from pathlib import Path
 
         filename = Path(local_file_path).name
-        return await self.upload_file(
+        pending = self.start_file_upload(
             local_file_path,
             "knowledge_bases",
             kb_id,
             filename,
-            metadata={"kb_id": kb_id, "original_filename": filename},
+            metadata={
+                "kb_id": kb_id,
+                **({"original_filename": original_filename} if original_filename is not None else {}),
+            },
         )
+        try:
+            return await self.await_file_upload(pending)
+        except (TimeoutError, asyncio.CancelledError):
+            self._observe_abandoned_file_upload(pending)
+            # A creation/update owner may delete this prefix and its local
+            # inputs immediately after this call fails. The blocking transfer
+            # must stop writing first; preserve the original timeout/cancel.
+            await self._settle_storage_write(pending.completion)
+            raise
+
+    async def _settle_storage_write(self, completion: asyncio.Task[None]) -> None:
+        """Drain an owned SDK write before its caller removes storage or local files."""
+
+        async def settle() -> None:
+            with contextlib.suppress(Exception):
+                await completion
+
+        await await_cancellation_safe(settle())
 
     async def list_kb_files(self, kb_id: str) -> list[dict[str, Any]]:
         """List all files for a knowledge base."""

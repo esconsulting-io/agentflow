@@ -28,12 +28,6 @@ def _register_framework_prompts() -> None:
     import agents.slack_agent  # noqa: F401
 
 
-def test_main_agent_role_renders_from_the_shared_role_block() -> None:
-    prompt = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT).prompt
-    assert "<role>" in prompt
-    assert "You operate within AgentFlow" in prompt
-
-
 @pytest.mark.parametrize(
     ("agent_name", "role_block", "role_text"),
     [

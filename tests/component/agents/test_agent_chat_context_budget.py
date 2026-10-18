@@ -17,7 +17,7 @@ import pytest
 
 from config.settings import DEFAULT_AGENT_MAX_TOKENS
 from framework.agents import agent as agent_module
-from framework.agents._models import LLMCallOverrides
+from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
     ChainedContextCompactionUnsupported,
@@ -26,6 +26,8 @@ from framework.agents.conversation_memory import (
     OutboundContextBudgetExceeded,
 )
 from framework.agents.message_seq import SEQ_KEY
+from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.litellm_service import (
     LiteLLMService,
 )
@@ -287,6 +289,137 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
     request.assert_awaited_once()
     request_messages = request.await_args.kwargs["messages"]
     assert any(message.get("content") == "assembled instructions" for message in request_messages)
+
+
+@pytest.mark.asyncio
+async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() -> None:
+    """Attachment context overflow must degrade to explicit UUID retrieval, not a failed turn."""
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = _guard_agent(service, "AttachmentContextGuardAgent")
+    context = ExecutionContext(call_id="guard_attachment", root_call_id="guard_attachment")
+    attachment_message = (
+        '<turn_context><attached_document id="file-1" file="report.txt" type="file">secret body</attached_document>'
+        "</turn_context>"
+    )
+    tool_message = (
+        '<turn_context><attached_document id="file-tool" file="tool.txt" type="file">'
+        "tool body</attached_document></turn_context>"
+    )
+
+    with (
+        patch.object(
+            agent.memory_manager,
+            "count_outbound_context_tokens",
+            new=AsyncMock(side_effect=[10_000_000, 10]),
+        ),
+        patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
+    ):
+        async for _event, _payload in agent.chat(
+            messages=[
+                {"role": "user", "content": attachment_message},
+                {"role": "tool", "content": tool_message},
+            ],
+            context=context,
+            params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+            system_messages=[{"role": "system", "content": "assembled instructions"}],
+        ):
+            pass
+
+    request.assert_awaited_once()
+    request_content = next(
+        message["content"] for message in request.await_args.kwargs["messages"] if message.get("role") == "user"
+    )
+    assert "secret body" not in request_content
+    assert 'id="file-1"' in request_content
+    assert 'file="report.txt"' in request_content
+    assert 'status="deferred"' in request_content
+    assert "read_file" in request_content
+    request_tool_content = next(
+        message["content"] for message in request.await_args.kwargs["messages"] if message.get("role") == "tool"
+    )
+    assert request_tool_content == tool_message
+
+
+@pytest.mark.asyncio
+async def test_history_budget_deferral_does_not_mutate_cached_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Turn-local deferral must not poison the shared conversation-history cache."""
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = _guard_agent(service, "AttachmentHistoryCacheAgent")
+
+    async def _return(value):
+        return value
+
+    async def _load(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(agent, "_prepare_request_context", lambda request_context, _context: _return(request_context))
+    monkeypatch.setattr(
+        agent,
+        "_resolve_and_enforce_prompt_guardrails",
+        lambda **_kwargs: _return(GuardrailExecutionPlan()),
+    )
+    monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        agent,
+        "_resolve_runtime_context_invariants",
+        lambda _request_context: RuntimeContextInvariants(),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.resolve_tenant_model",
+        lambda *_args, **_kwargs: _return(SimpleNamespace(model="openai/gpt-5.4", fallback_reason=None)),
+    )
+    monkeypatch.setattr("framework.agents.agent.ResponseChainManager.load", _load)
+    monkeypatch.setattr(
+        "framework.agents.agent.start_llmobs_span",
+        lambda *_args, **_kwargs: SimpleNamespace(close=lambda: None),
+    )
+    agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
+    cached_message = {
+        "role": "user",
+        "content": (
+            '<turn_context><attached_document id="file-1" file="report.txt" type="file">'
+            "secret body</attached_document></turn_context>"
+        ),
+        SEQ_KEY: 1,
+    }
+    context = ExecutionContext(call_id="history_cache", root_call_id="history_cache")
+    context.conversation_history = [cached_message]
+
+    count_history_tokens = AsyncMock(return_value=10_000_000)
+    with (
+        patch.object(agent.memory_manager, "count_history_tokens", new=count_history_tokens),
+        patch.object(agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(return_value=10)),
+    ):
+        await agent._prepare_run(
+            input="new question",
+            context=context,
+            execution_start=0.0,
+            max_turns=1,
+            model="openai/gpt-5.4",
+            temperature=None,
+            max_tokens=20,
+            top_p=None,
+            frequency_penalty=None,
+            presence_penalty=None,
+            response_format=None,
+            verbosity=None,
+            reasoning_summary=None,
+            enable_reflection=False,
+            selected_tools=None,
+            mcp_use_user_credential=False,
+            request_context=RuntimeContext(),
+            history_preloaded=True,
+            preloaded_last_response=None,
+            last_response_prechecked=True,
+            allow_background_cold_start_summary=False,
+        )
+
+    count_history_tokens.assert_awaited()
+    assert cached_message["content"].endswith("secret body</attached_document></turn_context>")
+    assert 'status="deferred"' in context.conversation_history[0]["content"]
 
 
 @pytest.mark.asyncio

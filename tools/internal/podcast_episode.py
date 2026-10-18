@@ -31,7 +31,7 @@ from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import SupportedModelId, background_reasoning_for_model, normalize_supported_model_id
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -54,7 +54,8 @@ logger = get_logger()
 
 _TOOL_NAME = "create_podcast_episode"
 _ARTIFACT_TYPE = "podcast_episode"
-_DEFAULT_SCRIPT_MODEL = "xai/grok-4.3"
+# TODO: bring back script-model choice from the tenant's configured models instead of one hardcoded model.
+_SCRIPT_MODEL = "xai/grok-4.3"
 _DEFAULT_VOICE_A = "ara"
 _DEFAULT_VOICE_B = "rex"
 _DEFAULT_LANGUAGE = "en"
@@ -382,8 +383,6 @@ async def _generate_script(
     title: str | None,
     duration_minutes: float,
     style_instruction: str | None,
-    script_model: str,
-    allow_model_policy_fallback: bool,
     voice_a_id: str,
     voice_b_id: str,
 ) -> dict[str, Any]:
@@ -391,9 +390,9 @@ async def _generate_script(
     try:
         resolved_model = await resolve_tenant_model(
             get_tenant_id(),
-            script_model,
+            _SCRIPT_MODEL,
             use_case="tool",
-            allow_fallback=allow_model_policy_fallback,
+            allow_fallback=True,
         )
     except TenantModelPolicyError as exc:
         raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
@@ -566,7 +565,6 @@ async def create_podcast_episode(
     title: str | None = None,
     duration_minutes: PodcastDurationMinutes = 3.0,
     style_instruction: str | None = None,
-    script_model: SupportedModelId | None = None,
     voice_a_id: XAITTSVoiceId | None = None,
     voice_b_id: XAITTSVoiceId | None = None,
     language: LanguageCode = _DEFAULT_LANGUAGE,
@@ -582,8 +580,6 @@ async def create_podcast_episode(
         title: Optional episode title.
         duration_minutes: Target duration, between 2 and 10 minutes.
         style_instruction: Optional tone or format direction.
-        script_model: Optional supported model id for script writing. Defaults
-            to xai/grok-4.3 and may be remapped by tenant policy only when omitted.
         voice_a_id: Host A xAI voice id; built-in enum values or an 8-character custom id.
         voice_b_id: Host B xAI voice id; built-in enum values or an 8-character custom id.
         language: BCP-47 language code for xAI TTS.
@@ -599,24 +595,6 @@ async def create_podcast_episode(
     tenant = get_tenant_id()
     if not tenant:
         raise ToolError("Tenant context is required to create podcast episodes.", tool_name=_TOOL_NAME)
-
-    explicit_script_model = script_model is not None
-    if explicit_script_model and (
-        not isinstance(script_model, str) or not script_model or script_model != script_model.strip()
-    ):
-        raise ToolError(
-            "script_model must be a supported model id without surrounding whitespace.", tool_name=_TOOL_NAME
-        )
-    try:
-        selected_script_model = (
-            normalize_supported_model_id(script_model, field_name="script_model", allow_none=False)
-            if explicit_script_model
-            else _DEFAULT_SCRIPT_MODEL
-        )
-    except ValueError as exc:
-        raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
-    if selected_script_model is None:
-        selected_script_model = _DEFAULT_SCRIPT_MODEL
 
     _ensure_audio_backend_available()
 
@@ -640,7 +618,7 @@ async def create_podcast_episode(
             "audio_content_type": _MP3_CONTENT_TYPE,
             "duration_seconds": None,
             "size_bytes": None,
-            "script_model": selected_script_model,
+            "script_model": _SCRIPT_MODEL,
             "tts_provider": "xai",
             "voice_a_id": host_a_voice,
             "voice_b_id": host_b_voice,
@@ -673,8 +651,6 @@ async def create_podcast_episode(
             title=title,
             duration_minutes=target_duration,
             style_instruction=style_instruction,
-            script_model=selected_script_model,
-            allow_model_policy_fallback=not explicit_script_model,
             voice_a_id=host_a_voice,
             voice_b_id=host_b_voice,
         )

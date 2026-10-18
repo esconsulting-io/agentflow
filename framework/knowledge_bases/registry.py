@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from sqlalchemy import text as sa_text
 
 from framework.knowledge.access_policy import read_policy_sql_predicate
+from framework.knowledge.scope_policy import owner_scope_from_columns
+from framework.plugins.contracts import ScopeRef
 
 
 @dataclass(slots=True, frozen=True)
@@ -19,6 +21,7 @@ class KnowledgeBase:
     name: str
     description: str | None
     available: bool = True
+    owner_scope: ScopeRef | None = None
 
 
 async def list_knowledge_bases(
@@ -59,7 +62,8 @@ async def list_knowledge_bases(
         if agent_id:
             result = await session.execute(
                 sa_text(
-                    "SELECT kb.id::text, kb.name, kb.description, kb.available "
+                    "SELECT kb.id::text, kb.name, kb.description, kb.available, "
+                    "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
                     "FROM knowledge_bases kb "
                     "JOIN agent_knowledge_bases ak ON kb.id = ak.knowledge_base_id "
                     "WHERE ak.agent_id = :agent_id AND ak.is_active = true "
@@ -72,7 +76,8 @@ async def list_knowledge_bases(
         else:
             result = await session.execute(
                 sa_text(
-                    "SELECT kb.id::text, kb.name, kb.description, kb.available "
+                    "SELECT kb.id::text, kb.name, kb.description, kb.available, "
+                    "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
                     "FROM knowledge_bases kb "
                     f"WHERE kb.is_active = true AND kb.available = true {access_clause} "
                     "ORDER BY kb.name"
@@ -87,6 +92,11 @@ async def list_knowledge_bases(
             name=r.name,
             description=r.description,
             available=bool(r.available),
+            owner_scope=owner_scope_from_columns(
+                getattr(r, "owner_provider", None),
+                getattr(r, "owner_scope_type", None),
+                getattr(r, "owner_scope_id", None),
+            ),
         )
         for r in rows
     ]
@@ -101,18 +111,31 @@ async def get_knowledge_base(db, id_or_name: str) -> KnowledgeBase | None:
     async with db.async_session_factory() as session:
         row = await session.execute(
             sa_text(
-                "SELECT id::text, name, description, available FROM knowledge_bases "
-                "WHERE (name = :v OR id::text = :v) AND is_active = true AND available = true LIMIT 1"
+                "SELECT id::text, name, description, available, "
+                "owner_provider, owner_scope_type, owner_scope_id FROM knowledge_bases "
+                "WHERE (name = :v OR id::text = :v) AND is_active = true AND available = true "
+                "ORDER BY (id::text = :v) DESC, (owner_provider IS NULL) DESC LIMIT 2"
             ),
             {"v": id_or_name},
         )
-        result = row.first()
+        matches = row.all()
+        exact_id_match = next((match for match in matches if str(match.id) == id_or_name), None)
+        ownerless_name_match = next(
+            (match for match in matches if match.name == id_or_name and match.owner_provider is None),
+            None,
+        )
+        result = exact_id_match or ownerless_name_match
     return (
         KnowledgeBase(
             id=str(result.id),
             name=result.name,
             description=result.description,
             available=bool(result.available),
+            owner_scope=owner_scope_from_columns(
+                getattr(result, "owner_provider", None),
+                getattr(result, "owner_scope_type", None),
+                getattr(result, "owner_scope_id", None),
+            ),
         )
         if result
         else None
@@ -126,6 +149,7 @@ async def list_unbound_knowledge_base_ids(db) -> list[str]:
             sa_text(
                 "SELECT kb.id::text FROM knowledge_bases kb "
                 "WHERE kb.is_active = true AND kb.available = true "
+                "AND kb.owner_provider IS NULL "
                 "AND NOT EXISTS ("
                 "SELECT 1 FROM scoped_resource_bindings binding "
                 "WHERE binding.resource_type = 'knowledge_base' "

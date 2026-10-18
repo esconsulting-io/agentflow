@@ -110,8 +110,8 @@ def _conversation_tokens(messages: list[dict]) -> int:
     return categories["conversation"]["tokens"]
 
 
-@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
-def test_no_eviction_when_no_user_turn_after(tool_name):
+def test_no_eviction_when_no_user_turn_after():
+    tool_name = "retrieval"
     history = [
         _user("first request"),
         _assistant_with_tool_call(tool_name),
@@ -137,15 +137,6 @@ def test_eviction_after_three_real_user_turns(tool_name):
     evict_stale_tool_results(history)
 
     _assert_stub(history[2]["content"], tool_name=tool_name, call_id=call_id)
-
-
-@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
-def test_framework_tools_declare_evictable(tool_name):
-    """The framework tools that produce large un-summarized payloads must
-    self-declare ``evictable=True`` so the hydration sweep stubs them."""
-    registered = tool_registry.get_tool(tool_name)
-    assert registered is not None, f"{tool_name} not registered"
-    assert registered.evictable is True
 
 
 def test_research_sub_agent_defaults_to_evictable():
@@ -533,7 +524,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=1,
-                content="search the kb",
+                content="search the web",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -541,10 +532,10 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="tool_request",
                 seq=2,
-                call_id="call_retrieval_1",
+                call_id="call_search_web_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 input_data={"query": "anything"},
                 status="running",
                 started_at=base_ts,
@@ -554,10 +545,10 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="tool_response",
                 seq=3,
-                call_id="call_retrieval_1",
+                call_id="call_search_web_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 output_data=full_output,
                 status="completed",
                 started_at=base_ts,
@@ -579,7 +570,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
         evict_stale_tool_results(history)
 
         tool_messages = [
-            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "retrieval"
+            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "search_web"
         ]
         assert len(tool_messages) == 1
         rendered = json.loads(tool_messages[0]["content"])

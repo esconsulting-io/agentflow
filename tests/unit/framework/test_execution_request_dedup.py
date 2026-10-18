@@ -52,6 +52,8 @@ TEST_MACHINE = authenticated_principal_fixture(
     token_scopes=["agentflow:agent:chat"],
 )
 
+FILE_1_ID = "11111111-1111-4111-8111-111111111111"
+
 
 @pytest.fixture(autouse=True)
 def _direct_run_authority(monkeypatch):
@@ -456,7 +458,7 @@ def _patch_common_chat_dependencies(
 ):
     fake_agent = fake_agent or _FakeAgent()
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), fake_agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):
@@ -618,7 +620,7 @@ def _patch_direct_subagent_lock_dependencies(
                 raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
             return set(selected_tools)
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -664,11 +666,11 @@ async def test_persist_user_message_links_attachments_before_return(monkeypatch)
         content="see attached",
         seq=7,
         log_label="test",
-        attachment_ids=["file-1", "file-2"],
+        attachment_ids=[FILE_1_ID, "file-2"],
     )
 
     add_message_mock.assert_awaited_once()
-    assert add_message_mock.await_args.kwargs["attachment_ids"] == ["file-1", "file-2"]
+    assert add_message_mock.await_args.kwargs["attachment_ids"] == [FILE_1_ID, "file-2"]
     fire_and_forget_mock.assert_not_called()
 
 
@@ -1022,7 +1024,8 @@ async def test_goal_slash_text_is_preserved_as_ordinary_chat(monkeypatch):
         persisted_user_parts.append(kwargs)
         return 0, None
 
-    def _capture_title_request(conversation_id: str, message: str):
+    def _capture_title_request(conversation_id: str, message: str, *, budget_context):
+        _ = budget_context
         title_requests.append((conversation_id, message))
 
         async def _noop_title():
@@ -1220,6 +1223,32 @@ async def test_chat_rejects_unknown_selected_tools_before_kb_scope_or_artifact_p
     prime_artifacts.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_chat_preserves_implicit_kb_selection_before_runtime_maximums_are_applied(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod)
+    resolve_kb_scope = AsyncMock(return_value=[])
+
+    def _apply_runtime_resources(request, _current_user):  # noqa: ANN001
+        request.knowledge_bases = ["kb-bound-but-not-agent-assigned"]
+        return SimpleNamespace()
+
+    monkeypatch.setattr(exec_mod, "apply_runtime_effective_resources_to_request", _apply_runtime_resources)
+    monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", resolve_kb_scope)
+    monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, knowledge_bases=None),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response["success"] is True
+    assert resolve_kb_scope.await_args.kwargs["requested_kb_ids"] is None
+
+
 def test_machine_chat_rejects_tool_approval_policies_for_unenabled_tools():
     from app.endpoints import execution as exec_mod
 
@@ -1389,7 +1418,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
 
             return _events()
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -1404,9 +1433,16 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             ),
         )
 
+    resolved_requests: list[list[str] | None] = []
+
     async def _fake_resolve_requested_agent_knowledge_base_scope(**kwargs):
         requested = kwargs.get("requested_kb_ids")
-        return None if requested is None else list(requested)
+        resolved_requests.append(requested)
+        return ["kb-assigned"] if requested is None else list(requested)
+
+    def _apply_runtime_resources(request, _current_user):  # noqa: ANN001
+        request.knowledge_bases = ["kb-bound-but-not-agent-assigned"]
+        return SimpleNamespace()
 
     observed: dict[str, object] = {}
 
@@ -1426,9 +1462,14 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
         monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
         monkeypatch.setattr(
-            exec_mod,
+            direct_run_mod,
             "resolve_requested_agent_knowledge_base_scope",
             _fake_resolve_requested_agent_knowledge_base_scope,
+        )
+        monkeypatch.setattr(
+            direct_run_mod,
+            "apply_runtime_effective_resources_to_request",
+            _apply_runtime_resources,
         )
         monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
         monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
@@ -1465,7 +1506,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
                 stream=False,
                 skills=["skill-1"],
                 artifacts=["artifact-1"],
-                knowledge_bases=[],
+                knowledge_bases=None,
             ),
             id="ParentAgent",
             subagent_id="TestSubAgent",
@@ -1479,8 +1520,9 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
     assert observed == {
         "skills": ["skill-1"],
         "artifacts": ["artifact-1"],
-        "knowledge_bases": [],
+        "knowledge_bases": ["kb-assigned"],
     }
+    assert resolved_requests == [None]
 
 
 @pytest.mark.asyncio
@@ -1496,7 +1538,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -1530,7 +1572,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
                 message="Need earlier context",
                 message_id="msg-scope",
                 stream=False,
-                attachment_ids=["file-1"],
+                attachment_ids=[FILE_1_ID],
             ),
             id="ParentAgent",
             subagent_id="TestSubAgent",
@@ -1556,7 +1598,7 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
 
     with pytest.raises(HTTPException, match="attachment lookup failed") as exc_info:
         await exec_mod.chat_with_agent(
-            _build_request(exec_mod, attachment_ids=["file-1"]),
+            _build_request(exec_mod, attachment_ids=[FILE_1_ID]),
             id="AnyAgent",
             current_user=TEST_USER,
             credentials=None,
@@ -1617,7 +1659,7 @@ async def test_chat_cancels_started_pre_llm_tasks_when_prompt_configs_fail(monke
 
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.chat_with_agent(
-            _build_request(exec_mod, attachment_ids=["file-1"]),
+            _build_request(exec_mod, attachment_ids=[FILE_1_ID]),
             id="AnyAgent",
             current_user=TEST_USER,
             credentials=None,
@@ -2579,7 +2621,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     gather_attachments_mock = AsyncMock(
         return_value=[
             {
-                "metadata": {"file_id": "file-1", "original_name": "notes.md", "file_type": ".md"},
+                "metadata": {"file_id": FILE_1_ID, "original_name": "notes.md", "file_type": ".md"},
                 "content": {"text": "notes"},
             }
         ]
@@ -2608,7 +2650,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
 
     response = await exec_mod.chat_with_agent(
-        _build_request(exec_mod, stream=True, attachment_ids=["file-1"]),
+        _build_request(exec_mod, stream=True, attachment_ids=[FILE_1_ID]),
         id="AnyAgent",
         current_user=TEST_USER,
         credentials=None,
@@ -2694,7 +2736,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         return [
             {
                 "metadata": {
-                    "file_id": "file-1",
+                    "file_id": FILE_1_ID,
                     "original_name": "artifactfs_implementation_plan.md",
                     "file_type": ".md",
                 },
@@ -2728,7 +2770,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
             conversation_id=None,
             origin_type="user_chat",
             origin_id="client-created-conversation",
-            attachment_ids=["file-1"],
+            attachment_ids=[FILE_1_ID],
         ),
         id="AnyAgent",
         current_user=TEST_USER,
@@ -3690,6 +3732,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
                         "source_file": "allowed.txt",
                         "chunk_index": 0,
                         "content": "Allowed KB context",
+                        "metadata": {"file_name": "allowed.txt"},
                     },
                 }
             ],
@@ -5005,7 +5048,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -5068,7 +5111,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -5164,7 +5207,7 @@ def _patch_direct_subagent_execution_deps(
 
             return _events()
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001

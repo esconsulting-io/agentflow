@@ -32,6 +32,7 @@ async def test_browse_content_preserves_source_and_viewer_locator(monkeypatch: p
     monkeypatch.setattr(browse, "runtime_denied_managed_file_names", lambda *_args, **_kwargs: [])
 
     response = await browse.browse_kb_content(
+        request=SimpleNamespace(),
         id=kb_id,
         page=1,
         page_size=20,

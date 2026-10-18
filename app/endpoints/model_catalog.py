@@ -1,23 +1,18 @@
-"""Status and installation-operator controls for the shared model catalog."""
+"""Read-only status for the code-owned model catalog."""
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 
-from app.endpoints.principal_guards import require_model_catalog_manager_principal, require_tenant_admin_principal
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.llm.model_catalog import (
-    ModelCatalogDisabledError,
-    ModelCatalogRefreshError,
-    get_model_catalog_service,
-)
-from framework.security.redaction import redact_text
+from framework.llm.model_catalog import get_model_catalog_service
+from framework.llm.model_registry import get_code_catalog_digest, is_model_catalog_ready
 
 router = APIRouter(prefix="/llm/catalog", tags=["llm"])
 
 _ADMIN_DETAIL = "This endpoint requires a tenant admin principal."
-_MANAGE_DETAIL = "This endpoint requires the agentflow:model-catalog:manage scope."
 
 
 class CatalogDriftEntry(BaseModel):
@@ -91,6 +86,8 @@ class CatalogStatusResponse(BaseModel):
     persisted_snapshot_loaded: bool
     persisted_snapshot_path: str
     persisted_snapshot_last_error: str | None
+    persisted_snapshot_readable_schema_versions: list[int]
+    persisted_snapshot_write_schema_version: int
     catalog_degraded_reason: str | None
     litellm_projection_enabled: bool
     litellm_projection: CatalogProjectionStatus | None
@@ -102,51 +99,19 @@ class CatalogStatusResponse(BaseModel):
 
 
 def _status_response() -> CatalogStatusResponse:
-    return CatalogStatusResponse(**get_model_catalog_service().status())
+    status = get_model_catalog_service().status()
+    status.update(
+        auto_refresh_enabled=False,
+        rollback_available=False,
+        litellm_projection_enabled=False,
+        catalog_ready=is_model_catalog_ready(),
+        source_versions={"code_model_catalog": get_code_catalog_digest()},
+    )
+    return CatalogStatusResponse(**status)
 
 
 @router.get("", response_model=CatalogStatusResponse)
 async def get_model_catalog_status(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
-    """Active snapshot status plus per-field drift of effective specs vs the code registry."""
+    """Code catalog readiness; legacy status fields remain for existing readers."""
     await require_tenant_admin_principal(current_user, detail=_ADMIN_DETAIL)
-    return _status_response()
-
-
-@router.post("/refresh", response_model=CatalogStatusResponse)
-async def refresh_model_catalog(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
-    """Force a globally serialized catalog refresh and return the resulting status."""
-    await require_model_catalog_manager_principal(current_user, detail=_MANAGE_DETAIL)
-    service = get_model_catalog_service()
-    try:
-        await service.refresh()
-    except ModelCatalogDisabledError as exc:
-        raise HTTPException(status_code=409, detail=redact_text(str(exc))) from exc
-    except ModelCatalogRefreshError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "error": redact_text(f"Model catalog refresh failed: {exc}"),
-                "active_snapshot_id": service.active_snapshot_id,
-            },
-        ) from exc
-    return _status_response()
-
-
-@router.post("/rollback", response_model=CatalogStatusResponse)
-async def rollback_model_catalog(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
-    """Durably swap the shared catalog head to the previous snapshot."""
-    await require_model_catalog_manager_principal(current_user, detail=_MANAGE_DETAIL)
-    service = get_model_catalog_service()
-    try:
-        rolled_back = await service.rollback_with_persistence()
-    except ModelCatalogRefreshError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "error": redact_text(f"Model catalog rollback failed: {exc}"),
-                "active_snapshot_id": service.active_snapshot_id,
-            },
-        ) from exc
-    if not rolled_back:
-        raise HTTPException(status_code=409, detail="No previous catalog snapshot to roll back to")
     return _status_response()

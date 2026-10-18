@@ -106,15 +106,7 @@ class TestNoCacheScopeKeyConflict:
         # ``no_cache`` bypasses the cache entirely; ``scope_key`` caches
         # per-scope. The two intents contradict — the guard prevents a
         # registration whose ``scope_key`` would silently do nothing.
-        with pytest.raises(ValueError, match="no_cache.*scope_key"):
-            PromptBlockRegistration(
-                name="broken_block",
-                no_cache=True,
-                scope_key=lambda: "scope",
-            )
-
-    def test_error_message_includes_block_name(self):
-        with pytest.raises(ValueError, match="'broken_block'"):
+        with pytest.raises(ValueError, match="Block 'broken_block'.*no_cache.*scope_key"):
             PromptBlockRegistration(
                 name="broken_block",
                 no_cache=True,

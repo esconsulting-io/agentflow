@@ -1,12 +1,21 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import HTTPException
 import pytest
 
 from app.endpoints.knowledge_bases import availability
+from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def authorize_kb(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    authorization = AsyncMock(return_value=SimpleNamespace(id="kb-1", name="Support"))
+    monkeypatch.setattr(availability, "get_authorized_kb_from_database", authorization)
+    return authorization
 
 
 def _admin():
@@ -36,6 +45,7 @@ async def test_availability_update_preserves_assignments_and_invalidates_runtime
     monkeypatch.setattr(availability, "invalidate_tenant_runtime_caches", runtime_invalidation)
 
     response = await availability.update_knowledge_base_availability(
+        SimpleNamespace(),
         availability.KnowledgeBaseAvailabilityUpdate(available=False),
         id="kb-1",
         current_user=_admin(),
@@ -69,6 +79,7 @@ async def test_idempotent_availability_retry_repairs_cache_invalidation(monkeypa
     monkeypatch.setattr(availability, "invalidate_tenant_runtime_caches", runtime_invalidation)
 
     response = await availability.update_knowledge_base_availability(
+        SimpleNamespace(),
         availability.KnowledgeBaseAvailabilityUpdate(available=True),
         id="kb-1",
         current_user=_admin(),
@@ -92,6 +103,7 @@ async def test_availability_update_returns_not_found_for_missing_knowledge_base(
 
     with pytest.raises(HTTPException) as exc_info:
         await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
             availability.KnowledgeBaseAvailabilityUpdate(available=False),
             id="missing-kb",
             current_user=_admin(),
@@ -99,6 +111,27 @@ async def test_availability_update_returns_not_found_for_missing_knowledge_base(
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail == "Knowledge base 'missing-kb' not found"
+
+
+@pytest.mark.asyncio
+async def test_availability_update_returns_conflict_for_quarantined_knowledge_base(monkeypatch):
+    database = MagicMock()
+    database.set_db_knowledge_base_available = AsyncMock(
+        side_effect=KnowledgeBaseQuarantinedError("reviewed recovery required")
+    )
+    monkeypatch.setattr(availability, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(availability, "require_tenant_admin_principal", AsyncMock())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
+            availability.KnowledgeBaseAvailabilityUpdate(available=True),
+            id="kb-1",
+            current_user=_admin(),
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "reviewed ownership recovery" in exc_info.value.detail
 
 
 @pytest.mark.asyncio
@@ -110,10 +143,36 @@ async def test_availability_update_rejects_non_admin_before_database_access(monk
 
     with pytest.raises(HTTPException) as exc_info:
         await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
             availability.KnowledgeBaseAvailabilityUpdate(available=False),
             id="kb-1",
             current_user=_admin(),
         )
 
     assert exc_info.value.status_code == 403
+    get_database.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_availability_update_rejects_signed_scope_denial_before_database_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_database = AsyncMock(side_effect=AssertionError("must not access DB after signed KB denial"))
+    monkeypatch.setattr(availability, "get_database", get_database)
+    monkeypatch.setattr(availability, "require_tenant_admin_principal", AsyncMock())
+    monkeypatch.setattr(
+        availability,
+        "get_authorized_kb_from_database",
+        AsyncMock(side_effect=HTTPException(status_code=404, detail="Knowledge base 'kb-denied' not found")),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
+            availability.KnowledgeBaseAvailabilityUpdate(available=False),
+            id="kb-denied",
+            current_user=_admin(),
+        )
+
+    assert exc_info.value.status_code == 404
     get_database.assert_not_awaited()

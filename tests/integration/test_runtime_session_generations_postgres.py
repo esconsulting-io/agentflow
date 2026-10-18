@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
 from framework.execution.runtime_sessions import (
     RuntimeSessionReplayError,
@@ -107,6 +108,20 @@ async def test_rotation_atomically_invalidates_the_previous_snapshot() -> None:
                 expected_provider=snapshot_identity["provider"],
             )
         assert loaded.context_document == context
+        async with sessions() as session:
+            with pytest.raises(RuntimeSessionReplayError, match="stale or unavailable"):
+                await load_runtime_snapshot_in_session(
+                    session,
+                    snapshot_id=first.snapshot_id,
+                    principal_key=principal_key,
+                    session_family=family,
+                    generation=first.generation,
+                    context_digest=first.context_digest,
+                    tenant_name=snapshot_identity["tenant_name"],
+                    principal_id=snapshot_identity["principal_id"],
+                    principal_type=snapshot_identity["principal_type"],
+                    expected_provider="different-provider",
+                )
 
         async with sessions() as session, session.begin():
             second = await issue_runtime_snapshot_in_session(
@@ -189,5 +204,329 @@ async def test_rotation_atomically_invalidates_the_previous_snapshot() -> None:
                     """
                 ),
                 {"principal_key": principal_key, "session_family": family},
+            )
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("empty_index", [False, True])
+async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_transaction(empty_index: bool) -> None:
+    engine = create_async_engine(
+        _database_url(),
+        pool_size=2,
+        max_overflow=0,
+        connect_args=asyncpg_pgbouncer_connect_args(True),
+    )
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    class _Database(_ContentCatalogMixin):
+        async_session_factory = sessions
+
+    kb_id = uuid.uuid4()
+    account_id = f"account-{uuid.uuid4().hex}"
+    family = uuid.uuid4()
+    principal_key = runtime_principal_key(
+        provider="integration",
+        issuer="https://issuer.integration.test",
+        subject=f"availability-{uuid.uuid4().hex}",
+    )
+    principal_id = f"principal-{uuid.uuid4().hex}"
+    scope_path = [
+        {
+            "provider": "integration",
+            "scopeType": "account",
+            "scopeId": account_id,
+            "displayName": "Availability account",
+        }
+    ]
+    context = {"runtime": {"provider": "integration", "scopePath": scope_path}}
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    """
+                    INSERT INTO knowledge_bases (
+                        id, name, is_public, config, available, is_active, source_index_empty,
+                        owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        :id, :name, false, CAST('{}' AS jsonb), true, :active, :empty,
+                        'integration', 'account', :account_id
+                    )
+                    """
+                ),
+                {
+                    "id": kb_id,
+                    "name": f"availability-{kb_id}",
+                    "account_id": account_id,
+                    "active": not empty_index,
+                    "empty": empty_index,
+                },
+            )
+            snapshot = await issue_runtime_snapshot_in_session(
+                session,
+                principal_key=principal_key,
+                session_family=family,
+                context_document=context,
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+                tenant_name="budget_lab",
+                principal_id=principal_id,
+                principal_type="user",
+                provider="integration",
+                canonical_partition_key=f"integration:{account_id}",
+                policy_revision=uuid.uuid4(),
+                policy_digest="a" * 64,
+                scope_path=scope_path,
+                resource_keys=[f"knowledge_base:{kb_id}"],
+            )
+
+        async with sessions() as session:
+            loaded = await load_runtime_snapshot_in_session(
+                session,
+                snapshot_id=snapshot.snapshot_id,
+                principal_key=principal_key,
+                session_family=family,
+                generation=snapshot.generation,
+                context_digest=snapshot.context_digest,
+                tenant_name="budget_lab",
+                principal_id=principal_id,
+                principal_type="user",
+                expected_provider="integration",
+            )
+        assert loaded.context_document == context
+
+        updated = await _Database().set_db_knowledge_base_available(str(kb_id), False)
+        assert updated is not None and updated["available"] is False
+
+        async with sessions() as session:
+            with pytest.raises(RuntimeSessionReplayError, match="stale or unavailable"):
+                await load_runtime_snapshot_in_session(
+                    session,
+                    snapshot_id=snapshot.snapshot_id,
+                    principal_key=principal_key,
+                    session_family=family,
+                    generation=snapshot.generation,
+                    context_digest=snapshot.context_digest,
+                    tenant_name="budget_lab",
+                    principal_id=principal_id,
+                    principal_type="user",
+                    expected_provider="integration",
+                )
+            assert (
+                await session.scalar(sa.text("SELECT available FROM knowledge_bases WHERE id = :id"), {"id": kb_id})
+                is False
+            )
+    finally:
+        async with sessions() as session, session.begin():
+            await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id = :id"), {"id": kb_id})
+            await session.execute(
+                sa.text(
+                    """
+                    DELETE FROM runtime_session_generations
+                    WHERE principal_key = :principal_key AND session_family = :session_family
+                    """
+                ),
+                {"principal_key": principal_key, "session_family": family},
+            )
+        await engine.dispose()
+
+
+async def test_machine_session_restores_identity_partition_settings_and_budget(monkeypatch) -> None:
+    """Public extension API crosses real config, snapshot, auth, and consumer boundaries."""
+    import jwt
+    from starlette.requests import Request
+
+    from app.endpoints.principal_guards import principal_has_scope
+    from app.middleware import auth0_middleware as auth
+    from config import settings as config_settings
+    from framework.budget.enforcement import reset_reference_data_cache
+    from framework.context.tool_context import set_auth_principal
+    from framework.database import connection
+    from framework.database.migration_models import Conversation, ConversationGrant
+    from framework.execution.request_preparation import _build_request_context
+    from framework.execution.runtime_partition import current_runtime_scope_partition
+    from framework.execution.scoped_runtime import merge_runtime_effective_settings
+    from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
+    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from framework.plugins.registry import plugin_registry
+    from framework.services import _scoped_storage_common, runtime_session_service, tenant_config_service
+    from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+    from tests.utils.postgresql_helpers import make_postgresql_db
+
+    engine = create_async_engine(_database_url())
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    db = make_postgresql_db()
+    db._async_session_factory = sessions
+    provider = "test_directory_" + uuid.uuid4().hex
+    tenant = "es384_" + uuid.uuid4().hex
+    identity = PrincipalRef(
+        provider="auth0", issuer="https://issuer.test", subject=uuid.uuid4().hex + "@clients", kind="service"
+    )
+    families = []
+    conversation_id = "es384-" + uuid.uuid4().hex
+
+    class _PersistedScopeResolver:
+        async def resolve_scope_path(self, *, principal, scope):
+            return None
+
+        async def resolve_validated_scope_path(self, *, principal, path):
+            return ScopePath(
+                segments=tuple(
+                    ScopeOption(
+                        ref=ref,
+                        display_name=ref.scope_id,
+                        parent_ref=path[index - 1] if index else None,
+                    )
+                    for index, ref in enumerate(path)
+                )
+            )
+
+    async def database():
+        assert connection.get_current_tenant() == tenant
+        return db
+
+    monkeypatch.setattr(connection, "get_database", database)
+    monkeypatch.setattr(tenant_config_service, "get_database", database)
+    monkeypatch.setattr(_scoped_storage_common, "get_database", database)
+    monkeypatch.setattr(runtime_session_service, "get_database", database)
+    monkeypatch.setattr(runtime_session_service.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", provider)
+    monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", "test-runtime-session-secret-32-bytes")
+    monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
+    registry_snapshot = plugin_registry.snapshot()
+    plugin_registry.register_scope_resolver(provider, _PersistedScopeResolver(), replace=True)
+    try:
+        async with connection.tenant_context(tenant):
+            await ScopedConfigOverrideService().upsert_override(
+                provider=provider,
+                scope_type="account",
+                scope_id="one",
+                override_document={"settings": {"capabilities": {"memoryEnabled": False}}},
+            )
+        old = await auth._get_machine_principal(
+            Request({"type": "http", "headers": []}),
+            "verified-external-token",
+            claims={
+                "sub": identity.subject,
+                "iss": identity.issuer,
+                "tenant": tenant,
+                "azp": "client-id",
+                "scope": "agentflow:conversations",
+            },
+        )
+        partitions = []
+        issue_counts = []
+        for account, lifetime in (("one", 600), ("two", 17)):
+            segments = []
+            for index in range(0 if account == "one" else 32):
+                ref = ScopeRef(provider=provider, scope_type="group", scope_id=f"group-{index}")
+                segments.append(
+                    ScopeOption(ref=ref, display_name=ref.scope_id, parent_ref=segments[-1].ref if segments else None)
+                )
+            segments.append(
+                ScopeOption(
+                    ref=ScopeRef(provider=provider, scope_type="account", scope_id=account),
+                    display_name=account,
+                    parent_ref=segments[-1].ref if segments else None,
+                )
+            )
+            # Compare cold reference-data registration at both cardinalities.
+            reset_reference_data_cache()
+            issue_statements = []
+
+            def record_statement(
+                _connection, _cursor, statement, _parameters, _context, _many, recorded=issue_statements
+            ):
+                recorded.append(statement)
+
+            sa.event.listen(engine.sync_engine, "before_cursor_execute", record_statement)
+            result = await issue_machine_runtime_session(
+                MachineRuntimeSessionRequest(
+                    identity=identity,
+                    tenant_name=tenant,
+                    scope_path=ScopePath(segments=tuple(segments)),
+                    grants=("agentflow:conversations",),
+                    lifetime_seconds=lifetime,
+                    client_id="client-id",
+                )
+            )
+            sa.event.remove(engine.sync_engine, "before_cursor_execute", record_statement)
+            # Count the complete issuance path at 1 and 33 scope nodes.
+            families.append(result.sessionFamily)
+            issue_counts.append(len(issue_statements))
+            claims = await auth._verify_runtime_session_token(result.accessToken)
+            assert claims["exp"] == result.expiresAt
+            assert claims["exp"] - claims["iat"] == min(lifetime, 300)
+            principal = await auth._build_runtime_session_principal(claims, raw_token=result.accessToken)
+            assert principal.user_id == old.user_id == identity.user_id
+            assert principal.credential_identity == old.credential_identity
+            assert principal.auth0_client_id == old.auth0_client_id == "client-id"
+            assert principal.token_scopes == ("agentflow:conversations",)
+            assert principal_has_scope(principal, "agentflow:conversations")
+            assert not principal_has_scope(principal, "agentflow:agent:chat")
+            assert not principal_has_scope(principal, "agentflow:admin")
+            assert principal.runtime_provider == provider
+            assert principal.runtime_scope_path[-1]["scopeId"] == account
+            partitions.append(current_runtime_scope_partition())
+            if account == "one":
+                async with sessions() as session, session.begin():
+                    session.add(
+                        Conversation(
+                            id=conversation_id, owner_user_id=identity.user_id, scope_partition_key=partitions[0]
+                        )
+                    )
+                    await session.flush()
+                    session.add(
+                        ConversationGrant(
+                            id=uuid.uuid4().hex,
+                            conversation_id=conversation_id,
+                            grantee_type="user",
+                            grantee_id=identity.user_id,
+                            access_level="owner",
+                            grant_source="owner",
+                        )
+                    )
+            assert await db.verify_conversation_access(
+                conversation_id, identity.user_id, scope_partition_key=current_runtime_scope_partition()
+            ) is (account == "one")
+            settings = merge_runtime_effective_settings({"capabilities": {"memoryEnabled": True}}, principal)
+            assert settings["capabilities"]["memoryEnabled"] is (account != "one")
+            context = _build_request_context(current_user=principal, user_settings=settings, client_timezone=None)
+            assert context.budget_context == principal.runtime_budget_context
+            assert context.budget_context.funder_subject.subject_id == tenant
+            assert (
+                context.budget_context.actor_subject.identity_key
+                == old.runtime_budget_context.actor_subject.identity_key
+            )
+            assert context.budget_context.guardrail_identity == old.runtime_budget_context.guardrail_identity
+            assert context.memory_enabled is (account != "one")
+            # Signature verification rejects token-level grants tampering.
+            claims["scope"] = "agentflow:*"
+            tampered = jwt.encode(claims, "different-signing-key-at-least-32-bytes", algorithm="HS256")
+            from fastapi import HTTPException
+
+            with pytest.raises(HTTPException) as caught:
+                await auth._verify_runtime_session_token(tampered)
+            assert caught.value.status_code == 401
+        assert partitions[0] != partitions[1]
+        assert issue_counts[0] > 0
+        assert issue_counts[0] == issue_counts[1]
+    finally:
+        plugin_registry.restore(registry_snapshot)
+        reset_reference_data_cache()
+        set_auth_principal(None)
+        async with sessions() as session, session.begin():
+            await session.execute(sa.text("DELETE FROM conversations WHERE id=:id"), {"id": conversation_id})
+            for family in families:
+                await session.execute(
+                    sa.text("DELETE FROM runtime_session_generations WHERE session_family=:family"), {"family": family}
+                )
+            await session.execute(
+                sa.text("DELETE FROM scoped_config_overrides WHERE provider=:provider"), {"provider": provider}
+            )
+            await session.execute(
+                sa.text(
+                    "DELETE FROM budget_subjects WHERE provider='default' "
+                    "AND subject_type='tenant' AND subject_id=:tenant"
+                ),
+                {"tenant": tenant},
             )
         await engine.dispose()

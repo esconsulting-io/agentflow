@@ -599,12 +599,6 @@ def _effective_task_entries(
     return base
 
 
-def _task_is_completed(entry: dict[str, Any]) -> bool:
-    if entry.get("status") == "completed":
-        return True
-    return entry.get("completedAt") is not None
-
-
 def _assignees_from_entry(entry: dict[str, Any]) -> list[dict[str, str]]:
     assignee_ids = entry.get("assignee_user_ids")
     if not isinstance(assignee_ids, list):

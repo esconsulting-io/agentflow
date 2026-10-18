@@ -221,6 +221,9 @@ async def _close_loop_bound_test_clients() -> None:
     """Close async clients on the event loop that used them."""
     await _redis_pool.close_shared_redis()
     await _shared_cache.close_shared_cache_clients()
+    vector_module = sys.modules.get("framework.knowledge.vectordb.pgvector_db")
+    if vector_module is not None:
+        await vector_module.close_shared_pools()
     litellm_service = sys.modules.get("framework.llm.litellm_service")
     if litellm_service is not None:
         close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
@@ -228,7 +231,7 @@ async def _close_loop_bound_test_clients() -> None:
             await close_llm_counter_redis()
 
 
-if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
+if os.getenv("DATABASE_URL"):
 
     @pytest.fixture(scope="function", autouse=True)
     async def clean_test_environment(monkeypatch):
@@ -386,7 +389,7 @@ def _model_catalog_gate_open_for_tests():
 
 @pytest.fixture(scope="function", autouse=True)
 def _clear_model_catalog_spec_overrides():
-    """Remove the catalog spec overlay around every test.
+    """Remove catalog specs and the shared catalog snapshot around every test.
 
     ``set_spec_overrides`` / ``set_catalog_model_specs`` write process-global
     state (``_SPEC_OVERRIDES``, ``_CATALOG_REGISTRY``, ``_OVERRIDE_SNAPSHOT_ID``,
@@ -395,12 +398,17 @@ def _clear_model_catalog_spec_overrides():
     overlays in particular make a *billing* assertion fail only for some
     collection orders. Fifteen test files were each clearing this by hand;
     clearing it here is what makes those hand-rolled teardowns unnecessary.
+    Lifespan tests also populate the catalog singleton's credential inventory;
+    retaining it would apply stale entitlements to later tests' model specs.
     """
+    from framework.llm.model_catalog import get_model_catalog_service
     from framework.llm.model_registry import clear_spec_overrides
 
+    get_model_catalog_service.cache_clear()
     clear_spec_overrides()
     yield
     clear_spec_overrides()
+    get_model_catalog_service.cache_clear()
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -685,6 +693,8 @@ def admitted_budget_context(monkeypatch):
             _admit_without_reservation,
             raising=False,
         )
+        monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
+        monkeypatch.setattr(f"{module}.require_provider_execution_accounting", lambda **_kwargs: None)
 
     with budget_context_scope(tenant_budget_context("test-tenant")):
         yield

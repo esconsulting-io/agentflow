@@ -1,0 +1,29 @@
+{
+  "read_path": {
+    "max_error_rate": 0.01,
+    "min_check_rate": 0.99,
+    "max_dropped_iteration_rate": 0.01,
+    "known_failing": {
+      "GET /api/v1/admin/slack/oauth/install-url": 503,
+      "GET /api/v1/approvals/tools/{tool_id}/stats": 404,
+      "GET /api/v1/conversations/{conversation_id}/goal": 403,
+      "GET /api/v1/conversations/{conversation_id}/goal/events": 403,
+      "GET /api/v1/knowledge-base-operations": 404,
+      "GET /api/v1/mcp/servers/{server_id}/catalog": 404
+    }
+  },
+  "write_path": {
+    "max_error_rate": 0.01,
+    "min_check_rate": 0.99,
+    "max_dropped_iteration_rate": 0.01,
+    "known_failing": {}
+  },
+  "chat": {
+    "max_error_rate": 0.01,
+    "min_check_rate": 0.99,
+    "max_dropped_iteration_rate": 0.01,
+    "min_completed_rate": 0.99,
+    "max_rejected_rate": 0.01,
+    "known_failing": {}
+  }
+}

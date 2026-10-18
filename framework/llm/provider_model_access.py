@@ -7,11 +7,13 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import os
 import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
 from framework.llm.model_registry import get_model_provider
+from framework.llm.provider_metadata_http import get_provider_metadata_client
+from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     OPENROUTER_PROVIDER_ID,
     ResolvedLiteLLMCredentials,
@@ -19,7 +21,11 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_litellm_credentials,
 )
 
+if TYPE_CHECKING:
+    from framework.services.tenant_llm_service import TenantLLMService
+
 _PROVIDER_LIST_URLS: dict[str, str] = {
+    "cohere": "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000",
     "openai": "https://api.openai.com/v1/models",
     "anthropic": "https://api.anthropic.com/v1/models",
     "xai": "https://api.x.ai/v1/models",
@@ -34,6 +40,9 @@ _OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS = 30.0
 _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS = 1.0
 _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES = 512
+# Cold provider probes run concurrently. Three seconds bounds the whole picker
+# request while allowing ordinary TLS/model-list calls to establish access.
+PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS = 3.0
 
 ProviderCredentialMode = Literal["active", "platform", "byo"]
 _ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode]
@@ -76,9 +85,31 @@ def _provider_name_for_model(model_id: str) -> str:
     return get_model_provider(model_id, default="unknown") or "unknown"
 
 
+def is_provider_model_access_probe_supported(model_id: str) -> bool:
+    """Return whether Core can verify this model through provider inventory."""
+    provider = _provider_name_for_model(model_id)
+    # Bedrock uses its credential- and region-scoped discovery service rather
+    # than the generic HTTP model-list probes below.
+    return provider == "bedrock" or provider in _PROVIDER_LIST_URLS
+
+
 def _normalize_provider_model_ids(provider: str, payload: Any) -> set[str]:
     if not isinstance(payload, dict):
         return set()
+
+    if provider == "cohere":
+        models = payload.get("models")
+        if not isinstance(models, list) or payload.get("next_page_token") is not None:
+            raise ProviderCredentialValidationError("Cohere model discovery returned an incomplete response")
+        if any(
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("name"), str)
+            or not entry["name"]
+            or entry["name"] != entry["name"].strip()
+            for entry in models
+        ):
+            raise ProviderCredentialValidationError("Cohere model discovery returned invalid model names")
+        return {entry["name"] for entry in models}
 
     if provider == "google":
         models = payload.get("models")
@@ -139,6 +170,7 @@ _PROVIDER_ENV_KEYS: dict[str, str] = {
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GEMINI_API_KEY",
     "xai": "XAI_API_KEY",
+    "cohere": "COHERE_API_KEY",
     OPENROUTER_PROVIDER_ID: "OPENROUTER_API_KEY",
 }
 
@@ -154,7 +186,7 @@ def _provider_env_api_key(provider: str) -> str | None:
 def _provider_model_list_payload_is_authoritative(provider: str, payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    list_field = "models" if provider == "google" else "data"
+    list_field = "models" if provider in {"google", "cohere"} else "data"
     return isinstance(payload.get(list_field), list)
 
 
@@ -209,24 +241,24 @@ async def _request_provider_model_ids(
             headers["X-OpenRouter-Title"] = title.strip()
 
     try:
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
-            if provider == OPENROUTER_PROVIDER_ID:
-                key_response = await client.get(_OPENROUTER_KEY_URL, headers=headers)
-                if key_response.status_code != 200:
-                    raise ProviderCredentialValidationError(
-                        f"Provider credential validation failed with HTTP {key_response.status_code}",
-                        code=("credential_rejected" if key_response.status_code in {401, 403} else "provider_error"),
-                    )
-            response = await client.get(request_url, headers=headers)
-            if response.status_code != 200:
+        client = get_provider_metadata_client(request_url)
+        if provider == OPENROUTER_PROVIDER_ID:
+            key_response = await client.get(_OPENROUTER_KEY_URL, headers=headers, timeout=timeout_s)
+            if key_response.status_code != 200:
                 raise ProviderCredentialValidationError(
-                    f"Provider credential validation failed with HTTP {response.status_code}",
-                    code=("credential_rejected" if response.status_code in {401, 403} else "provider_error"),
+                    f"Provider credential validation failed with HTTP {key_response.status_code}",
+                    code=("credential_rejected" if key_response.status_code in {401, 403} else "provider_error"),
                 )
-            payload = response.json()
-            if not _provider_model_list_payload_is_authoritative(provider, payload):
-                raise ProviderCredentialValidationError("Provider model discovery returned an invalid response")
-            return _normalize_provider_model_ids(provider, payload)
+        response = await client.get(request_url, headers=headers, timeout=timeout_s)
+        if response.status_code != 200:
+            raise ProviderCredentialValidationError(
+                f"Provider credential validation failed with HTTP {response.status_code}",
+                code=("credential_rejected" if response.status_code in {401, 403} else "provider_error"),
+            )
+        payload = response.json()
+        if not _provider_model_list_payload_is_authoritative(provider, payload):
+            raise ProviderCredentialValidationError("Provider model discovery returned an invalid response")
+        return _normalize_provider_model_ids(provider, payload)
     except ProviderCredentialValidationError:
         raise
     except httpx.TimeoutException as exc:
@@ -305,6 +337,95 @@ def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_id
     _provider_model_access_cache.move_to_end(key)
     while len(_provider_model_access_cache) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
         _provider_model_access_cache.popitem(last=False)
+
+
+@dataclass(frozen=True)
+class _TargetModelEvidence:
+    available: bool
+    observed_at: float
+    expires_at: float
+
+
+_target_model_access_cache: OrderedDict[tuple[_ProviderProbeKey, str], _TargetModelEvidence] = OrderedDict()
+
+
+def remember_target_model_access(
+    *,
+    tenant_id: str,
+    provider: str,
+    credential_version_id: str,
+    credential_mode: ProviderCredentialMode,
+    checked_model_ids: set[str],
+    available_model_ids: set[str],
+    observed_at: float,
+    expires_at: float,
+) -> None:
+    """Publish evidence only for checked targets, preserving its original age.
+
+    This is discovery visibility, not proof of InvokeModel permission. Unchecked
+    models remain unknown. Credential versions include billing owner and region.
+    """
+    if not available_model_ids <= checked_model_ids:
+        raise ValueError("Available model IDs must be a subset of checked model IDs")
+    if not credential_version_id.strip():
+        return
+    scope = (tenant_id, provider, credential_version_id, credential_mode)
+    for model_id in checked_model_ids:
+        key = (scope, model_id)
+        previous = _target_model_access_cache.get(key)
+        if previous is not None and previous.observed_at > observed_at:
+            continue
+        _target_model_access_cache[key] = _TargetModelEvidence(
+            available=model_id in available_model_ids, observed_at=observed_at, expires_at=expires_at
+        )
+        _target_model_access_cache.move_to_end(key)
+    while len(_target_model_access_cache) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
+        _target_model_access_cache.popitem(last=False)
+
+
+async def _cached_target_model_access(
+    tenant_id: str, provider: str, model_ids: list[str], credential_mode: ProviderCredentialMode
+) -> dict[str, ProviderModelAccess]:
+    result = {model_id: ProviderModelAccess(accessible=None) for model_id in model_ids}
+    if not any(key[0][0] == tenant_id and key[0][1] == provider for key in _target_model_access_cache):
+        return result
+    try:
+        credentials = await resolve_tenant_litellm_credentials(
+            tenant_id, f"{provider}/probe", credential_mode=credential_mode
+        )
+    except (RuntimeError, ValueError):
+        return result
+    credential_version_id = credentials.credential_version_id
+    if not isinstance(credential_version_id, str) or not credential_version_id.strip():
+        return result
+    scope = (tenant_id, provider, credential_version_id, credential_mode)
+    for model_id in model_ids:
+        key = (scope, model_id)
+        evidence = _target_model_access_cache.get(key)
+        if evidence is None:
+            continue
+        if time.monotonic() >= evidence.expires_at:
+            del _target_model_access_cache[key]
+            continue
+        _target_model_access_cache.move_to_end(key)
+        if not evidence.available:
+            get_logger().warning(
+                f"Cached targeted discovery excludes {model_id}",
+                event="model_access.target_excluded",
+                data={
+                    "tenant_id": tenant_id,
+                    "model": model_id,
+                    "credential_version_id": credentials.credential_version_id,
+                    "credential_mode": credential_mode,
+                    "evidence_source": "targeted_provider_discovery",
+                    "evidence_age_seconds": time.monotonic() - evidence.observed_at,
+                },
+            )
+        result[model_id] = ProviderModelAccess(
+            accessible=evidence.available,
+            reason=None if evidence.available else provider_entitlement_reason(model_id),
+        )
+    return result
 
 
 async def _fetch_and_cache_provider_model_ids(
@@ -400,8 +521,6 @@ async def _cached_only_provider_model_ids(
     answer costs nothing there: the gate fails open, so a cold cache simply
     leaves dispatch exactly as it was before the probe existed.
     """
-    if provider not in _PROVIDER_LIST_URLS:
-        return None
     # Resolving credentials just to build the cache key would itself be a
     # database read on a cold credential cache -- a cost paid on the dispatch
     # path for a lookup that is about to miss anyway. Nothing has been probed
@@ -443,9 +562,11 @@ async def resolve_provider_model_access(
 
     ``cached_only`` never issues a provider request, so the caller pays no
     network latency and simply gets ``None`` for anything not already probed.
-    ``deadline_s`` bounds how long a probing caller waits; the in-flight fetch
-    is shielded, so a caller that gives up still warms the cache for the next
-    one. Both degrade to ``None`` -- unknown -- and never to ``False``.
+    ``deadline_s`` bounds how long a probing caller waits for the provider
+    probes collectively, while preserving results from providers that finish
+    before the deadline. Each unfinished in-flight fetch is shielded, so a
+    caller that gives up still warms the cache for the next one. A timed-out
+    provider degrades to ``None`` -- unknown -- and never to ``False``.
     """
     if not model_ids:
         return {}
@@ -453,33 +574,52 @@ async def resolve_provider_model_access(
     providers = {_provider_name_for_model(model_id) for model_id in model_ids}
     sorted_providers = sorted(providers)
     probe = _cached_only_provider_model_ids if cached_only else _cached_provider_model_ids
-    gathered = asyncio.gather(
-        *[
-            probe(
+    probe_tasks = {
+        provider: asyncio.create_task(
+            _cached_target_model_access(
+                tenant_id,
+                provider,
+                [model_id for model_id in model_ids if _provider_name_for_model(model_id) == provider],
+                credential_mode,
+            )
+            if provider == "bedrock"
+            else probe(
                 tenant_id=tenant_id,
                 provider=provider,
                 credential_mode=credential_mode,
             )
-            for provider in sorted_providers
-        ],
-        return_exceptions=True,
-    )
+        )
+        for provider in sorted_providers
+    }
     try:
-        provider_lists: list[Any] = (
-            await gathered if deadline_s is None else await asyncio.wait_for(gathered, timeout=deadline_s)
-        )
-    except (TimeoutError, asyncio.TimeoutError):
-        provider_lists = [None] * len(sorted_providers)
-    listed_by_provider = dict(
-        zip(
-            sorted_providers,
-            (_provider_list_probe_result(result) for result in provider_lists),
-            strict=True,
-        )
-    )
+        completed, pending = await asyncio.wait(probe_tasks.values(), timeout=deadline_s)
+    except asyncio.CancelledError:
+        for task in probe_tasks.values():
+            task.cancel()
+        await asyncio.gather(*probe_tasks.values(), return_exceptions=True)
+        raise
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
-    access: dict[str, ProviderModelAccess] = {}
+    targeted_access: dict[str, ProviderModelAccess] = {}
+    listed_by_provider: dict[str, set[str] | None] = {}
+    for provider, task in probe_tasks.items():
+        if task not in completed or task.cancelled():
+            listed_by_provider[provider] = None
+            continue
+        exception = task.exception()
+        result = exception if exception is not None else task.result()
+        if isinstance(result, dict):
+            targeted_access.update(result)
+        else:
+            listed_by_provider[provider] = _provider_list_probe_result(result)
+
+    access: dict[str, ProviderModelAccess] = dict(targeted_access)
     for model_id in model_ids:
+        if model_id in targeted_access:
+            continue
         provider = _provider_name_for_model(model_id)
         provider_list = listed_by_provider.get(provider)
         if provider_list is None:
@@ -502,3 +642,59 @@ async def assert_model_provider_access(*, tenant_id: str, model_id: str) -> None
     if result is None or result.accessible is not False:
         return
     raise ValueError(result.reason or f"Model '{model_id}' is not accessible with configured provider credentials.")
+
+
+async def resolve_scope_provider_access(
+    service: TenantLLMService,
+    *,
+    tenant_id: str,
+    model_ids: list[str],
+    credential_mode: Literal["platform", "byo"],
+) -> dict[str, ProviderModelAccess]:
+    """Resolve credential-scoped inventory, including exact Bedrock inference targets."""
+    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+    from framework.services.tenant_llm_service import BEDROCK_PROVIDER_ID
+
+    access = await resolve_provider_model_access(
+        tenant_id=tenant_id,
+        model_ids=model_ids,
+        credential_mode=credential_mode,
+        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+    )
+    bedrock_model_ids = [
+        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
+    ]
+    if not bedrock_model_ids:
+        return access
+    try:
+        accessible_ids = await service.get_bedrock_accessible_model_ids(
+            tenant_id,
+            model_ids=bedrock_model_ids,
+            credential_mode=credential_mode,
+            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+        )
+    except (BedrockModelDiscoveryError, RuntimeError, ValueError):
+        access.update(
+            {
+                model_id: ProviderModelAccess(
+                    accessible=None,
+                    reason="Bedrock access could not be verified for this exact inference target.",
+                )
+                for model_id in bedrock_model_ids
+            }
+        )
+        return access
+    access.update(
+        {
+            model_id: ProviderModelAccess(
+                accessible=model_id in accessible_ids,
+                reason=(
+                    None
+                    if model_id in accessible_ids
+                    else "Bedrock did not list this exact inference target for the resolved credentials and region."
+                ),
+            )
+            for model_id in bedrock_model_ids
+        }
+    )
+    return access

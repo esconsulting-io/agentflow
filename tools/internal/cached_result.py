@@ -25,7 +25,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_cache import get_result_cache
-from framework.tools.result_serialization import tool_result_fits_history
+from framework.tools.result_serialization import model_visible_tool_result, tool_result_fits_history
 from framework.utils.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
@@ -121,8 +121,15 @@ def _response_source(part: Any, *, tool_call_id: str) -> str:
     return retrieval_source
 
 
+def _model_visible_output(part: Any) -> Any:
+    """A response row's output as the model reads it; a failed call's output is its error."""
+    if part.status == "failed":
+        return part.output_data
+    return model_visible_tool_result(part.output_data, tool_name=part.tool_name)
+
+
 async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) -> Any | None:
-    """Wait briefly for a response row with output after a terminal request.
+    """Wait briefly for a response row with output after a terminal request; return that row.
 
     Covers the async outbox race documented in tool_executor: response is
     durably queued but may not be readable yet. Does not wait out in-flight tools.
@@ -136,7 +143,7 @@ async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) 
         if part is not None:
             _response_source(part, tool_call_id=tool_call_id)
             if part.output_data is not None:
-                return part.output_data
+                return part
             # Response row exists but output is null — not an outbox race; fail fast.
             return None
         remaining = deadline - asyncio.get_running_loop().time()
@@ -151,7 +158,7 @@ async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) 
             if part is None:
                 return None
             _response_source(part, tool_call_id=tool_call_id)
-            return part.output_data
+            return part if part.output_data is not None else None
         cursor = await capture_conversation_stream_wake_cursor(conversation_id)
 
 
@@ -215,7 +222,8 @@ async def _resolve_cached_result(
             raise ToolError(
                 f"Cache entry '{cache_id}' not found or expired. "
                 "If an artifact_id (art_...) was shown alongside this cache_id, "
-                "retry with that artifact_id. Otherwise re-run the original tool.",
+                "retry with that artifact_id. Otherwise use durable state or request a narrower derived result. "
+                "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
                 tool_name="get_cached_result",
                 error_type="CachedResultNotFound",
             )
@@ -229,7 +237,7 @@ async def _resolve_cached_result(
     if part is not None:
         retrieval_source = _response_source(part, tool_call_id=tool_call_id)
         if part.output_data is not None:
-            return _complete_result_or_raise(part.output_data, source_class="call_")
+            return _complete_result_or_raise(_model_visible_output(part), source_class="call_")
         # Response exists with null output — not an outbox race.
         raise _tool_result_not_ready_error(
             tool_call_id=tool_call_id,
@@ -240,7 +248,8 @@ async def _resolve_cached_result(
     if request_part is None:
         raise ToolError(
             f"No tool or sub-agent response found for call_id '{tool_call_id}' in this conversation. "
-            "Re-run the original tool to refresh the result.",
+            "Use durable state or request a narrower derived result. "
+            "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
             tool_name="get_cached_result",
             error_type="CachedResultNotFound",
         )
@@ -264,7 +273,7 @@ async def _resolve_cached_result(
     if request_status in _TERMINAL_REQUEST_STATUSES:
         waited = await _wait_for_execution_response(conversation_id, tool_call_id)
         if waited is not None:
-            return _complete_result_or_raise(waited, source_class="call_")
+            return _complete_result_or_raise(_model_visible_output(waited), source_class="call_")
 
     raise _tool_result_not_ready_error(
         tool_call_id=tool_call_id,

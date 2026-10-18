@@ -62,6 +62,30 @@ async def test_universal_upload_requires_conversation_access_with_current_user_i
 
 
 @pytest.mark.asyncio
+async def test_upload_stream_rejects_oversized_body_without_buffering_the_full_payload():
+    class _ChunkedUpload:
+        size = None
+
+        def __init__(self):
+            self.chunks = [b"1" * (1024 * 1024)] * 100 + [b"2", b"unread"]
+            self.read_sizes = []
+
+        async def read(self, size: int):
+            self.read_sizes.append(size)
+            return self.chunks.pop(0) if self.chunks else b""
+
+    upload = _ChunkedUpload()
+
+    with pytest.raises(HTTPException) as exc_info:
+        await attachments._write_upload_to_temp(upload, "large.txt")
+
+    assert exc_info.value.status_code == 400
+    assert "max: 100MB" in exc_info.value.detail
+    assert upload.read_sizes == [1024 * 1024] * 101
+    assert upload.chunks == [b"unread"]
+
+
+@pytest.mark.asyncio
 async def test_universal_upload_rejects_padded_conversation_id_before_access_check():
     require_access = AsyncMock(return_value=None)
     ingest_file = AsyncMock(return_value=_ingest_result())
@@ -177,6 +201,7 @@ async def test_html_download_forces_attachment_disposition_and_nosniff():
 
     disposition = response.headers["content-disposition"]
     assert disposition.startswith("attachment;"), disposition
+    assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
 
 
@@ -199,6 +224,7 @@ async def test_non_html_download_keeps_inline_disposition_and_nosniff():
 
     disposition = response.headers["content-disposition"]
     assert disposition.startswith("inline;"), disposition
+    assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
 
 

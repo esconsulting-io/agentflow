@@ -11,6 +11,8 @@ import pytest
 
 from app.endpoints import settings as settings_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.extensions import AgentFlowExtension, ExtensionRegistry
+from framework.extensions.registry import LoadedExtension
 from framework.services.settings_service import SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -36,7 +38,7 @@ def _test_user() -> AuthenticatedPrincipal:
 
 
 def _settings_patch_passed_to_service(mock_svc: AsyncMock) -> dict:
-    settings = mock_svc.update_user_settings.await_args.kwargs["settings"]
+    settings = mock_svc.update_settings.await_args.kwargs["settings"]
     assert isinstance(settings, settings_endpoint.SettingsPatch)
     return settings.to_update_dict()
 
@@ -45,7 +47,15 @@ def _complete_settings(overrides: dict) -> dict:
     return SettingsService._complete_settings(overrides)
 
 
-def test_get_settings_returns_merged_settings():
+@pytest.mark.parametrize("shared", [False, True])
+def test_get_settings_returns_merged_settings(monkeypatch, shared):
+    registry = ExtensionRegistry()
+    registry.register(
+        LoadedExtension(
+            "test", AgentFlowExtension(id="test", version="1.0.0", register=lambda: None, tenant_chat_settings=shared)
+        )
+    )
+    monkeypatch.setattr(settings_endpoint, "extension_registry", registry)
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -64,9 +74,41 @@ def test_get_settings_returns_merged_settings():
     assert response.status_code == 200
     body = response.json()
     assert body["settings"] == merged
-    assert body["user_id"] == canonical_test_user_id("auth0|user_test")
+    assert body["user_id"] == (None if shared else canonical_test_user_id("auth0|user_test"))
     assert "auth0_user_id" not in body
     assert body["tenant_name"] == "tenant-a"
+
+
+@pytest.mark.parametrize("operation", ["patch", "reset"])
+@pytest.mark.parametrize("admin", [False, True])
+def test_shared_settings_mutations_require_signed_admin_authority(monkeypatch, operation, admin):
+    registry = ExtensionRegistry()
+    registry.register(
+        LoadedExtension(
+            "test", AgentFlowExtension(id="test", version="1.0.0", register=lambda: None, tenant_chat_settings=True)
+        )
+    )
+    monkeypatch.setattr(settings_endpoint, "extension_registry", registry)
+    principal = _test_user().model_copy(update={"token_scopes": ("agentflow:admin",) if admin else ()})
+    client = TestClient(_build_test_app(lambda: principal))
+    service = AsyncMock()
+    service.update_settings.return_value = _complete_settings({})
+    service.reset_settings.return_value = _complete_settings({})
+    load_service = AsyncMock(return_value=service)
+    monkeypatch.setattr(settings_endpoint, "get_settings_service", load_service)
+    response = (
+        client.patch("/settings", json={"settings": {}}) if operation == "patch" else client.post("/settings/reset")
+    )
+    if not admin:
+        assert response.status_code == 403
+        assert response.json() == {"detail": "Tenant admin permission required for shared chat settings."}
+        load_service.assert_not_awaited()
+    else:
+        assert response.status_code == 200
+        assert response.json() == {"settings": _complete_settings({}), "user_id": None, "tenant_name": "tenant-a"}
+        mutation = service.update_settings if operation == "patch" else service.reset_settings
+        assert mutation.await_args.kwargs["is_tenant_admin"] is True
+        assert mutation.await_args.kwargs["user_id"] == principal.user_id
 
 
 def test_get_settings_rejects_partial_internal_response_contract():
@@ -100,7 +142,7 @@ def test_update_settings_allows_null_nullable_model_settings():
 
     merged = _complete_settings({"model": {"selectedChatAgentId": None}})
     mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=merged)
+    mock_svc.update_settings = AsyncMock(return_value=merged)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch(
@@ -112,30 +154,13 @@ def test_update_settings_allows_null_nullable_model_settings():
     assert _settings_patch_passed_to_service(mock_svc) == {"model": {"selectedChatAgentId": None}}
 
 
-def test_update_settings_rejects_removed_tool_settings():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch(
-            "/settings",
-            json={"settings": {"tools": {"selectedTools": ["calculator"]}}},
-        )
-
-    assert response.status_code == 422
-    assert "settings.tools is no longer supported" in response.text
-    mock_svc.update_user_settings.assert_not_called()
-
-
 def test_update_settings_validates_personalization_settings():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
     merged = _complete_settings({"personalization": {"aboutUser": "CSM leader"}})
     mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=merged)
+    mock_svc.update_settings = AsyncMock(return_value=merged)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch(
@@ -145,41 +170,6 @@ def test_update_settings_validates_personalization_settings():
 
     assert response.status_code == 200
     assert _settings_patch_passed_to_service(mock_svc) == {"personalization": {"aboutUser": "CSM leader"}}
-
-
-def test_update_settings_rejects_agent_owned_personalization_keys():
-    """Response shaping is agent-owned; the user-settings PATCH rejects the
-    removed keys loudly instead of silently dropping them."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        for removed_key in ("voice", "style", "verbosity", "customInstructions"):
-            response = client.patch("/settings", json={"settings": {"personalization": {removed_key: "anything"}}})
-            assert response.status_code == 422
-            assert "configured per agent" in response.text
-        non_string = client.patch("/settings", json={"settings": {"personalization": {"aboutUser": 42}}})
-
-    assert non_string.status_code == 422
-    assert "settings.personalization.aboutUser must be a string" in non_string.text
-    mock_svc.update_user_settings.assert_not_awaited()
-    mock_svc.update_user_settings.assert_not_called()
-
-
-def test_update_settings_rejects_legacy_personalization_keys():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch("/settings", json={"settings": {"personalization": {"baseStyleTone": "friendly"}}})
-
-    assert response.status_code == 422
-    assert "Unsupported personalization setting" in response.text
-    mock_svc.update_user_settings.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -240,64 +230,13 @@ def test_update_settings_accepts_valid_partial_patch_for_every_section(settings_
     app = _build_test_app(_test_user)
     client = TestClient(app)
     mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=_complete_settings(expected_patch))
+    mock_svc.update_settings = AsyncMock(return_value=_complete_settings(expected_patch))
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch("/settings", json={"settings": settings_patch})
 
     assert response.status_code == 200
     assert _settings_patch_passed_to_service(mock_svc) == expected_patch
-
-
-@pytest.mark.parametrize(
-    ("section", "unknown_field"),
-    [
-        ("general", "auditProbe"),
-        ("personalization", "baseStyleTone"),
-        ("appearance", "backgroundImage"),
-        ("capabilities", "archiveEverything"),
-        ("model", "selected_model"),
-        ("autocomplete", "maxSuggestions"),
-    ],
-)
-def test_update_settings_rejects_unknown_field_in_every_section_without_calling_service(section, unknown_field):
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    get_service = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
-        response = client.patch("/settings", json={"settings": {section: {unknown_field: True}}})
-
-    assert response.status_code == 422
-    assert unknown_field in response.text
-    get_service.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    "settings_patch",
-    [
-        {"general": {"reasoningEffort": "medium"}},
-        {"general": {"reasoningSummary": "concise"}},
-        {"capabilities": {"archivalAutoRecall": True}},
-        {"capabilities": {"conversationAutoRecall": True}},
-        {"capabilities": {"enableReflection": True}},
-        {"generation": {"maxTokensOverride": 4096}},
-        {"model": {"selectedModel": "openai/gpt-5.4"}},
-        {"model": {"pinnedDefaultModel": None}},
-        {"model": {"subAgentModel": "openai/gpt-5.4-mini"}},
-        {"model": {"subAgentReasoningEffort": "high"}},
-    ],
-)
-def test_update_settings_rejects_agent_owned_defaults(settings_patch):
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    get_service = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
-        response = client.patch("/settings", json={"settings": settings_patch})
-
-    assert response.status_code == 422
-    get_service.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -359,72 +298,3 @@ def test_update_settings_rejects_unknown_top_level_section_and_outer_field():
     assert unknown_outer.status_code == 422
     assert "dryRun" in unknown_outer.text
     get_service.assert_not_awaited()
-
-
-def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
-    app = _build_test_app(_test_user)
-    schemas = app.openapi()["components"]["schemas"]
-    request_schema = schemas["SettingsUpdateRequest"]
-    settings_ref = request_schema["properties"]["settings"]["$ref"]
-    settings_schema = schemas[settings_ref.rsplit("/", 1)[-1]]
-
-    assert request_schema["additionalProperties"] is False
-    assert settings_schema["additionalProperties"] is False
-    assert set(settings_schema["properties"]) == {
-        "general",
-        "personalization",
-        "appearance",
-        "capabilities",
-        "model",
-        "autocomplete",
-    }
-    assert "tools" not in settings_schema["properties"]
-
-    section_properties = {
-        "general": {
-            "streamingEnabled",
-            "verboseEnabled",
-            "showReasoning",
-            "followUpEnabled",
-            "titleRegenerationInterval",
-        },
-        "personalization": {"aboutUser", "nickname", "role", "location"},
-        "appearance": {"chatBackgroundCss"},
-        "capabilities": {"memoryEnabled"},
-        "model": {
-            "selectedChatAgentId",
-        },
-        "autocomplete": {"enabled", "triggerThreshold", "debounceDelay"},
-    }
-    for section_name, expected_fields in section_properties.items():
-        section_ref = settings_schema["properties"][section_name]["$ref"]
-        section_schema = schemas[section_ref.rsplit("/", 1)[-1]]
-        assert section_schema["additionalProperties"] is False
-        assert set(section_schema["properties"]) == expected_fields
-
-    model_ref = settings_schema["properties"]["model"]["$ref"]
-    model_schema = schemas[model_ref.rsplit("/", 1)[-1]]
-    for field_name in ("selectedChatAgentId",):
-        field_schema = model_schema["properties"][field_name]
-        assert "enum" not in field_schema
-        assert {"type": "null"} in field_schema["anyOf"]
-
-    selected_agent_string_schema = next(
-        option
-        for option in model_schema["properties"]["selectedChatAgentId"]["anyOf"]
-        if option.get("type") == "string"
-    )
-    assert selected_agent_string_schema["minLength"] == 1
-    assert selected_agent_string_schema["maxLength"] == 255
-
-    response_schema = schemas["SettingsResponse"]
-    assert set(response_schema["required"]) == {"settings", "user_id", "tenant_name"}
-    response_settings_ref = response_schema["properties"]["settings"]["$ref"]
-    response_settings_schema = schemas[response_settings_ref.rsplit("/", 1)[-1]]
-    assert response_settings_schema["additionalProperties"] is False
-    assert set(response_settings_schema["required"]) == set(section_properties)
-    for section_name, expected_fields in section_properties.items():
-        section_ref = response_settings_schema["properties"][section_name]["$ref"]
-        section_schema = schemas[section_ref.rsplit("/", 1)[-1]]
-        assert section_schema["additionalProperties"] is False
-        assert set(section_schema["required"]) == expected_fields

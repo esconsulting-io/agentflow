@@ -1,0 +1,71 @@
+"""Immutable call-time funding evidence; independent of the admission authority."""
+
+from dataclasses import replace
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.budget.context import BudgetContext
+from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
+
+
+class AttemptFundingEvidence(BaseModel):
+    """Keep business attribution separate from the fund that admitted an attempt.
+
+    No hierarchy lookup or policy read belongs here. The extension has already
+    resolved the trusted context. Missing context is explicitly unscoped, never
+    inferred from the current account hierarchy during delivery or reporting.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tenant_id: str = Field(min_length=1, strict=True)
+    captured_at: AwareDatetime
+    context: BudgetContext | None
+    user_id: str | None = Field(default=None, strict=True)
+    principal_type: Literal["human", "service", "system"]
+
+    @field_validator("tenant_id", "user_id")
+    @classmethod
+    def exact_identity(cls, value: str | None) -> str | None:
+        if value is not None and (not value or value != value.strip()):
+            raise ValueError("attempt identity must be nonempty and unpadded")
+        return value
+
+    def attribute(self, event: LlmUsageOutboxPayload) -> LlmUsageOutboxPayload:
+        if event.tenant_name != self.tenant_id:
+            raise ValueError("Attempt funding tenant does not match usage tenant")
+        event = replace(event, user_id=self.user_id, principal_type=self.principal_type)
+        context = self.context
+        if context is None:
+            return replace(
+                event,
+                budget_provider=None,
+                budget_subject_type=None,
+                budget_subject_id=None,
+                budget_subject_key=None,
+                attribution_provider=None,
+                attribution_subject_type=None,
+                attribution_subject_id=None,
+                attribution_subject_key=None,
+                budget_period_start=None,
+                budget_reporting_lineage=None,
+                budget_context_snapshot=None,
+            )
+        funder = context.funder_subject
+        attribution = context.effective_attribution_subject
+        return replace(
+            event,
+            budget_provider=context.provider,
+            budget_subject_type=funder.subject_type,
+            budget_subject_id=funder.subject_id,
+            budget_subject_key=canonical_budget_subject_key_for(funder, context_provider=context.provider),
+            attribution_provider=attribution.provider,
+            attribution_subject_type=attribution.subject_type,
+            attribution_subject_id=attribution.subject_id,
+            attribution_subject_key=canonical_budget_subject_key_for(attribution, context_provider=context.provider),
+            budget_period_start=BudgetPeriod.from_instant(self.captured_at).period_start.isoformat(),
+            budget_reporting_lineage=[ref.model_dump(mode="json", by_alias=True) for ref in context.reporting_lineage],
+            budget_context_snapshot=context.model_dump(mode="json", by_alias=True),
+        )

@@ -536,6 +536,24 @@ async def test_cancelled_tool_wait_closes_its_slot_phase(monkeypatch):
     """Cancellation while queued must not erase the time spent waiting."""
     monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
     monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", lambda *_args: None)
+
+    real_await_with_cancellation = tool_executor_module.await_with_cancellation
+
+    async def _force_cancel_slot_wait(awaitable, *, cancellation_token, call_id, timeout=None):
+        # The assertion below is specifically for the hard task-cancel path.
+        # Make the queued acquire deterministic; the following test owns the
+        # separate cooperative OperationCancelled path.
+        if getattr(awaitable, "__qualname__", "") == "Semaphore.acquire":
+            awaitable.close()
+            raise asyncio.CancelledError
+        return await real_await_with_cancellation(
+            awaitable,
+            cancellation_token=cancellation_token,
+            call_id=call_id,
+            timeout=timeout,
+        )
+
+    monkeypatch.setattr(tool_executor_module, "await_with_cancellation", _force_cancel_slot_wait)
     first_entered = asyncio.Event()
     never_release = asyncio.Event()
     memory = _PassthroughMemoryManager()
@@ -571,7 +589,7 @@ async def test_cancelled_tool_wait_closes_its_slot_phase(monkeypatch):
     waits = _phase_ends(events, "wait_for_tool_slot")
     assert len(waits) == 1
     assert waits[0].content["success"] is False
-    # A hard task cancel from the abort drain, reported as itself.
+    # A hard task cancel from the queued acquire is reported as itself.
     assert waits[0].content["error_type"] == "CancelledError"
 
 

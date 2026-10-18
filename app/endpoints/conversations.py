@@ -10,12 +10,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Annotated, Any, Literal, TypeVar, cast
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Security
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
@@ -25,6 +25,7 @@ from app.endpoints.conversation_title_generation import (
     title_service,
 )
 from app.endpoints.decimal_response import canonical_decimal
+from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -67,6 +68,7 @@ from app.schemas.goals import (
     goal_overview_response,
 )
 from framework.agents.agent import Agent
+from framework.budget.context import budget_context_scope
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
@@ -972,13 +974,12 @@ def _build_timeline_from_parts(
 
     Delegates to TimelineBuilder (see framework/services/timeline_service.py).
     """
-    runs_by_message_id = index_runs_by_message_id(runs) if runs else None
     return TimelineBuilder(
         parts,
         metrics,
         attachments,
         conversation_metadata,
-        runs_by_message_id,
+        runs,
         memory_recall_viewer_user_id=memory_recall_viewer_user_id,
     ).build()
 
@@ -1510,12 +1511,14 @@ async def _build_conversation_stream_snapshot(
         parts_result,
         run_result_value,
         markers_result,
+        timeline_runs_result,
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
         run_result_source,
         marker_source,
+        ConversationService.list_runs(conversation_id, limit=None),
         return_exceptions=True,
     )
     metrics = _unwrap_gathered_result(metrics_result)
@@ -1531,7 +1534,7 @@ async def _build_conversation_stream_snapshot(
         metrics=metrics,
         attachments=attachments,
         conversation_metadata=conversation.metadata,
-        runs=runs,
+        runs=_unwrap_gathered_result(timeline_runs_result),
         memory_recall_viewer_user_id=user_id,
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
@@ -1952,6 +1955,7 @@ def _conversation_stream_has_open_goal(snapshot: dict[str, Any]) -> bool:
 router = APIRouter(
     prefix="/conversations",
     tags=["conversations"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -2120,9 +2124,14 @@ async def list_all_conversations(
         Query(description="Comma-separated canonical principal IDs to filter by conversation owner"),
     ] = None,
     agent_id: str | None = Query(None, description="Filter by agent ID"),
+    created_from: Annotated[date | None, Query(description="Inclusive UTC creation date")] = None,
+    created_before: Annotated[date | None, Query(description="Exclusive UTC creation date")] = None,
+    topic_id: Annotated[
+        str | None, Query(min_length=1, max_length=100, description="Filter by topic (tenant scope only)")
+    ] = None,
     feedback: Literal["positive", "negative", "none"] | None = Query(
         None,
-        description="Filter by response feedback: positive, negative, or none",
+        description="Filter conversations by positive, negative, or absent feedback.",
     ),
     scope: Literal["visible", "tenant"] = Query(
         "visible",
@@ -2178,6 +2187,8 @@ async def list_all_conversations(
         await _require_tenant_scope_conversation_access(current_user)
     else:
         _require_conversation_api_access(current_user)
+    if topic_id is not None and scope != "tenant":
+        raise HTTPException(status_code=400, detail="Topic filters require tenant scope")
     try:
         owner_user_id = _validate_owner_user_id_filter(owner_user_id)
         validated_owner_user_ids = _validate_owner_user_ids_filter(owner_user_ids)
@@ -2212,6 +2223,14 @@ async def list_all_conversations(
         "unread": unread,
         "viewer_user_id": current_user.user_id,
     }
+    if created_from is not None and created_before is not None and created_from >= created_before:
+        raise HTTPException(422, detail="created_before must be after created_from")
+    if created_from is not None:
+        list_kwargs["created_from"] = created_from
+    if created_before is not None:
+        list_kwargs["created_before"] = created_before
+    if topic_id is not None:
+        list_kwargs["topic_id"] = topic_id
     count_kwargs: dict[str, Any] = {key: value for key, value in list_kwargs.items() if key not in {"limit", "offset"}}
     if validated_owner_user_ids is not None:
         list_kwargs["owner_user_ids"] = validated_owner_user_ids
@@ -2381,13 +2400,15 @@ async def get_conversation(
 async def get_conversation_info_view(
     conversation_id: Annotated[str, Path(description="The conversation ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
+    scope: Literal["visible", "tenant"] = Query("visible"),
 ) -> ConversationInfoResponse:
     """Return compact admin-only conversation diagnostics."""
     await require_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required for conversation info.",
     )
-    await require_conversation_access(conversation_id, current_user.user_id)
+    if scope == "visible":
+        await require_conversation_access(conversation_id, current_user.user_id)
     info = await get_conversation_info(conversation_id)
     if info is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -2632,7 +2653,9 @@ async def start_conversation_goal(
 
     if eval_fixture_set is None:
         fire_and_forget(
-            _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
+            _generate_title_background(
+                conversation_id, _goal_title_seed(snapshot), budget_context=current_user.runtime_budget_context
+            ),
             description="generate conversation title",
             on_error=_log_title_generation_error(conversation_id),
         )
@@ -3074,7 +3097,7 @@ async def get_conversation_timeline(
             state="active",
             limit=None,
         ),
-        ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
+        ConversationService.list_runs(conversation_id, limit=None),
     )
     ui_messages = _build_timeline_from_parts(
         parts=conv_parts,
@@ -3267,6 +3290,7 @@ async def delete_conversation_messages_from_part(
         conversation_id,
         tenant=current_user.tenant_name,
         user_id=current_user.user_id,
+        require_settled=True,
     )
 
     replaced_count = await ConversationService.mark_parts_replaced_from_seq(conversation_id, part.seq)
@@ -3761,6 +3785,7 @@ def _goal_title_seed(snapshot: GoalSnapshot) -> str:
 agent_conversations_router = APIRouter(
     prefix="/agent/conversations",
     tags=["agent-conversations"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -3932,6 +3957,7 @@ async def update_conversation_title(
 @agent_conversations_router.post("/{conversation_id}/title/generate", response_model=ConversationTitleResponse)
 async def generate_conversation_title(
     payload: ConversationTitleGenerateRequest,
+    http_request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
@@ -3939,6 +3965,7 @@ async def generate_conversation_title(
 
     See :class:`ConversationTitleGenerateRequest` for the request body contract.
     """
+    current_user = await get_execution_principal(http_request, current_user)
     await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
@@ -3950,7 +3977,8 @@ async def generate_conversation_title(
         if existing is not None:
             return {"conversation_id": conversation_id, "title": existing}
 
-    title = await title_service.generate_title(payload.seed_message, conversation_id)
+    with budget_context_scope(current_user.runtime_budget_context):
+        title = await title_service.generate_title(payload.seed_message, conversation_id, force=payload.force)
     if not title:
         raise HTTPException(status_code=500, detail="Title generation failed")
 

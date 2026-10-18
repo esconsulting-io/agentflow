@@ -11,6 +11,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
+from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.tenant_llm_service import TenantModelPolicy
 
@@ -86,7 +87,9 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     Runtime-session authentication validates the scoped settings document
     before placing it on the principal, so this consumer only merges it.
     """
-    if not has_runtime_scope_context(principal):
+    # Tenant-mode integrations use the admin settings as the sole source of
+    # chat preferences, including sessions carrying legacy HQ/account overrides.
+    if extension_registry.uses_tenant_chat_settings() or not has_runtime_scope_context(principal):
         return user_settings
 
     effective_config = getattr(principal, "runtime_effective_config", None)
@@ -136,15 +139,43 @@ def validate_runtime_effective_config(effective_config: dict[str, Any]) -> dict[
     """Validate settings embedded in a signed runtime effective config."""
     from framework.services.settings_service import SETTINGS_SECTION_MODELS, SettingsPatch
 
-    misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & effective_config.keys())
+    normalized_config = _migrate_legacy_scoped_show_reasoning(effective_config)
+    misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & normalized_config.keys())
     if misplaced_sections:
         joined = ", ".join(misplaced_sections)
         raise ValueError(f"runtime effective settings must be nested under settings: {joined}")
 
-    validated = copy.deepcopy(effective_config)
-    if _SETTINGS_KEY in effective_config:
-        validated[_SETTINGS_KEY] = SettingsPatch.model_validate(effective_config[_SETTINGS_KEY]).to_update_dict()
+    validated = copy.deepcopy(normalized_config)
+    if _SETTINGS_KEY in normalized_config:
+        validated[_SETTINGS_KEY] = SettingsPatch.model_validate(normalized_config[_SETTINGS_KEY]).to_update_dict()
     return validated
+
+
+def _migrate_legacy_scoped_show_reasoning(effective_config: dict[str, Any]) -> dict[str, Any]:
+    """Repair the exact root-level override shape written by the legacy chat-settings admin path."""
+    general = effective_config.get("general")
+    if (
+        not isinstance(general, dict)
+        or set(general) != {"show_reasoning"}
+        or type(general["show_reasoning"]) is not bool
+    ):
+        return effective_config
+
+    existing_settings = effective_config.get(_SETTINGS_KEY, {})
+    if not isinstance(existing_settings, dict):
+        return effective_config
+    existing_general = existing_settings.get("general", {})
+    if not isinstance(existing_general, dict):
+        return effective_config
+
+    normalized = copy.deepcopy(effective_config)
+    normalized.pop("general")
+    normalized_general = dict(existing_general)
+    normalized_general["showReasoning"] = general["show_reasoning"]
+    normalized_settings = dict(existing_settings)
+    normalized_settings["general"] = normalized_general
+    normalized[_SETTINGS_KEY] = normalized_settings
+    return normalized
 
 
 def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: Any) -> TenantModelPolicy:
@@ -238,6 +269,15 @@ def apply_runtime_effective_resources_to_request(request: Any, principal: Any) -
 
 def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
     """Extract run resource allowlists from runtime effective config detail."""
+    return _runtime_effective_resources(principal, decisions=runtime_resource_decisions(principal))
+
+
+def _runtime_effective_resources(
+    principal: Any,
+    *,
+    decisions: dict[tuple[str, str], RuntimeResourceDecision],
+) -> ScopedRuntimeResources:
+    """Build effective resources while reusing an already parsed decision set."""
     if not has_runtime_scope_context(principal):
         return ScopedRuntimeResources()
 
@@ -245,8 +285,6 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
     config_resources = _resources_document(effective_config if isinstance(effective_config, dict) else {})
     effective_bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     binding_resources = _resources_from_bindings(effective_bindings, governed_resource_types)
-    decisions = runtime_resource_decisions(principal)
-
     return ScopedRuntimeResources(
         knowledge_bases=_overlay_catalog_resources(
             configured=config_resources.knowledge_bases,
@@ -256,13 +294,20 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
         ),
         skills=_overlay_catalog_resources(
             configured=config_resources.skills,
-            bound=binding_resources.skills,
+            # Skill bindings are sparse availability overrides, not a complete
+            # catalog. The tenant's active agent_skills assignments supply the
+            # baseline; runtime_resource_is_enabled applies individual decisions.
+            # Only an explicit resources.skills list may narrow that baseline.
+            bound=None,
             decisions=decisions,
             field="skills",
         ),
         artifacts=_overlay_catalog_resources(
             configured=config_resources.artifacts,
-            bound=binding_resources.artifacts,
+            # Artifact bindings are sparse catalog overrides, just like skills.
+            # Preserve agent assignments unless an explicit resources.artifacts
+            # list narrows them; individual decisions still apply at runtime.
+            bound=None,
             decisions=decisions,
             field="artifacts",
         ),
@@ -359,7 +404,21 @@ def runtime_resource_is_enabled(
     resource_name: str,
     resource_id: str | None = None,
 ) -> bool:
-    """Apply a signed winning decision without allowing caller input to widen policy."""
+    """Apply the signed catalog maximum and winning decision to one resource.
+
+    ``effectiveResourceBindings=[]`` for a governed resource type is an
+    explicit deny-all projection. Direct-ID consumers cannot rely only on
+    sparse decisions because a valid empty projection has no per-resource row.
+    """
+    from framework.agents.access import can_access_admin_agents
+    from framework.agents.resource_authoring import AUTHORING_ARTIFACT_TYPES, AUTHORING_SKILL_NAMES
+
+    if (
+        (resource_type == "skill" and resource_name in AUTHORING_SKILL_NAMES)
+        or (resource_type == "artifact_type" and resource_name in AUTHORING_ARTIFACT_TYPES)
+    ) and not can_access_admin_agents(principal):
+        return False
+    decisions = runtime_resource_decisions(principal)
     normalized_type = _normalize_resource_type(resource_type)
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     if (
@@ -368,11 +427,11 @@ def runtime_resource_is_enabled(
         and normalized_type == "knowledge_base"
     ):
         normalized_id = _optional_string(resource_id)
-        allowed = runtime_effective_resources(principal).knowledge_bases or []
+        allowed = _runtime_effective_resources(principal, decisions=decisions).knowledge_bases or []
         if normalized_id is None or normalized_id not in allowed:
             return False
     return resource_is_enabled_by_runtime_decisions(
-        runtime_resource_decisions(principal),
+        decisions,
         resource_type=normalized_type,
         resource_name=resource_name,
         resource_id=resource_id,
@@ -468,12 +527,18 @@ def executable_is_enabled_by_runtime_decisions(
     """Check the executable plus its MCP server and integration dependencies."""
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
-    resource_type = "tool" if role_value == "tool" else "sub_agent" if role_value == "sub_agent" else None
+    if role_value in {"agent", "sub_agent"}:
+        from framework.agents.access import agent_is_accessible
+        from framework.context.tool_context import get_auth_principal
+
+        if not agent_is_accessible(resource_name, get_auth_principal()):
+            return False
+    resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,
         resource_type=resource_type,
         resource_name=resource_name,
-        resource_id=getattr(executable, "id", None),
+        resource_id=getattr(executable, "_db_agent_id", None) or getattr(executable, "id", None),
     ):
         return False
 

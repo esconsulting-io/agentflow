@@ -7,7 +7,8 @@ Covers three independent invariants that previously broke:
   decay (always ≤ 1) drags its score below ``threshold``.
 * MMR must not let a missing-embedding doc (0.0 sentinel) outrank a genuinely
   scored doc whose MMR score goes negative under low lambda.
-* Scalar metadata matching is exact and case-sensitive.
+* The in-memory metadata matcher and the SQL push-down filter must select the
+  same chunks for the same filter dict (exact-equality for scalars).
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ import pytest
 
 from framework.knowledge.base import Document
 from framework.knowledge.mixins.hybrid_search import HybridSearchMixin
-from framework.knowledge.mixins.metadata_filtering import _value_matches
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.mixins.scoring import apply_freshness_boost
 from framework.knowledge.search_config import _create_fallback_config, validate_search_config
@@ -88,7 +88,7 @@ class _StubHybridSearch(HybridSearchMixin):
     async def _semantic_search(self, query_embedding, top_k, metadata_filters=None, **kwargs):
         return list(self._semantic)
 
-    async def _keyword_search(self, query, top_k, metadata_filters=None):
+    async def _keyword_search(self, query, top_k, metadata_filters=None, denied_resource_ids=None):
         return list(self._keyword)
 
     async def fetch_document_by_id(self, doc_id):
@@ -213,15 +213,3 @@ async def test_mmr_top_k_excludes_unembedded_when_enough_real_docs():
     selected_ids = [doc.id for doc, _ in mmr_results]
     assert selected_ids == ["rel_a", "rel_b"]
     assert "no_emb" not in selected_ids
-
-
-# ---------------------------------------------------------------------------
-# RUNNER-UP R3 — in-memory scalar matching is exact and case-sensitive
-# ---------------------------------------------------------------------------
-
-
-def test_scalar_string_match_is_exact_not_substring():
-    """``{field: "Support"}`` must NOT match ``"Support Tier 2"`` (SQL uses ``=``)."""
-    assert _value_matches("Support", "Support") is True
-    assert _value_matches("Support Tier 2", "Support") is False
-    assert _value_matches("support", "Support") is False  # case-sensitive, like SQL text

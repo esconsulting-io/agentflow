@@ -18,6 +18,7 @@ _PRINCIPAL_USER_ID = PrincipalRef(
     subject="auth0|alice",
     kind="human",
 ).user_id
+TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
 
 
 async def test_slack_runtime_rejects_bare_auth0_subject() -> None:
@@ -51,7 +52,7 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
         origin_id="slack:T123:C123:171.123",
         origin_metadata={"team_id": "T123"},
         context_refs=[{"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C123"}],
-        attachment_ids=["att_123"],
+        attachment_ids=[TEST_ATTACHMENT_ID],
         session_context={"slack": {"team_id": "T123"}},
         conversation_id="conv-existing",
     )
@@ -73,7 +74,7 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
     assert payload.conversation_id == "conv-existing"
     assert payload.origin_type == "slack_thread"
     assert payload.origin_id == "slack:T123:C123:171.123"
-    assert payload.attachment_ids == ["att_123"]
+    assert payload.attachment_ids == [TEST_ATTACHMENT_ID]
     assert payload.context_refs == [{"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C123"}]
     assert service.last_conversation_id == "conv-slack"
 

@@ -12,7 +12,6 @@ from app.endpoints.knowledge_bases import (
 )
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.models.enums import AnimationType
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -55,16 +54,14 @@ def test_update_request_rejects_unsupported_animation_type(animation_type: str) 
         UpdateKnowledgeBaseRequest(animation_type=animation_type)
 
 
-@pytest.mark.parametrize("animation_type", sorted(member.value for member in AnimationType))
-def test_update_request_accepts_every_supported_animation_type(animation_type: str) -> None:
-    assert UpdateKnowledgeBaseRequest(animation_type=animation_type).animation_type == animation_type
-
-
 @pytest.mark.asyncio
 async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeFileKB()
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeFileKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str, _current_user, *, request: Request, write: bool = False, management: bool = False
+    ) -> _FakeFileKB:
+        assert request.url.path == "/api/v1/knowledge-bases/kb-id"
         assert write is True
         return kb
 
@@ -72,6 +69,7 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     response = await update_endpoint.update_knowledge_base(
+        Request({"type": "http", "method": "PUT", "path": "/api/v1/knowledge-bases/kb-id", "headers": []}),
         UpdateKnowledgeBaseRequest(animation_type="pulse_default"),
         id="kb-id",
         current_user=_auth_user(),

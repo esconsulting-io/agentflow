@@ -11,11 +11,15 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.conversation_memory import HistoryBudgetExceeded
-from framework.agents.history_rebuilder import REASONING_PROVENANCE_KEY, get_sub_agent_scoped_history_cached
+from framework.agents.history_rebuilder import (
+    REASONING_PROVENANCE_KEY,
+    get_sub_agent_scoped_history_cached,
+    serialize_tool_call_arguments,
+)
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
@@ -73,6 +77,7 @@ from framework.models.executable import (
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     build_llmobs_context_tags,
+    mark_llmobs_span_error,
     resolve_ml_app,
     sanitize_llmobs_value,
     start_llmobs_span,
@@ -636,6 +641,29 @@ class _TerminalToolDispatchOutcome:
         )
 
 
+def _mark_failed_tool_llmobs_span(
+    handle: Any | None,
+    outcome: _TerminalToolDispatchOutcome,
+) -> None:
+    """Record a failed dispatch on its already-owned native LLMObs span."""
+    if handle is None or outcome.kind != "failed":
+        return
+    result = outcome.llm_result
+    error_info = outcome.persistence_error_info
+    error_type = result.get("error_type") if isinstance(result, dict) else None
+    if isinstance(error_info, dict):
+        error_message = error_info.get("error_message")
+    elif isinstance(result, dict):
+        error_message = result.get("error_message")
+    else:
+        error_message = None
+    mark_llmobs_span_error(
+        span=handle.span,
+        error_type=error_type,
+        error_message=error_message,
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class _PreparedToolCall:
     tool_name: str
@@ -1181,6 +1209,55 @@ def _is_well_formed_tool_call(tool_call: dict[str, Any]) -> bool:
     return isinstance(raw_id, str) and bool(raw_id.strip()) and isinstance(name, str) and bool(name.strip())
 
 
+def _with_replay_stable_arguments(
+    tool_call: dict[str, Any],
+    *,
+    sub_agent_args_schema: type[BaseModel] | None,
+) -> dict[str, Any]:
+    """Return ``tool_call`` with its arguments rendered as history replay renders them.
+
+    The assistant message appended here is resent on every later request of
+    this run, and the next turn resends the same call rebuilt from persisted
+    ``input_data``. Both must be the same bytes for the provider prompt cache to
+    read this turn back. A sub-agent call persists its schema-validated
+    arguments (defaults included), so pass that sub-agent's
+    ``sub_agent_args_schema`` to render the same validated arguments here; plain
+    tools persist the model's arguments as emitted and pass ``None``. Arguments
+    that are not a JSON object, or that fail sub-agent validation, are left
+    exactly as the model emitted them so dispatch reports the model's own input.
+    """
+    function = tool_call["function"]
+    raw_arguments = function.get("arguments")
+    if not isinstance(raw_arguments, str):
+        return tool_call
+    try:
+        parsed_arguments = json.loads(raw_arguments)
+    except json.JSONDecodeError:
+        return tool_call
+    if not isinstance(parsed_arguments, dict):
+        return tool_call
+    if sub_agent_args_schema is not None:
+        try:
+            parsed_arguments = validate_pydantic_arguments_preserving_explicit_nulls(
+                sub_agent_args_schema, parsed_arguments
+            )
+        except ValidationError:
+            return tool_call
+    return {**tool_call, "function": {**function, "arguments": serialize_tool_call_arguments(parsed_arguments)}}
+
+
+def _background_child_context(child_context: RuntimeContext) -> RuntimeContext:
+    """The run context a background (non-blocking) delegated child runs with.
+
+    A background child runs in a worker after its parent's turn has moved on;
+    no client is waiting on it to answer a question or an approval, so it runs
+    as a non-interactive child and is not offered user-prompting tools.
+    """
+    background_context = child_context.copy()
+    background_context.interactive_client = False
+    return background_context
+
+
 def _message_role(message: dict[str, Any]) -> str:
     role = message.get("role")
     if hasattr(role, "value"):
@@ -1491,6 +1568,11 @@ class ToolExecutor:
         ):
             raise ValueError(f"Executable '{tool_name}' is not available in this execution scope")
 
+        if tool_obj.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
+            from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+
+            require_tool_runtime_enabled(tool_obj.name)
+
         tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
         return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)
 
@@ -1630,6 +1712,13 @@ class ToolExecutor:
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
 
+        tool_calls = [
+            _with_replay_stable_arguments(
+                tool_call,
+                sub_agent_args_schema=self._sub_agent_args_schema(tool_call["function"]["name"]),
+            )
+            for tool_call in tool_calls
+        ]
         # ``thinking_blocks`` are Anthropic extended-thinking blocks with
         # cryptographic signatures — Anthropic REJECTS the next request
         # unless they're replayed verbatim. ``reasoning_content`` is the
@@ -2642,6 +2731,17 @@ class ToolExecutor:
             ),
         )
 
+    def _sub_agent_args_schema(self, provider_tool_name: str) -> type[BaseModel] | None:
+        """Return the schema a sub-agent call is validated against before it is persisted.
+
+        ``None`` for a plain tool, whose arguments persist as the model emitted
+        them, and for an unknown name, which dispatch rejects.
+        """
+        tool_obj = self.tool_manager.get_tool(self.tool_manager.resolve_tool_name(provider_tool_name))
+        if tool_obj is None or tool_obj.role != ExecutionType.SUB_AGENT:
+            return None
+        return tool_obj.args_schema
+
     def _prepare_tool_call(self, tool_call: dict[str, Any]) -> _PreparedToolCall:
         if not _is_well_formed_tool_call(tool_call):
             raise ValueError("Malformed tool call (missing id or function.name)")
@@ -2855,7 +2955,7 @@ class ToolExecutor:
             "depth": context.depth + 1,
         }
         dispatch_extra_config = {
-            "request_context": child_context.to_payload() if child_context is not None else None,
+            "request_context": _background_child_context(child_context).to_payload(),
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "model": sa_model_override,
@@ -3529,6 +3629,9 @@ class ToolExecutor:
                 terminal_part_seq=terminal_part_seq,
                 request_cancelled=was_request_cancelled,
             )
+            # Mark an already-settled failure before any cache, setup, or
+            # persistence await can be interrupted by cancellation.
+            _mark_failed_tool_llmobs_span(tool_llmobs_handle, dispatch_outcome)
 
             finalize_error: BaseException | None = None
             try:
@@ -3673,6 +3776,7 @@ class ToolExecutor:
                                 "original_error_message": redact_text(str(e)),
                             }
                             dispatch_outcome = dispatch_outcome.replaced_by_persistence_failure(persistence_error)
+                            _mark_failed_tool_llmobs_span(tool_llmobs_handle, dispatch_outcome)
                             cached_summary = None
                             batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
                                 tool_name=tool_name,
@@ -3733,6 +3837,15 @@ class ToolExecutor:
                     )
             except BaseException as exc:
                 finalize_error = exc
+                if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                    mark_llmobs_span_error(
+                        span=tool_llmobs_handle.span if tool_llmobs_handle is not None else None,
+                        error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
+                        error_message=str(getattr(exc, "error_message", None) or str(exc)),
+                    )
+                if tool_llmobs_handle is not None:
+                    with contextlib.suppress(Exception):
+                        tool_llmobs_handle.close()
                 raise
             finally:
                 if tool_result_finalize_phase is not None:

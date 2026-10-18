@@ -1,5 +1,7 @@
 """Regression coverage for the Agent Lab Auto recommendation boundary."""
 
+import json
+import re
 from types import SimpleNamespace
 
 from pydantic import ValidationError
@@ -305,3 +307,34 @@ def test_evidence_rejects_incomplete_messages_instead_of_inventing_fields() -> N
             messages=[{"role": "user", "content": "A request"}],
             available_options={},
         )
+
+
+def test_evidence_truncates_large_tool_output_within_the_message_limit() -> None:
+    tool_output = json.dumps({"rows": "x" * 150_000}, ensure_ascii=False)
+    at_limit = "y" * 100_000
+    snapshot = build_evidence_snapshot(
+        session_id="lab-1",
+        source_conversation_id="conversation-1",
+        source_agent_id="agent-1",
+        source_agent_name="Agent One",
+        source_user_part_id="part-1",
+        source_assistant_part_id="part-3",
+        source_assistant_call_id=None,
+        current_agent_config={},
+        source_trace={},
+        feedback=AgentLabFeedback(text="The answer was wrong."),
+        messages=[
+            {"role": "user", "content": at_limit, "part_id": "part-1"},
+            {"role": "tool", "content": tool_output, "part_id": "part-2"},
+        ],
+        available_options={},
+    )
+
+    untouched, truncated = snapshot.messages
+    assert untouched.content == at_limit
+    assert len(truncated.content) <= 100_000
+    marker = re.search(r"\.\.\.<truncated (\d+) chars>$", truncated.content)
+    assert marker is not None
+    kept = truncated.content[: marker.start()]
+    assert tool_output.startswith(kept)
+    assert int(marker.group(1)) == len(tool_output) - len(kept)

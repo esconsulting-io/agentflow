@@ -799,3 +799,107 @@ Startup emits a one-line summary log:
 ```
 
 Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid descriptor content roots fail extension loading before discovery. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.
+
+
+### Installation-wide tool restrictions
+
+Register `register_tool_runtime_policy("installation-tools", disabled_tools={"tool_name"})`
+from `framework.extensions` in the extension registration callback to prevent exact tool names
+from being offered to models or executed throughout that installation. Policies are additive;
+an assignment or request-scoped allow cannot override a disabled tool. Other installations are
+unaffected. Names may refer to tools introduced by a future core release.
+
+The restriction is checked when preparing each model request, before chat dispatch, and at
+`Tool.run`, including queued execution. Cached agents and existing assignments remain subject
+to it. Rejected execution raises a non-retryable `ToolExecutionError` with
+`error_type="TOOL_DISABLED_BY_POLICY"` before tool side effects. No assignment migration is needed.
+This policy does not change catalog visibility, artifact history, or sub-agent availability.
+`register_catalog_exposure_policy` continues to control catalog presentation only.
+
+### Scoped machine runtime sessions
+
+After verifying a service credential and authorizing its tenant and full directory
+ancestry, an extension can call the supported in-process issuance API:
+
+```python
+from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
+
+session = await issue_machine_runtime_session(
+    MachineRuntimeSessionRequest(
+        identity=PrincipalRef(
+            provider=verified_identity_provider,
+            issuer=verified_issuer,
+            subject=verified_service_subject,
+            kind="service",
+        ),
+        tenant_name=authorized_tenant,
+        scope_path=validated_scope_path,
+        grants=("agentflow:conversations",),
+        lifetime_seconds=300,
+        client_id=verified_client_id,
+    )
+)
+# session.accessToken, session.expiresAt (actual epoch seconds), session.tenant
+client_response = session.model_dump(mode="json")  # filtered scopedContext; no server authority
+```
+
+This is a trusted extension boundary, not a credential verifier. The extension
+must derive the hierarchy from its authorized directory, never caller headers.
+The identity provider/issuer/subject must match the existing service credential
+identity to preserve conversation ownership; the scope directory may have a
+different provider. No delegation or conversation ownership updates occur.
+
+Grants must be explicit and nonempty. Deployment-wide session scope defaults do
+not apply to machines. Positive requested lifetimes are capped at 300 seconds.
+`RUNTIME_SCOPE_PARTITIONING_ENABLED` must be active. Core resolves the same scoped
+configuration, knowledge-base bindings and budget context used by runtime chat,
+then persists the existing generation-fenced snapshot before signing a token.
+Resolution or persistence failures raise `RuntimeSessionError` and issue no token.
+The result's `scopedContext` is the same filtered client projection used by the
+built-in exchange adapter. `session.model_dump(mode="json")` and
+`session.model_dump_json()` exclude `server_scoped_context`, which contains
+sensitive server-only principal, tenant mapping, budget and provider context.
+Use those serializers for responses; never serialize `__dict__` or return
+`server_scoped_context` to clients. The serialized response includes the bearer
+token and is intended only for its authorized recipient.
+
+Use the returned bearer token with existing runtime APIs. Authentication restores
+the client identity, scope path, effective settings and budget context. Generic
+`POST /api/v1/auth/runtime/refresh` returns 403 for machines; they must re-exchange
+through their external credential provider. User exchange/refresh and Bridge
+exchange retain their existing request and response contracts.
+
+Machine grants retain existing endpoint semantics. In particular,
+`agentflow:agent:chat` authorizes machine chat execution, where machine principals
+can set `tool_approval_policies`, including `"never"` to disable approval for
+all enabled tools in that turn. The approval override currently checks machine
+principal type, with no separate approval capability. Legacy machine tokens with
+the same chat grant already have this authority; scoped session issuance does not
+add a permission or change that gate. `agentflow:conversations` alone cannot
+enter chat and does not grant this execution authority. Extensions must treat
+machine chat grants as workflow-trust authority. Separating chat from approval
+overrides requires a product decision and a coordinated authorization change.
+
+The explicit-grant and active-partition requirements also apply to machine/service
+principals returned by runtime-auth providers through generic exchange. Empty
+grants are rejected with 403; disabled partition enforcement is rejected with 503.
+These are intentional fail-closed restrictions. User/admin exchange retains its
+existing defaults and does not require machine partition enforcement.
+
+Each machine issuance uses a fresh, core-generated session family. Reuse the
+issued token until near expiry instead of issuing one per API request. Expiry
+prevents authentication but does not itself remove stored rows. Each issuance
+adds a generation row, a snapshot, and one scope-member row per ancestry node;
+without cleanup, storage grows with cumulative issuance and ancestry depth.
+The existing `delete_expired_runtime_sessions_in_session` helper removes bounded
+pages of expired snapshots and unreferenced expired families (scope members
+cascade), but no production caller currently schedules it. Cleanup ownership,
+capacity monitoring and cadence need a separate operational decision before
+high-volume adoption; ES-384 adds no worker or schedule.
+
+A stable family is not a storage-only optimization: issuing into the same
+principal/family advances its generation and invalidates older sessions. Reusing
+one family across accounts would revoke unrelated account sessions for the same
+service. A future reuse contract must isolate tenant, service identity and account
+and define concurrent-session behavior. This API intentionally accepts no
+caller-selected family. Family reuse alone would not remove old snapshots.

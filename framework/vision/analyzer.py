@@ -12,7 +12,7 @@ from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.services.service_registry import ServiceRegistry
-from framework.vision.message_formatter import create_vision_message, is_vision_file
+from framework.vision.message_formatter import create_vision_message, is_ready_vision_file
 
 logger = get_logger()
 
@@ -137,7 +137,7 @@ class VisionAnalyzer:
             logger.debug("LLM service not available for image captioning.")
             return None
 
-        images = [content for content in image_contents if is_vision_file(content)]
+        images = [content for content in image_contents if is_ready_vision_file(content)]
         if not images:
             return None
 

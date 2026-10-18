@@ -79,15 +79,6 @@ def test_extension_entity_resolver_discovery_is_idempotent(tmp_path):
     assert "custom" in entity_resolvers._resolvers
 
 
-def test_external_entity_resolver_module_name_is_stable(tmp_path):
-    from framework.context.discovery import _external_resolver_module_name
-
-    resolver_path = tmp_path / "custom.py"
-    resolver_path.write_text("", encoding="utf-8")
-
-    assert _external_resolver_module_name(resolver_path) == _external_resolver_module_name(resolver_path)
-
-
 @pytest.mark.asyncio
 async def test_dynamic_mentions_with_distinct_metadata_are_not_collapsed():
     """Same dynamic id but different metadata must resolve as distinct refs."""

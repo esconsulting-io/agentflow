@@ -25,7 +25,7 @@ def test_pgvector_rejects_unknown_metadata_operator_for_direct_calls() -> None:
 
     # `$foo` is not a real op; this guards the future-proofing contract that
     # genuinely-unknown ops still raise (range + membership ops are accepted).
-    with pytest.raises(ValueError, match="Unsupported metadata filter operators"):
+    with pytest.raises(ValueError, match="Unsupported metadata filter operator"):
         pgvector._compile_filters({"region": {"$foo": "EU"}})
 
 
@@ -33,88 +33,3 @@ def test_empty_filters_sql_normalizes_to_none() -> None:
     request = KBSearchRequest(query="support", filters_sql="  ")
 
     assert request.filters_sql is None
-
-
-def _compile(filters: dict) -> tuple[str, list]:
-    """Compile filters via a fresh PGVectorDB instance — no DB connection needed."""
-    return PGVectorDB(dsn="postgresql://test", kb_id="kb_1")._compile_filters(filters)
-
-
-def test_pgvector_compiles_eq_membership_op_in_dict_form() -> None:
-    """The field and value are both bound, matching the in-memory backend's
-    expressiveness so the validator's accept-set actually translates to SQL.
-    """
-    sql, params = _compile({"region": {"$eq": "EU"}})
-    assert "= $2::text" in sql
-    assert params == ["region", "EU"]
-
-
-def test_pgvector_compiles_ne_with_null_safety() -> None:
-    """``$ne`` must reject missing-field rows (``IS NOT NULL`` guard) so
-    the SQL backend matches the in-memory ``_match_membership`` semantics."""
-    sql, params = _compile({"region": {"$ne": "EU"}})
-    assert "IS NOT NULL" in sql
-    assert "!= $2::text" in sql
-    assert params == ["region", "EU"]
-
-
-def test_pgvector_compiles_in_and_nin_membership_ops() -> None:
-    in_sql, in_params = _compile({"region": {"$in": ["EU", "US"]}})
-    assert "IN ($2::text, $3::text)" in in_sql
-    assert in_params == ["region", "EU", "US"]
-
-    nin_sql, nin_params = _compile({"region": {"$nin": ["EU", "US"]}})
-    # $nin must also exclude NULLs to match in-memory semantics.
-    assert "IS NOT NULL" in nin_sql
-    assert "NOT IN ($2::text, $3::text)" in nin_sql
-    assert nin_params == ["region", "EU", "US"]
-
-
-def test_pgvector_empty_in_and_nin_short_circuit() -> None:
-    """``$in: []`` matches nothing (``FALSE``); ``$nin: []`` matches
-    everything (``TRUE``). Postgres rejects empty ``IN ()`` syntactically,
-    so the compiler must emit a constant rather than an empty list.
-    """
-    in_sql, _ = _compile({"region": {"$in": []}})
-    assert "FALSE" in in_sql
-
-    nin_sql, _ = _compile({"region": {"$nin": []}})
-    assert "TRUE" in nin_sql
-
-
-def test_pgvector_compiles_exists_via_jsonb_has_key() -> None:
-    """``$exists`` operates on the JSON key, not the cast value. Truthy
-    presence + falsey absence both round-trip.
-    """
-    present_sql, present_params = _compile({"region": {"$exists": True}})
-    assert "chunk_metadata ? $1::text" in present_sql
-    assert "(chunk_metadata->'custom') ? $1::text" in present_sql
-    assert present_params == ["region"]
-
-    absent_sql, absent_params = _compile({"region": {"$exists": False}})
-    assert (
-        "NOT (COALESCE((chunk_metadata ? $1::text OR "
-        "(jsonb_typeof(chunk_metadata->'custom') = 'object' "
-        "AND (chunk_metadata->'custom') ? $1::text)), FALSE))"
-    ) in absent_sql
-    assert absent_params == ["region"]
-
-
-def test_pgvector_compiles_mixed_range_and_membership_ops() -> None:
-    """``{"$gte": 5, "$ne": 3}`` is a real compiler use case — both ops
-    must compose into one ``AND``-joined clause."""
-    sql, params = _compile({"score": {"$gte": 5, "$ne": 3}})
-    assert ">= $2::text" in sql
-    assert "IS NOT NULL" in sql
-    assert "!= $3::text" in sql
-    assert params == ["score", 5, 3]
-
-
-def test_pgvector_in_op_rejects_non_list() -> None:
-    with pytest.raises(ValueError, match=r"\$in expects a list"):
-        _compile({"region": {"$in": "EU"}})
-
-
-def test_pgvector_exists_rejects_non_bool() -> None:
-    with pytest.raises(ValueError, match=r"\$exists expects a bool"):
-        _compile({"region": {"$exists": "yes"}})

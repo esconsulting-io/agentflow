@@ -315,8 +315,14 @@ async def test_exists_ignores_non_object_custom_metadata() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_documents_sorts_custom_and_authoritative_metadata() -> None:
+@pytest.mark.parametrize("kb_id_type", ["text", "uuid"])
+async def test_list_documents_sorts_custom_and_authoritative_metadata(kb_id_type) -> None:
     database = await _fresh_database()
+    if kb_id_type == "uuid":
+        async with database._pool.acquire() as connection:
+            await connection.execute(
+                f"ALTER TABLE {database.table_name} ALTER COLUMN kb_id TYPE uuid USING kb_id::uuid"
+            )
     first_document = Document(
         id=str(uuid.uuid4()),
         content="Zulu custom metadata handbook",
@@ -356,5 +362,55 @@ async def test_list_documents_sorts_custom_and_authoritative_metadata() -> None:
 
         assert [document.metadata["team-name"] for document in by_team] == ["alpha", "zulu"]
         assert [document.metadata["source_file"] for document in by_source] == ["alpha.txt", "zulu.txt"]
+    finally:
+        await _drop_test_table(database)
+
+
+@pytest.mark.asyncio
+async def test_nested_custom_filters_preserve_scalar_types_and_bind_arbitrary_keys() -> None:
+    database = await _fresh_database()
+    injected_key = "x') OR TRUE --"
+    documents = [
+        Document(
+            id=str(uuid.uuid4()),
+            content="Numeric operations handbook",
+            metadata={"custom": {"amount": 10, "approved": False, injected_key: "match"}},
+        ),
+        Document(
+            id=str(uuid.uuid4()),
+            content="Lower amount handbook",
+            metadata={"amount": 2, "approved": True, injected_key: "other"},
+        ),
+        Document(
+            id=str(uuid.uuid4()),
+            content="String operations handbook",
+            metadata={"custom": {"amount": "10", "approved": "false"}},
+        ),
+    ]
+    try:
+        await database.add_document_chunks(
+            document_id=str(uuid.uuid4()),
+            chunks=documents,
+            embeddings=[_unit_vector(60 + index) for index in range(len(documents))],
+            file_hash=uuid.uuid4().hex,
+            source_file="typed-custom.txt",
+            s3_key=f"knowledge_bases/{database.kb_id}/typed-custom.txt",
+        )
+        for filters, expected in [
+            ({"amount": {"$gt": 2}}, [documents[0].content]),
+            ({"approved": False}, [documents[0].content]),
+            ({"amount": "10"}, [documents[2].content]),
+            ({injected_key: "match"}, [documents[0].content]),
+            ({"$not": {injected_key: {"$exists": True}}}, [documents[2].content]),
+        ]:
+            results = await database.search(
+                query_embedding=_unit_vector(60),
+                top_k=5,
+                threshold=-1.0,
+                query="operations handbook",
+                search_type="semantic",
+                metadata_filters=filters,
+            )
+            assert [document.content for document, _score in results] == expected
     finally:
         await _drop_test_table(database)

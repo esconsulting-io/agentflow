@@ -87,6 +87,21 @@ and restarting the API returns it to AWS S3. A LocalStack image with licensed
 snapshot persistence can be selected through `LOCALSTACK_IMAGE` without an
 application-code change.
 
+### Attachment upload limits
+
+Chat attachments accept up to **100 MiB (104,857,600 bytes) per file** and
+25 files per message. `GET /api/v1/attachments/policy` is the authoritative
+client contract; the Python and TypeScript SDKs expose it as
+`client.attachments.get_policy()`. The UI labels binary sizes as MB.
+
+Keep `AGENTFLOW_MAX_REQUEST_BODY_BYTES` and any upstream proxy body limit
+above the per-file cap to allow multipart overhead; the API defaults to
+104 MiB. Upload requests include parsing time, so clients must allow enough
+time for both transfer and processing. Storage acceptance does not imply
+that an entire file fits in model context: inline text remains bounded at
+50,000 tokens per file, with paginated `read_file` access to the original.
+Image vision processing retains its separate 20 MiB limit.
+
 ## Architecture
 
 Read [`docs/architecture.md`](docs/architecture.md) to trace a request
@@ -119,7 +134,8 @@ uv run ruff check . --fix && uv run ruff format .
 uv run pyright
 
 # Tests (pytest is the source of truth; see tests/README.md)
-uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+make test-quick
+make test-unit-parallel
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
 uv run bash scripts/run_ci_tests.sh
 
@@ -162,6 +178,20 @@ Descriptors may also contribute a packaged, single-head Alembic versions root.
 Core migrates its lineage first, then extension lineages in deterministic order;
 each extension has an isolated PostgreSQL schema and version table, and all
 configured heads participate in readiness.
+
+An extension can opt its installation into shared chat preferences with
+`AgentFlowExtension(..., tenant_chat_settings=True)`. The default is `False`,
+preserving per-user preferences (including Syncly). If any loaded extension
+opts in, `/api/v1/settings` reads and chat execution use `tenant_config.chat_settings`;
+PATCH and reset require tenant-admin authority, and responses have `user_id: null`.
+HQ/account overrides continue to overlay this baseline. Apply migration
+`0251_tenant_chat_settings` before enabling the flag. Shared preferences start
+from application defaults; existing personal settings are neither copied nor deleted.
+Turning the flag off restores the existing per-user settings. The `edit_settings`
+tool's user scope rejects writes in shared mode; tenant admins use the settings API.
+This flag covers the complete chat-preferences document, including personalization,
+appearance, memory, and default chat agent. Agent display names remain independently
+tenant-owned. Downgrading the migration removes the shared document.
 
 Inspect what a given agent has registered:
 

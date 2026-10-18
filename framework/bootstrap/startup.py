@@ -11,6 +11,7 @@ Startup is split into two phases:
    on first request.
 """
 
+import asyncio
 from dataclasses import dataclass
 import os
 import re
@@ -32,6 +33,8 @@ logger = get_logger()
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off"}
+_TENANT_BOOTSTRAP_DEFERRED_REASON = "tenant bootstrap deferred"
+_TENANT_PREWARM_RETRY_MAX_ATTEMPTS = 120
 
 
 @dataclass(frozen=True)
@@ -92,12 +95,12 @@ class Application:
 
     def __init__(self):
         """Initialize application state."""
-        self.db = None
         self.registry = None
         self.main_agent = None
         self.llm_service = None
         self._initialized = False
         self._startup_tenant_readiness: dict[str, StartupTenantReadiness] = {}
+        self._deferred_prewarm_tasks: dict[str, asyncio.Task[None]] = {}
 
     async def startup(self) -> None:
         """
@@ -198,8 +201,15 @@ class Application:
                 "Agents, tools, and KBs will load lazily per-tenant on first request."
             )
 
+        deferred_tenants = [
+            tenant
+            for tenant, readiness in self._startup_tenant_readiness.items()
+            if not readiness.ready and readiness.reason == _TENANT_BOOTSTRAP_DEFERRED_REASON
+        ]
         unready_tenants = [
-            tenant for tenant, readiness in self._startup_tenant_readiness.items() if not readiness.ready
+            tenant
+            for tenant, readiness in self._startup_tenant_readiness.items()
+            if not readiness.ready and readiness.reason != _TENANT_BOOTSTRAP_DEFERRED_REASON
         ]
         if unready_tenants:
             details = ", ".join(
@@ -207,6 +217,12 @@ class Application:
                 for tenant in sorted(unready_tenants)
             )
             raise RuntimeError(f"Startup tenant pre-warming failed: {details}")
+
+        for tenant_name in deferred_tenants:
+            self._deferred_prewarm_tasks[tenant_name] = asyncio.create_task(
+                self._retry_deferred_tenant_prewarm(tenant_name),
+                name=f"tenant-prewarm-retry:{tenant_name}",
+            )
 
         self._initialized = True
         logger.info("AgentFlow startup completed successfully")
@@ -297,6 +313,39 @@ class Application:
         """Return readiness details for tenants explicitly pre-warmed at startup."""
         return {tenant: readiness.as_dict() for tenant, readiness in self._startup_tenant_readiness.items()}
 
+    async def _retry_deferred_tenant_prewarm(self, tenant_name: str) -> None:
+        """Retry transient catalog contention until the tenant converges or fails permanently."""
+        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+
+        try:
+            for attempt in range(1, _TENANT_PREWARM_RETRY_MAX_ATTEMPTS + 1):
+                await asyncio.sleep(TenantBootstrapDeferred.retry_after_seconds)
+                await self._prewarm_tenant(tenant_name)
+                readiness = self._startup_tenant_readiness.get(tenant_name)
+                if readiness is not None and readiness.ready:
+                    return
+                logger.warning(
+                    f"Startup tenant '{tenant_name}' remains unready after retry {attempt}",
+                    event="startup.tenant_prewarm_retry",
+                    data={
+                        "tenant": tenant_name,
+                        "attempt": attempt,
+                        "max_attempts": _TENANT_PREWARM_RETRY_MAX_ATTEMPTS,
+                        "reason": readiness.reason if readiness is not None else "missing readiness state",
+                    },
+                )
+            logger.error(
+                f"Startup tenant '{tenant_name}' exhausted background pre-warm retries",
+                event="startup.tenant_prewarm_exhausted",
+                data={"tenant": tenant_name, "max_attempts": _TENANT_PREWARM_RETRY_MAX_ATTEMPTS},
+            )
+        except asyncio.CancelledError:
+            raise
+        finally:
+            current = asyncio.current_task()
+            if self._deferred_prewarm_tasks.get(tenant_name) is current:
+                self._deferred_prewarm_tasks.pop(tenant_name, None)
+
     async def _prewarm_tenant(self, tenant_name: str) -> None:
         """Pre-warm caches for a specific tenant and record readiness.
 
@@ -312,21 +361,26 @@ class Application:
 
         try:
             async with tenant_context(tenant_name):
-                self.db = await get_database()
-                if not self.db:
+                tenant_db = await get_database()
+                if not tenant_db:
                     self._record_tenant_unready(tenant_name, "database unavailable")
                     logger.error("Failed to connect to database during pre-warming", exc_info=False)
                     return
 
-                if not await self.db.health_check():
+                if not await tenant_db.health_check():
                     self._record_tenant_unready(tenant_name, "database health check failed")
                     logger.error("Database health check failed during pre-warming", exc_info=False)
                     return
 
                 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
-                await bootstrap_tenant(self.db)
-
+                bootstrap_result = await bootstrap_tenant(tenant_db)
+                if bootstrap_result.deferred:
+                    self.registry._defer_tenant_bootstrap(tenant_name)
+                    self._record_tenant_unready(tenant_name, _TENANT_BOOTSTRAP_DEFERRED_REASON)
+                    logger.warning(f"Tenant bootstrap deferred for '{tenant_name}'; the next request will retry")
+                    return
+                self.registry._bootstrap_deferred_tenants.discard(tenant_name)
                 self.registry._bootstrapped_tenants.add(tenant_name)
 
                 await self.registry.initialize()
@@ -474,6 +528,13 @@ class Application:
 
         logger.info("Shutting down AgentFlow...")
 
+        deferred_tasks = list(self._deferred_prewarm_tasks.values())
+        for task in deferred_tasks:
+            task.cancel()
+        if deferred_tasks:
+            await asyncio.gather(*deferred_tasks, return_exceptions=True)
+        self._deferred_prewarm_tasks.clear()
+
         # Invalidate caches (all tenants)
         if self.registry:
             await self.registry.invalidate_cache(global_invalidation=True)
@@ -481,8 +542,16 @@ class Application:
 
         # Close all tenant database connections
         from framework.database.connection import close_database
+        from framework.knowledge.vectordb.pgvector_db import close_shared_pools
 
-        await close_database()
+        try:
+            await close_database()
+        finally:
+            try:
+                await close_shared_pools()
+            except Exception:
+                # A stuck borrower was already terminated; later shutdown steps must still run.
+                logger.warning("Shared vector pools did not drain cleanly; terminated", exc_info=True)
         logger.debug("All database connections closed")
 
         self._initialized = False

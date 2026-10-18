@@ -104,7 +104,7 @@ from framework.services.conversation_service import (
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
 from framework.vision import get_default_vision_model, supports_vision_model
-from framework.vision.message_formatter import is_vision_file
+from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -906,7 +906,7 @@ def _prepare_enriched_llm_input(
     unavailable: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
-    has_images = any(is_vision_file(content) for content in file_contents)
+    has_images = any(is_ready_vision_file(content) for content in file_contents)
     if has_images and (not request.model or not supports_vision_model(request.model)):
         request.model = get_default_vision_model()
 
@@ -930,7 +930,7 @@ def _select_chat_vision_payload_inclusion(
     attachment_metadata: list[dict[str, Any]],
 ) -> bool:
     """Return whether chat attachment fetches should include transient image bytes."""
-    has_image_attachments = any(is_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
+    has_image_attachments = any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
     if not has_image_attachments:
         return False
 
@@ -1205,6 +1205,7 @@ async def _rebuild_chat_history_for_request(
             conversation_id,
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
+            require_settled=True,
         )
         if cancelled_root_call_ids:
             logger.info(
@@ -1385,9 +1386,9 @@ async def _prepare_agent_chat_run(
         # Endpoint receipt -> preparation start: dedup lock, auth, conversation
         # resolution, replay check, and turn-serialization guard.
         record_preparation_timing("endpoint_preflight", preflight_started_at)
-    # The endpoint measured each serial step inside that total. Carrying them
-    # here rather than emitting a parallel metric family means they ride the
-    # existing latency-stage pipeline and show up beside the total they sum to.
+    # Carry endpoint steps through the existing latency-stage pipeline.
+    # auth_* dependency timings overlap inside auth_and_agent; these nested
+    # diagnostics must not be added together to calculate preflight latency.
     # Steps that did not run for this request are absent, not zero.
     for step_name, duration_ms in (preflight_timings_ms or {}).items():
         preparation_timings_ms[f"preflight.{step_name}"] = duration_ms
@@ -1794,7 +1795,7 @@ async def _prepare_agent_chat_run(
         request_context.set_memory_policy(request.memory_policy.model_dump())
     if archival_recall_matches:
         request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
-    raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    raw_prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     prompt_block_overrides = render_prompt_block_templates(
         raw_prompt_block_overrides,
         agent_name=agent.name,

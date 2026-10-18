@@ -88,7 +88,7 @@ async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
     monkeypatch.setattr(
         ConversationService,
         "get_conversation",
-        AsyncMock(return_value=type("Conversation", (), {"agent_id": "MainAgent"})()),
+        AsyncMock(return_value=type("Conversation", (), {"agent_id": "MainAgent", "scope_partition_key": None})()),
     )
     monkeypatch.setattr(processor, "process_goal_check_now_job", process_job)
     worker = BatchJobWorker(tenant=TENANT_ID)

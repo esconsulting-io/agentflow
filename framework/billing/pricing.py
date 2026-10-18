@@ -54,6 +54,7 @@ from typing import Literal, TypedDict
 
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
 from framework.llm.model_registry import (
+    ModelSpec,
     RateTable,
     ServiceTierRateTables,
     canonical_rate_string,
@@ -78,6 +79,9 @@ _PROVIDER_BATCH_DISCOUNT_MULTIPLIERS: dict[str, Decimal] = {
     "openai": Decimal("0.5"),
 }
 _OPENAI_LONG_CONTEXT_SERVICE_TIERS: dict[str, frozenset[str]] = {
+    "openai/gpt-6-astra": frozenset({"default", "auto", "standard", "flex", "batch"}),
+    "openai/gpt-6.1-sol": frozenset({"default", "auto", "standard", "flex", "batch"}),
+    "openai/gpt-6-luna": frozenset({"default", "auto", "standard", "flex", "batch"}),
     "openai/gpt-5.6-sol": frozenset({"default", "auto", "standard", "batch"}),
     "openai/gpt-5.6-terra": frozenset({"default", "auto", "standard", "batch"}),
     "openai/gpt-5.6-luna": frozenset({"default", "auto", "standard", "batch"}),
@@ -334,7 +338,24 @@ def _derive_long_context_service_rates(
     return derived
 
 
-def _service_tier_rates(
+def select_model_spec_context_rates(
+    *,
+    spec: ModelSpec,
+    billable_input_tokens: int | Decimal,
+) -> tuple[RateTable, Literal["standard", "long_context"]]:
+    """Select the exact ModelSpec context-window table for one request."""
+    if spec.cost_per_1k_tokens is None:
+        raise KeyError(f"ModelSpec {spec.name!r} has no base pricing")
+    if (
+        spec.long_context_token_threshold is not None
+        and spec.long_context_cost_per_1k_tokens is not None
+        and billable_input_tokens > spec.long_context_token_threshold
+    ):
+        return spec.long_context_cost_per_1k_tokens, "long_context"
+    return spec.cost_per_1k_tokens, "standard"
+
+
+def select_service_tier_rates(
     *,
     spec_provider: str,
     canonical_model_name: str,
@@ -500,20 +521,15 @@ def compute_cost(
     if spec is None or spec.cost_per_1k_tokens is None:
         raise KeyError(f"No pricing for model: {model_name!r}")
     standard_rates = spec.cost_per_1k_tokens
-    rates = standard_rates
     billable_input_tokens = input_tokens + cached_tokens + cache_write_tokens
-    rate_tier = "standard"
-    if (
-        spec.long_context_token_threshold is not None
-        and spec.long_context_cost_per_1k_tokens is not None
-        and billable_input_tokens > spec.long_context_token_threshold
-    ):
-        rates = spec.long_context_cost_per_1k_tokens
-        rate_tier = "long_context"
+    rates, rate_tier = select_model_spec_context_rates(
+        spec=spec,
+        billable_input_tokens=billable_input_tokens,
+    )
 
     canonical_id = get_canonical_model_id(model_name)
     canonical_model_name = canonical_id or model_name
-    rates, service_tier_pricing = _service_tier_rates(
+    rates, service_tier_pricing = select_service_tier_rates(
         spec_provider=spec.provider,
         canonical_model_name=canonical_model_name,
         standard_rates=standard_rates,

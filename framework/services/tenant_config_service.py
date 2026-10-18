@@ -41,6 +41,7 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import GUARDRAIL_CADENCES, GuardrailCadence, GuardrailDefinition
 from framework.guardrails.model_probe import probe_guardrail_model
+from framework.guardrails.plan_cache import invalidate_agent_guardrail_cache
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -57,6 +58,49 @@ logger = get_logger()
 # Fixed UUID for the singleton ``tenant_config`` row — seeded in migration
 # 0030_tenant_config so every tenant DB starts with exactly one row.
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
+
+
+async def get_tenant_chat_settings() -> dict[str, Any]:
+    """Read shared preferences without creating state or caching across workers."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        return (
+            await session.execute(
+                sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+                {"id": _SINGLETON_ID},
+            )
+        ).scalar_one()
+
+
+async def update_tenant_chat_settings(
+    settings: dict[str, Any], *, updated_by: str, replace: bool = False
+) -> dict[str, Any]:
+    """Serialize shared PATCH/reset operations on the existing tenant singleton."""
+    from framework.services.settings_service import SettingsService
+
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        existing = (
+            await session.execute(
+                sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID) FOR UPDATE"),
+                {"id": _SINGLETON_ID},
+            )
+        ).scalar_one()
+        merged = (
+            settings
+            if replace
+            else SettingsService._deep_merge(SettingsService._validate_stored_settings(existing), settings)
+        )
+        validated = SettingsService._validate_stored_settings(merged)
+        await session.execute(
+            sa_text(
+                "UPDATE tenant_config SET chat_settings = CAST(:settings AS JSONB), "
+                "updated_by_user_id = :updated_by, updated_at = NOW() WHERE id = CAST(:id AS UUID)"
+            ),
+            {"id": _SINGLETON_ID, "settings": json.dumps(validated), "updated_by": updated_by},
+        )
+    return validated
+
 
 # Cache TTL for the tenant cap. The budget check runs on every LLM call,
 # so a DB round trip per call is unacceptable; 60s of staleness after an
@@ -171,8 +215,9 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
         "config_schema": definition.config_schema,
         "cadence": _validate_guardrail_cadence(row["cadence"]),
         "enabled": bool(row["enabled"]),
+        "mandatory": definition.mandatory,
         "default_enabled": bool(row["default_enabled"]),
-        "available_in_catalog": bool(row["available_in_catalog"]),
+        "available_in_catalog": bool(row["available_in_catalog"]) and bool(row["enabled"]),
         "is_custom": bool(row["is_custom"]),
     }
 
@@ -208,6 +253,7 @@ def _agent_guardrail_setting_payload(
         "cadence": _validate_guardrail_cadence(row["cadence"]),
         "available_in_catalog": available_in_catalog,
         "assigned": True,
+        "mandatory": definition.mandatory,
         "is_custom": (
             row["policy"] != definition.default_policy
             or row["model"] != effective_default_model
@@ -273,19 +319,13 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
 
 
 async def get_tenant_monthly_cap() -> float:
-    """Return the resolved monthly cap shared by the tenant.
+    """Read the same saved policy cap used by admission and budget settings."""
+    from framework.budget.policy_store import get_active_budget_policy_in_session
 
-    Single source of truth for the tenant cap so the admin dashboard and the
-    enforcement path cannot drift apart.
-    Equal to the per-tenant override when set, else
-    :data:`config.settings.LLM_BUDGET_PER_TENANT` when no override is set.
-    """
-    # Local import to keep this module decoupled from config at module-load
-    # time (config.settings is initialised before the framework package).
-    from config.settings import LLM_BUDGET_PER_TENANT
-
-    override = await get_tenant_monthly_budget()
-    return override if override is not None else LLM_BUDGET_PER_TENANT
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        policy = await get_active_budget_policy_in_session(session, policy_id="default")
+    return float(policy.document.monthly_cap_usd)
 
 
 async def get_tenant_monthly_budget() -> float | None:
@@ -446,7 +486,8 @@ async def update_brand_assets(
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),
+            # Columns are restricted to _BRAND_ASSET_FIELDS above; values stay bound.
+            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # nosec B608
             {**validated, "id": _SINGLETON_ID, "updated_by": updated_by},
         )
         await session.commit()
@@ -617,7 +658,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     )
 
 
-async def get_agent_display_name_overrides() -> dict[str, str]:
+async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
     """Return the full ``{agent_name: display_name}`` override map for this tenant.
 
     Reads ``tenant_config.agent_display_names`` (JSONB, never NULL — the
@@ -630,8 +671,10 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     affects many agent displays).
     """
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    from framework.services.agent_tool_assignment_service import session_scope
+
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
             sa_text("SELECT agent_display_names FROM tenant_config WHERE id = CAST(:id AS UUID)"),
             {"id": _SINGLETON_ID},
         )
@@ -700,9 +743,10 @@ async def set_guardrail_setting(
             raise ValueError("Deterministic guardrails do not accept policy or model")
         cleaned_policy = None
         cleaned_model = None
-    # Rollout compatibility only: the retired global control is accepted from
-    # older SPA builds but no longer owns runtime participation.
-    del enabled
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("enabled must be a boolean or null")
+    if enabled is False and definition.mandatory:
+        raise ValueError(f"Guardrail '{key}' is mandatory and cannot be disabled")
     cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = _validate_guardrail_cadence(cadence)
@@ -733,6 +777,7 @@ async def set_guardrail_setting(
                     replacement_message = CAST(:replacement_message AS text),
                     config = CAST(:config AS jsonb),
                     cadence = CAST(:cadence AS text),
+                    enabled = COALESCE(CAST(:enabled AS boolean), enabled),
                     is_custom = (
                         CAST(:policy AS text) IS DISTINCT FROM default_policy
                         OR CAST(:model AS text) IS DISTINCT FROM default_model
@@ -755,6 +800,7 @@ async def set_guardrail_setting(
                 "replacement_message": cleaned_replacement_message,
                 "config": json.dumps(cleaned_config),
                 "cadence": cleaned_cadence,
+                "enabled": enabled,
                 "updated_by": updated_by,
                 "slug": key,
             },
@@ -767,6 +813,7 @@ async def set_guardrail_setting(
 
     is_custom = bool(payload_row["is_custom"])
     invalidate_tenant_cache()
+    invalidate_agent_guardrail_cache(tenant)
     logger.info(
         f"Tenant guardrail setting updated: guardrail_id={key} custom={is_custom} by={updated_by}",
         event="tenant_config.guardrails.updated",
@@ -850,7 +897,7 @@ async def set_agent_guardrail_setting(
     payload = _guardrail_setting_with_model_options(
         _agent_guardrail_setting_payload(
             updated,
-            available_in_catalog=bool(catalog["available_in_catalog"]),
+            available_in_catalog=bool(catalog["available_in_catalog"]) and bool(catalog["enabled"]),
             default_model=catalog["default_model"],
         ),
         available_models,
@@ -1003,6 +1050,13 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
     Returns the value that was stored. Busts the cache entry for the
     current tenant so the next read reflects the change.
     """
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_store import (
+        ensure_budget_policy_in_session,
+        merge_budget_policy_in_session,
+        registered_budget_policy_default,
+    )
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -1020,6 +1074,16 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
             {"id": _SINGLETON_ID, "value": value, "updated_by": updated_by},
         )
         stored_value = result.scalar_one()
+        default = registered_budget_policy_default("default")
+        await ensure_budget_policy_in_session(session, policy_id="default", default_document=default)
+        await merge_budget_policy_in_session(
+            session,
+            policy_id="default",
+            update=lambda document: BudgetPolicyDocument.model_validate(
+                {**document.model_dump(), "monthly_cap_usd": value if value is not None else default.monthly_cap_usd}
+            ),
+            updated_by_user_id=updated_by,
+        )
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
     invalidate_tenant_cache()

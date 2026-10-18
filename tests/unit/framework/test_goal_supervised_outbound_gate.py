@@ -331,7 +331,7 @@ async def test_checkpoint_goal_rejects_autonomy_metadata_smuggling(
 
     record_checkpoint.assert_awaited_once()
     assert snapshot.goal.extra_metadata["autonomy"] == "supervised"
-    assert snapshot.goal.extra_metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["primarySubject"]["subjectId"] == "tenant-a"
+    assert snapshot.goal.extra_metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "tenant-a"
 
 
 async def test_wait_primitive_translates_reserved_autonomy_rejection(

@@ -133,7 +133,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""
 
-    async def _fake_init_auth(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_auth(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=canonical_test_user_id("test-user"))
         return user_settings_fixture(), fake_agent
 
@@ -250,7 +250,7 @@ def _stub_attachment_authz_seam(monkeypatch):
     from app.endpoints import attachment_access as authz_mod
 
     async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
-        file_type = ".png" if str(file_id).lower().startswith("img") else ".pdf"
+        file_type = ".png" if str(file_id).lower().startswith(("img", "55555555")) else ".pdf"
         return {
             "file_id": file_id,
             "file_type": file_type,
@@ -375,7 +375,7 @@ async def test_text_only_attachments_injected(monkeypatch):
         conversation_id="conv1",
         message_id="m1",
         stream=False,
-        attachment_ids=["file123"],
+        attachment_ids=["11111111-1111-4111-8111-111111111111"],
     )
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
@@ -441,7 +441,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
         conversation_id="conv-docx",
         message_id="m-docx",
         stream=False,
-        attachment_ids=["file-docx-1"],
+        attachment_ids=["22222222-2222-4222-8222-222222222222"],
     )
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
@@ -501,7 +501,7 @@ async def test_processing_placeholder_injection(monkeypatch):
         conversation_id="conv-big",
         message_id="m-big",
         stream=False,
-        attachment_ids=["file-big"],
+        attachment_ids=["33333333-3333-4333-8333-333333333333"],
     )
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
@@ -679,7 +679,7 @@ This ensures combined context formatting includes a knowledge_base_context block
                 conversation_id="conv3",
                 message_id="m3",
                 stream=False,
-                attachment_ids=["fileA"],
+                attachment_ids=["44444444-4444-4444-8444-444444444444"],
                 knowledge_bases=[kb.id],
             )
             resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
@@ -755,13 +755,13 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
         conversation_id="conv4",
         message_id="m4",
         stream=False,
-        attachment_ids=["img1"],
+        attachment_ids=["55555555-5555-4555-8555-555555555555"],
         image_detail="high",
     )
     await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
     assert len(content_fetch_calls) == 1
-    assert content_fetch_calls[0][0] == "img1"
+    assert content_fetch_calls[0][0] == "55555555-5555-4555-8555-555555555555"
     assert content_fetch_calls[0][1]["tenant"] == "syncly"
     assert content_fetch_calls[0][1]["include_vision_image"] is True
     metadata = content_fetch_calls[0][1]["metadata"]
@@ -866,7 +866,7 @@ results.
                 conversation_id="conv-ctx",
                 message_id="m-ctx",
                 stream=False,
-                attachment_ids=["file-ctx"],
+                attachment_ids=["66666666-6666-4666-8666-666666666666"],
                 knowledge_bases=[kb.id],
             )
 

@@ -53,6 +53,7 @@ class _SeedDatabase:
 class _GuardrailCatalogDatabase:
     def __init__(self) -> None:
         self.upserts: list[dict[str, object]] = []
+        self.assign_guardrails_if_absent_in_session = AsyncMock()
 
     def async_session_factory(self) -> _SeedSessionContext:
         return _GuardrailSessionContext()
@@ -81,6 +82,7 @@ def _llm_guardrail_definition(default_model: str) -> SimpleNamespace:
     return SimpleNamespace(
         id="11111111-1111-1111-1111-111111111111",
         slug="pii_detection",
+        assigned_by_default=True,
         label="PII detection",
         description="PII",
         stage="prompt",
@@ -114,6 +116,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_tenant_tools", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
+    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
     monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
@@ -129,6 +132,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
             "kbs_deactivated": 0,
             "kb_assignments_created": 1,
             "kb_assignments_pruned": 0,
+            "skipped_locked": 0,
         }
 
     async def fail_reindex(*_args: object, **_kwargs: object) -> dict[str, int]:
@@ -140,7 +144,45 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     result = await bootstrap_tenant(db)
 
     assert result.kbs_synced == 1
+    assert not any("catalog converger" in warning for warning in result.warnings)
     assert observed == {"db": db, "specs": [source_spec]}
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = object()
+    monkeypatch.setattr(tenant_bootstrap.AgentFactory, "ensure_implementations_registered", lambda: None)
+    monkeypatch.setattr(tenant_bootstrap, "_upsert_system_agents", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_delete_orphaned_system_agents", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_tenant_tools", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
+    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
+    monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[]))
+    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "syncly")
+    monkeypatch.setattr(
+        "framework.knowledge.system_kbs.sync_system_kb_catalog",
+        AsyncMock(
+            return_value={
+                "kbs_upserted": 0,
+                "kbs_deactivated": 0,
+                "kb_assignments_created": 0,
+                "kb_assignments_pruned": 0,
+                "skipped_locked": 1,
+            }
+        ),
+    )
+
+    result = await bootstrap_tenant(db)
+
+    assert result.kbs_synced == 0
+    assert result.deferred is True
+    assert result.errors == []
+    assert result.warnings[-1] == "KB sync deferred because another catalog converger held the tenant lock"
 
 
 @pytest.mark.asyncio
@@ -211,7 +253,7 @@ async def test_guardrail_bootstrap_preserves_declared_model_when_none_is_enabled
     assert await tenant_bootstrap._sync_guardrail_catalog(db) == 1
 
     assert db.upserts[0]["default_model"] == "openai/gpt-5.4-mini"
-    seed.assert_awaited_once()
+    db.assign_guardrails_if_absent_in_session.assert_awaited_once()
     assert warning.call_args.kwargs["event"] == "tenant_bootstrap.guardrail_model_unavailable"
 
 

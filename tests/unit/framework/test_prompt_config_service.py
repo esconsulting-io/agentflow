@@ -312,6 +312,7 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
     assert published["block_mutations"] == [
         {
             "action": "upsert",
+            "owner_scope": None,
             "block_id": "role",
             "expected_revision": 3,
             "body": "New agent A role",
@@ -505,3 +506,65 @@ async def test_update_mutation_rejects_unknown_block(
         )
 
     assert fake_prompt_config_db.publish_calls == []
+
+
+async def test_scoped_reset_preview_preserves_the_owned_visibility_ceiling(fake_prompt_config_db):
+    from types import SimpleNamespace
+
+    from framework.context.tool_context import current_auth_principal
+
+    owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
+    fake_prompt_config_db.prompt_blocks = [
+        _block("role", owner_agent_id=None, body="Shared baseline").model_copy(update={"owner_scope": owner}),
+        _block("role", owner_agent_id="agent-a", body="Authored version", revision=3).model_copy(
+            update={"owner_scope": owner}
+        ),
+    ]
+    token = current_auth_principal.set(
+        SimpleNamespace(runtime_scope_path=({"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},))
+    )
+    try:
+        service = PromptConfigService()
+        _, projected = await service.preview_tenant_prompt_state(
+            agent_id="agent-a",
+            agent_name="UserCreatedAgent",
+            role="agent",
+            custom_instructions=None,
+            block_ids=["role"],
+            block_mutations=[{"action": "reset", "block_id": "role", "expected_revision": 3}],
+        )
+        owned = next(row for row in projected if row["owner_agent_id"] == "agent-a")
+        assert owned["owner_scope"] == owner
+        assert owned["body"] == "Shared baseline"
+    finally:
+        current_auth_principal.reset(token)
+
+
+async def test_scoped_draft_projection_excludes_sibling_shared_and_agent_rows(fake_prompt_config_db):
+    from types import SimpleNamespace
+
+    from framework.context.tool_context import current_auth_principal
+
+    owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
+    fake_prompt_config_db.prompt_blocks = [
+        _block("visible", owner_agent_id=None, body="Tenant baseline"),
+        _block("hidden_shared", owner_agent_id=None, body="HQ instructions").model_copy(update={"owner_scope": owner}),
+        _block("hidden_owned", owner_agent_id="agent-a", body="Scoped authored version").model_copy(
+            update={"owner_scope": owner}
+        ),
+    ]
+    token = current_auth_principal.set(
+        SimpleNamespace(runtime_scope_path=({"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},))
+    )
+    try:
+        _, projected = await PromptConfigService().preview_tenant_prompt_state(
+            agent_id="agent-a",
+            agent_name="UserCreatedAgent",
+            role="agent",
+            custom_instructions=None,
+            block_ids=["visible"],
+            block_mutations=[],
+        )
+        assert [(row["name"], row["body"]) for row in projected] == [("visible", "Tenant baseline")]
+    finally:
+        current_auth_principal.reset(token)

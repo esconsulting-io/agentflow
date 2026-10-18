@@ -1,0 +1,115 @@
+# Static model catalog
+
+`models.json` is AgentFlow's reviewed, code-owned candidate catalog. It is
+loaded at process import without database or network access. Extension model
+policies are composed on top of it; tenant configuration, credential billing
+scope, provider entitlement/access, and AgentFlow runtime capabilities still
+decide whether a candidate is selectable and dispatchable.
+
+The initial catalog is a mechanical JSON representation of AgentFlow's existing
+71-model static `_CANONICAL_REGISTRY`. Matching facts were checked against Pi's
+published `@mariozechner/pi-ai` 0.73.1 catalog. Exact package, source revision,
+capture date, and SHA-256 provenance are recorded in `models.json` without
+shipping Pi's much larger raw catalog. `PI_LICENSE` contains the upstream MIT
+license.
+
+This is intentionally a one-time snapshot. Runtime does not import Pi, contact
+Pi, or refresh this data. Updating catalog contents is a normal reviewed code
+change and release; update automation is outside this cutover.
+
+Pi does not represent every AgentFlow pricing and execution distinction. Each
+JSON model definition therefore owns the complete existing `ModelSpec`
+execution contract: temperature and Top P bounds, supported sampling inputs,
+reasoning controls and mechanism, output/context limits, verbosity, tool,
+vision, JSON-object and JSON-schema support, prompt caching and TTLs, pricing tiers, and
+catalog metadata. Per-model `upstream` metadata identifies a matching Pi entry
+when one informed the reviewed AgentFlow definition.
+
+The October 7, 2026 refresh adds current direct-provider chat releases using
+the first-party sources recorded on each new entry. Existing tenant model
+enablement and agent/helper selections do not change. GPT-6 sampling controls
+remain unavailable in AgentFlow because the current capability contract cannot
+express their dependence on reasoning being disabled. Sonnet 5.5's
+`between_tools` mode is not exposed as disabling thinking: the model still
+thinks between tools.
+
+Direct-provider encoders preserve reviewed native controls even when the
+pinned LiteLLM model map has not learned a release yet: OpenAI reasoning
+models use `max_completion_tokens`, while adaptive Claude models use
+`thinking` and `output_config` for effort and structured output. Reviewed
+OpenAI, Gemini, and xAI reasoning controls also bypass LiteLLM's model-map
+support lookup, preserving the native effort parameter in provider requests.
+Adaptive Claude registers its reviewed reasoning and output-config capabilities
+through LiteLLM's public model registration API; this does not register pricing.
+
+Gemini 3.8 Flash uses its published introductory rates through December 31,
+2026. Its entry records the next Standard rates for the January 1 pricing
+refresh; runtime does not apply a date-based price change automatically.
+
+## Response-format capabilities
+
+`supports_json_object_response_format` and `supports_json_schema_response_format`
+are independent execution capabilities. Schema support does not imply support
+for arbitrary JSON objects. Unknown capabilities default to false; both agent
+configuration and runtime model selection enforce the selected mode.
+
+JSON-object support was reviewed on 2026-10-08 against provider documentation
+and AgentFlow's pinned LiteLLM 1.88.6 adapters:
+
+- [OpenAI](https://developers.openai.com/api/docs/guides/structured-outputs#json-mode) and
+  [Mistral](https://docs.mistral.ai/studio/conversations/structured-output/json_mode)
+  expose JSON-object mode separately from schema constraints.
+- [xAI](https://docs.x.ai/developers/model-capabilities/text/structured-outputs)
+  describes generic mode as well-formed JSON. A live Grok Responses request
+  returned an array under `json_object`, so its object-only capability is false.
+  Its independent schema support is unchanged.
+- [Claude](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+  and [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)
+  expose constrained schemas. Their pinned generic `json_object` adapter path
+  supplies no output constraint, so JSON-object support is false.
+- [Gemini](https://ai.google.dev/api/generate-content) maps generic JSON mode to
+  `application/json`, which permits arrays. Live Gemini and Llama OpenRouter
+  requests returned arrays under `json_object`; those routes are false for the
+  object-only contract. Their existing schema support remains independent.
+- OpenRouter Qwen 3.7 Max also returned an array in JSON mode. Muse Spark's route
+  could not be verified because of an account gate, and GPT-OSS Safeguard returned
+  no content for an array request. Those object capabilities remain false;
+  Qwen3 235B A22B Thinking passed the probes, but its provider documentation does
+  not guarantee structured output in thinking mode; its object capability is
+  false. Mistral's documented object mode remains enabled; live verification
+  was unavailable because its upstream endpoint returned rate-limit errors.
+- OpenRouter candidates require a published `/api/v1/models` `response_format`
+  parameter and a reviewed object-capable route. The parameter alone is not
+  evidence of object enforcement. Claude, Gemini, and Llama routes remain false
+  for generic objects; absent or unverified capabilities are false.
+  Requests require compatible endpoints with the native
+  [require_parameters](https://openrouter.ai/docs/guides/features/structured-outputs)
+  routing option so an endpoint cannot silently ignore the format.
+- OpenRouter's DeepSeek V4, MiniMax M3, Kimi K3, and GLM 5.2 list the parameter,
+  but object-only enforcement on those routes was not verified. Their object
+  capabilities are false. This does not change their independent schema flags.
+  In particular, [MiniMax's own provider verifier](https://github.com/MiniMax-AI/MiniMax-Provider-Verifier/blob/main/m3_format_check/docs/m3_text_cases.md)
+  reports no native M3 JSON mode, and [Qwen's model documentation](https://www.alibabacloud.com/help/en/model-studio/qwen3-235b-a22b-thinking-2507)
+  reports no structured output for that thinking model. Accepting a parameter or
+  passing a few prompts is insufficient to declare object enforcement.
+
+Changing a capability requires reviewing the provider and pinned adapter path;
+updating LiteLLM alone does not establish that a format is enforced.
+
+Regression coverage protects independent object/schema capabilities, model-only
+and format-only saves, removal of incompatible saved formats, code-defined agent
+authoring, tenant model selection, and native format parameters surviving provider
+preflight. Agent execution coverage also rejects arrays, prose, and Markdown
+before streaming or persisting a final formatted response. The shared SPA picker
+and its owners cover incompatible saved selections and agent-format changes
+without silently switching models.
+
+JSON mode also requires an explicit JSON instruction on OpenAI. Both chat
+completions and Responses requests supply the same object instruction, including
+Responses continuations using `previous_response_id`. Transport coverage uses
+ordinary prompts without the word JSON, so it catches missing instructions as
+well as dropped native format parameters. A real fresh/chained Responses probe
+confirmed that the keyword must appear in input messages: the separate
+`instructions` field alone was rejected by OpenAI. Both corrected requests
+returned valid objects through the pinned adapter. Provider model-not-found errors stay
+provider failures rather than being presented as missing conversations.

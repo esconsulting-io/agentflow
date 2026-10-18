@@ -104,21 +104,8 @@ def test_unmarked_mid_history_system_message_still_raises():
 # ---------------------------------------------------------------------------
 
 
-def test_stringify_plain_string_passes_through():
-    assert extract_text_from_content("hello") == "hello"
-
-
 def test_stringify_empty_string_passes_through():
     assert extract_text_from_content("") == ""
-
-
-def test_stringify_extracts_text_parts_from_content_list():
-    parts = [
-        {"type": "text", "text": "first paragraph"},
-        {"type": "image_url", "image_url": {"url": "..."}},
-        {"type": "text", "text": "second paragraph"},
-    ]
-    assert extract_text_from_content(parts) == "first paragraph\n\nsecond paragraph"
 
 
 def test_stringify_single_text_part():

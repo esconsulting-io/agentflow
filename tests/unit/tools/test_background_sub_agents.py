@@ -43,13 +43,6 @@ def _part(part_type: str, content: str | None = None, **kwargs):
     return SimpleNamespace(part_type=part_type, content=content, **kwargs)
 
 
-def test_terminal_result_poll_tool_is_removed():
-    """Completion is delivered by a pushed follow-up turn, so no poll tool is registered."""
-    from framework.registry import tool_registry
-
-    assert tool_registry.get_tool("get_background_sub_agent_result") is None
-
-
 def test_build_progress_context_uses_agent_text_and_skips_reasoning_parts():
     messages = _build_progress_context(
         [

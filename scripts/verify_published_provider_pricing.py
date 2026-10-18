@@ -4,7 +4,7 @@
 Operator/CI tool only. Provider availability never depends on this check: the
 reviewed rate cards are code-owned literals, and this script exists to fail the
 nightly contract job when a vendor changes a published price so an operator can
-re-review the card through ``scripts/import_provider_rate_card.py``.
+submit a reviewed code-catalog update.
 """
 
 from __future__ import annotations
@@ -147,17 +147,6 @@ def _usd_per_thousand(raw: str) -> Decimal:
     if match is None:
         raise ProviderPublishedPricingError(f"Published price {raw!r} is not an exact USD amount")
     return Decimal(match.group(1)) / _MILLION_TO_THOUSAND
-
-
-def _value_after(parts: list[str], label: str, *, start: int, stop: int) -> Decimal:
-    try:
-        label_index = parts.index(label, start, stop)
-    except ValueError as exc:
-        raise ProviderPublishedPricingError(f"Published pricing block omitted {label!r}") from exc
-    for raw in parts[label_index + 1 : stop]:
-        if _PRICE_RE.match(raw):
-            return _usd_per_thousand(raw)
-    raise ProviderPublishedPricingError(f"Published pricing block omitted a USD value for {label!r}")
 
 
 def _all_values_after(parts: list[str], label: str, *, start: int, stop: int) -> list[Decimal]:

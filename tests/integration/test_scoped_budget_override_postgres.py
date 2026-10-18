@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 import os
 import uuid
 
@@ -10,6 +11,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.budget.context import BudgetSubject
+from framework.database.connection import tenant_context
+from framework.extensions.budget_context import (
+    ScopedBudgetFundingDefinition,
+    register_scoped_budget_definition_validator,
+    register_scoped_budget_funding_resolver,
+    restore_budget_contributions,
+    snapshot_budget_contributions,
+)
 from framework.services.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
@@ -17,6 +27,12 @@ from framework.services.scoped_config_override_service import (
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+async def budget_tenant_context():
+    async with tenant_context("scoped-budget-test"):
+        yield
 
 
 def _database_url() -> str:
@@ -42,6 +58,16 @@ async def test_budget_section_patch_is_isolated_and_compare_and_swap_safe() -> N
     service = ScopedConfigOverrideService(database_provider=database_provider)
     suffix = uuid.uuid4().hex
     provider = f"budget-cas-{suffix}"
+    snapshot = snapshot_budget_contributions()
+    register_scoped_budget_definition_validator(provider, lambda **_kwargs: None)
+    register_scoped_budget_funding_resolver(
+        provider,
+        lambda *, scope, document: ScopedBudgetFundingDefinition(
+            (BudgetSubject(provider=provider, subject_type="account", subject_id=scope.scope_id),),
+            "default",
+            Decimal(str(document["monthly_budget_usd"])) if "monthly_budget_usd" in document else None,
+        ),
+    )
     existing_scope = f"account-existing-{suffix}"
     new_scope = f"account-new-{suffix}"
 
@@ -110,6 +136,7 @@ async def test_budget_section_patch_is_isolated_and_compare_and_swap_safe() -> N
         assert winner.lock_version == 1
         assert winner.override_document["budget"]["monthly_budget_usd"] in {400, 500}
     finally:
+        restore_budget_contributions(snapshot)
         async with sessions() as session:
             await session.execute(
                 sa.text("DELETE FROM scoped_config_overrides WHERE provider = :provider"),

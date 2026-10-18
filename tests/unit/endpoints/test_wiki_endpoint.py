@@ -10,6 +10,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import wiki
+from app.endpoints.personal_scope import PersonalResourceContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.base import WikiDirectoryTreeEntryData, WikiPageData, WikiPageSummaryData
 from framework.wiki import (
@@ -17,6 +18,7 @@ from framework.wiki import (
     WikiPageMoveCollision,
     WikiPageNotFound,
     WikiPageSummaryPage,
+    WikiScopePartition,
     WikiSearchMatch,
     WikiSearchPage,
     WikiTreePage,
@@ -32,6 +34,13 @@ def _test_user() -> AuthenticatedPrincipal:
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
+    )
+
+
+def _personal_context(scope_partition_key: str | None = None) -> PersonalResourceContext:
+    return PersonalResourceContext(
+        principal=_test_user(),
+        scope_partition_key=scope_partition_key,
     )
 
 
@@ -71,8 +80,9 @@ async def test_list_wiki_pages_endpoint_uses_current_user(monkeypatch: pytest.Mo
     )
     monkeypatch.setattr(wiki, "list_wiki_page_summary_page", mock_list)
 
+    scope_partition_key = "scope:v1:tenant-a:account:account-1"
     response = await wiki.list_wiki_pages_endpoint(
-        current_user=_test_user(),
+        context=_personal_context(scope_partition_key),
         directory="projects",
         cursor="current-cursor",
         limit=25,
@@ -86,6 +96,7 @@ async def test_list_wiki_pages_endpoint_uses_current_user(monkeypatch: pytest.Mo
         directory="projects",
         cursor="current-cursor",
         limit=25,
+        partition=WikiScopePartition(scope_partition_key),
     )
 
 
@@ -93,7 +104,7 @@ async def test_get_wiki_page_endpoint_returns_404_for_missing_page(monkeypatch: 
     monkeypatch.setattr(wiki, "get_wiki_page", AsyncMock(return_value=None))
 
     with pytest.raises(HTTPException) as exc_info:
-        await wiki.get_wiki_page_endpoint(current_user=_test_user(), path="missing.md")
+        await wiki.get_wiki_page_endpoint(context=_personal_context(), path="missing.md")
 
     assert exc_info.value.status_code == 404
 
@@ -109,7 +120,7 @@ async def test_list_wiki_tree_endpoint_uses_current_user(monkeypatch: pytest.Mon
     monkeypatch.setattr(wiki, "list_wiki_tree_page", mock_list)
 
     response = await wiki.list_wiki_tree_endpoint(
-        current_user=_test_user(),
+        context=_personal_context(),
         directory=None,
         cursor=None,
         limit=25,
@@ -118,7 +129,13 @@ async def test_list_wiki_tree_endpoint_uses_current_user(monkeypatch: pytest.Mon
     assert response.entries[0].path == "projects"
     assert response.entries[0].kind == "directory"
     assert response.has_more is False
-    mock_list.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), directory=None, cursor=None, limit=25)
+    mock_list.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        directory=None,
+        cursor=None,
+        limit=25,
+        partition=WikiScopePartition(None),
+    )
 
 
 async def test_search_wiki_endpoint_returns_exact_paginated_contract(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -139,7 +156,7 @@ async def test_search_wiki_endpoint_returns_exact_paginated_contract(monkeypatch
     monkeypatch.setattr(wiki, "search_wiki", mock_search)
 
     response = await wiki.search_wiki_endpoint(
-        current_user=_test_user(),
+        context=_personal_context(),
         query="needle",
         directory=None,
         cursor=None,
@@ -164,6 +181,7 @@ async def test_search_wiki_endpoint_returns_exact_paginated_contract(monkeypatch
         directory=None,
         cursor=None,
         limit=25,
+        partition=WikiScopePartition(None),
     )
 
 
@@ -172,7 +190,7 @@ async def test_search_wiki_endpoint_maps_invalid_cursor(monkeypatch: pytest.Monk
 
     with pytest.raises(HTTPException) as exc_info:
         await wiki.search_wiki_endpoint(
-            current_user=_test_user(),
+            context=_personal_context(),
             query="needle",
             directory=None,
             cursor="bad",
@@ -199,7 +217,7 @@ async def test_save_wiki_page_endpoint_passes_cas_timestamp(monkeypatch: pytest.
             content="# Updated",
             expected_updated_at="2026-05-24T12:00:00",
         ),
-        current_user=_test_user(),
+        context=_personal_context(),
     )
 
     assert response.content == "# Updated"
@@ -208,6 +226,7 @@ async def test_save_wiki_page_endpoint_passes_cas_timestamp(monkeypatch: pytest.
         "home.md",
         "# Updated",
         expected_updated_at=datetime(2026, 5, 24, 12, 0, 0),
+        partition=WikiScopePartition(None),
     )
 
 
@@ -217,7 +236,7 @@ async def test_save_wiki_page_endpoint_maps_conflict(monkeypatch: pytest.MonkeyP
     with pytest.raises(HTTPException) as exc_info:
         await wiki.save_wiki_page_endpoint(
             request=wiki.WikiPageCreateRequest(path="home.md", content="# Updated"),
-            current_user=_test_user(),
+            context=_personal_context(),
         )
 
     assert exc_info.value.status_code == 409
@@ -240,7 +259,7 @@ async def test_save_wiki_page_endpoint_maps_concurrent_deletion(monkeypatch: pyt
                 content="# Draft",
                 expected_updated_at="2026-05-24T12:00:00",
             ),
-            current_user=_test_user(),
+            context=_personal_context(),
         )
 
     assert exc_info.value.status_code == 404
@@ -258,7 +277,7 @@ async def test_delete_wiki_page_endpoint_maps_conflict(monkeypatch: pytest.Monke
 
     with pytest.raises(HTTPException) as exc_info:
         await wiki.delete_wiki_page_endpoint(
-            current_user=_test_user(),
+            context=_personal_context(),
             path="home.md",
             expected_updated_at="2026-05-24T12:00:00",
         )
@@ -283,7 +302,7 @@ async def test_move_wiki_page_endpoint_passes_owner_and_cas(monkeypatch: pytest.
             destination_path="archive/home.md",
             expected_updated_at="2026-05-24T12:00:00",
         ),
-        current_user=_test_user(),
+        context=_personal_context(),
     )
 
     assert isinstance(response, wiki.WikiPageResponse)
@@ -293,6 +312,7 @@ async def test_move_wiki_page_endpoint_passes_owner_and_cas(monkeypatch: pytest.
         "home.md",
         "archive/home.md",
         expected_updated_at=datetime(2026, 5, 24, 12, 0, 0),
+        partition=WikiScopePartition(None),
     )
 
 
@@ -319,7 +339,7 @@ async def test_move_wiki_page_endpoint_returns_structured_errors(
             destination_path="archive/home.md",
             expected_updated_at="2026-05-24T12:00:00",
         ),
-        current_user=_test_user(),
+        context=_personal_context(),
     )
 
     assert response.status_code == expected_status
@@ -352,7 +372,7 @@ async def test_move_wiki_page_endpoint_returns_structured_invalid_destination(
             destination_path=destination_path,
             expected_updated_at="2026-05-24T12:00:00",
         ),
-        current_user=_test_user(),
+        context=_personal_context(),
     )
 
     assert response.status_code == 400
@@ -366,7 +386,7 @@ async def test_move_wiki_page_endpoint_rejects_maximum_cas_with_structured_error
             destination_path="archive/source.md",
             expected_updated_at="9999-12-31T23:59:59.999999",
         ),
-        current_user=_test_user(),
+        context=_personal_context(),
     )
 
     assert response.status_code == 400
@@ -381,7 +401,7 @@ async def test_delete_wiki_page_endpoint_maps_not_found(monkeypatch: pytest.Monk
 
     with pytest.raises(HTTPException) as exc_info:
         await wiki.delete_wiki_page_endpoint(
-            current_user=_test_user(),
+            context=_personal_context(),
             path="missing.md",
             expected_updated_at="2026-05-24T12:00:00",
         )

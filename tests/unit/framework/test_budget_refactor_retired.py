@@ -23,39 +23,11 @@ RETIRED_JOB_TYPES = frozenset(
 
 
 @pytest.mark.asyncio
-async def test_provider_admission_is_retired_and_never_reserves() -> None:
-    """Admission returns None so nothing downstream has a reservation to settle.
-
-    Every caller already treats None as "no attempt" -- that was the parameter's
-    default before the refactor -- so this is the whole retirement.
-    """
-
-    from framework.llm.litellm_service import _prepare_provider_budget_attempt
-
-    attempt = await _prepare_provider_budget_attempt(
-        tenant_id="acme",
-        context=None,
-        event_key="event-1",
-        requested_model="openai/gpt-4o",
-        resolved_model="openai/gpt-4o",
-        messages=[{"role": "user", "content": "hi"}],
-        tools=None,
-        max_output_tokens=16,
-        operation="chat_completion",
-        service_tier=None,
-        pricing_version="v1",
-    )
-
-    assert attempt is None
-
-
-@pytest.mark.asyncio
 async def test_admission_no_longer_fails_closed_without_a_budget_context() -> None:
-    """The refusal that took every environment down must not be reachable."""
+    """Retired admission never reserves or fails closed for any tenant context."""
 
     from framework.llm.litellm_service import _prepare_provider_budget_attempt
 
-    # Previously raised BudgetEnforcementUnavailable on both counts.
     for tenant_id in (None, "acme"):
         assert (
             await _prepare_provider_budget_attempt(
@@ -64,9 +36,9 @@ async def test_admission_no_longer_fails_closed_without_a_budget_context() -> No
                 event_key="event-1",
                 requested_model="openai/gpt-4o",
                 resolved_model="openai/gpt-4o",
-                messages=[],
+                messages=[{"role": "user", "content": "hi"}],
                 tools=None,
-                max_output_tokens=None,
+                max_output_tokens=16,
                 operation="chat_completion",
                 service_tier=None,
                 pricing_version="v1",
@@ -116,21 +88,3 @@ async def test_every_provider_path_is_retired_not_just_chat() -> None:
             )
             is None
         )
-
-
-def test_provider_batches_do_not_depend_on_retired_admission() -> None:
-    """The batch submit path rejected a null attempt, so retirement broke it.
-
-    Batches now record usage through the legacy aggregate path again, as they
-    did before the refactor.
-    """
-
-    from pathlib import Path
-
-    from framework.batch import processor
-
-    source = Path(processor.__file__).read_text(encoding="utf-8")
-
-    assert "prepare_chat_provider_budget_attempt" not in source
-    assert "provider_budget_attempt" not in source
-    assert "budget admission did not produce an attempt" not in source

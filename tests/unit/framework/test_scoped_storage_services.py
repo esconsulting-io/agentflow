@@ -51,11 +51,14 @@ class _RecordingSession:
     async def __aexit__(self, _exc_type: object, _exc: object, _traceback: object) -> bool:
         return False
 
-    async def execute(self, statement: Any) -> _Result:
+    async def execute(self, statement: Any, _parameters: Any = None) -> _Result:
         self.statements.append(statement)
         if not self._results:
             raise AssertionError("No queued result for statement")
         return self._results.pop(0)
+
+    async def scalar(self, statement: Any) -> Any:
+        return (await self.execute(statement)).scalar_one_or_none()
 
     async def commit(self) -> None:
         self.commits += 1
@@ -158,7 +161,7 @@ async def test_scoped_config_override_upsert_uses_provider_scope_conflict_key() 
         updated_at=None,
         lock_version=1,
     )
-    session = _RecordingSession(_Result(scalar=row), _Result())
+    session = _RecordingSession(_Result(), _Result(), _Result(scalar=row), _Result())
     service = ScopedConfigOverrideService(database_provider=_database_provider(session))
 
     saved = await service.upsert_override(
@@ -170,14 +173,14 @@ async def test_scoped_config_override_upsert_uses_provider_scope_conflict_key() 
         user_id="user-1",
     )
 
-    sql = _postgres_sql(session.statements[0])
-    params = _postgres_params(session.statements[0])
+    sql = _postgres_sql(session.statements[2])
+    params = _postgres_params(session.statements[2])
     assert "ON CONFLICT (provider, scope_type, scope_id) DO UPDATE" in sql
     assert {"theme": {"mode": "compact"}} in params.values()
     assert saved.override_document == {"theme": {"mode": "compact"}}
     assert saved.updated_by_user_id == "user-1"
-    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[1])
-    assert set(_postgres_params(session.statements[1]).values()) == {"external", "account", "acct-1"}
+    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[3])
+    assert set(_postgres_params(session.statements[3]).values()) == {"external", "account", "acct-1"}
     assert session.commits == 1
 
 
@@ -199,14 +202,14 @@ async def test_scoped_config_override_rejects_non_object_document() -> None:
 
 @pytest.mark.asyncio
 async def test_scoped_config_override_clear_returns_true_when_row_deleted() -> None:
-    session = _RecordingSession(_Result(scalar="override-id"), _Result())
+    session = _RecordingSession(_Result(), _Result(scalar={"theme": {"mode": "compact"}}), _Result())
     service = ScopedConfigOverrideService(database_provider=_database_provider(session))
 
     cleared = await service.clear_override(provider="external", scope_type="account", scope_id="acct-1")
 
     assert cleared is True
-    assert "DELETE FROM scoped_config_overrides" in _postgres_sql(session.statements[0])
-    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[1])
+    assert "DELETE FROM scoped_config_overrides" in _postgres_sql(session.statements[1])
+    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[2])
     assert session.commits == 1
 
 

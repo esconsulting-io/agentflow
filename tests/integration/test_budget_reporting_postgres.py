@@ -11,6 +11,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 from framework.budget.activation import backfill_legacy_budget_usage_in_session
 from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
 from framework.budget.grant_repository import provision_budget_counters_in_session
@@ -21,6 +22,7 @@ from framework.budget.identity import (
 )
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import budget_policy_digest
+from framework.budget.providers import tenant_budget_context
 from framework.budget.reporting import (
     load_budget_counter_status_in_session,
     load_budget_lineage_rollups_in_session,
@@ -48,6 +50,92 @@ def _database_url() -> str:
     if not value:
         pytest.skip("BUDGET_TEST_DATABASE_URL is required")
     return value.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+
+async def test_initial_budget_counter_seed_includes_prior_usage_adjustments() -> None:
+    engine = create_async_engine(_database_url())
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    suffix = uuid.uuid4().hex
+    tenant_name = f"adjusted-seed-{suffix}"
+    usage_event_key = f"adjusted-seed-event-{suffix}"
+    now = datetime.now(timezone.utc)
+    context = tenant_budget_context(tenant_name)
+    policy = BudgetPolicyDocument(monthly_cap_usd="100")
+    policy_digest = budget_policy_digest(policy)
+    specs = resolve_budget_counters(
+        budget_context=context,
+        policy=policy,
+        reservation_usd=Decimal("1"),
+        attempt_dimensions=BudgetAttemptDimensions(),
+    )
+    usage_params = canonical_usage_params(
+        tenant_name=tenant_name,
+        created_at=now,
+        total_cost_usd=Decimal("5"),
+    )
+
+    try:
+        async with sessions() as session:
+            event_id = await session.scalar(
+                sa.text(
+                    f"""
+                    INSERT INTO llm_usage_events (
+                        created_at, tenant_name, principal_type, provider, model_name,
+                        input_cost_usd, total_cost_usd, pricing_version, success, usage_event_key,
+                        requested_model_name, resolved_model_name, served_model_name,
+                        operation_name, {CANONICAL_USAGE_COLUMNS_SQL}
+                    ) VALUES (
+                        :created_at, :tenant_name, 'system', 'openai', 'openai/gpt-5.4-mini',
+                        :total_cost_usd, :total_cost_usd, 'test-v1', true, :usage_event_key,
+                        'openai/gpt-5.4-mini', 'openai/gpt-5.4-mini', 'openai/gpt-5.4-mini',
+                        'chat_completion', {CANONICAL_USAGE_VALUES_SQL}
+                    )
+                    RETURNING id
+                    """
+                ),
+                {
+                    "created_at": now,
+                    "tenant_name": tenant_name,
+                    "total_cost_usd": Decimal("5"),
+                    "usage_event_key": usage_event_key,
+                    **usage_params,
+                },
+            )
+            assert event_id is not None
+            await insert_llm_usage_adjustment_in_session(
+                session,
+                LlmUsageAdjustment(
+                    adjustment_key=f"adjusted-seed-credit-{suffix}",
+                    usage_event_id=str(event_id),
+                    amount_usd=Decimal("-2"),
+                    actor_id="integration-test",
+                    reason="Provider credit before counter provisioning",
+                    created_at=now,
+                ),
+            )
+            provisioned = await provision_budget_counters_in_session(
+                session,
+                period_start=now.date().replace(day=1),
+                budget_context=context,
+                counter_specs=specs,
+                policy_id=f"adjusted-seed-policy-{suffix}",
+                policy_version=1,
+                policy_digest=policy_digest,
+            )
+            committed_cost = await session.scalar(
+                sa.text(
+                    "SELECT committed_cost_usd FROM budget_monthly_balances "
+                    "WHERE period_start = :period_start AND counter_key = :counter_key"
+                ),
+                {
+                    "period_start": now.date().replace(day=1),
+                    "counter_key": provisioned[0].counter_key,
+                },
+            )
+            assert Decimal(committed_cost) == Decimal("3")
+            await session.rollback()
+    finally:
+        await engine.dispose()
 
 
 async def test_reporting_reads_balances_and_classifies_hq_direct_spend() -> None:

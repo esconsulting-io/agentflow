@@ -4,6 +4,20 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
+CI_TEST_SHARD="${CI_TEST_SHARD:-all}"
+
+if [[ "${CI_TEST_SHARD}" == "all" || "${CI_TEST_SHARD}" == "serial" ]]; then
+  missing_prerequisites=()
+  [[ -n "${DATABASE_URL:-}" ]] || missing_prerequisites+=(DATABASE_URL)
+  [[ -n "${TENANT:-}" ]] || missing_prerequisites+=(TENANT)
+  [[ -n "${REDIS_URL:-}" ]] || missing_prerequisites+=(REDIS_URL)
+  if (( ${#missing_prerequisites[@]} > 0 )); then
+    echo "Blocking CI shard '${CI_TEST_SHARD}' requires PostgreSQL tenant and Redis services." >&2
+    echo "Missing: ${missing_prerequisites[*]}. Start the local services and export a disposable tenant identity." >&2
+    exit 2
+  fi
+fi
+
 if [ -n "${PYTHON_BIN:-}" ]; then
   PYTHON_CMD=("${PYTHON_BIN}")
 elif command -v uv >/dev/null 2>&1; then
@@ -26,7 +40,6 @@ if ! "${PYTHON_CMD[@]}" -c "import pytest" >/dev/null 2>&1; then
   fi
 fi
 CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow and not live and not performance}"
-CI_TEST_SHARD="${CI_TEST_SHARD:-all}"
 CI_UNIT_SHARD_INDEX="${CI_UNIT_SHARD_INDEX:-0}"
 CI_UNIT_SHARD_TOTAL="${CI_UNIT_SHARD_TOTAL:-2}"
 CI_FAIL_ON_SKIP="${CI_FAIL_ON_SKIP:-1}"

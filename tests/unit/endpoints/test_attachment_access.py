@@ -130,22 +130,3 @@ async def test_attachment_access_rejects_unscoped_machine_principal_without_conv
         )
 
     assert exc_info.value.status_code == 404
-
-
-async def test_attachment_filter_drops_invisible_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
-        if conversation_id == "conv-denied":
-            raise HTTPException(status_code=404, detail="Conversation not found")
-
-    monkeypatch.setattr(attachment_access, "require_conversation_access", _require_conversation_access)
-
-    visible = await attachment_access.filter_authorized_attachments(
-        [
-            {"file_id": "a", "conversation_id": "conv-ok"},
-            {"file_id": "b", "conversation_id": "conv-denied"},
-            {"file_id": "c", "uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
-        ],
-        _user(),
-    )
-
-    assert [row["file_id"] for row in visible] == ["a", "c"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
@@ -11,18 +12,30 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import memory
+from app.endpoints.personal_scope import PersonalResourceContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.database.base import MemoryData
+from framework.memory.memory_service import MemoryScopePartition
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
 TEST_MEMORY_ID = "00000000-0000-4000-8000-000000000001"
+TEST_SCOPE_PARTITION = "scope:v1:test-memory-endpoint"
+TEST_PARTITION = MemoryScopePartition(TEST_SCOPE_PARTITION)
 
 
 def _build_test_app(current_user_dependency):
     app = FastAPI()
     app.include_router(memory.router)
-    app.dependency_overrides[memory.get_current_user] = current_user_dependency
+
+    async def personal_context_dependency() -> PersonalResourceContext:
+        return PersonalResourceContext(
+            principal=current_user_dependency(),
+            scope_partition_key=TEST_SCOPE_PARTITION,
+        )
+
+    app.dependency_overrides[memory.get_personal_resource_context] = personal_context_dependency
     return app
 
 
@@ -36,16 +49,16 @@ def _test_user() -> AuthenticatedPrincipal:
 
 
 def _make_memory(
-    kind: str = "core",
+    kind: Literal["core", "archival"] = "core",
     content: str = "likes Python",
     *,
     scope: str = "user",
     agent_id: str | None = None,
     source_conversation_id: str | None = None,
     valid_until: datetime | None = None,
-) -> SimpleNamespace:
+) -> MemoryData:
     now = datetime.now(timezone.utc)
-    return SimpleNamespace(
+    return MemoryData(
         id=TEST_MEMORY_ID,
         kind=kind,
         content=content,
@@ -71,10 +84,16 @@ def test_list_memories_returns_empty_list_for_new_user():
     assert response.status_code == 200
     assert response.json() == {"memories": [], "total": 0, "limit": 50, "offset": 0}
     mock_list.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, limit=50, offset=0
+        canonical_test_user_id("auth0|user_test"),
+        scope="user",
+        agent_id=None,
+        kind=None,
+        limit=50,
+        offset=0,
+        partition=TEST_PARTITION,
     )
     mock_count.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, partition=TEST_PARTITION
     )
 
 
@@ -96,10 +115,16 @@ def test_list_memories_returns_core_and_archival_rows():
     assert {item["kind"] for item in payload["memories"]} == {"core", "archival"}
     assert {item["scope"] for item in payload["memories"]} == {"user"}
     mock_list.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, limit=50, offset=0
+        canonical_test_user_id("auth0|user_test"),
+        scope="user",
+        agent_id=None,
+        kind=None,
+        limit=50,
+        offset=0,
+        partition=TEST_PARTITION,
     )
     mock_count.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, partition=TEST_PARTITION
     )
 
 
@@ -139,9 +164,14 @@ def test_list_memories_applies_spa_all_scope_pagination_filters():
         kind="archival",
         limit=200,
         offset=200,
+        partition=TEST_PARTITION,
     )
     mock_count.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"), scope="all", agent_id=None, kind="archival"
+        canonical_test_user_id("auth0|user_test"),
+        scope="all",
+        agent_id=None,
+        kind="archival",
+        partition=TEST_PARTITION,
     )
 
 
@@ -155,6 +185,7 @@ def test_create_memory_delegates_to_service():
 
     assert response.status_code == 201
     assert response.json()["content"] == "new fact"
+    assert response.json()["kind"] == "core"
     mock_create.assert_awaited_once_with(
         canonical_test_user_id("auth0|user_test"),
         "new fact",
@@ -162,6 +193,7 @@ def test_create_memory_delegates_to_service():
         scope="user",
         agent_id=None,
         valid_until=None,
+        partition=TEST_PARTITION,
     )
 
 
@@ -186,6 +218,7 @@ def test_create_agent_memory_delegates_scope_to_service():
         scope="agent",
         agent_id="agent-x",
         valid_until=None,
+        partition=TEST_PARTITION,
     )
 
 
@@ -217,6 +250,7 @@ def test_create_archival_memory_preserves_instant_and_returns_utc_offset():
         scope="user",
         agent_id=None,
         valid_until=datetime.fromisoformat("2026-08-01T12:00:00-04:00"),
+        partition=TEST_PARTITION,
     )
 
 
@@ -255,6 +289,7 @@ def test_patch_memory_updates_existing_row():
         kind="archival",
         valid_until=None,
         set_valid_until=False,
+        partition=TEST_PARTITION,
     )
 
 
@@ -279,6 +314,7 @@ def test_patch_memory_sets_valid_until():
         kind=None,
         valid_until=valid_until,
         set_valid_until=True,
+        partition=TEST_PARTITION,
     )
 
 
@@ -299,6 +335,7 @@ def test_patch_memory_clears_valid_until():
         kind=None,
         valid_until=None,
         set_valid_until=True,
+        partition=TEST_PARTITION,
     )
 
 
@@ -322,7 +359,9 @@ def test_delete_memory_returns_deleted_status():
 
     assert response.status_code == 200
     assert response.json() == {"status": "deleted"}
-    mock_delete.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), TEST_MEMORY_ID)
+    mock_delete.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), TEST_MEMORY_ID, partition=TEST_PARTITION
+    )
 
 
 def test_recall_memory_returns_lightweight_metadata():
@@ -365,7 +404,13 @@ def test_recall_memory_returns_lightweight_metadata():
             "updated_at": updated_at.isoformat(),
         }
     ]
-    mock_recall.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), "launch", agent_id=None, limit=5)
+    mock_recall.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        "launch",
+        agent_id=None,
+        limit=5,
+        partition=TEST_PARTITION,
+    )
 
 
 def test_recall_memory_rejects_oversized_query():

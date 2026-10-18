@@ -20,6 +20,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
     validate_runtime_effective_config,
 )
+from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
@@ -149,7 +150,7 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
             {"resource_type": "knowledge_base", "resource_id": "kb-bound"},
         ],
     )
-    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=["artifact-bound"])
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=["artifact-from-config"])
     user_settings = {
         "appearance": {"chatBackgroundCss": "base"},
         "general": {"followUpEnabled": True},
@@ -163,11 +164,11 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
         "general": {"followUpEnabled": True, "showReasoning": False},
     }
     assert resources.knowledge_bases == ["kb-bound"]
-    assert resources.skills == ["skill-bound"]
-    assert resources.artifacts == ["artifact-bound"]
+    assert resources.skills == ["skill-from-config"]
+    assert resources.artifacts == ["artifact-from-config"]
     assert request.knowledge_bases == ["kb-bound"]
-    assert request.skills == ["skill-bound"]
-    assert request.artifacts == ["artifact-bound"]
+    assert request.skills == ["skill-from-config"]
+    assert request.artifacts == ["artifact-from-config"]
 
 
 def test_runtime_scoped_catalog_rejects_explicit_widening_and_preserves_explicit_empty() -> None:
@@ -235,6 +236,74 @@ def test_runtime_sparse_catalog_remove_does_not_replace_omitted_baseline_with_em
 
     assert resources.skills is None
     assert request.skills is None
+
+
+@pytest.mark.parametrize("field, resource_type", [("skills", "skill"), ("artifacts", "artifact_type")])
+@pytest.mark.parametrize("action, enabled", [("add", True), ("override", False), ("remove", False)])
+@pytest.mark.parametrize("requested", [None, [], ["tenant-default-resource"]])
+def test_hq_catalog_binding_preserves_tenant_defaults_and_explicit_selection(
+    field, resource_type, action, enabled, requested
+) -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq_account", "scopeId": "hq-1"}],
+        effective_resource_bindings=(
+            [{"resource_type": resource_type, "resource_id": "hq-resource"}] if action != "remove" else []
+        ),
+        governed_resource_types=[resource_type],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": resource_type,
+                "resource_id": "hq-resource",
+                "strategy": "catalog",
+                "binding_action": action,
+                "enabled": enabled,
+                "scope_type": "hq_account",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+    setattr(request, field, requested)
+
+    apply_runtime_effective_resources_to_request(request, principal)
+
+    assert getattr(request, field) == requested
+    assert runtime_resource_is_enabled(
+        principal, resource_type=resource_type, resource_name="tenant-default", resource_id="tenant-default-resource"
+    )
+    assert (
+        runtime_resource_is_enabled(
+            principal, resource_type=resource_type, resource_name="hq-custom", resource_id="hq-resource"
+        )
+        is enabled
+    )
+    if not enabled:
+        denied = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+        setattr(denied, field, ["hq-resource"])
+        with pytest.raises(ValueError, match="hq-resource"):
+            apply_runtime_effective_resources_to_request(denied, principal)
+
+
+@pytest.mark.parametrize("field, resource_type", [("skills", "skill"), ("artifacts", "artifact_type")])
+@pytest.mark.parametrize("configured", [[], ["tenant-default-resource"]])
+def test_hq_catalog_addition_cannot_widen_explicit_configured_maximum(field, resource_type, configured) -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq_account", "scopeId": "hq-1"}],
+        effective_config={"resources": {field: configured}},
+        effective_resource_bindings=[{"resource_type": resource_type, "resource_id": "hq-resource"}],
+        governed_resource_types=[resource_type],
+    )
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+
+    apply_runtime_effective_resources_to_request(request, principal)
+
+    assert getattr(request, field) == configured
+    denied = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+    setattr(denied, field, ["hq-resource"])
+    with pytest.raises(ValueError, match="hq-resource"):
+        apply_runtime_effective_resources_to_request(denied, principal)
 
 
 def test_runtime_memory_policy_can_narrow_but_never_widen_request_policy() -> None:
@@ -766,6 +835,37 @@ def test_runtime_effective_config_rejects_legacy_top_level_settings() -> None:
         validate_runtime_effective_config({"model": {"selectedChatAgentId": None}})
 
 
+def test_runtime_effective_config_migrates_legacy_root_show_reasoning_override() -> None:
+    effective_config = {
+        "features": {"runtimeScoped": True},
+        "general": {"show_reasoning": False},
+        "settings": {"general": {"followUpEnabled": False}},
+    }
+
+    assert validate_runtime_effective_config(effective_config) == {
+        "features": {"runtimeScoped": True},
+        "settings": {
+            "general": {
+                "followUpEnabled": False,
+                "showReasoning": False,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "effective_config",
+    [
+        {"general": {"showReasoning": False}},
+        {"general": {"show_reasoning": "false"}},
+        {"general": {"show_reasoning": False, "streaming_enabled": True}},
+    ],
+)
+def test_runtime_effective_config_rejects_unrecognized_root_general_shapes(effective_config: dict) -> None:
+    with pytest.raises(ValueError, match="must be nested under settings: general"):
+        validate_runtime_effective_config(effective_config)
+
+
 def test_runtime_scoped_config_applies_model_policy_availability() -> None:
     principal = _principal(
         scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "product-1"}],
@@ -864,8 +964,49 @@ def test_runtime_scoped_resources_preserve_empty_policy_by_type_and_leave_other_
     resources = runtime_effective_resources(principal)
 
     assert resources.knowledge_bases == []
-    assert resources.skills == ["skill-bound"]
+    assert resources.skills == ["skill-from-config"]
     assert resources.artifacts == ["artifact-from-config"]
+
+
+def test_empty_governed_kb_projection_denies_direct_resource_access() -> None:
+    """A signed empty KB projection is deny-all, including direct ID paths."""
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_effective_resources(principal).knowledge_bases == []
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Tenant policy",
+        resource_id="kb-tenant-policy",
+    )
+
+
+def test_governed_kb_projection_uses_canonical_id_over_colliding_name() -> None:
+    """A denied KB name cannot impersonate another KB's allowed catalog id."""
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[
+            {"resource_type": "knowledge_base", "resource_id": "kb-allowed", "binding_action": "add"}
+        ],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Allowed KB",
+        resource_id="kb-allowed",
+    )
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="kb-allowed",
+        resource_id="kb-denied",
+    )
 
 
 def test_runtime_scoped_resources_fall_back_only_when_no_binding_policy_exists() -> None:
@@ -972,3 +1113,21 @@ def test_binding_a_catalog_id_rejects_an_empty_identity() -> None:
     tool = Tool(func=lambda: None, name="calculator", description="Does arithmetic.")
     with pytest.raises(ValueError):
         tool.bind_catalog_id("")
+
+
+@pytest.mark.parametrize("tenant_mode", [True, False])
+def test_chat_settings_scope_respects_extension_mode(monkeypatch: pytest.MonkeyPatch, tenant_mode: bool) -> None:
+    monkeypatch.setattr(extension_registry, "uses_tenant_chat_settings", lambda: tenant_mode)
+    baseline = {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        effective_config={"settings": {"general": {"verbose_enabled": True, "title_regeneration_interval": 3}}},
+    )
+    result = merge_runtime_effective_settings(baseline, principal)
+    assert result == {
+        "general": {
+            "verbose_enabled": not tenant_mode,
+            "title_regeneration_interval": 10 if tenant_mode else 3,
+        }
+    }
+    assert baseline == {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}

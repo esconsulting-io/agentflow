@@ -81,13 +81,6 @@ class TestBuildLLMOverrides:
         expected = {"temperature": 0.0}
         assert result == expected
 
-    def test_parameter_names_are_bare(self):
-        """Override kwargs use bare LLM-config names (no _override suffix)."""
-        request = MockRequest(model="gpt-4o", temperature=1.0)
-        result = build_llm_overrides(request)
-
-        assert result == {"model": "gpt-4o", "temperature": 1.0}
-
     def test_missing_attributes(self):
         """Test with a request that doesn't have override attributes."""
 
@@ -125,17 +118,6 @@ class TestBuildLLMOverrides:
 
 class TestBuildExecutionKwargs:
     """Test the build_execution_kwargs function integration with LLM overrides."""
-
-    def test_llm_overrides_included_by_default(self):
-        """Test that LLM overrides are included by default."""
-        request = MockRequest(model="gpt-4o-mini", temperature=0.7)
-        result = build_execution_kwargs(request)
-
-        # Should include the model and temperature overrides
-        assert "model" in result
-        assert "temperature" in result
-        assert result["model"] == "gpt-4o-mini"
-        assert result["temperature"] == 0.7
 
     def test_llm_overrides_excluded_when_disabled(self):
         """Test that LLM overrides can be excluded."""

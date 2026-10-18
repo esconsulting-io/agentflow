@@ -24,15 +24,20 @@ from framework.integrations.custom_api_models import (
     validate_custom_api_auth_header,
     validate_custom_api_auth_type,
     validate_custom_api_base_url,
+    validate_custom_api_query_param,
     validate_custom_api_slug,
+    validate_custom_api_test_config,
 )
 from framework.services.tenant_external_api_key_service import (
+    INTEGRATION_SPECS,
     INTEGRATION_STATUS_CONFIGURED,
     INTEGRATION_STATUS_UNCONFIGURED,
     get_tenant_external_api_key_service,
 )
 from framework.services.tool_service import ToolService
 from framework.utils.datetime_utils import utc_now_naive
+
+_UNSET = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +57,9 @@ class CustomApiIntegrationRecord:
     last_tested_at: datetime | None
     last_test_error: str | None
     tool_bindings: tuple[tuple[str, str | None], ...]
+    auth_query_param: str | None = None
+    test_method: str = "GET"
+    test_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +69,9 @@ class CustomApiRuntimeDefinition:
     auth_type: str
     auth_header_name: str | None
     is_active: bool
+    auth_query_param: str | None = None
+    test_method: str = "GET"
+    test_path: str | None = None
 
 
 class CustomApiIntegrationService:
@@ -131,20 +142,20 @@ class CustomApiIntegrationService:
 
     async def get_integration(self, tenant_id: str, integration_id: str) -> CustomApiIntegrationRecord | None:
         for integration in await self.list_integrations(tenant_id):
-            if integration.id == integration_id:
+            if integration.id == integration_id or integration.slug == integration_id:
                 return integration
         return None
 
     async def get_runtime_definition(self, tenant_id: str, integration_id: str) -> CustomApiRuntimeDefinition | None:
         try:
-            parsed_id = uuid.UUID(integration_id)
+            predicate = CustomApiIntegrationModel.id == uuid.UUID(integration_id)
         except (TypeError, ValueError):
-            return None
+            predicate = CustomApiIntegrationModel.slug == validate_custom_api_slug(integration_id)
         async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
             row = (
                 await session.execute(
                     sa.select(CustomApiIntegrationModel).where(
-                        CustomApiIntegrationModel.id == parsed_id,
+                        predicate,
                         CustomApiIntegrationModel.deleted_at.is_(None),
                     )
                 )
@@ -157,6 +168,9 @@ class CustomApiIntegrationService:
             auth_type=row.auth_type,
             auth_header_name=row.auth_header_name,
             is_active=row.is_active,
+            auth_query_param=row.auth_query_param,
+            test_method=row.test_method,
+            test_path=row.test_path,
         )
 
     async def create_integration(
@@ -173,6 +187,9 @@ class CustomApiIntegrationService:
         operations: list[dict[str, Any]],
         agent_ids: list[str],
         user_id: str,
+        auth_query_param: str | None = None,
+        test_method: str = "GET",
+        test_path: str | None = None,
     ) -> CustomApiIntegrationRecord:
         integration_id = new_custom_api_integration_id()
         slug, display_name, description, base_url, auth_type, auth_header_name = self._validate_definition(
@@ -183,7 +200,16 @@ class CustomApiIntegrationService:
             auth_type=auth_type,
             auth_header_name=auth_header_name,
         )
-        if auth_type == "api_key" and (not isinstance(api_key, str) or not api_key.strip()):
+        if slug in INTEGRATION_SPECS:
+            raise ValueError("slug is reserved by a built-in integration")
+        test_method, test_path = validate_custom_api_test_config(test_method, test_path)
+        if auth_type == "api_key_query":
+            auth_query_param = validate_custom_api_query_param(auth_query_param)
+        elif auth_query_param is not None:
+            raise ValueError("auth_query_param is only valid for query API keys")
+        if api_key is not None and any(char in api_key for char in "\r\n"):
+            raise ValueError("api_key must not contain line breaks")
+        if auth_type != "none" and (not isinstance(api_key, str) or not api_key.strip()):
             raise ValueError("api_key auth requires a non-empty api_key")
         if auth_type == "none" and api_key is not None:
             raise ValueError("no-auth integrations must not provide api_key")
@@ -197,6 +223,9 @@ class CustomApiIntegrationService:
                 base_url=base_url,
                 auth_type=auth_type,
                 auth_header_name=auth_header_name,
+                auth_query_param=auth_query_param,
+                test_method=test_method,
+                test_path=test_path,
                 created_by_user_id=user_id,
                 updated_by_user_id=user_id,
             )
@@ -236,6 +265,7 @@ class CustomApiIntegrationService:
         base_url: str,
         auth_header_name: str | None,
         user_id: str,
+        test_path: str | None | object = _UNSET,
     ) -> CustomApiIntegrationRecord | None:
         if not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or expected_revision < 1:
             raise ValueError("expected_revision must be a positive integer")
@@ -261,11 +291,18 @@ class CustomApiIntegrationService:
                     f"Integration revision conflict: expected {expected_revision}, found {current_revision}"
                 )
             auth_type = cast(str, row.auth_type)
-            header = validate_custom_api_auth_header(auth_header_name) if auth_type == "api_key" else None
+            header = (
+                validate_custom_api_auth_header(auth_header_name)
+                if auth_type == "api_key"
+                else ("Authorization" if auth_type == "bearer" else None)
+            )
             row.display_name = display_name
             row.description = description
             row.base_url = base_url
             row.auth_header_name = header
+            if test_path is not _UNSET:
+                _, validated_path = validate_custom_api_test_config(cast(str, row.test_method), cast(Any, test_path))
+                row.test_path = validated_path
             row.revision = current_revision + 1
             row.updated_by_user_id = user_id
             await session.commit()
@@ -316,7 +353,7 @@ class CustomApiIntegrationService:
         record = await self.get_integration(tenant_id, integration_id)
         if record is None:
             return False
-        if record.auth_type != "api_key":
+        if record.auth_type == "none":
             raise ValueError("This custom API integration uses no authentication")
         await get_tenant_external_api_key_service().save_credentials(
             tenant_id=tenant_id,
@@ -586,6 +623,9 @@ class CustomApiIntegrationService:
             auth_header_name=row.auth_header_name,
             revision=row.revision,
             is_active=row.is_active,
+            auth_query_param=row.auth_query_param,
+            test_method=row.test_method,
+            test_path=row.test_path,
             configured=configured,
             last_four=api_key_metadata.get("last_four") if isinstance(api_key_metadata, dict) else None,
             status=(
@@ -612,8 +652,12 @@ class CustomApiIntegrationService:
         normalized_auth = validate_custom_api_auth_type(auth_type)
         if normalized_auth == "api_key":
             header = validate_custom_api_auth_header(auth_header_name)
+        elif normalized_auth == "bearer":
+            if auth_header_name not in (None, "Authorization"):
+                raise ValueError("Bearer authentication uses Authorization")
+            header = "Authorization"
         elif auth_header_name is not None:
-            raise ValueError("no-auth integrations must not provide auth_header_name")
+            raise ValueError("this auth type must not provide auth_header_name")
         else:
             header = None
         return (

@@ -213,6 +213,8 @@ async def _set_distributed_cancel(
     call_id: str,
     generation: str | None = None,
     *,
+    tenant: str | None = None,
+    user_id: str | None = None,
     terminal_outcome: str = TERMINAL_OUTCOME_USER_STOPPED,
 ) -> bool:
     redis = await _get_redis()
@@ -222,14 +224,25 @@ async def _set_distributed_cancel(
     if validated_outcome is None:
         raise ValueError("terminal_outcome is required for distributed cancellation")
     payload = json.dumps(
-        {"generation": generation, "terminal_outcome": validated_outcome},
+        {
+            "generation": generation,
+            "tenant": tenant,
+            "user_id": user_id,
+            "terminal_outcome": validated_outcome,
+        },
         separators=(",", ":"),
     )
     await redis.setex(_cancel_key(call_id), _DISTRIBUTED_CANCEL_TTL_SECONDS, payload)
     return True
 
 
-async def _distributed_cancel_outcome(call_id: str, generation: str | None = None) -> str | None:
+async def _distributed_cancel_outcome(
+    call_id: str,
+    generation: str | None = None,
+    *,
+    tenant: str | None = None,
+    user_id: str | None = None,
+) -> str | None:
     redis = await _get_redis()
     if redis is None:
         return None
@@ -247,7 +260,13 @@ async def _distributed_cancel_outcome(call_id: str, generation: str | None = Non
         payload_generation = payload.get("generation")
         if payload_generation is not None and not isinstance(payload_generation, str):
             return None
-        if generation is not None and payload_generation != generation:
+        if generation is not None and payload_generation is not None and payload_generation != generation:
+            return None
+        payload_tenant = payload.get("tenant")
+        payload_user_id = payload.get("user_id")
+        if tenant is not None and payload_tenant is not None and payload_tenant != tenant:
+            return None
+        if user_id is not None and payload_user_id is not None and payload_user_id != user_id:
             return None
         raw_outcome = payload.get("terminal_outcome")
         if not isinstance(raw_outcome, str):
@@ -293,10 +312,22 @@ async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
     return calls
 
 
-async def _poll_distributed_cancel(call_id: str, token: asyncio.Event, generation: str | None = None) -> None:
+async def _poll_distributed_cancel(
+    call_id: str,
+    token: asyncio.Event,
+    generation: str | None = None,
+    *,
+    tenant: str | None = None,
+    user_id: str | None = None,
+) -> None:
     while not token.is_set():
         try:
-            terminal_outcome = await _distributed_cancel_outcome(call_id, generation)
+            terminal_outcome = await _distributed_cancel_outcome(
+                call_id,
+                generation,
+                tenant=tenant,
+                user_id=user_id,
+            )
             if terminal_outcome is not None:
                 async with _ACTIVE_CALLS_LOCK:
                     active = ACTIVE_CALLS.get(call_id)
@@ -359,7 +390,31 @@ async def register_call(
             distributed_active = False
             logger.warning(f"Distributed active-call registration failed for {call_id}; using local registry: {exc}")
         if distributed_active:
-            poll_task = asyncio.create_task(_poll_distributed_cancel(call_id, cancellation_token, generation))
+            try:
+                terminal_outcome = await _distributed_cancel_outcome(
+                    call_id,
+                    generation,
+                    tenant=tenant,
+                    user_id=user_id,
+                )
+            except Exception as exc:  # noqa: BLE001 — Redis remains optional for local execution
+                terminal_outcome = None
+                logger.warning(f"Queued cancellation lookup failed for {call_id}; continuing with poller: {exc}")
+            if terminal_outcome is not None:
+                async with _ACTIVE_CALLS_LOCK:
+                    active = ACTIVE_CALLS.get(call_id)
+                    if active is not None and active.token is cancellation_token:
+                        active.terminal_outcome = terminal_outcome
+                        cancellation_token.set()
+            poll_task = asyncio.create_task(
+                _poll_distributed_cancel(
+                    call_id,
+                    cancellation_token,
+                    generation,
+                    tenant=tenant,
+                    user_id=user_id,
+                )
+            )
             async with _ACTIVE_CALLS_LOCK:
                 active = ACTIVE_CALLS.get(call_id)
                 if active is None or active.token is not cancellation_token:
@@ -452,6 +507,8 @@ async def cancel_call(
             delivered = await _set_distributed_cancel(
                 call_id,
                 distributed_active.generation,
+                tenant=distributed_active.tenant,
+                user_id=distributed_active.user_id,
                 terminal_outcome=validated_outcome,
             )
         except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
@@ -462,10 +519,41 @@ async def cancel_call(
             return False
     else:
         with contextlib.suppress(Exception):
-            await _set_distributed_cancel(call_id, generation, terminal_outcome=validated_outcome)
+            await _set_distributed_cancel(
+                call_id,
+                generation,
+                tenant=active.tenant,
+                user_id=active.user_id,
+                terminal_outcome=validated_outcome,
+            )
 
     logger.info(f"Cancellation requested for call: {call_id}")
     return True
+
+
+async def queue_call_cancellation(
+    call_id: str,
+    *,
+    tenant: str,
+    user_id: str,
+    terminal_outcome: str = TERMINAL_OUTCOME_USER_STOPPED,
+) -> bool:
+    """Persist an owner-scoped stop request before a call registers.
+
+    Callers must first authorize the durable run that owns ``call_id``. The
+    next matching registration consumes this marker synchronously, closing
+    the run-created/call-registered race without allowing cross-user stops.
+    """
+    try:
+        return await _set_distributed_cancel(
+            call_id,
+            tenant=tenant,
+            user_id=user_id,
+            terminal_outcome=terminal_outcome,
+        )
+    except Exception:  # noqa: BLE001 — unavailable delivery must remain unconfirmed
+        logger.warning(f"Queued cancellation delivery failed for {call_id}")
+        return False
 
 
 async def cancel_all_calls(
@@ -486,12 +574,22 @@ async def cancel_all_calls(
     local_ids = set(cancelled_calls)
     for call_id, active in items:
         with contextlib.suppress(Exception):
-            await _set_distributed_cancel(call_id, active.generation)
+            await _set_distributed_cancel(
+                call_id,
+                active.generation,
+                tenant=active.tenant,
+                user_id=active.user_id,
+            )
     for call_id, active in await _scan_distributed_active_calls():
         if call_id in local_ids or not _matches_owner(active, tenant, user_id):
             continue
         try:
-            delivered = await _set_distributed_cancel(call_id, active.generation)
+            delivered = await _set_distributed_cancel(
+                call_id,
+                active.generation,
+                tenant=active.tenant,
+                user_id=active.user_id,
+            )
         except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
             logger.warning(f"Distributed cancellation delivery failed for {call_id}: {exc}")
             continue
@@ -588,7 +686,15 @@ async def is_call_cancelled(call_id: str) -> bool:
     if locally_cancelled:
         return True
     try:
-        return await _distributed_cancel_outcome(call_id, generation) is not None
+        return (
+            await _distributed_cancel_outcome(
+                call_id,
+                generation,
+                tenant=active.tenant if active is not None else None,
+                user_id=active.user_id if active is not None else None,
+            )
+            is not None
+        )
     except Exception as exc:  # noqa: BLE001 — Redis cancellation visibility is best-effort
         logger.debug(f"Distributed cancellation lookup failed for {call_id}: {exc}")
         return False

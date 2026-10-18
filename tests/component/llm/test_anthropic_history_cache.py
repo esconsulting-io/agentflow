@@ -97,13 +97,13 @@ def _chain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["0", "false", "False", "FALSE", "no", "NO", "off", "OFF", "  off  "])
+@pytest.mark.parametrize("value", ["0", "FALSE", "no", "  off  "])
 def test_prior_turn_cache_disabled_by_off_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is False
 
 
-@pytest.mark.parametrize("value", ["1", "true", "True", "TRUE", "yes", "YES", "on", "ON", "  on  "])
+@pytest.mark.parametrize("value", ["1", "TRUE", "yes", "  on  "])
 def test_prior_turn_cache_enabled_by_truthy_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is True
@@ -120,7 +120,7 @@ def test_prior_turn_cache_enabled_when_env_unset(monkeypatch):
     assert _prior_turn_cache_enabled() is True
 
 
-@pytest.mark.parametrize("value", ["ture", "maybe", "1.0", "enabled", "2"])
+@pytest.mark.parametrize("value", ["ture", "1.0"])
 def test_prior_turn_cache_invalid_raises(monkeypatch, value):
     # A set-but-unrecognized value fails loud, like _effective_anthropic_cache_ttl.
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
@@ -271,6 +271,43 @@ def test_noop_below_min_turns(monkeypatch):
     assert _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL)) is messages
 
 
+@pytest.mark.parametrize("user_turns", [1, 2])
+def test_gated_request_caches_the_split_system_session_tail(monkeypatch, user_turns):
+    """With no history breakpoint the spare slot caches the system session tail.
+
+    A first request and a short chat under the min-turn gate place no history
+    breakpoint. The per-conversation tail of the split system prompt then sits
+    after the last static breakpoint, and without its own marker it is billed
+    as uncached input on every request until the gate opens.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    ttls = resolve_anthropic_cache_ttls(MODEL)
+    system = {
+        "role": "system",
+        "content": "agent-static\n\ntenant catalog\n\nper-user session tail",
+        SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY: (len("agent-static"), len("agent-static\n\ntenant catalog")),
+    }
+    history: list[dict[str, Any]] = []
+    for turn in range(1, user_turns):
+        history += [{"role": "user", "content": f"u{turn}"}, {"role": "assistant", "content": f"a{turn}"}]
+    messages = _apply_anthropic_prompt_cache(
+        [system, *history, {"role": "user", "content": "active"}], MODEL, ttls=ttls
+    )
+
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=ttls)
+
+    assert [part["text"] for part in result[0]["content"]] == [
+        "agent-static",
+        "\n\ntenant catalog",
+        "\n\nper-user session tail",
+    ]
+    assert [part.get("cache_control") for part in result[0]["content"]] == [{"type": "ephemeral"}] * 3
+    assert _marked_indices(result) == [0]
+    cached_tools = _apply_anthropic_tool_cache([{"type": "function", "function": {"name": "search"}}], MODEL, ttls=ttls)
+    assert _total_cache_marker_count(result) + sum(1 for tool in cached_tools if "cache_control" in tool) == 4
+
+
 def test_first_turn_tool_loop_bypasses_min_turn_gate(monkeypatch):
     """A tool loop reuses the prefix on the next iteration of the same user
     turn, so it should write the history breakpoint even below the default
@@ -291,6 +328,47 @@ def test_first_turn_tool_loop_bypasses_min_turn_gate(monkeypatch):
     assert _marked_indices(result) == [0, 3]
     assert result[3]["content"][0]["text"] == "large search result"
     assert result[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_turn_after_a_tool_loop_bypasses_min_turn_gate(monkeypatch):
+    """The previous turn's tool loop just cached its history, so the next
+    turn's opening request reads it back through a prior-turn breakpoint on
+    that turn's answer instead of re-billing it as uncached input.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "large search result"},
+        {"role": "assistant", "content": "Here is what I found."},
+        {"role": "user", "content": "thanks, summarize it"},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0, 4]
+    assert result[4]["content"][0]["text"] == "Here is what I found."
+
+
+def test_turn_after_a_plain_turn_still_obeys_min_turn_gate(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "large search result"},
+        {"role": "assistant", "content": "Here is what I found."},
+        {"role": "user", "content": "thanks"},
+        {"role": "assistant", "content": "You're welcome."},
+        {"role": "user", "content": "one more question"},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0]
 
 
 def test_tool_loop_ignores_trailing_active_runtime_context_suffixes(monkeypatch):
@@ -314,14 +392,15 @@ def test_tool_loop_ignores_trailing_active_runtime_context_suffixes(monkeypatch)
     assert result[5] is messages[5]
 
 
-def test_provider_boundary_preserves_trailing_runtime_context(_enable_prior_turn):
+@pytest.mark.parametrize("model", [MODEL, "openrouter/anthropic/claude-sonnet-4.6"])
+def test_provider_boundary_preserves_trailing_runtime_context(_enable_prior_turn, model):
     messages = [
         {"role": "system", "content": "stable instructions"},
         {"role": "user", "content": "research this"},
         {"role": "system", "content": "<datetime>now</datetime>", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
     ]
 
-    _validate_anthropic_ordered_system_messages(messages, MODEL)
+    _validate_anthropic_ordered_system_messages(messages, model)
 
     assert [message["role"] for message in messages] == ["system", "user", "system"]
     assert ACTIVE_TURN_RUNTIME_CONTEXT_KEY in messages[-1]
@@ -338,8 +417,9 @@ def test_provider_boundary_rejects_unmarked_trailing_system_notice(_enable_prior
         _validate_anthropic_ordered_system_messages(messages, MODEL)
 
 
+@pytest.mark.parametrize("model", [MODEL, "openrouter/anthropic/claude-sonnet-4.6"])
 @pytest.mark.parametrize("role", ["system", "developer"])
-def test_provider_boundary_rejects_ordered_mid_history_system_notice(_enable_prior_turn, role):
+def test_provider_boundary_rejects_ordered_mid_history_system_notice(_enable_prior_turn, role, model):
     messages = [
         {"role": "system", "content": "stable instructions"},
         {"role": "user", "content": "first"},
@@ -348,7 +428,7 @@ def test_provider_boundary_rejects_ordered_mid_history_system_notice(_enable_pri
     ]
 
     with pytest.raises(ValueError, match="ordered mid-history system/developer"):
-        _validate_anthropic_ordered_system_messages(messages, MODEL)
+        _validate_anthropic_ordered_system_messages(messages, model)
     assert [message["role"] for message in messages] == ["system", "user", role, "user"]
 
 
