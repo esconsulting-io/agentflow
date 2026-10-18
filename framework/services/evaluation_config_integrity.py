@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 from typing import Any
@@ -10,8 +11,21 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_async_session
+from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning
+from framework.models.enums import ExecutionType
+from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
 from framework.prompts.block_registry import prompt_block_registry
-from framework.security.redaction import is_sensitive_key
+from framework.prompts.catalog import (
+    build_agent_prompt_block_catalog,
+    default_prompt_block_ids,
+    project_prompt_block_ids,
+)
+from framework.security.redaction import is_sensitive_key, redact_text
+
+
+class EvaluationConfigurationConflict(ValueError):
+    """A saved evaluation configuration can no longer execute unchanged."""
+
 
 # SQL identifiers and projections are code-owned, never supplied by callers.
 # Every resource is read in the same statement, regardless of descendant count.
@@ -75,24 +89,38 @@ _CONFIGURATION_QUERY = text(
 )
 
 
-def _without_secrets(value: Any) -> Any:
+def _without_secrets(value: Any, *, redact_strings: bool = True) -> Any:
     if isinstance(value, dict):
-        return {key: _without_secrets(item) for key, item in value.items() if not is_sensitive_key(key)}
+        return {
+            key: _without_secrets(item, redact_strings=redact_strings)
+            for key, item in value.items()
+            if not is_sensitive_key(key)
+        }
     if isinstance(value, list):
-        return [_without_secrets(item) for item in value]
+        return [_without_secrets(item, redact_strings=redact_strings) for item in value]
+    if isinstance(value, str) and redact_strings:
+        return redact_text(value, max_chars=max(len(value) * len("[REDACTED]"), 1))
     return value
 
 
-async def configuration_fingerprint(agent_id: str, user_id: str, *, session: AsyncSession | None = None) -> str:
-    """Hash authored definitions in one consistent read; do not retain the payload."""
+async def capture_configuration(
+    agent_id: str, user_id: str, *, session: AsyncSession | None = None
+) -> EvaluationAgentConfiguration:
+    """Capture sanitized authored definitions and a stable hash in one consistent read."""
+    return (await _capture_configuration(agent_id, user_id, session=session))[0]
+
+
+async def _capture_configuration(
+    agent_id: str, user_id: str, *, session: AsyncSession | None = None
+) -> tuple[EvaluationAgentConfiguration, str]:
     if session is None:
         async with get_async_session() as owned_session:
-            return await configuration_fingerprint(agent_id, user_id, session=owned_session)
+            return await _capture_configuration(agent_id, user_id, session=owned_session)
     configuration = (
         await session.execute(_CONFIGURATION_QUERY, {"agent_id": agent_id, "user_id": user_id})
     ).scalar_one()
     if not configuration["agents"]:
-        raise ValueError("The source agent no longer exists; start a new comparison")
+        raise EvaluationConfigurationConflict("The source agent no longer exists; start a new comparison")
     names = {agent["name"] for agent in configuration["agents"]}
     # Static defaults matter too. Dynamic builders are never executed for this guard.
     configuration["registered_prompts"] = sorted(
@@ -118,14 +146,73 @@ async def configuration_fingerprint(agent_id: str, user_id: str, *, session: Asy
         ],
         key=lambda block: block["name"],
     )
-    encoded = json.dumps(_without_secrets(configuration), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(encoded.encode()).hexdigest()
+    legacy_encoded = json.dumps(
+        _without_secrets(configuration, redact_strings=False), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    legacy_fingerprint = hashlib.sha256(legacy_encoded.encode()).hexdigest()
+    for tool in configuration["tools"] or []:
+        schema = (tool["configuration"] or {}).get("args_schema")
+        if schema is not None:
+            # Schema property names can look like credentials; retain their contract without storing secret defaults.
+            tool["args_schema_fingerprint"] = hashlib.sha256(
+                json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+            ).hexdigest()
+    definition = _without_secrets(configuration)
+    encoded = json.dumps(definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    agent = next(row for row in definition["agents"] if row["id"] == agent_id)
+    prompt_rows = [
+        {**row, "type": row["block_type"], "order": row["order_index"]} for row in definition["prompt_blocks"] or []
+    ]
+    catalog = build_agent_prompt_block_catalog(
+        agent_name=agent["name"],
+        owner_agent_id=agent_id,
+        role=ExecutionType.AGENT,
+        db_prompt_blocks=prompt_rows,
+    )
+    prompt_config = next((row for row in definition["prompt_configs"] or [] if row["agent_id"] == agent_id), None)
+    block_ids = (
+        project_prompt_block_ids(catalog, prompt_config["block_ids"])
+        if prompt_config is not None
+        else default_prompt_block_ids(catalog, agent_name=agent["name"])
+    )
+    counts = EvaluationConfigurationCounts(
+        tools=sum(row["agent_id"] == agent_id for row in definition["tool_assignments"] or []),
+        prompt_blocks=len(block_ids),
+        skills=sum(row[0] == agent_id for row in definition["agent_skills"] or []),
+        artifacts=sum(row[0] == agent_id for row in definition["agent_artifacts"] or []),
+        knowledge_bases=sum(row[0] == agent_id for row in definition["agent_knowledge_bases"] or []),
+        sub_agents=sum(row["parent_id"] == agent_id for row in definition["relationships"] or []),
+        guardrails=sum(row["agent_id"] == agent_id for row in definition["guardrails"] or []),
+    )
+    return EvaluationAgentConfiguration(
+        agent_id=agent_id,
+        name=agent["name"],
+        captured_at=datetime.now(timezone.utc),
+        fingerprint=hashlib.sha256(encoded.encode()).hexdigest(),
+        definition=definition,
+        counts=counts,
+        model_id=agent["llm_config"].get("model"),
+        reasoning=configured_llm_reasoning(agent["llm_config"]) or ReasoningConfig(),
+    ), legacy_fingerprint
+
+
+async def configuration_fingerprint(agent_id: str, user_id: str, *, session: AsyncSession | None = None) -> str:
+    return (await _capture_configuration(agent_id, user_id, session=session))[1]
 
 
 async def require_configuration_fingerprint(
-    agent_id: str, user_id: str, expected: str | None, *, session: AsyncSession | None = None
+    agent_id: str, user_id: str, expected: str | None, *, session: AsyncSession | None = None, snapshot: bool = False
 ) -> None:
     if expected is None:
-        raise ValueError("This comparison has no preserved agent configuration; start a new comparison")
-    if await configuration_fingerprint(agent_id, user_id, session=session) != expected:
-        raise ValueError("The agent or its assigned resources changed; start a new comparison before continuing")
+        raise EvaluationConfigurationConflict(
+            "This comparison has no preserved agent configuration; start a new comparison"
+        )
+    actual = (
+        (await capture_configuration(agent_id, user_id, session=session)).fingerprint
+        if snapshot
+        else await configuration_fingerprint(agent_id, user_id, session=session)
+    )
+    if actual != expected:
+        raise EvaluationConfigurationConflict(
+            "The agent or its assigned resources changed; start a new comparison before continuing"
+        )

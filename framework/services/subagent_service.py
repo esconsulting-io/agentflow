@@ -495,6 +495,7 @@ class SubAgentService:
         creation_metadata: dict[str, Any] | None = None,
         clone_source_agent_id: str | None = None,
         clone_source_config_fingerprint: str | None = None,
+        clone_fingerprint_snapshot: bool = False,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
@@ -628,7 +629,11 @@ class SubAgentService:
                 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
 
                 await require_configuration_fingerprint(
-                    source_agent.id, user_id, clone_source_config_fingerprint, session=session
+                    source_agent.id,
+                    user_id,
+                    clone_source_config_fingerprint,
+                    session=session,
+                    snapshot=clone_fingerprint_snapshot,
                 )
             validated_kb_ids = await validate_knowledge_base_ids(
                 db,
@@ -687,7 +692,11 @@ class SubAgentService:
                     session, source_agent_id=source_agent.id, agent_id=agent_id
                 )
                 await require_configuration_fingerprint(
-                    source_agent.id, user_id, clone_source_config_fingerprint, session=session
+                    source_agent.id,
+                    user_id,
+                    clone_source_config_fingerprint,
+                    session=session,
+                    snapshot=clone_fingerprint_snapshot,
                 )
             await session.commit()
             created = agent_config

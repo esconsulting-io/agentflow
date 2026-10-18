@@ -640,10 +640,18 @@ async def _active_sub_agent_anchor_parent_ids(agents: list[AgentConfig]) -> dict
 
 
 def _is_hidden_unparented_agent(agent: AgentConfig, internal_system_sub_agent_names: set[str]) -> bool:
+    if agent.is_system_agent and agent.name in internal_system_sub_agent_names:
+        return True
     metadata = agent.metadata or {}
     if isinstance(metadata, dict) and metadata.get("ui_created") is True:
-        return True
-    return agent.is_system_agent and agent.name in internal_system_sub_agent_names
+        # Adopted agents are intentional independent roots, not orphaned sub-agents.
+        return not any(
+            isinstance(origin := metadata.get(key), dict)
+            and isinstance(origin.get(identifier), str)
+            and bool(origin[identifier])
+            for key, identifier in (("agent_lab_origin", "session_id"), ("evaluation_origin", "run_id"))
+        )
+    return False
 
 
 async def _agent_lab_candidates() -> list[AgentLabCandidate]:
@@ -2143,11 +2151,6 @@ async def promote_agent_lab_response(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Only a completed candidate response can be promoted",
             )
-    db = await get_database()
-    source_agent = await db.get_agent(candidate.agent_id)
-    if source_agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists")
-    parent_agent_id = candidate.parent_agent_id or candidate.agent_id
     effective_config = response.effective_config
     if evaluated_runtime is not None:
         from app.endpoints.agent_lab_evaluations import _execution_config
@@ -2163,30 +2166,98 @@ async def promote_agent_lab_response(
                 if key in AgentLabEffectiveConfig.model_fields and key != "runtime_overrides"
             },
         )
+    return await _create_improved_agent(
+        source_agent_id=candidate.agent_id,
+        parent_agent_id=candidate.parent_agent_id or candidate.agent_id,
+        name=request.name,
+        description=request.description,
+        current_user=current_user,
+        effective_config=effective_config,
+        runtime_overrides=response.runtime_overrides.model_dump(exclude_none=True)
+        if response.runtime_overrides
+        else {},
+        tested_runtime={**evaluated_overrides, **evaluated_runtime.model_dump(exclude_none=True)}
+        if evaluated_runtime is not None
+        else None,
+        source_config_fingerprint=_agent_lab_payload(conversation)["evaluation_source"]["source_config_fingerprint"]
+        if evaluated_runtime is not None
+        else None,
+        runtime_defaults=_agent_lab_payload(conversation).get("evaluation_source", {}).get("runtime_overrides"),
+        creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
+    )
+
+
+def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, Any]) -> AgentRuntimeOverrides:
+    """Reject per-call settings that canonical agent creation cannot preserve."""
+    persistent_fields = (set(AgentRuntimeOverrides.model_fields) - {"reasoning_summary"}) | {
+        "selected_tools",
+        "skills",
+        "artifacts",
+        "prompt_blocks",
+        "prompt_block_removals",
+        "max_turns",
+        "voice",
+        "style",
+        "verbosity",
+    }
+    unsupported = sorted(set(overrides) - persistent_fields)
+    if unsupported:
+        raise HTTPException(
+            409, "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported)
+        )
+    return AgentRuntimeOverrides.model_validate(
+        {
+            "model": model,
+            "reasoning": reasoning,
+            **{key: value for key, value in overrides.items() if key in AgentRuntimeOverrides.model_fields},
+        }
+    )
+
+
+async def _create_improved_agent(
+    *,
+    source_agent_id: str,
+    parent_agent_id: str,
+    name: str,
+    description: str | None,
+    current_user: AuthenticatedPrincipal,
+    effective_config: AgentLabEffectiveConfig | None,
+    runtime_overrides: dict[str, Any],
+    tested_runtime: dict[str, Any] | None,
+    source_config_fingerprint: str | None,
+    runtime_defaults: dict[str, Any] | None,
+    creation_metadata: dict[str, Any],
+    fingerprint_snapshot: bool = False,
+) -> AgentLabPromotedAgent:
+    """Materialize a reviewed configuration through the canonical agent creation path."""
+    db = await get_database()
+    source_agent = await db.get_agent(source_agent_id)
+    if source_agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists")
     if effective_config is not None:
         effective_config = await _resolve_agent_lab_effective_config(
             effective_config,
             db=db,
-            agent_id=candidate.agent_id,
+            agent_id=source_agent_id,
             tenant_id=getattr(current_user, "tenant_name", ""),
-            runtime_defaults=_agent_lab_payload(conversation).get("evaluation_source", {}).get("runtime_overrides"),
+            runtime_defaults=runtime_defaults,
         )
-    assignments = await get_active_agent_tool_assignments(db, [candidate.agent_id])
+    assignments = await get_active_agent_tool_assignments(db, [source_agent_id])
     if effective_config is not None and effective_config.selected_tools is not None:
         tool_ids = list(effective_config.selected_tools)
     else:
-        tool_ids = list(assignments.get(candidate.agent_id).tool_ids) if candidate.agent_id in assignments else []
-    effective_runtime = response.runtime_overrides.model_dump(exclude_none=True) if response.runtime_overrides else {}
+        tool_ids = list(assignments.get(source_agent_id).tool_ids) if source_agent_id in assignments else []
+    effective_runtime = runtime_overrides
     if effective_config is not None:
         effective_runtime = {
             **effective_runtime,
             **effective_config.runtime_overrides,
         }
-    if evaluated_runtime is not None:
-        effective_runtime = {**evaluated_overrides, **evaluated_runtime.model_dump(exclude_none=True)}
+    if tested_runtime is not None:
+        effective_runtime = tested_runtime
     prompt_config_service = await get_prompt_config_service()
     source_prompt_config = await prompt_config_service.get_effective_prompt_config(
-        agent_id=candidate.agent_id,
+        agent_id=source_agent_id,
         user_id=current_user.user_id,
     )
     block_ids = source_prompt_config.get("block_ids") if isinstance(source_prompt_config, dict) else None
@@ -2238,7 +2309,7 @@ async def promote_agent_lab_response(
             selected_block_ids.append(inline_block.name)
         block_ids = selected_block_ids
         _, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
-            agent_id=candidate.agent_id,
+            agent_id=source_agent_id,
             agent_name=source_agent.name,
             role=ExecutionType.SUB_AGENT,
             block_ids=selected_block_ids,
@@ -2255,12 +2326,12 @@ async def promote_agent_lab_response(
     skill_ids = (
         list(effective_config.skills)
         if effective_config is not None and effective_config.skills is not None
-        else await db.get_skills(candidate.agent_id)
+        else await db.get_skills(source_agent_id)
     )
     artifact_ids = (
         list(effective_config.artifacts)
         if effective_config is not None and effective_config.artifacts is not None
-        else await db.get_artifacts(candidate.agent_id)
+        else await db.get_artifacts(source_agent_id)
     )
     llm_config = {
         **(source_agent.llm_config or {}),
@@ -2276,13 +2347,13 @@ async def promote_agent_lab_response(
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=parent_agent_id,
             user_id=current_user.user_id,
-            name=request.name,
-            description=request.description,
+            name=name,
+            description=source_agent.description if description is None else description,
             tool_ids=tool_ids,
-            kb_ids=list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id)),
+            kb_ids=list(source_agent.knowledge_bases or await db.get_knowledge_bases(source_agent_id)),
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
-            guardrail_ids=await db.get_guardrails(candidate.agent_id),
+            guardrail_ids=await db.get_guardrails(source_agent_id),
             llm_config=llm_config,
             memory_policy=memory_policy,
             **(
@@ -2291,35 +2362,29 @@ async def promote_agent_lab_response(
                     for key in ("max_turns", "voice", "style", "verbosity")
                     if key in effective_runtime
                 }
-                if evaluated_runtime is not None
+                if tested_runtime is not None
                 else {}
             ),
             enable_reflection=enable_reflection,
             max_reflection_attempts=source_agent.max_reflection_attempts,
             reflection_model=source_agent.reflection_model,
             reflection_criteria=source_agent.reflection_criteria,
-            parent_ids=[] if evaluated_runtime is not None else [parent_agent_id],
+            parent_ids=[] if tested_runtime is not None else [parent_agent_id],
             block_ids=block_ids,
             block_mutations=block_mutations or None,
-            creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
+            creation_metadata=creation_metadata,
             **(
                 {
-                    "clone_source_agent_id": candidate.agent_id,
-                    "clone_source_config_fingerprint": _agent_lab_payload(conversation)["evaluation_source"][
-                        "source_config_fingerprint"
-                    ],
+                    "clone_source_agent_id": source_agent_id,
+                    "clone_source_config_fingerprint": source_config_fingerprint,
+                    "clone_fingerprint_snapshot": fingerprint_snapshot,
                 }
-                if evaluated_runtime is not None
+                if tested_runtime is not None
                 else {}
             ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    logger.info(
-        f"Promoted Agent Lab response: {session_id}/{candidate_id}",
-        event="agent_lab_response_promoted",
-        data={"session_id": session_id, "candidate_id": candidate_id, "created_agent_id": created.id},
-    )
     return AgentLabPromotedAgent(agent_id=created.id, name=created.name, description=created.description)
 
 

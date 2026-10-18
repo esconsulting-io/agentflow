@@ -574,7 +574,8 @@ async def test_model_sweep_preserves_draft_identity_and_exact_non_model_settings
             for i, effort in ((1, "low"), (0, "low"), (1, "high"))
         ],
     )
-    configurations, judge, lineage = await evals._run_again_configurations(request)
+    configurations, judge, lineage, saved_configuration = await evals._run_again_configurations(request)
+    assert saved_configuration is None
     assert [c.label for c in configurations] == ["Candidate 2", "Candidate 1", "Candidate 2"]
     assert [c.request_overrides["prompt_blocks"][0]["name"] for c in configurations] == [
         "draft-1",

@@ -353,6 +353,7 @@ class EvaluationRun(Base):
     active_job_id = Column(String(255), nullable=True)
     question_set_ids = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     source_evaluation = Column(JSONB, nullable=True)
+    agent_configuration = Column(JSONB, nullable=True)
     max_cost_usd = Column(sa.Numeric(18, 8), nullable=True)
     # The judge the run's judge attempts dispatch with, reruns included; a re-judge may name another.
     judge_model_id = Column(String(255), nullable=False)

@@ -18,6 +18,7 @@ from framework.database.connection import get_database
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
+from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
@@ -164,6 +165,20 @@ async def improve_evaluation_in_lab(
         "reasoning": attempt.reasoning,
     }
     judge_parameters = await _snapshot_parameters(judge.conversation_id)
+    fingerprint = await configuration_fingerprint(attempt.agent_id, current_user.user_id)
+    saved_configuration = getattr(run, "agent_configuration", None)
+    if saved_configuration is not None:
+        saved = EvaluationAgentConfiguration.model_validate(saved_configuration)
+        if saved.agent_id != attempt.agent_id:
+            raise HTTPException(409, "The agent changed since this run; run a new baseline before improving it")
+        try:
+            await require_configuration_fingerprint(
+                attempt.agent_id, current_user.user_id, saved.fingerprint, snapshot=True
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                409, "The agent changed since this run; run a new baseline before improving it"
+            ) from exc
     source = EvaluationLabSource(
         run_id=run.id,
         attempt_id=attempt.id,
@@ -177,7 +192,8 @@ async def improve_evaluation_in_lab(
         runtime_overrides=runtime,
         request_overrides=attempt.request_overrides or {},
         verdict=judge.verdict,
-        source_config_fingerprint=await configuration_fingerprint(attempt.agent_id, current_user.user_id),
+        source_config_fingerprint=fingerprint,
+        baseline_configuration_verified=saved_configuration is not None,
     )
     session = await lab.create_agent_lab_session(
         request=lab.AgentLabCreateSessionRequest(
@@ -333,6 +349,17 @@ async def evaluate_lab_configurations(
         validation_question_set_ids=request.validation_question_set_ids,
         source_config_fingerprint=source.source_config_fingerprint,
     )
+    saved_configuration = getattr(original, "agent_configuration", None)
+    if saved_configuration is not None:
+        saved = EvaluationAgentConfiguration.model_validate(saved_configuration)
+        saved_configuration = saved.model_copy(
+            update={
+                "baseline_run_id": saved.baseline_run_id or original.id,
+                "purpose": "validation" if request.validation_question_set_ids is not None else "comparison",
+                "source_run_id": request.evaluation_run_id or original.id,
+                "source_candidate_position": request.candidate_position,
+            }
+        ).model_dump(mode="json")
     try:
         run_id = await EvaluationRunService.create_run(
             question_set_ids=request.validation_question_set_ids or original.question_set_ids,
@@ -355,6 +382,8 @@ async def evaluate_lab_configurations(
                 for q in questions
             ],
             source_evaluation=link.model_dump(mode="json", exclude_none=True),
+            record_agent_configuration=True,
+            agent_configuration=saved_configuration,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -484,26 +513,4 @@ async def require_evaluated_lab_winner(
     )
     if not explicit_selection and (selected_model, selected_reasoning) != (model, reasoning):
         raise HTTPException(409, "Select the evaluated model configuration explicitly")
-    persistent_fields = (set(AgentRuntimeOverrides.model_fields) - {"reasoning_summary"}) | {
-        "selected_tools",
-        "skills",
-        "artifacts",
-        "prompt_blocks",
-        "prompt_block_removals",
-        "max_turns",
-        "voice",
-        "style",
-        "verbosity",
-    }
-    unsupported = sorted(set(selected_overrides) - persistent_fields)
-    if unsupported:
-        raise HTTPException(
-            409, "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported)
-        )
-    return AgentRuntimeOverrides.model_validate(
-        {
-            "model": selected_model,
-            "reasoning": selected_reasoning,
-            **{key: value for key, value in selected_overrides.items() if key in AgentRuntimeOverrides.model_fields},
-        }
-    )
+    return lab._evaluated_agent_runtime(selected_model, selected_reasoning, selected_overrides)

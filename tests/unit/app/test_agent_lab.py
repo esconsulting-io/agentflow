@@ -2857,6 +2857,18 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
         display_name="Council Member",
         is_system_agent=True,
     )
+    adopted_agents = [
+        AgentConfig(
+            id=f"agent-adopted-{origin}",
+            name=f"Adopted {origin}",
+            is_system_agent=False,
+            metadata={"ui_created": True, key: {identifier: "preserved-source"}},
+        )
+        for origin, key, identifier in (
+            ("lab", "agent_lab_origin", "session_id"),
+            ("eval", "evaluation_origin", "run_id"),
+        )
+    ]
     agents = [
         main_agent,
         slack_agent,
@@ -2865,6 +2877,7 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
         custom_sub_agent,
         disabled_sub_agent,
         council_agent,
+        *adopted_agents,
     ]
 
     class FakeDatabase:
@@ -2902,6 +2915,8 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
         "agent-research",
         "agent-custom",
         "agent-custom-sub",
+        "agent-adopted-lab",
+        "agent-adopted-eval",
     ]
     assert candidates_by_id["agent-main"].kind == "agent"
     assert candidates_by_id["agent-slack"].kind == "agent"
@@ -2911,6 +2926,9 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
     assert candidates_by_id["agent-research"].parent_agent_id == "agent-main"
     assert candidates_by_id["agent-custom-sub"].kind == "sub_agent"
     assert candidates_by_id["agent-custom-sub"].parent_agent_id == "agent-main"
+    for adopted in adopted_agents:
+        assert candidates_by_id[adopted.id].kind == "agent"
+        assert candidates_by_id[adopted.id].parent_agent_id is None
     assert "agent-disabled-sub" not in candidates_by_id
     assert "agent-council" not in candidates_by_id
 

@@ -156,7 +156,7 @@ def _candidate_attempt(
 @pytest.fixture(autouse=True)
 def _unstarted_attempt_metrics(monkeypatch) -> None:
     monkeypatch.setattr(evals.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value=None))
-    monkeypatch.setattr(evals.EvaluationRunService, "get_source_evaluation", AsyncMock(return_value=None))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_dispatch_configuration", AsyncMock(return_value=(None, None)))
     """Run responses read attempt metrics and bulk activity from Postgres; these tests stub runs, so every attempt is
     unstarted and no run is processing a bulk job."""
     unfinished = EvaluationReportMetric(
@@ -703,6 +703,8 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
         question_set_ids=["question-set-missing"],
         snapshot_questions=None,
         source_evaluation=None,
+        record_agent_configuration=True,
+        agent_configuration=None,
         agent_id="agent-a",
         candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
@@ -1482,7 +1484,8 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
 
 
 @pytest.mark.parametrize("drift_turn", [1, 2])
-async def test_lab_configuration_drift_stops_dispatch_and_resume_before_paid_calls(monkeypatch, drift_turn):
+@pytest.mark.parametrize("saved_baseline", [False, True])
+async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(monkeypatch, drift_turn, saved_baseline):
     from framework.services import evaluation_config_integrity
 
     attempt = _candidate_attempt()
@@ -1490,8 +1493,12 @@ async def test_lab_configuration_drift_stops_dispatch_and_resume_before_paid_cal
     question.turns *= 2
     monkeypatch.setattr(
         evals.EvaluationRunService,
-        "get_source_evaluation",
-        AsyncMock(return_value={"source_config_fingerprint": "a" * 64}),
+        "get_dispatch_configuration",
+        AsyncMock(
+            return_value=(None, {"fingerprint": "a" * 64})
+            if saved_baseline
+            else ({"source_config_fingerprint": "a" * 64}, None)
+        ),
     )
     monkeypatch.setattr(
         evals.EvaluationRunService, "get_work_item_contexts", _work_item_context_loader([attempt], question)

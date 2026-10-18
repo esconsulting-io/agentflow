@@ -104,6 +104,7 @@ from framework.llm.model_registry import (
     resolve_reasoning,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
 from framework.models.evaluation_lab import EvaluationLabRunLink
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
@@ -451,6 +452,7 @@ class EvaluationBulkActivityResponse(BaseModel):
 
 class EvaluationRunResponse(BaseModel):
     source_evaluation: EvaluationLabRunLink | None = None
+    agent_configuration: EvaluationConfigurationSummary | None = None
     id: str
     owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
     status: EvaluationRunStatus
@@ -750,6 +752,11 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
         id=run.id,
         owner_user_id=run.owner_user_id,
         source_evaluation=getattr(run, "source_evaluation", None),
+        agent_configuration=(
+            EvaluationAgentConfiguration.model_validate(run.agent_configuration).summary()
+            if getattr(run, "agent_configuration", None) is not None
+            else None
+        ),
         status=run.status,
         created_at=run.created_at,
         updated_at=run.updated_at,
@@ -1444,7 +1451,7 @@ async def _execute_evaluation_run(
         raise ValueError("Evaluation job references an attempt outside its run")
 
     judge_request_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=run_id)
-    lab_dispatch = await EvaluationRunService.get_source_evaluation(run_id=run_id)
+    lab_dispatch, saved_configuration = await EvaluationRunService.get_dispatch_configuration(run_id=run_id)
 
     async def failure_status(
         exc: Exception,
@@ -1649,7 +1656,7 @@ async def _execute_evaluation_run(
                 async with prepare_eval_attempt(preparation) as resources:
                     try:
                         for turn, question_turn in enumerate(question.turns, start=1):
-                            if lab_dispatch is not None:
+                            if saved_configuration is not None or lab_dispatch is not None:
                                 from framework.services.evaluation_config_integrity import (
                                     require_configuration_fingerprint,
                                 )
@@ -1658,7 +1665,10 @@ async def _execute_evaluation_run(
                                     await require_configuration_fingerprint(
                                         attempt.agent_id,
                                         current_user.user_id,
-                                        lab_dispatch.get("source_config_fingerprint"),
+                                        saved_configuration["fingerprint"]
+                                        if saved_configuration is not None
+                                        else cast(dict, lab_dispatch).get("source_config_fingerprint"),
+                                        snapshot=saved_configuration is not None,
                                     )
                                 except ValueError as exc:
                                     raise _EvaluationChatFailure(str(exc), "validation_error") from exc
@@ -2066,7 +2076,7 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
 
 async def _run_again_configurations(
     request: EvaluationRunCreateRequest,
-) -> tuple[list[EvaluationModelConfig], dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[list[EvaluationModelConfig], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     source = await EvaluationRunService.get_run(run_id=request.source_run_id) if request.source_run_id else None
     if request.source_run_id and source is None:
         raise HTTPException(404, "Original evaluation run was not found")
@@ -2129,7 +2139,18 @@ async def _run_again_configurations(
         lineage = source_link.model_copy(update={"candidate_ids": linked_candidates}).model_dump(
             mode="json", exclude_none=True
         )
-    return configurations, judge_overrides, lineage
+    saved_configuration = None
+    if source is not None and getattr(source, "agent_configuration", None) is not None:
+        saved = EvaluationAgentConfiguration.model_validate(source.agent_configuration)
+        saved_configuration = saved.model_copy(
+            update={
+                "baseline_run_id": saved.baseline_run_id or source.id,
+                "purpose": "comparison",
+                "source_run_id": source.id,
+                "source_candidate_position": None,
+            }
+        ).model_dump(mode="json")
+    return configurations, judge_overrides, lineage, saved_configuration
 
 
 @router.post("/runs", response_model=EvaluationRunResponse, status_code=202)
@@ -2147,18 +2168,7 @@ async def create_evaluation_run(
     current_user = await get_execution_principal(http_request, current_user)
     await _validate_run_agent(request.agent_id)
     snapshot_questions = await _run_again_questions(request)
-    configurations, judge_overrides, lineage = await _run_again_configurations(request)
-    if lineage is not None:
-        from framework.services.evaluation_config_integrity import require_configuration_fingerprint
-
-        try:
-            await require_configuration_fingerprint(
-                request.agent_id,
-                current_user.user_id,
-                lineage.get("source_config_fingerprint"),
-            )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
+    configurations, judge_overrides, lineage, saved_configuration = await _run_again_configurations(request)
     judge_agent_id, judge = await _evaluation_judge_config(request.judge)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
@@ -2170,6 +2180,8 @@ async def create_evaluation_run(
             question_set_ids=request.question_set_ids,
             snapshot_questions=snapshot_questions,
             source_evaluation=lineage,
+            record_agent_configuration=True,
+            agent_configuration=saved_configuration,
             agent_id=request.agent_id,
             candidates=configurations,
             judge_agent_id=judge_agent_id,
@@ -2189,6 +2201,8 @@ async def create_evaluation_run(
         raise HTTPException(
             status_code=409, detail={"code": "eval_environment_unavailable", "message": str(exc)}
         ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
@@ -2211,7 +2225,18 @@ async def preflight_evaluation_run(
     )
     try:
         snapshot_questions = await _run_again_questions(request)
-        await _run_again_configurations(request)
+        _, _, lineage, saved_configuration = await _run_again_configurations(request)
+        expected = (
+            saved_configuration["fingerprint"]
+            if saved_configuration is not None
+            else (lineage.get("source_config_fingerprint") if lineage is not None else None)
+        )
+        if expected is not None:
+            from framework.services.evaluation_config_integrity import require_configuration_fingerprint
+
+            await require_configuration_fingerprint(
+                request.agent_id, current_user.user_id, expected, snapshot=saved_configuration is not None
+            )
         question_count = (
             len(snapshot_questions)
             if snapshot_questions is not None
@@ -2226,6 +2251,8 @@ async def preflight_evaluation_run(
         raise HTTPException(
             status_code=409, detail={"code": "eval_environment_unavailable", "message": str(exc)}
         ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     slots = question_count * len(request.candidates)
     return EvaluationRunPreflightResponse(
         candidate_slots=slots,

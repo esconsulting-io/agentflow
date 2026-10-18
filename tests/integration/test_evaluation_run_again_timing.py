@@ -82,8 +82,9 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
         )
         frozen = await _run_again_questions(request)
         assert frozen == [question]
-        configurations, judge_overrides, lineage = await _run_again_configurations(request)
+        configurations, judge_overrides, lineage, saved_configuration = await _run_again_configurations(request)
         assert lineage is None
+        assert saved_configuration is None
         assert configurations[0].request_overrides == config.request_overrides
         assert configurations[0].reasoning.effort == "high"
         assert judge_overrides == config.request_overrides

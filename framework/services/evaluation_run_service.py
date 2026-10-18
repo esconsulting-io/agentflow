@@ -62,7 +62,9 @@ from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import ReasoningConfig
 from framework.models.enums import ExecutionType
+from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunReference
+from framework.services.evaluation_config_integrity import capture_configuration, require_configuration_fingerprint
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -1198,6 +1200,8 @@ class EvaluationRunService:
         max_cost_usd: Decimal | None = None,
         snapshot_questions: Sequence[EvaluationQuestionInput] | None = None,
         source_evaluation: dict[str, Any] | None = None,
+        record_agent_configuration: bool = False,
+        agent_configuration: dict[str, Any] | None = None,
     ) -> str:
         """Create one run and its complete question-model attempt matrix.
 
@@ -1268,6 +1272,26 @@ class EvaluationRunService:
                     else {}
                 ),
                 **({"source_evaluation": source_evaluation} if source_evaluation is not None else {}),
+                **({"record_agent_configuration": True} if record_agent_configuration else {}),
+                **(
+                    {
+                        "agent_configuration": {
+                            key: value
+                            for key, value in agent_configuration.items()
+                            if key
+                            in {
+                                "agent_id",
+                                "fingerprint",
+                                "baseline_run_id",
+                                "purpose",
+                                "source_run_id",
+                                "source_candidate_position",
+                            }
+                        }
+                    }
+                    if agent_configuration is not None
+                    else {}
+                ),
             }
         )
         existing = await EvaluationRunService._existing_job_config(
@@ -1280,6 +1304,33 @@ class EvaluationRunService:
             if not isinstance(existing_run_id, str) or not existing_run_id:
                 raise RuntimeError("Existing evaluation job is missing its run ID")
             return existing_run_id
+
+        if agent_configuration is not None:
+            saved = EvaluationAgentConfiguration.model_validate(agent_configuration)
+            if saved.agent_id != agent_id:
+                raise ValueError("The saved configuration belongs to a different agent")
+            await require_configuration_fingerprint(
+                agent_id, execution_principal.user_id, saved.fingerprint, snapshot=True
+            )
+            agent_configuration = saved.model_dump(mode="json")
+        elif record_agent_configuration:
+            saved = await capture_configuration(agent_id, execution_principal.user_id)
+            if source_evaluation is not None:
+                saved = saved.model_copy(
+                    update={
+                        "purpose": "validation"
+                        if source_evaluation.get("validation_question_set_ids")
+                        else "comparison",
+                        "source_run_id": source_evaluation["run_id"],
+                    }
+                )
+            agent_configuration = saved.model_dump(mode="json")
+        if source_evaluation is not None and (record_agent_configuration or agent_configuration is not None):
+            await require_configuration_fingerprint(
+                agent_id,
+                execution_principal.user_id,
+                source_evaluation.get("source_config_fingerprint"),
+            )
 
         try:
             async with (await get_database()).async_session_factory() as session, session.begin():
@@ -1315,6 +1366,7 @@ class EvaluationRunService:
                     active_job_id=job_id,
                     question_set_ids=list(question_set_ids),
                     source_evaluation=source_evaluation,
+                    agent_configuration=agent_configuration,
                     max_cost_usd=max_cost_usd,
                     judge_model_id=judge.model_id,
                     judge_reasoning=judge.reasoning.model_dump(mode="json"),
@@ -1363,6 +1415,31 @@ class EvaluationRunService:
                         )
                 if not question_rows:
                     raise ValueError("Selected question sets contain no questions")
+                validation_sources: set[str] = set()
+                if agent_configuration is not None and agent_configuration.get("purpose") == "validation":
+                    validation_sources.update(
+                        agent_configuration[key]
+                        for key in ("source_run_id", "baseline_run_id")
+                        if agent_configuration.get(key) is not None
+                    )
+                if source_evaluation is not None and source_evaluation.get("validation_question_set_ids"):
+                    validation_sources.add(source_evaluation["run_id"])
+                if validation_sources:
+                    previous_turns = (
+                        await session.scalars(
+                            select(EvaluationQuestion.turns).where(EvaluationQuestion.run_id.in_(validation_sources))
+                        )
+                    ).all()
+
+                    def question_texts(turns: list[dict[str, Any]]) -> tuple[str, ...]:
+                        return tuple(" ".join(turn["question"].split()).casefold() for turn in turns)
+
+                    prior_questions = {question_texts(turns) for turns in previous_turns}
+                    if any(question_texts(cast(Any, question.turns)) in prior_questions for question in question_rows):
+                        raise ValueError(
+                            "These questions were already used in this comparison; "
+                            "choose different validation questions"
+                        )
                 session.add_all(question_rows)
                 await session.flush()
 
@@ -2501,10 +2578,24 @@ class EvaluationRunService:
         ]
 
     @staticmethod
-    async def get_source_evaluation(*, run_id: str) -> dict[str, Any] | None:
-        """Read just the immutable Lab dispatch contract, without loading the attempt matrix."""
+    async def get_agent_configuration(*, run_id: str) -> dict[str, Any] | None:
+        """Read a server-owned configuration snapshot without exposing its definition to clients."""
         async with (await get_database()).async_session_factory() as session:
-            return await session.scalar(select(EvaluationRun.source_evaluation).where(EvaluationRun.id == run_id))
+            return await session.scalar(select(EvaluationRun.agent_configuration).where(EvaluationRun.id == run_id))
+
+    @staticmethod
+    async def get_dispatch_configuration(*, run_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Read both execution guards in one round trip, without loading the attempt matrix."""
+        async with (await get_database()).async_session_factory() as session:
+            row = (
+                await session.execute(
+                    select(
+                        EvaluationRun.source_evaluation,
+                        EvaluationRun.agent_configuration,
+                    ).where(EvaluationRun.id == run_id)
+                )
+            ).one()
+            return row.source_evaluation, row.agent_configuration
 
     @staticmethod
     async def get_judge_request_overrides(*, run_id: str) -> dict[str, Any] | None:
