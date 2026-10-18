@@ -1413,3 +1413,28 @@ async def test_unassigned_admin_catalog_excludes_main_agent(fake_database, monke
 async def test_unassigned_access_does_not_bypass_existing_parent_scope(fake_database):
     with pytest.raises(LookupError):
         await SubAgentService.require_sub_agent("a", "child", allow_unassigned=True)
+
+
+@pytest.mark.parametrize("implementation_kind", ["dynamic", "main", "custom"])
+def test_clone_implementation_guard_preserves_supported_behavior_and_rejects_custom_code(
+    monkeypatch, implementation_kind
+):
+    from agents.main_agent import MainAgent
+    from framework.agents.agent import Agent
+    from framework.agents.agent_factory import AgentFactory
+
+    class CustomAgent(Agent):
+        async def custom_behavior(self):
+            return "Cannot be copied as a configuration"
+
+    monkeypatch.setattr(
+        AgentFactory,
+        "list_implementations",
+        lambda: {"MainAgent": MainAgent if implementation_kind == "main" else CustomAgent},
+    )
+    source = AgentConfig(id="source", name="MainAgent", is_system_agent=implementation_kind != "dynamic")
+    if implementation_kind == "custom":
+        with pytest.raises(ValueError, match="custom code implementation"):
+            subagent_service._require_supported_clone_implementation(source)
+    else:
+        subagent_service._require_supported_clone_implementation(source)

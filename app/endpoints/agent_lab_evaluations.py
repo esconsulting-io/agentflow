@@ -21,6 +21,7 @@ from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
 
 router = APIRouter(tags=["Agent Lab evaluations"])
@@ -29,9 +30,12 @@ router = APIRouter(tags=["Agent Lab evaluations"])
 class LabEvaluationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    candidate_ids: list[StrictStr] = Field(min_length=1, max_length=2)
+    candidate_ids: list[StrictStr] = Field(min_length=1, max_length=5)
     scope: Literal["attempt", "question_set"]
     max_cost_usd: StrictStr = Field(pattern=r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$")
+    validation_question_set_ids: list[StrictStr] | None = Field(default=None, min_length=1, max_length=20)
+    evaluation_run_id: StrictStr | None = Field(default=None, min_length=1, max_length=255)
+    candidate_position: int | None = Field(default=None, strict=True, ge=0)
 
     @field_validator("candidate_ids")
     @classmethod
@@ -41,9 +45,15 @@ class LabEvaluationRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def one_winner(self) -> "LabEvaluationRequest":
-        if self.scope == "question_set" and len(self.candidate_ids) != 1:
-            raise ValueError("Choose one winner for question-set validation")
+    def validation_selection(self) -> "LabEvaluationRequest":
+        if self.validation_question_set_ids is not None:
+            if self.scope != "question_set" or len(self.candidate_ids) != 1:
+                raise ValueError("Choose one candidate for validation on another question set")
+            self.exact_candidates(self.validation_question_set_ids)
+        if (self.evaluation_run_id is None) != (self.candidate_position is None):
+            raise ValueError("Select both the evaluation run and configuration position")
+        if self.evaluation_run_id is not None and len(self.candidate_ids) != 1:
+            raise ValueError("Choose one candidate for an evaluated configuration")
         return self
 
     @field_validator("max_cost_usd")
@@ -89,11 +99,18 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
     if runtime.model is None or reasoning is None:
         raise HTTPException(409, "The proposed model and reasoning settings must be explicit")
     evals.EvaluationCandidateCreateRequest(model_id=runtime.model, reasoning=reasoning)
-    overrides = runtime.model_dump(mode="json", exclude_none=True, exclude={"model", "reasoning", "reasoning_effort"})
+    overrides = {
+        **source.request_overrides,
+        **runtime.model_dump(mode="json", exclude_none=True, exclude={"model", "reasoning", "reasoning_effort"}),
+    }
     for field in ("selected_tools", "skills", "artifacts", "prompt_blocks", "prompt_block_removals"):
         value = getattr(effective, field)
         if value is not None:
-            overrides[field] = value
+            overrides[field] = (
+                [*source.request_overrides.get(field, []), *value]
+                if field in {"prompt_blocks", "prompt_block_removals"}
+                else value
+            )
     # Validate the exact dispatch shape before persisting a queued attempt.
     BaseAgentRequest.model_validate(
         {
@@ -137,6 +154,11 @@ async def improve_evaluation_in_lab(
     if judge is None or not judge.conversation_id:
         raise HTTPException(409, "The original judge request is unavailable")
     runtime = {
+        **{
+            key: value
+            for key, value in (attempt.request_overrides or {}).items()
+            if key in AgentRuntimeOverrides.model_fields
+        },
         **await _snapshot_parameters(attempt.conversation_id, assistant.call_id),
         "model": attempt.model_id,
         "reasoning": attempt.reasoning,
@@ -153,7 +175,9 @@ async def improve_evaluation_in_lab(
         judge_reasoning=judge.reasoning,
         judge_max_tokens=judge_parameters["max_tokens"],
         runtime_overrides=runtime,
+        request_overrides=attempt.request_overrides or {},
         verdict=judge.verdict,
+        source_config_fingerprint=await configuration_fingerprint(attempt.agent_id, current_user.user_id),
     )
     session = await lab.create_agent_lab_session(
         request=lab.AgentLabCreateSessionRequest(
@@ -223,20 +247,23 @@ async def evaluate_lab_configurations(
     if "evaluation_source" not in payload:
         raise HTTPException(409, "This Lab session did not originate from an evaluation")
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
+    await _require_source_unchanged(source, payload["source_seed"]["source_agent_id"], current_user.user_id)
     original = await evals.require_tenant_evaluation_run(source.run_id, current_user)
     candidates = {c.id: c for c in lab._stored_candidates(conversation)}
     message_parts = await lab._session_message_parts_for_mutation(session_id)
     if not message_parts:
         raise HTTPException(409, "The preserved original response is unavailable")
     responses = {r.candidate_id: r for r in lab._stored_message_responses(message_parts[0])}
-    proposal_titles = {
-        p.approved_candidate_id: p.proposal.title
-        for p in lab.agent_lab_auto_state(conversation).proposals
-        if p.approved_candidate_id is not None
+    draft_numbers = {
+        candidate.id: position
+        for position, candidate in enumerate(
+            (c for c in candidates.values() if c.id in responses and not responses[c.id].observed), start=1
+        )
     }
     models = []
     db = await get_database()
-    for position, candidate_id in enumerate(request.candidate_ids, start=1):
+    resolution_context = await lab._load_agent_lab_resolution_context(db, payload["source_seed"]["source_agent_id"])
+    for candidate_id in request.candidate_ids:
         candidate, response = candidates.get(candidate_id), responses.get(candidate_id)
         if candidate is None or response is None or response.observed:
             raise HTTPException(422, "Select a proposed configuration, not the preserved original")
@@ -249,20 +276,34 @@ async def evaluate_lab_configurations(
                 agent_id=candidate.agent_id,
                 tenant_id=current_user.tenant_name,
                 runtime_defaults=source.runtime_overrides,
+                context=resolution_context,
             )
             response = response.model_copy(update={"effective_config": resolved})
         try:
             model, reasoning, overrides = _execution_config(source, response)
         except ValidationError as exc:
             raise HTTPException(422, "The proposed execution settings are invalid") from exc
+        if request.evaluation_run_id is not None:
+            model, reasoning, overrides = await _selected_configuration(
+                conversation.id,
+                candidate_id,
+                request.evaluation_run_id,
+                cast(int, request.candidate_position),
+                overrides,
+                source.source_config_fingerprint,
+            )
         models.append(
             EvaluationModelConfig(
                 model_id=model,
                 reasoning=reasoning,
                 request_overrides=overrides,
-                label=f"{position}. {proposal_titles.get(candidate_id, candidate.display_name)}",
+                label=f"Draft {draft_numbers[candidate_id]}",
             )
         )
+    if request.validation_question_set_ids is not None and set(request.validation_question_set_ids) & set(
+        original.question_set_ids
+    ):
+        raise HTTPException(422, "Choose different question sets for this validation")
     questions = [q for q in original.questions if request.scope == "question_set" or q.id == source.question_id]
     if not questions:
         raise HTTPException(409, "The original evaluation question is unavailable")
@@ -289,10 +330,12 @@ async def evaluate_lab_configurations(
         session_id=session_id,
         candidate_ids=request.candidate_ids,
         scope=request.scope,
+        validation_question_set_ids=request.validation_question_set_ids,
+        source_config_fingerprint=source.source_config_fingerprint,
     )
     try:
         run_id = await EvaluationRunService.create_run(
-            question_set_ids=original.question_set_ids,
+            question_set_ids=request.validation_question_set_ids or original.question_set_ids,
             agent_id=candidates[request.candidate_ids[0]].agent_id,
             candidates=models,
             judge_agent_id=judge_id,
@@ -300,7 +343,9 @@ async def evaluate_lab_configurations(
             execution_principal=principal,
             idempotency_key=idempotency_key,
             max_cost_usd=Decimal(request.max_cost_usd),
-            snapshot_questions=[
+            snapshot_questions=None
+            if request.validation_question_set_ids is not None
+            else [
                 EvaluationQuestionInput(
                     turns=q.turns,
                     scenario_id=q.scenario_id,
@@ -309,7 +354,7 @@ async def evaluate_lab_configurations(
                 )
                 for q in questions
             ],
-            source_evaluation=link.model_dump(mode="json"),
+            source_evaluation=link.model_dump(mode="json", exclude_none=True),
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -319,28 +364,109 @@ async def evaluate_lab_configurations(
     return await evals._evaluation_run_response(result)
 
 
-async def require_evaluated_lab_winner(conversation: Any, candidate_id: str, response: Any) -> AgentRuntimeOverrides:
+async def _require_source_unchanged(source: EvaluationLabSource, agent_id: str, user_id: str) -> None:
+    try:
+        await require_configuration_fingerprint(agent_id, user_id, source.source_config_fingerprint)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+async def _selected_configuration(
+    session_id: str,
+    candidate_id: str,
+    run_id: str,
+    position: int,
+    expected_overrides: dict[str, Any],
+    fingerprint: str | None,
+) -> tuple[str, ReasoningConfig, dict[str, Any]]:
+    """Resolve a fully judged slot only through its server-owned Lab lineage."""
+    run = cast(Any, await EvaluationRunService.get_run(run_id=run_id))
+    if run is None or run.status != "completed" or not run.questions or not run.source_evaluation:
+        raise HTTPException(409, "The selected evaluation has not completed")
+    link = EvaluationLabRunLink.model_validate(run.source_evaluation)
+    if (
+        link.session_id != session_id
+        or position < 0
+        or position >= len(link.candidate_ids)
+        or link.candidate_ids[position] != candidate_id
+        or link.scope != "question_set"
+        or link.source_config_fingerprint != fingerprint
+    ):
+        raise HTTPException(409, "The selected configuration does not belong to this tested Lab candidate")
+    selected = None
+    for question in run.questions:
+        attempt = max(
+            (a for a in question.candidate_attempts if a.candidate_position == position),
+            key=lambda a: a.attempt_number,
+            default=None,
+        )
+        if attempt is None or attempt.status != "completed" or attempt.request_overrides != expected_overrides:
+            raise HTTPException(409, "The selected configuration changed or did not complete its question-set check")
+        judge = max(attempt.judge_attempts, key=lambda j: j.attempt_number, default=None)
+        if judge is None or judge.status != "completed" or judge.verdict is None:
+            raise HTTPException(409, "Every selected answer must have a verdict")
+        signature = (attempt.model_id, attempt.reasoning, attempt.request_overrides)
+        if selected is not None and selected != signature:
+            raise HTTPException(409, "The selected evaluation contains inconsistent configurations")
+        selected = signature
+    assert selected is not None
+    return selected[0], ReasoningConfig.model_validate(selected[1]), selected[2]
+
+
+async def require_evaluated_lab_winner(
+    conversation: Any,
+    candidate_id: str,
+    response: Any,
+    *,
+    evaluation_run_id: str | None = None,
+    candidate_position: int | None = None,
+) -> AgentRuntimeOverrides:
     """A completed, fully judged question-set run must match the configuration being promoted."""
     payload = lab._agent_lab_payload(conversation)
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
+    candidate = next((c for c in lab._stored_candidates(conversation) if c.id == candidate_id), None)
+    if candidate is None:
+        raise HTTPException(404, "Agent Lab candidate not found")
+    await _require_source_unchanged(source, candidate.agent_id, conversation.owner_user_id)
     model, reasoning, overrides = _execution_config(source, response)
-    references = await EvaluationRunService.list_lab_evaluations(session_id=conversation.id)
-    reference = next(
-        (r for r in reversed(references) if r.scope == "question_set" and candidate_id in r.candidate_ids), None
-    )
-    if reference is None:
-        raise HTTPException(409, "Evaluate this configuration on the question set before promoting it")
-    run = cast(Any, await EvaluationRunService.get_run(run_id=reference.run_id))
+    explicit_selection = evaluation_run_id is not None
+    if evaluation_run_id is None:
+        references = await EvaluationRunService.list_lab_evaluations(session_id=conversation.id)
+        reference = next(
+            (r for r in reversed(references) if r.scope == "question_set" and candidate_id in r.candidate_ids), None
+        )
+        if reference is None:
+            raise HTTPException(
+                409, "Evaluate this configuration on the question set before creating an improved agent"
+            )
+        evaluation_run_id = reference.run_id
+        candidate_position = reference.candidate_ids.index(candidate_id)
+    run = cast(Any, await EvaluationRunService.get_run(run_id=evaluation_run_id))
     if run is None or run.status != "completed":
         raise HTTPException(409, "Question-set validation has not completed")
     original = cast(Any, await EvaluationRunService.get_run(run_id=source.run_id))
+    if not run.source_evaluation:
+        raise HTTPException(409, "Question-set check has no Lab provenance")
+    link = EvaluationLabRunLink.model_validate(run.source_evaluation)
 
     def question_settings(question: Any) -> tuple[Any, ...]:
         return question.turns, question.scenario_id, question.eval_environment, question.tool_mocks
 
     if (
         original is None
-        or [question_settings(q) for q in run.questions] != [question_settings(q) for q in original.questions]
+        or link.run_id != source.run_id
+        or link.attempt_id != source.attempt_id
+        or (
+            link.validation_question_set_ids is None
+            and [question_settings(q) for q in run.questions] != [question_settings(q) for q in original.questions]
+        )
+        or (
+            link.validation_question_set_ids is not None
+            and (
+                run.question_set_ids != link.validation_question_set_ids
+                or bool(set(link.validation_question_set_ids) & set(original.question_set_ids))
+            )
+        )
         or run.judge_model_id != source.judge_model_id
         or run.judge_reasoning != source.judge_reasoning.model_dump(mode="json")
         or run.judge_request_overrides != {"max_tokens": source.judge_max_tokens}
@@ -348,28 +474,36 @@ async def require_evaluated_lab_winner(conversation: Any, candidate_id: str, res
         raise HTTPException(
             409, "Validation must cover the full original question set under the original judge settings"
         )
-    position = reference.candidate_ids.index(candidate_id)
-    if not run.questions:
-        raise HTTPException(409, "Question-set validation contains no questions")
-    for question in run.questions:
-        attempts = [a for a in question.candidate_attempts if a.candidate_position == position]
-        attempt = max(attempts, key=lambda a: a.attempt_number, default=None)
-        if (
-            attempt is None
-            or attempt.status != "completed"
-            or attempt.model_id != model
-            or attempt.reasoning != reasoning.model_dump(mode="json")
-            or attempt.request_overrides != overrides
-        ):
-            raise HTTPException(409, "The proposed configuration changed or did not complete question-set validation")
-        judge = max(attempt.judge_attempts, key=lambda j: j.attempt_number, default=None)
-        if judge is None or judge.status != "completed" or judge.verdict is None:
-            raise HTTPException(409, "Every validation answer must have a verdict before promotion")
-
+    selected_model, selected_reasoning, selected_overrides = await _selected_configuration(
+        conversation.id,
+        candidate_id,
+        evaluation_run_id,
+        cast(int, candidate_position),
+        overrides,
+        source.source_config_fingerprint,
+    )
+    if not explicit_selection and (selected_model, selected_reasoning) != (model, reasoning):
+        raise HTTPException(409, "Select the evaluated model configuration explicitly")
+    persistent_fields = (set(AgentRuntimeOverrides.model_fields) - {"reasoning_summary"}) | {
+        "selected_tools",
+        "skills",
+        "artifacts",
+        "prompt_blocks",
+        "prompt_block_removals",
+        "max_turns",
+        "voice",
+        "style",
+        "verbosity",
+    }
+    unsupported = sorted(set(selected_overrides) - persistent_fields)
+    if unsupported:
+        raise HTTPException(
+            409, "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported)
+        )
     return AgentRuntimeOverrides.model_validate(
         {
-            "model": model,
-            "reasoning": reasoning,
-            **{key: value for key, value in overrides.items() if key in AgentRuntimeOverrides.model_fields},
+            "model": selected_model,
+            "reasoning": selected_reasoning,
+            **{key: value for key, value in selected_overrides.items() if key in AgentRuntimeOverrides.model_fields},
         }
     )

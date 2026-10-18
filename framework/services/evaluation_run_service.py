@@ -227,6 +227,7 @@ class EvaluationRunListItem:
     total_execution_time: EvaluationReportMetric
     agent_ids: list[str] = field(default_factory=list)
     model_ids: list[str] = field(default_factory=list)
+    source_evaluation: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -2472,17 +2473,20 @@ class EvaluationRunService:
 
     @staticmethod
     async def list_lab_evaluations(*, session_id: str) -> list[EvaluationLabRunReference]:
-        """Latest run per scope/configuration group, at most six groups for two variants."""
+        """Latest run per scope, draft group and validation question-set selection."""
         context = EvaluationRun.source_evaluation
         scope = context["scope"].astext
         candidate_ids = context["candidate_ids"]
+        validation_ids = context["validation_question_set_ids"]
         async with (await get_database()).async_session_factory() as session:
             rows = (
                 await session.execute(
-                    select(EvaluationRun.id, context)
+                    select(EvaluationRun.id, context, EvaluationRun.created_at)
                     .where(context["session_id"].astext == session_id)
-                    .distinct(scope, candidate_ids)
-                    .order_by(scope, candidate_ids, EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
+                    .distinct(scope, candidate_ids, validation_ids)
+                    .order_by(
+                        scope, candidate_ids, validation_ids, EvaluationRun.created_at.desc(), EvaluationRun.id.desc()
+                    )
                 )
             ).all()
         return [
@@ -2490,9 +2494,17 @@ class EvaluationRunService:
                 run_id=row.id,
                 scope=row.source_evaluation["scope"],
                 candidate_ids=row.source_evaluation["candidate_ids"],
+                validation_question_set_ids=row.source_evaluation.get("validation_question_set_ids"),
+                source_config_fingerprint=row.source_evaluation.get("source_config_fingerprint"),
             )
-            for row in rows
+            for row in sorted(rows, key=lambda row: (row.created_at, row.id))
         ]
+
+    @staticmethod
+    async def get_source_evaluation(*, run_id: str) -> dict[str, Any] | None:
+        """Read just the immutable Lab dispatch contract, without loading the attempt matrix."""
+        async with (await get_database()).async_session_factory() as session:
+            return await session.scalar(select(EvaluationRun.source_evaluation).where(EvaluationRun.id == run_id))
 
     @staticmethod
     async def get_judge_request_overrides(*, run_id: str) -> dict[str, Any] | None:
@@ -2658,6 +2670,7 @@ class EvaluationRunService:
                     EvaluationRun.max_cost_usd,
                     EvaluationRun.judge_model_id,
                     EvaluationRun.judge_reasoning,
+                    EvaluationRun.source_evaluation,
                 )
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .limit(limit)
@@ -2721,6 +2734,7 @@ class EvaluationRunService:
                     run_page.c.max_cost_usd,
                     run_page.c.judge_model_id,
                     run_page.c.judge_reasoning,
+                    run_page.c.source_evaluation,
                     func.coalesce(question_summary.c.question_count, 0).label("question_count"),
                     question_summary.c.first_question,
                     attempt_summary.c.agent_ids,
@@ -2748,6 +2762,7 @@ class EvaluationRunService:
                 max_cost_usd=row.max_cost_usd,
                 judge=run_judge(row),
                 first_question=row.first_question,
+                source_evaluation=row.source_evaluation,
                 agent_ids=list(row.agent_ids or []),
                 model_ids=[model for model in row.model_ids or [] if model is not None],
                 question_count=int(row.question_count),

@@ -34,10 +34,10 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
         EvaluationModelConfig(
             model_id="openai/gpt-5.4-mini",
             reasoning=reason,
-            request_overrides={"max_tokens": 4096, "prompt_blocks": [{"name": "source-review", "body": text}]},
+            request_overrides={"max_tokens": 4096, "prompt_blocks": [{"name": "source_review", "body": text}]},
             label=text,
         )
-        for text in ["Search broadly", "Check contradictory sources"]
+        for text in ["Search broadly", "Check contradictory sources", "Verify facts", "Check dates", "Read the source"]
     ]
     questions = [
         EvaluationQuestionInput(
@@ -69,8 +69,9 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
             "run_id": "original",
             "attempt_id": "original-attempt",
             "session_id": "lab-session",
-            "candidate_ids": ["proposal-a", "proposal-b"],
+            "candidate_ids": ["proposal-a", "proposal-b", "proposal-c", "proposal-d", "proposal-e"],
             "scope": "attempt",
+            "source_config_fingerprint": "a" * 64,
         },
     }
     run_id = None
@@ -87,8 +88,13 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
         ] == [(c.model_id, reason.model_dump(mode="json"), c.request_overrides, c.label) for c in configs]
         assert await EvaluationRunService.get_judge_request_overrides(run_id=run_id) == {"max_tokens": 8192}
         references = await EvaluationRunService.list_lab_evaluations(session_id="lab-session")
-        assert [r.model_dump() for r in references] == [
-            {"run_id": run_id, "scope": "attempt", "candidate_ids": ["proposal-a", "proposal-b"]}
+        assert [r.model_dump(exclude_none=True) for r in references] == [
+            {
+                "run_id": run_id,
+                "scope": "attempt",
+                "candidate_ids": ["proposal-a", "proposal-b", "proposal-c", "proposal-d", "proposal-e"],
+                "source_config_fingerprint": "a" * 64,
+            }
         ]
         first = run.questions[0].candidate_attempts[0]
         async with database.async_session_factory() as session, session.begin():

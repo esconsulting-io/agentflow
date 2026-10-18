@@ -28,6 +28,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_user_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import (
+    AgentRuntimeOverrides,
     BaseAgentRequest,
     _existing_chat_response_payload,
     get_agent_registry,
@@ -93,6 +94,7 @@ from framework.extensions.eval_environments import (
 )
 from framework.llm.model_registry import (
     JsonSchemaModelId,
+    LLMGenerationConfig,
     ReasoningConfig,
     ReasoningNotSupportedError,
     SupportedModelId,
@@ -342,6 +344,7 @@ class EvaluationRunCreateRequest(BaseModel):
                 candidate.reasoning.mode,
                 candidate.reasoning.effort,
                 candidate.reasoning.reasoning_budget_tokens,
+                candidate.source_candidate_position,
             )
             for candidate in value
         }
@@ -650,6 +653,7 @@ class EvaluationRunListItemResponse(BaseModel):
     question_set_ids: list[str]
     max_cost_usd: Decimal | None
     judge: EvaluationJudgeResponse
+    source_evaluation: EvaluationLabRunLink | None = None
     first_question: str | None
     question_count: int
     candidate_attempt_count: int
@@ -826,6 +830,7 @@ def _evaluation_run_list_item_response(
         max_cost_usd=run.max_cost_usd,
         judge=_evaluation_judge_response(run.judge),
         first_question=run.first_question,
+        source_evaluation=run.source_evaluation,
         agent_ids=run.agent_ids,
         model_ids=run.model_ids,
         question_count=run.question_count,
@@ -1439,6 +1444,7 @@ async def _execute_evaluation_run(
         raise ValueError("Evaluation job references an attempt outside its run")
 
     judge_request_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=run_id)
+    lab_dispatch = await EvaluationRunService.get_source_evaluation(run_id=run_id)
 
     async def failure_status(
         exc: Exception,
@@ -1643,6 +1649,19 @@ async def _execute_evaluation_run(
                 async with prepare_eval_attempt(preparation) as resources:
                     try:
                         for turn, question_turn in enumerate(question.turns, start=1):
+                            if lab_dispatch is not None:
+                                from framework.services.evaluation_config_integrity import (
+                                    require_configuration_fingerprint,
+                                )
+
+                                try:
+                                    await require_configuration_fingerprint(
+                                        attempt.agent_id,
+                                        current_user.user_id,
+                                        lab_dispatch.get("source_config_fingerprint"),
+                                    )
+                                except ValueError as exc:
+                                    raise _EvaluationChatFailure(str(exc), "validation_error") from exc
                             if turn > 1:
                                 from framework.evals.attempt import verify_eval_attempt
                                 from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
@@ -2047,7 +2066,7 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
 
 async def _run_again_configurations(
     request: EvaluationRunCreateRequest,
-) -> tuple[list[EvaluationModelConfig], dict[str, Any] | None]:
+) -> tuple[list[EvaluationModelConfig], dict[str, Any] | None, dict[str, Any] | None]:
     source = await EvaluationRunService.get_run(run_id=request.source_run_id) if request.source_run_id else None
     if request.source_run_id and source is None:
         raise HTTPException(404, "Original evaluation run was not found")
@@ -2061,21 +2080,56 @@ async def _run_again_configurations(
         else {}
     )
     configurations = []
+    source_link = (
+        EvaluationLabRunLink.model_validate(source.source_evaluation)
+        if source is not None and getattr(source, "source_evaluation", None)
+        else None
+    )
+    linked_candidates = []
     for candidate in request.candidates:
         original = originals.get(candidate.source_candidate_position)
         if candidate.source_candidate_position is not None and (
             original is None or original.agent_id != request.agent_id
         ):
             raise HTTPException(422, "The source configuration must belong to this run and agent")
+        if original is not None:
+            inherited = {
+                **(original.request_overrides if original.request_overrides is not None else {}),
+                "model": candidate.model_id,
+                "reasoning": candidate.reasoning,
+            }
+            try:
+                AgentRuntimeOverrides.model_validate(
+                    {key: value for key, value in inherited.items() if key in AgentRuntimeOverrides.model_fields}
+                )
+                LLMGenerationConfig.model_validate(
+                    {key: value for key, value in inherited.items() if key in LLMGenerationConfig.model_fields}
+                )
+            except ValueError as exc:
+                raise HTTPException(422, f"Inherited settings cannot run with {candidate.model_id}: {exc}") from exc
         configurations.append(
             EvaluationModelConfig(
                 model_id=candidate.model_id,
                 reasoning=candidate.reasoning,
                 request_overrides=original.request_overrides if original is not None else None,
+                label=original.label if original is not None else None,
             )
         )
+        if source_link is not None:
+            if candidate.source_candidate_position is None or candidate.source_candidate_position >= len(
+                source_link.candidate_ids
+            ):
+                raise HTTPException(422, "Select the source draft configuration for every model comparison")
+            linked_candidates.append(source_link.candidate_ids[candidate.source_candidate_position])
     judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=source.id) if source else None
-    return configurations, judge_overrides
+    lineage = None
+    if source_link is not None:
+        if request.use_current_question_sets or request.question_set_ids != source.question_set_ids:
+            raise HTTPException(422, "Keep the tested question snapshots when comparing Lab models")
+        lineage = source_link.model_copy(update={"candidate_ids": linked_candidates}).model_dump(
+            mode="json", exclude_none=True
+        )
+    return configurations, judge_overrides, lineage
 
 
 @router.post("/runs", response_model=EvaluationRunResponse, status_code=202)
@@ -2093,7 +2147,18 @@ async def create_evaluation_run(
     current_user = await get_execution_principal(http_request, current_user)
     await _validate_run_agent(request.agent_id)
     snapshot_questions = await _run_again_questions(request)
-    configurations, judge_overrides = await _run_again_configurations(request)
+    configurations, judge_overrides, lineage = await _run_again_configurations(request)
+    if lineage is not None:
+        from framework.services.evaluation_config_integrity import require_configuration_fingerprint
+
+        try:
+            await require_configuration_fingerprint(
+                request.agent_id,
+                current_user.user_id,
+                lineage.get("source_config_fingerprint"),
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     judge_agent_id, judge = await _evaluation_judge_config(request.judge)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
@@ -2104,6 +2169,7 @@ async def create_evaluation_run(
         run_id = await EvaluationRunService.create_run(
             question_set_ids=request.question_set_ids,
             snapshot_questions=snapshot_questions,
+            source_evaluation=lineage,
             agent_id=request.agent_id,
             candidates=configurations,
             judge_agent_id=judge_agent_id,

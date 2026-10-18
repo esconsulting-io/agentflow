@@ -21,7 +21,10 @@ class EvaluationLabSource(BaseModel):
     judge_reasoning: ReasoningConfig
     judge_max_tokens: int = Field(ge=1)
     runtime_overrides: dict[str, Any]
+    request_overrides: dict[str, Any] = Field(default_factory=dict)
     verdict: dict[str, Any] | None
+    source_config_fingerprint: str | None = None
+    baseline_configuration_verified: bool = False
 
 
 class EvaluationLabRunLink(BaseModel):
@@ -30,8 +33,10 @@ class EvaluationLabRunLink(BaseModel):
     run_id: str
     attempt_id: str
     session_id: str
-    candidate_ids: list[str] = Field(min_length=1, max_length=2)
+    candidate_ids: list[str] = Field(min_length=1, max_length=50)
     scope: Literal["attempt", "question_set"]
+    validation_question_set_ids: list[str] | None = None
+    source_config_fingerprint: str | None = None
 
 
 class EvaluationLabRunReference(BaseModel):
@@ -40,3 +45,5 @@ class EvaluationLabRunReference(BaseModel):
     run_id: str
     scope: Literal["attempt", "question_set"]
     candidate_ids: list[str]
+    validation_question_set_ids: list[str] | None = None
+    source_config_fingerprint: str | None = None

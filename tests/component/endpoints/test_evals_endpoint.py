@@ -156,6 +156,7 @@ def _candidate_attempt(
 @pytest.fixture(autouse=True)
 def _unstarted_attempt_metrics(monkeypatch) -> None:
     monkeypatch.setattr(evals.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value=None))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_source_evaluation", AsyncMock(return_value=None))
     """Run responses read attempt metrics and bulk activity from Postgres; these tests stub runs, so every attempt is
     unstarted and no run is processing a bulk job."""
     unfinished = EvaluationReportMetric(
@@ -591,6 +592,13 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
         question_set_ids=["question-set-1"],
         max_cost_usd=None,
         judge=_JUDGE,
+        source_evaluation={
+            "run_id": "original",
+            "attempt_id": "original-attempt",
+            "session_id": "lab-session",
+            "candidate_ids": ["draft"],
+            "scope": "question_set",
+        },
         first_question="What changed?",
         agent_ids=["agent-a"],
         model_ids=["model-a", "model-b"],
@@ -632,6 +640,7 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
     assert response.json()["runs"][0]["question_count"] == 2
     assert response.json()["runs"][0]["candidate_attempt_count"] == 6
     assert response.json()["runs"][0]["completed_candidate_attempt_count"] == 4
+    assert response.json()["runs"][0]["source_evaluation"]["session_id"] == "lab-session"
     assert response.json()["runs"][0]["first_question"] == "What changed?"
     assert response.json()["runs"][0]["agent_ids"] == ["agent-a"]
     assert response.json()["runs"][0]["model_ids"] == ["model-a", "model-b"]
@@ -693,6 +702,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     create_mock.assert_awaited_once_with(
         question_set_ids=["question-set-missing"],
         snapshot_questions=None,
+        source_evaluation=None,
         agent_id="agent-a",
         candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
@@ -1469,6 +1479,53 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
     assert len(recorded_judges) == 1
     assert recorded_judges[0].status == "failed"
     assert recorded_judges[0].verdict is None
+
+
+@pytest.mark.parametrize("drift_turn", [1, 2])
+async def test_lab_configuration_drift_stops_dispatch_and_resume_before_paid_calls(monkeypatch, drift_turn):
+    from framework.services import evaluation_config_integrity
+
+    attempt = _candidate_attempt()
+    question = _run(attempts=[attempt]).questions[0]
+    question.turns *= 2
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_source_evaluation",
+        AsyncMock(return_value={"source_config_fingerprint": "a" * 64}),
+    )
+    monkeypatch.setattr(
+        evals.EvaluationRunService, "get_work_item_contexts", _work_item_context_loader([attempt], question)
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock(return_value=True))
+    monkeypatch.setattr(evals.EvaluationRunService, "run_cancelled", AsyncMock(return_value=False))
+    recorded = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", recorded)
+    chat = AsyncMock(
+        return_value={
+            "conversation_id": "candidate-conversation",
+            "assistant_message": "Answer",
+            "run_status": "completed",
+        }
+    )
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat)
+    monkeypatch.setattr(evals, "save_results", AsyncMock())
+    guard = AsyncMock(
+        side_effect=[None] * (drift_turn - 1) + [ValueError("The agent or its assigned resources changed")]
+    )
+    monkeypatch.setattr(evaluation_config_integrity, "require_configuration_fingerprint", guard)
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        current_user=_user_principal(),
+        pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
+        ownership=make_batch_job_ownership("job-1"),
+    )
+    assert chat.await_count == drift_turn - 1
+    outcome = recorded.await_args.kwargs["outcome"]
+    assert outcome.status == "failed"
+    assert outcome.error_category == "validation_error"
+    assert outcome.failed_turn == drift_turn
+    assert "assigned resources changed" in outcome.error
 
 
 @pytest.mark.parametrize("cancel_fails", [False, True])

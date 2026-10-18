@@ -38,7 +38,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
     config = EvaluationModelConfig(
         model_id="openai/gpt-5.4-mini",
         reasoning=ReasoningConfig(mode="effort", effort="low"),
-        request_overrides={"temperature": 0, "max_tokens": 2048, "enable_reflection": False},
+        request_overrides={"temperature": 1, "max_tokens": 2048, "enable_reflection": False},
     )
     question = EvaluationQuestionInput(
         turns=[QuestionTurn(question="Read the ticket", expected_answer="Must mention the open issue")],
@@ -82,7 +82,8 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
         )
         frozen = await _run_again_questions(request)
         assert frozen == [question]
-        configurations, judge_overrides = await _run_again_configurations(request)
+        configurations, judge_overrides, lineage = await _run_again_configurations(request)
+        assert lineage is None
         assert configurations[0].request_overrides == config.request_overrides
         assert configurations[0].reasoning.effort == "high"
         assert judge_overrides == config.request_overrides

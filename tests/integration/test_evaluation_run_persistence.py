@@ -1037,6 +1037,7 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
                 judge=_JUDGE,
                 execution_principal=principal,
                 idempotency_key=f"list-scaling-{index}",
+                source_evaluation={"session_id": "lab-list-proof", "scope": "question_set"},
             )
             run_ids.append(run_id)
             run = await EvaluationRunService.get_run(run_id=run_id)
@@ -1071,6 +1072,10 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
             run_ids[0]: (owner_user_id, 1, 1),
             run_ids[1]: (owner_user_id, 3, 1),
         }
+        assert all(
+            run.source_evaluation == {"session_id": "lab-list-proof", "scope": "question_set"}
+            for run in runs if run.id in run_ids
+        )
         assert query_count == 3
     finally:
         if listener_installed and database.engine is not None:

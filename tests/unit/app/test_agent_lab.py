@@ -381,14 +381,14 @@ def test_create_session_rejects_empty_candidate_selection():
         AgentLabCreateSessionRequest(candidate_ids=[])
 
 
-@pytest.mark.parametrize("candidate_ids", [["a"], ["a", "b"], ["a", "b", "c"]])
-def test_create_session_accepts_up_to_three_candidates(candidate_ids):
+@pytest.mark.parametrize("candidate_ids", [["a"], ["a", "b"], ["a", "b", "c", "d", "e", "f"]])
+def test_create_session_accepts_up_to_six_candidates(candidate_ids):
     assert AgentLabCreateSessionRequest(candidate_ids=candidate_ids).candidate_ids == candidate_ids
 
 
-def test_create_session_rejects_more_than_three_candidates():
-    with pytest.raises(ValidationError, match="more than 3 candidates"):
-        AgentLabCreateSessionRequest(candidate_ids=["a", "b", "c", "d"])
+def test_create_session_rejects_more_than_six_candidates():
+    with pytest.raises(ValidationError, match="more than 6 candidates"):
+        AgentLabCreateSessionRequest(candidate_ids=["a", "b", "c", "d", "e", "f", "g"])
 
 
 def test_create_session_accepts_duplicate_candidates_as_distinct_slots():
@@ -879,7 +879,8 @@ async def test_unavailable_candidate_makes_session_read_only_and_blocks_writes(m
 
 
 def test_conversation_to_session_caps_experiments_without_deleting_data():
-    candidates = [_mutation_candidate(candidate_id) for candidate_id in ["main", "research", "records", "renewals"]]
+    ids = ["main", "research", "records", "renewals", "tasks", "email", "meetings"]
+    candidates = [_mutation_candidate(candidate_id) for candidate_id in ids]
     lanes = [
         CandidateConversation(
             candidate_id=candidate.id,
@@ -909,15 +910,10 @@ def test_conversation_to_session_caps_experiments_without_deleting_data():
         available_agent_ids={candidate.agent_id for candidate in candidates[:-1]},
     )
 
-    assert [candidate.id for candidate in session.candidates] == ["main", "research", "records"]
-    assert [lane.candidate_id for lane in session.messages[0].responses] == ["main", "research", "records"]
+    assert [candidate.id for candidate in session.candidates] == ids[:6]
+    assert [lane.candidate_id for lane in session.messages[0].responses] == ids[:6]
     assert session.read_only is True
-    assert [candidate.id for candidate in _stored_candidates(conversation)] == [
-        "main",
-        "research",
-        "records",
-        "renewals",
-    ]
+    assert [candidate.id for candidate in _stored_candidates(conversation)] == ids
 
 
 @pytest.mark.asyncio
@@ -2249,8 +2245,11 @@ async def test_create_seeded_message_scope_always_includes_original_lane(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_create_message_rejects_experiments_over_three_candidates(monkeypatch):
-    candidates = [_mutation_candidate(candidate_id) for candidate_id in ["main", "research", "records", "renewals"]]
+async def test_create_message_rejects_experiments_over_six_candidates(monkeypatch):
+    candidates = [
+        _mutation_candidate(candidate_id)
+        for candidate_id in ["main", "research", "records", "renewals", "tasks", "email", "meetings"]
+    ]
     lanes = [
         CandidateConversation(
             candidate_id=candidate.id,
@@ -2261,8 +2260,12 @@ async def test_create_message_rejects_experiments_over_three_candidates(monkeypa
     conversation = _mutation_conversation(candidates, lanes, seeded=False)
 
     monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._available_agent_lab_agent_ids",
+        AsyncMock(return_value={candidate.agent_id for candidate in candidates}),
+    )
 
-    with pytest.raises(HTTPException, match="cannot run more than 3 candidates") as exc_info:
+    with pytest.raises(HTTPException, match="cannot run more than 6 candidates") as exc_info:
         await create_agent_lab_message(
             AgentLabCreateMessageRequest(message="Do not run an over-cap session"),
             "conv_lab",

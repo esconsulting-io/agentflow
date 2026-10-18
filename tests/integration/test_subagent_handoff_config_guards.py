@@ -564,3 +564,192 @@ async def test_non_main_system_subagent_can_change_parents() -> None:
         assert await SubAgentService.list_parent_agent_ids(child_id) == [parent_b_id]
     finally:
         await _delete_agents(db, [child_id, parent_a_id, parent_b_id])
+
+
+async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_or_adding_unselected_tools() -> None:
+    """Adoption keeps tested private prompt/policy/delegation settings and explicit selection."""
+    from framework.database.migration_models import AgentSubagents, AgentTools, PromptBlock, PromptConfig
+    from framework.guardrails.constants import PII_GUARDRAIL_ID
+
+    db = await get_database()
+    suffix = uuid4().hex
+    parent_id, child_id = f"clone-source-{suffix}", f"clone-child-{suffix}"
+    tool_id, excluded_tool_id = uuid4(), uuid4()
+    created_id = None
+    block_name = f"private_clone_{suffix}"
+    body = "Keep the complete source evidence and confirm task scope."
+    try:
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    Agent(
+                        id=parent_id,
+                        name=f"CloneSource{suffix}",
+                        is_system_agent=False,
+                        voice="default",
+                        style="default",
+                        verbosity="low",
+                        max_turns=17,
+                        keep_messages=9,
+                        additional_context={"policy": "source-policy"},
+                        extra_metadata={"require_approval": True},
+                    ),
+                    Agent(id=child_id, name=f"CloneChild{suffix}", is_system_agent=False),
+                    ToolModel(id=tool_id, name=f"clone_tool_{suffix}", source="custom"),
+                    ToolModel(id=excluded_tool_id, name=f"excluded_clone_tool_{suffix}", source="custom"),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    AgentTools(
+                        agent_id=parent_id, tool_id=tool_id, config={"require_approval": False, "scope": "read-only"}
+                    ),
+                    AgentTools(agent_id=parent_id, tool_id=excluded_tool_id, config={"scope": "must-not-copy"}),
+                    AgentSubagents(
+                        parent_id=parent_id, child_id=child_id, config={"enabled": False, "require_approval": True}
+                    ),
+                ]
+            )
+            await session.commit()
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    PromptBlock(id=uuid4(), name=block_name, owner_agent_id=parent_id, body=body),
+                    PromptConfig(agent_id=parent_id, block_ids=[block_name], configuration_source="tenant_custom"),
+                ]
+            )
+            await session.commit()
+        pii = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
+        async with db.async_session_factory() as session:
+            from framework.guardrails.seeding import seed_default_guardrails_for_agent
+
+            await seed_default_guardrails_for_agent(db, parent_id, session=session, guardrail_ids=[pii["id"]])
+            await session.execute(
+                text(
+                    "UPDATE agent_guardrails SET config = jsonb_build_object('clone-policy', true) "
+                    "WHERE agent_id=:id AND guardrail_slug=:slug"
+                ),
+                {"id": parent_id, "slug": PII_GUARDRAIL_ID},
+            )
+            await session.commit()
+        source = await db.get_agent(parent_id)
+        from framework.services.evaluation_config_integrity import configuration_fingerprint
+
+        source_fingerprint = await configuration_fingerprint(parent_id, "clone-test")
+        stale_name = f"StaleClone{suffix}"
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "UPDATE agent_tools SET config = jsonb_build_object('scope', 'changed') "
+                    "WHERE agent_id=:id AND tool_id=CAST(:tool AS uuid)"
+                ),
+                {"id": parent_id, "tool": str(tool_id)},
+            )
+            await session.commit()
+        with pytest.raises(ValueError, match="assigned resources changed"):
+            await SubAgentService.create_sub_agent(
+                parent_agent_id=parent_id,
+                parent_ids=[],
+                user_id="clone-test",
+                name=stale_name,
+                description="Must not persist",
+                tool_ids=[str(tool_id)],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=[],
+                guardrail_ids=[PII_GUARDRAIL_ID],
+                block_ids=[block_name],
+                clone_source_agent_id=parent_id,
+                clone_source_config_fingerprint=source_fingerprint,
+            )
+        async with db.async_session_factory() as session:
+            assert (
+                await session.execute(text("SELECT count(*) FROM agents WHERE name=:name"), {"name": stale_name})
+            ).scalar_one() == 0
+            await session.execute(
+                text(
+                    "UPDATE agent_tools SET config = "
+                    "jsonb_build_object('require_approval', false, 'scope', 'read-only') "
+                    "WHERE agent_id=:id AND tool_id=CAST(:tool AS uuid)"
+                ),
+                {"id": parent_id, "tool": str(tool_id)},
+            )
+            await session.commit()
+        created = await SubAgentService.create_sub_agent(
+            parent_agent_id=parent_id,
+            parent_ids=[],
+            user_id="clone-test",
+            name=f"CloneAdopted{suffix}",
+            description="Tested candidate",
+            max_turns=23,
+            verbosity="medium",
+            tool_ids=[str(tool_id)],
+            tool_approval_overrides={str(tool_id): True},
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[PII_GUARDRAIL_ID],
+            block_ids=[block_name],
+            clone_source_agent_id=parent_id,
+            clone_source_config_fingerprint=source_fingerprint,
+        )
+        created_id = created.id
+        saved = await db.get_agent(created_id)
+        assert (saved.max_turns, saved.keep_messages, saved.verbosity, saved.additional_context) == (
+            23,
+            9,
+            "medium",
+            {"policy": "source-policy"},
+        )
+        assert saved.metadata["require_approval"] is True
+        async with db.async_session_factory() as session:
+            tools = (
+                await session.execute(
+                    text("SELECT tool_id::text,config FROM agent_tools WHERE agent_id=:id AND is_active=true"),
+                    {"id": created_id},
+                )
+            ).all()
+            assert {row[0]: row[1] for row in tools} == {str(tool_id): {"require_approval": True, "scope": "read-only"}}
+            relations = (
+                await session.execute(
+                    text(
+                        "SELECT parent_id,child_id,config FROM agent_subagents "
+                        "WHERE parent_id=ANY(:ids) AND is_active=true"
+                    ),
+                    {"ids": [parent_id, created_id]},
+                )
+            ).all()
+            assert {(r.parent_id, r.child_id) for r in relations} == {(parent_id, child_id), (created_id, child_id)}
+            assert all(r.config == {"enabled": False, "require_approval": True} for r in relations)
+            blocks = (
+                await session.execute(
+                    text(
+                        "SELECT owner_agent_id,body FROM prompt_blocks "
+                        "WHERE owner_agent_id=ANY(:ids) AND name=:name AND is_active=true"
+                    ),
+                    {"ids": [parent_id, created_id], "name": block_name},
+                )
+            ).all()
+            assert {(r.owner_agent_id, r.body) for r in blocks} == {(parent_id, body), (created_id, body)}
+            policies = (
+                await session.execute(
+                    text(
+                        "SELECT agent_id,instance_id,config FROM agent_guardrails "
+                        "WHERE agent_id=ANY(:ids) AND guardrail_slug=:slug"
+                    ),
+                    {"ids": [parent_id, created_id], "slug": PII_GUARDRAIL_ID},
+                )
+            ).all()
+            assert len(policies) == 2
+            assert policies[0].instance_id != policies[1].instance_id
+            assert all(row.config == {"clone-policy": True} for row in policies)
+        assert await db.get_agent(parent_id) == source
+    finally:
+        await _delete_agents(db, [parent_id, child_id, *([created_id] if created_id else [])])
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("DELETE FROM tools WHERE id=ANY(CAST(:ids AS uuid[]))"),
+                {"ids": [str(tool_id), str(excluded_tool_id)]},
+            )
+            await session.commit()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from typing import Any, Literal
@@ -112,7 +113,7 @@ logger = get_logger()
 _AGENT_LAB_EVENT_KEY = "agent_lab_event"
 _AGENT_LAB_MESSAGE_EVENT = "message"
 _MIN_CANDIDATES = 1
-_MAX_CANDIDATES = 3
+_MAX_CANDIDATES = 6
 _TITLE_MAX_CHARS = 120
 _PROMPT_MAX_CHARS = 20000
 _SESSION_MESSAGE_PART_LIMIT = 100
@@ -370,6 +371,14 @@ class AgentLabPromotionRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=2000)
+    evaluation_run_id: str | None = Field(default=None, min_length=1, max_length=255)
+    candidate_position: int | None = Field(default=None, strict=True, ge=0)
+
+    @model_validator(mode="after")
+    def evaluated_selection(self) -> AgentLabPromotionRequest:
+        if (self.evaluation_run_id is None) != (self.candidate_position is None):
+            raise ValueError("Select both the evaluation run and configuration position")
+        return self
 
     @field_validator("name")
     @classmethod
@@ -1049,6 +1058,16 @@ async def _available_agent_lab_agent_ids() -> set[str]:
 
 
 async def _require_writable_agent_lab_session(conversation: ConversationData) -> None:
+    source = _agent_lab_payload(conversation).get("evaluation_source")
+    if source is not None:
+        from app.endpoints.agent_lab_evaluations import _require_source_unchanged
+
+        payload = _agent_lab_payload(conversation)
+        await _require_source_unchanged(
+            EvaluationLabSource.model_validate(source),
+            payload["source_seed"]["source_agent_id"],
+            conversation.owner_user_id,
+        )
     available_agent_ids = await _available_agent_lab_agent_ids()
     unavailable_candidates = [
         candidate.display_name
@@ -1210,6 +1229,12 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
         from framework.services.evaluation_run_service import EvaluationRunService
 
         result.evaluation_runs = await EvaluationRunService.list_lab_evaluations(session_id=conversation.id)
+        if not result.evaluation_source.baseline_configuration_verified:
+            result.execution_issues.append(
+                "The original run has no saved agent configuration. "
+                "New comparisons check for changes from this Lab session; "
+                "they cannot verify the original agent configuration."
+            )
         if result.source_conversation_id:
             from framework.security.redaction import redact_text, redact_value
 
@@ -1544,6 +1569,36 @@ async def _build_agent_lab_recommendation_evidence(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
+@dataclass(frozen=True)
+class AgentLabResolutionContext:
+    source_agent: AgentConfig
+    tools: list[Any]
+    skills: list[Any]
+    artifacts: list[Any]
+    tool_ids: set[str]
+    skill_ids: set[str]
+    artifact_ids: set[str]
+
+
+async def _load_agent_lab_resolution_context(db: Any, agent_id: str) -> AgentLabResolutionContext:
+    source_agent = await db.get_agent(agent_id)
+    if source_agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source agent not found")
+    tools = await ToolService.list_tools(include_system=True)
+    skills = await db.list_db_skills()
+    artifacts = await db.list_db_artifacts()
+    assignments = await get_active_agent_tool_assignments(db, [agent_id])
+    return AgentLabResolutionContext(
+        source_agent=source_agent,
+        tools=tools,
+        skills=skills,
+        artifacts=artifacts,
+        tool_ids=set(assignments[agent_id].tool_ids) if agent_id in assignments else set(),
+        skill_ids=set(await db.get_skills(agent_id)),
+        artifact_ids=set(await db.get_artifacts(agent_id)),
+    )
+
+
 async def _resolve_agent_lab_effective_config(
     config: AgentLabEffectiveConfig,
     *,
@@ -1551,6 +1606,7 @@ async def _resolve_agent_lab_effective_config(
     agent_id: str,
     tenant_id: str,
     runtime_defaults: dict[str, Any] | None = None,
+    context: AgentLabResolutionContext | None = None,
 ) -> AgentLabEffectiveConfig:
     """Validate one recommendation against the current agent and tenant policy."""
     try:
@@ -1561,17 +1617,8 @@ async def _resolve_agent_lab_effective_config(
             detail=f"Recommendation runtime settings are invalid: {exc}",
         ) from exc
 
-    source_agent = await db.get_agent(agent_id)
-    if source_agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source agent not found")
-
-    tool_catalog = await ToolService.list_tools(include_system=True)
-    skill_catalog = await db.list_db_skills()
-    artifact_catalog = await db.list_db_artifacts()
-    assignments = await get_active_agent_tool_assignments(db, [agent_id])
-    allowed_tool_ids = set(assignments.get(agent_id).tool_ids) if agent_id in assignments else set()
-    allowed_skill_ids = set(await db.get_skills(agent_id))
-    allowed_artifact_ids = set(await db.get_artifacts(agent_id))
+    if context is None:
+        context = await _load_agent_lab_resolution_context(db, agent_id)
 
     def resolve_values(
         values: list[str] | None,
@@ -1599,11 +1646,13 @@ async def _resolve_agent_lab_effective_config(
             )
         return list(values)
 
-    selected_tools = resolve_values(config.selected_tools, tool_catalog, "tools", allowed_tool_ids)
-    selected_skills = resolve_values(config.skills, skill_catalog, "skills", allowed_skill_ids)
-    selected_artifacts = resolve_values(config.artifacts, artifact_catalog, "artifacts", allowed_artifact_ids)
+    selected_tools = resolve_values(config.selected_tools, context.tools, "tools", context.tool_ids)
+    selected_skills = resolve_values(config.skills, context.skills, "skills", context.skill_ids)
+    selected_artifacts = resolve_values(config.artifacts, context.artifacts, "artifacts", context.artifact_ids)
 
-    source_llm_config = dict(runtime_defaults if runtime_defaults is not None else source_agent.llm_config or {})
+    source_llm_config = dict(
+        runtime_defaults if runtime_defaults is not None else context.source_agent.llm_config or {}
+    )
     requested_model = runtime_overrides.model or source_llm_config.get("model")
     if not isinstance(requested_model, str) or not requested_model:
         raise HTTPException(
@@ -1621,7 +1670,7 @@ async def _resolve_agent_lab_effective_config(
     require_json_object = (
         isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_object"
     )
-    require_tools = bool(selected_tools if selected_tools is not None else allowed_tool_ids)
+    require_tools = bool(selected_tools if selected_tools is not None else context.tool_ids)
     try:
         resolved_model = await resolve_tenant_model(
             tenant_id,
@@ -2073,10 +2122,18 @@ async def promote_agent_lab_response(
     if candidate is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab candidate not found")
     evaluated_runtime = None
+    if request.evaluation_run_id is not None and "evaluation_source" not in _agent_lab_payload(conversation):
+        raise HTTPException(status_code=409, detail="This Lab session has no evaluation configuration to select")
     if "evaluation_source" in _agent_lab_payload(conversation):
         from app.endpoints.agent_lab_evaluations import require_evaluated_lab_winner
 
-        evaluated_runtime = await require_evaluated_lab_winner(conversation, candidate_id, response)
+        evaluated_runtime = await require_evaluated_lab_winner(
+            conversation,
+            candidate_id,
+            response,
+            evaluation_run_id=request.evaluation_run_id,
+            candidate_position=request.candidate_position,
+        )
     else:
         runs = await ConversationService.list_runs(
             candidate.conversation_id, message_ids=(response.message_id,), limit=1
@@ -2092,6 +2149,20 @@ async def promote_agent_lab_response(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists")
     parent_agent_id = candidate.parent_agent_id or candidate.agent_id
     effective_config = response.effective_config
+    if evaluated_runtime is not None:
+        from app.endpoints.agent_lab_evaluations import _execution_config
+
+        _, _, evaluated_overrides = _execution_config(
+            EvaluationLabSource.model_validate(_agent_lab_payload(conversation)["evaluation_source"]),
+            response,
+        )
+        effective_config = AgentLabEffectiveConfig(
+            **{
+                key: value
+                for key, value in evaluated_overrides.items()
+                if key in AgentLabEffectiveConfig.model_fields and key != "runtime_overrides"
+            },
+        )
     if effective_config is not None:
         effective_config = await _resolve_agent_lab_effective_config(
             effective_config,
@@ -2112,7 +2183,7 @@ async def promote_agent_lab_response(
             **effective_config.runtime_overrides,
         }
     if evaluated_runtime is not None:
-        effective_runtime = evaluated_runtime.model_dump(exclude_none=True)
+        effective_runtime = {**evaluated_overrides, **evaluated_runtime.model_dump(exclude_none=True)}
     prompt_config_service = await get_prompt_config_service()
     source_prompt_config = await prompt_config_service.get_effective_prompt_config(
         agent_id=candidate.agent_id,
@@ -2213,14 +2284,33 @@ async def promote_agent_lab_response(
         guardrail_ids=await db.get_guardrails(candidate.agent_id),
         llm_config=llm_config,
         memory_policy=memory_policy,
+        **(
+            {
+                key: effective_runtime[key]
+                for key in ("max_turns", "voice", "style", "verbosity")
+                if key in effective_runtime
+            }
+            if evaluated_runtime is not None
+            else {}
+        ),
         enable_reflection=enable_reflection,
         max_reflection_attempts=source_agent.max_reflection_attempts,
         reflection_model=source_agent.reflection_model,
         reflection_criteria=source_agent.reflection_criteria,
-        parent_ids=[parent_agent_id],
+        parent_ids=[] if evaluated_runtime is not None else [parent_agent_id],
         block_ids=block_ids,
         block_mutations=block_mutations or None,
         creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
+        **(
+            {
+                "clone_source_agent_id": candidate.agent_id,
+                "clone_source_config_fingerprint": _agent_lab_payload(conversation)["evaluation_source"][
+                    "source_config_fingerprint"
+                ],
+            }
+            if evaluated_runtime is not None
+            else {}
+        ),
     )
     logger.info(
         f"Promoted Agent Lab response: {session_id}/{candidate_id}",
