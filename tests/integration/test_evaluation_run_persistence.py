@@ -68,6 +68,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.database.migration_models import (
+    Agent,
     Conversation,
     ConversationGrant,
     ConversationPart,
@@ -1376,6 +1377,11 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     """
     budget_context, fence, authority = funded_processing_tenant
     database = await get_database()
+    agent_id = f"eval-source-{uuid4().hex}"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4-mini"})
+        )
     async with database.async_session_factory() as session:
         change = await prepare_funder_policy_change_in_session(
             session, previous=fence, cap_usd=Decimal("0.01"), actor="qa", reason="deny large evaluation requests"
@@ -1559,7 +1565,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             headers={"Idempotency-Key": "failure-isolation"},
             json={
                 "question_set_ids": [question_set.json()["id"]],
-                "agent_id": "agent-a",
+                "agent_id": agent_id,
                 "candidates": [
                     {"model_id": model_id, "reasoning": {"mode": "omitted"}}
                     for model_id in (
@@ -2196,6 +2202,11 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         user_id=owner_user_id, tenant_name=tenant, runtime_budget_context=context
     )
     database = await get_database()
+    agent_id = f"eval-source-{uuid4().hex}"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4-mini"})
+        )
     dispatched: dict[str, object] = {}
     interrupted = asyncio.Event()
     hang_experiment: str | None = None
@@ -2290,7 +2301,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
             headers={"Idempotency-Key": f"run-cap-{uuid4().hex}"},
             json={
                 "question_set_ids": [question_set_id],
-                "agent_id": "agent-a",
+                "agent_id": agent_id,
                 "candidates": [
                     {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
                     {"model_id": "anthropic/claude-sonnet-4-6", "reasoning": {"mode": "omitted"}},
@@ -2484,6 +2495,11 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
     database = await get_database()
+    agent_id = f"eval-source-{uuid4().hex}"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4-mini"})
+        )
     candidate_models: dict[str, str] = {}
     served: list[tuple[str, dict | None]] = []
     # Candidates run concurrently; the HTTP boundary and the budget authority are
@@ -2577,7 +2593,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         if model is not None:
             answer = "The release changed."
             context = SimpleNamespace(
-                conversation_id=conversation_id, call_id=root_call_id, agent_id="agent-a", agent_name="MainAgent"
+                conversation_id=conversation_id, call_id=root_call_id, agent_id=agent_id, agent_name="MainAgent"
             )
             token = current_auth_principal.set(principal)
             try:
@@ -2660,7 +2676,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             headers={"Idempotency-Key": "recorded-provider-charge-unpublished-effort"},
             json={
                 "question_set_ids": [question_set.json()["id"]],
-                "agent_id": "agent-a",
+                "agent_id": agent_id,
                 "candidates": [{"model_id": settled_model, "reasoning": {"mode": "effort", "effort": "low"}}],
             },
         )
@@ -2669,7 +2685,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             headers={"Idempotency-Key": "recorded-provider-charge"},
             json={
                 "question_set_ids": [question_set.json()["id"]],
-                "agent_id": "agent-a",
+                "agent_id": agent_id,
                 "candidates": [
                     {
                         "model_id": model_id,
@@ -2770,6 +2786,11 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
     set_current_tenant(tenant)
     await close_database()
     database = await get_database()
+    agent_id = f"eval-source-{uuid4().hex}"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4-mini"})
+        )
     tenant_llm = get_tenant_llm_service()
     original_policy = await tenant_llm.get_model_policy(tenant)
     candidate_model, judge_model, disabled_model = "openai/gpt-5.4", "openai/gpt-5.4-mini", "openai/gpt-5.4-nano"
@@ -2813,7 +2834,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
         return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
 
     registry = SimpleNamespace(
-        get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()})),
+        get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={agent_id: object()})),
         get_agent_by_name=AsyncMock(
             return_value=SimpleNamespace(
                 _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": judge_model})
@@ -2856,7 +2877,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
                 headers={"Idempotency-Key": "disabled-model"},
                 json={
                     "question_set_ids": [question_set_id],
-                    "agent_id": "agent-a",
+                    "agent_id": agent_id,
                     "candidates": [
                         {"model_id": candidate_model, "reasoning": low},
                         {"model_id": disabled_model, "reasoning": low},
@@ -2873,7 +2894,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
                 headers={"Idempotency-Key": "reasoning-shapes"},
                 json={
                     "question_set_ids": [question_set_id],
-                    "agent_id": "agent-a",
+                    "agent_id": agent_id,
                     "candidates": [
                         {"model_id": candidate_model, "reasoning": low},
                         {"model_id": candidate_model, "reasoning": high},
@@ -2976,6 +2997,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
     finally:
         await set_enabled(set(original_policy.enabled_models))
         async with database.async_session_factory() as session, session.begin():
+            await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.execute(
                 text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), {"owner": owner_user_id}
             )

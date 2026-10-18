@@ -318,3 +318,27 @@ The seeded KB catalog and source inventory each have a two-checkout budget: cata
 one batched agent-assignment lookup, and authorized KB lookup plus one source-inventory query,
 respectively. Both are independent of returned row count. The first local fixture run measured
 two checkouts and two queries for both routes, with all 30 load requests per route successful.
+
+Prompt/context reads load the tenant's committed prompt catalog once per request instead of sharing a
+cross-request TTL cache. Their fixed budgets include that one fresh checkout (four for block reads,
+five for prompt configuration); concurrent readers in a request share a lock and the resulting rows.
+This keeps edits visible across workers without restoring a stale cache to meet an old warm-cache limit.
+
+The eval fixture is a cancelled run created and cancelled before sampling, with no candidate or judge
+provider calls. It supplies the saved question-set/run IDs, and the tool catalog supplies a real mock
+editor ID. Nonempty eval list/detail/report and mock-template reads each take two checkouts, independent
+of the number of questions or attempts: list plus count, run plus batched metrics, or tool catalog plus
+saved-result lookup. The disposable seed also publishes the financial worker's real user-budget baseline
+before traffic, so enforcement diagnostics exercise an initialized authority rather than returning 503.
+
+These extra fixtures and user-budget baseline publication run only for the local dev-bypass database
+with the disposable-run marker set by `run_local.sh`; ordinary and API-only seed targets retain their behavior.
+
+The chat baseline is 52 checkouts, measured against main's 48 with the same stand-in workload.
+The four additional checkouts are bounded correctness work: one fresh prompt-catalog read, one
+fresh guardrail-assignment read, and two checkouts for immediate committed-outcome delivery so a
+settled provider call releases its budget hold promptly. Restoring only the old prompt-row cache
+in an isolated diagnostic reduces 52 to 51, and checkout traces attribute the other three to the
+guardrail plan and accounting delivery. Two-conversation and 200-conversation fixtures both measure
+52; concurrent prompt readers share one catalog read rather than one read per reader. The spending
+caps and the functional/throughput acceptance thresholds are unchanged.

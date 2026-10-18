@@ -18,7 +18,7 @@ from app.endpoints import evals as evals_endpoint
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.migration_models import Conversation
+from framework.database.migration_models import Agent, Conversation
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
@@ -59,6 +59,11 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
     set_current_tenant(tenant)
     await close_database()
     database = await get_database()
+    agent_id = f"eval-source-{uuid4().hex}"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4-mini"})
+        )
     owner_user_id = canonical_test_user_id(f"eval-judge-input-{uuid4().hex}")
     principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=tenant)
     conversation_ids: list[str] = []
@@ -108,7 +113,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
 
     judge_model = "openai/gpt-5.4-mini"
     registry = SimpleNamespace(
-        get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()})),
+        get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={agent_id: object()})),
         get_agent_by_name=AsyncMock(
             return_value=SimpleNamespace(
                 _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": judge_model})
@@ -152,7 +157,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
                 headers={"Idempotency-Key": f"judge-input-{uuid4().hex}"},
                 json={
                     "question_set_ids": question_set_ids,
-                    "agent_id": "agent-a",
+                    "agent_id": agent_id,
                     "candidates": [{"model_id": judge_model, "reasoning": {"mode": "omitted"}}],
                 },
             )
@@ -194,6 +199,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
         assert no_environment["Context"]["entity_aliases"] is None
     finally:
         async with database.async_session_factory() as session, session.begin():
+            await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.execute(
                 text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), {"owner": owner_user_id}
             )

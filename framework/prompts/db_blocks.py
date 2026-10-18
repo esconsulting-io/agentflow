@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import Any
 
@@ -27,6 +28,7 @@ from framework.prompts.scope_policy import can_read_prompt_block
 logger = get_logger()
 
 _REQUEST_CACHE_KEY = "db_prompt_block_rows"
+_REQUEST_LOCK_KEY = "db_prompt_block_rows_locks"
 _PROMPT_BLOCK_ROW_REQUIRED_KEYS = {
     "id",
     "name",
@@ -59,7 +61,9 @@ async def invalidate_db_prompt_block_rows_cache(tenant_id: str) -> None:
     """Refresh later reads in the writing request; new requests always read SQL."""
     cache = current_request_cache.get()
     if cache is not None:
-        cache.get(_REQUEST_CACHE_KEY, {}).pop(tenant_id, None)
+        lock = cache.setdefault(_REQUEST_LOCK_KEY, {}).setdefault(tenant_id, asyncio.Lock())
+        async with lock:
+            cache.get(_REQUEST_CACHE_KEY, {}).pop(tenant_id, None)
 
 
 def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = True) -> dict[str, Any]:
@@ -224,17 +228,20 @@ async def load_db_prompt_blocks(
     empty override set.
     """
     tenant_id = get_current_tenant()
-    rows_by_tenant = ensure_request_cache().setdefault(_REQUEST_CACHE_KEY, {})
+    request_cache = ensure_request_cache()
+    rows_by_tenant = request_cache.setdefault(_REQUEST_CACHE_KEY, {})
+    lock = request_cache.setdefault(_REQUEST_LOCK_KEY, {}).setdefault(tenant_id, asyncio.Lock())
     try:
-        if tenant_id is not None and tenant_id in rows_by_tenant:
-            blocks = rows_by_tenant[tenant_id]
-        else:
-            db = await get_database()
-            rows = await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
-            blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
-            _validate_prompt_block_rows(blocks)
-            if tenant_id is not None:
-                rows_by_tenant[tenant_id] = blocks
+        async with lock:
+            if tenant_id is not None and tenant_id in rows_by_tenant:
+                blocks = rows_by_tenant[tenant_id]
+            else:
+                db = await get_database()
+                rows = await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
+                blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
+                _validate_prompt_block_rows(blocks)
+                if tenant_id is not None:
+                    rows_by_tenant[tenant_id] = blocks
         return filter_db_prompt_blocks_for_agent(
             blocks,
             agent_name,

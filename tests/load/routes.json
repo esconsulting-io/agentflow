@@ -12,9 +12,13 @@
     "^/api/v1/documents/download$"
   ],
   "fixtures": {
+    "mock_tool_id": {"path": "/api/v1/evals/mock-tools", "field": "tool_id"},
     "inventory_kb_id": {"path": "/api/v1/knowledge-bases?search=Load%20test%20source%20inventory", "field": "id"}
   },
   "path_params": [
+    {"pattern": "^/api/v1/evals/mock-tools/", "param": "tool_id", "fixture": "mock_tool_id"},
+    {"pattern": "^/api/v1/evals/", "param": "question_set_id", "fixture": "question_set_id"},
+    {"pattern": "^/api/v1/evals/", "param": "run_id", "fixture": "run_id"},
     {"pattern": "^/api/v1/knowledge-bases/[^/]+/sources$", "param": "id", "fixture": "inventory_kb_id"},
     {"pattern": "^/api/v1/(tenant/)?agents?/", "param": "id", "fixture": "agent_id"},
     {"pattern": "^/api/v1/agents/", "param": "name", "fixture": "agent_name"},

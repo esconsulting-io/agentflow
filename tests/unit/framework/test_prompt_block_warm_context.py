@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import datetime
 from typing import Any
@@ -336,6 +337,7 @@ async def test_prompt_row_edits_reach_the_next_request_without_worker_invalidati
         ) -> list[PromptBlockData]:
             assert include_all_owned is True
             queried_agent_names.append(agent_name)
+            await asyncio.sleep(0)
             return rows
 
     async def _get_database() -> _FakeDB:
@@ -343,7 +345,9 @@ async def test_prompt_row_edits_reach_the_next_request_without_worker_invalidati
 
     monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
-    first = await db_blocks.load_db_prompt_blocks("Agent")
+    current_request_cache.set({})
+    first, *concurrent = await asyncio.gather(*(db_blocks.load_db_prompt_blocks("Agent") for _ in range(8)))
+    assert all(result == first for result in concurrent)
     repeated = await db_blocks.load_db_prompt_blocks("Agent")
     assert [row["body"] for row in first] == ["body"]
     assert repeated == first
@@ -364,6 +368,40 @@ async def test_prompt_row_edits_reach_the_next_request_without_worker_invalidati
     enabled = await db_blocks.load_db_prompt_blocks("Agent")
     assert [row["body"] for row in enabled] == ["new guidance"]
     assert queried_agent_names == [None, None, None]
+
+
+@pytest.mark.asyncio
+async def test_prompt_invalidation_waits_for_an_older_in_flight_read(monkeypatch):
+    rows = [_db_prompt_block("instructions", agents=["Agent"])]
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    reads = 0
+
+    class _FakeDB:
+        async def list_prompt_blocks(self, **_kwargs):
+            nonlocal reads
+            reads += 1
+            snapshot = rows
+            if reads == 1:
+                reading.set()
+                await release.wait()
+            return snapshot
+
+    async def get_database():
+        return _FakeDB()
+
+    monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(db_blocks, "get_database", get_database)
+    current_request_cache.set({})
+    old_read = asyncio.create_task(db_blocks.load_db_prompt_blocks("Agent"))
+    await reading.wait()
+    rows = [rows[0].model_copy(update={"body": "committed guidance"})]
+    invalidation = asyncio.create_task(db_blocks.invalidate_db_prompt_block_rows_cache("tenant-a"))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(old_read, invalidation)
+    assert [row["body"] for row in await db_blocks.load_db_prompt_blocks("Agent")] == ["committed guidance"]
+    assert reads == 2
 
 
 @pytest.mark.asyncio

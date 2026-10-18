@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Code Reviewer
-        uses: esconsulting-io/code-reviewer@04bdd1344122ca834a890dce83041f99f7cbbc0b # UTF-8 artifact/publication fix
+        uses: esconsulting-io/code-reviewer@2d3dd017c00c3b165d6b7842fda2bfdc2b320fd6 # UTF-8 publication and exact-checkout large-diff recovery
         with:
           openrouter_api_key: ${{ secrets.OPENROUTER_API_KEY }}
           github_token: ${{ github.token }}

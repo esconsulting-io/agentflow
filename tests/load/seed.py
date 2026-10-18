@@ -120,6 +120,71 @@ async def seed_source_inventory() -> str:
     return kb.id
 
 
+async def seed_evaluation_reads(agent_id: str) -> dict[str, str]:
+    """Persist an explicitly cancelled run for database-only reads; dispatch no model calls."""
+    from sqlalchemy import select
+
+    from app.middleware.auth0_middleware import _get_dev_user
+    from framework.database.connection import get_async_session
+    from framework.database.migration_models import EvaluationQuestionSet
+    from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
+    from framework.llm.model_registry import ReasoningConfig
+    from framework.services.evaluation_run_service import (
+        EvaluationModelConfig,
+        EvaluationQuestionSetInput,
+        EvaluationRunService,
+    )
+
+    principal = await _get_dev_user()
+    async with get_async_session() as session:
+        question_set_id = await session.scalar(
+            select(EvaluationQuestionSet.id).where(EvaluationQuestionSet.name == "Load test evaluation reads")
+        )
+    if question_set_id is None:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=principal.user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Load test evaluation reads",
+                questions=[
+                    EvaluationQuestionInput(turns=[QuestionTurn(question="Load fixture", expected_answer="Not run")])
+                ],
+            ),
+        )
+    model = EvaluationModelConfig(model_id="anthropic/claude-sonnet-4-6", reasoning=ReasoningConfig())
+    run_id = await EvaluationRunService.create_run(
+        question_set_ids=[question_set_id],
+        agent_id=agent_id,
+        candidates=[model],
+        judge_agent_id=agent_id,
+        judge=model,
+        execution_principal=principal,
+        idempotency_key=f"load-reads-{question_set_id}",
+    )
+    await EvaluationRunService.cancel_run(run_id=run_id)
+    return {"question_set_id": question_set_id, "run_id": run_id}
+
+
+async def seed_user_projection() -> None:
+    """Initialize the same durable user baseline as the deployed financial worker."""
+    from config import settings as config
+    from framework.budget.funder_authority import FunderRedisAuthority
+    from framework.budget.identity import TenantShardIdentity
+    from framework.budget.user_reconciliation import reconcile_users
+    from framework.database.connection import get_async_session, tenant_context
+
+    tenant = os.environ["TENANT"]
+    shard = TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=tenant)
+    async with tenant_context(tenant), FunderRedisAuthority.connect(config.REDIS_URL) as authority:
+        if not await reconcile_users(
+            get_async_session,
+            authority,
+            tenant_id=tenant,
+            shard=shard,
+            period_start=datetime.now(timezone.utc).date().replace(day=1),
+        ):
+            raise RuntimeError("Load-test user budget baseline was not published")
+
+
 async def seed(
     *,
     base_url: str,
@@ -130,12 +195,22 @@ async def seed(
     api_only: bool,
 ) -> dict[str, Any]:
     """Seed the tenant and return the dataset manifest."""
+    local_fixtures = False
+    if not api_only and os.getenv("ENVIRONMENT") == "local" and os.getenv("DEV_AUTH_BYPASS") == "true":
+        from sqlalchemy import text
+
+        from framework.database.connection import get_async_session
+
+        async with get_async_session() as session:
+            marker = await session.scalar(text("SELECT current_setting('agentflow_load.run', true)"))
+        local_fixtures = marker is not None and marker != ""
     inventory_kb_id = None if api_only else await seed_source_inventory()
     created = 0
     seeded_objects = []
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=60) as client:
         agents = (await client.get("/api/v1/agents")).raise_for_status().json()
         agent_id = next(agent["id"] for agent in agents if agent["name"] == agent_name)
+        evaluation_reads = await seed_evaluation_reads(agent_id) if local_fixtures else None
         present = await existing_titles(client)
         for index in range(conversations):
             title = f"{TITLE_PREFIX}{index:04d}"
@@ -163,7 +238,10 @@ async def seed(
 
         # Without an enrolled authority the budget routes answer 503 until the first chat turn.
         (await client.post("/api/v1/admin/budget/prepare")).raise_for_status()
+    if local_fixtures:
+        await seed_user_projection()
     return {
+        "evaluation_reads": evaluation_reads,
         "conversations": conversations,
         "conversations_created_this_run": created,
         "turns_per_conversation": 0 if api_only else turns,
