@@ -161,8 +161,11 @@ def parse_workflow_event_catalog(
                 raise _catalog_error(tool_name, "invalid event.supportedSurfaces")
             if not surfaces.intersection(supported):
                 continue
-            if surface == "automation" and raw_event.get(fields_key) is None:
-                # Not an automation event (no owner-scoped automation filters).
+            if surface == "automation" and (
+                raw_event.get(fields_key) is None or raw_event.get("automationExample") is None
+            ):
+                # Automation support publishes both owner-scoped filter fields
+                # and a ready example. Goal waits have an independent surface.
                 continue
             source = _exact(raw_event.get("source"), "event.source", tool_name)
             event_type = _exact(raw_event.get("eventType"), "event.eventType", tool_name)

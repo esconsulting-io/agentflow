@@ -170,6 +170,14 @@ _CATALOG = {
                             _field("mailbox", "Mailbox", "string", ["eq"], allowedValues=["me"], default="me"),
                             _field("direction", "Direction", "string", ["eq"], allowedValues=["INBOUND", "OUTBOUND"]),
                         ],
+                        "automationExample": {
+                            "kind": "event",
+                            "event_id": "mail.email_received",
+                            "filters": [
+                                {"field": "mailbox", "operator": "eq", "value": "me"},
+                                {"field": "direction", "operator": "eq", "value": "INBOUND"},
+                            ],
+                        },
                         "waitFilterFields": [
                             _field("threadId", "Thread ID", "string", ["eq"]),
                             _field("direction", "Direction", "string", ["eq"], allowedValues=["INBOUND", "OUTBOUND"]),
@@ -251,6 +259,7 @@ async def test_search_workflow_events_serves_automations_and_goal_waits_from_one
     }
     assert field_changed["example"]["filters"][2] == {"field": "to", "operator": "eq", "value": "closedwon"}
     assert email["filter_fields"][0]["default"] == "me"
+    assert email["example"]["event_id"] == "mail.email_received"
     assert "default_filter" not in email
     assert "required field" in automation["filter_contract"]
 
@@ -265,6 +274,19 @@ async def test_search_workflow_events_serves_automations_and_goal_waits_from_one
 
     # One provider read serves both surfaces within the cache window.
     assert catalog_provider.reads == ["search_workflow_events"]
+
+
+@pytest.mark.asyncio
+async def test_automation_requires_a_ready_example_without_hiding_goal_waits(catalog_provider) -> None:
+    partial = json.loads(json.dumps(_CATALOG))
+    del partial["journeyEventCatalog"]["sources"][0]["events"][0]["automationExample"]
+    catalog_provider.response = partial
+
+    automation = await _search(surface="automation")
+    assert automation["event_ids"] == ["mail.email_received"]
+    assert [event["event_id"] for event in automation["events"]] == ["mail.email_received"]
+    goal_wait = await _search(surface="goal_wait")
+    assert goal_wait["event_ids"] == ["syncly.field_changed", "mail.email_received", "mail.goal_only_ping"]
 
 
 @pytest.mark.asyncio
