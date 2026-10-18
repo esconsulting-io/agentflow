@@ -328,3 +328,80 @@ def test_evidence_truncates_large_tool_output_within_the_message_limit() -> None
     kept = truncated.content[: marker.start()]
     assert tool_output.startswith(kept)
     assert int(marker.group(1)) == len(tool_output) - len(kept)
+
+
+@pytest.mark.parametrize("invalid", ["placement", "temperature", "reasoning"])
+async def test_analyst_rejects_unrunnable_output_before_recommendations_are_published(monkeypatch, invalid):
+    from unittest.mock import AsyncMock
+
+    model = "openai/gpt-5.4-mini"
+    block = {"name": "answer_directly", "body": "Use the supplied facts.", "scope": "conversation", "message": "system"}
+    runtime = {"model": model, "temperature": 1.0, "reasoning_effort": "medium"}
+    if invalid == "placement":
+        block["scope"] = "turn"
+    elif invalid == "temperature":
+        runtime["temperature"] = 0.0
+    else:
+        runtime["reasoning_effort"] = "invented"
+    effective = {"runtime_overrides": runtime, "prompt_blocks": [block]}
+    proposal = {
+        "id": "p1",
+        "title": "Answer directly",
+        "hypothesis": "Instructions were missing.",
+        "changes": [
+            {"path": "prompt_blocks", "operation": "add", "value": [block], "rationale": "Use provided facts."}
+        ],
+        "effective_config": effective,
+        "expected_tradeoffs": "More direct answers.",
+    }
+    completion = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"proposals": [proposal]})))]
+        )
+    )
+    monkeypatch.setattr(
+        "framework.services.agent_lab_recommendations.resolve_reflection_model", AsyncMock(return_value=model)
+    )
+    monkeypatch.setattr(
+        "framework.services.agent_lab_recommendations.resolve_tenant_model",
+        AsyncMock(return_value=SimpleNamespace(model=model)),
+    )
+    ServiceRegistry.register("llm_service", SimpleNamespace(create_chat_completion=completion))
+    try:
+        snapshot = build_evidence_snapshot(
+            session_id="lab-1",
+            source_conversation_id="source-1",
+            source_agent_id="agent-1",
+            source_agent_name="Agent",
+            source_user_part_id="user-1",
+            source_assistant_part_id="answer-1",
+            source_assistant_call_id=None,
+            current_agent_config={"llm_config": {"model": model}},
+            source_trace={},
+            feedback=AgentLabFeedback(),
+            messages=[],
+            available_options={"models": [model]},
+        )
+        with pytest.raises(ValueError, match="no recommendations were added"):
+            await recommend_agent_lab_configurations(snapshot, tenant_id="tenant-1")
+        completion.assert_awaited_once()
+    finally:
+        ServiceRegistry.clear()
+
+
+def test_generated_instruction_schema_routes_durable_behavior_and_runtime_accepts_it():
+    from framework.models.inline_prompt_block import InlinePromptBlock
+
+    schema = recommendation_response_format()["json_schema"]["schema"]
+    block_schema = schema["properties"]["proposals"]["items"]["properties"]["effective_config"]["properties"][
+        "prompt_blocks"
+    ]["items"]
+    block = InlinePromptBlock.model_validate(
+        {
+            "name": "answer_directly",
+            "body": "Answer from the supplied facts.",
+            "scope": block_schema["properties"]["scope"]["const"],
+            "message": block_schema["properties"]["message"]["const"],
+        }
+    )
+    assert (block.scope, block.message, block.mode) == ("conversation", "system", "cached")

@@ -632,6 +632,12 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         db=FakeDb(),
         agent_id="agent-1",
         tenant_id="tenant-1",
+        runtime_defaults={
+            "model": "openai/gpt-5.4-mini",
+            "temperature": 1.0,
+            "response_format": response_format,
+            "reasoning": {"mode": "effort", "effort": "medium"},
+        },
     )
 
     assert resolved.runtime_overrides["model"] == "openai/gpt-5.4-mini"

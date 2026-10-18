@@ -15,7 +15,7 @@ from typing import Any, Literal
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.endpoints.conversation_title_generation import (
     generate_title_background,
@@ -42,6 +42,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.llm.model_registry import (
     LLM_CONFIG_KEYS,
+    LLMGenerationConfig,
     build_llm_config,
     get_model_spec,
     supported_reasoning_efforts_payload,
@@ -1490,6 +1491,16 @@ async def _build_agent_lab_recommendation_evidence(
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,
         }
     current_agent_config = source_agent.model_dump(mode="json", exclude_none=True)
+    # Evaluation recommendations must inherit the exact original execution, not
+    # the agent catalog defaults which may since have changed.
+    evaluation_source = payload.get("evaluation_source")
+    if isinstance(evaluation_source, dict):
+        current_agent_config["llm_config"] = {
+            **current_agent_config.get("llm_config", {}),
+            **evaluation_source["runtime_overrides"],
+        }
+        if "reasoning" in evaluation_source["runtime_overrides"]:
+            current_agent_config["llm_config"].pop("reasoning_effort", None)
     current_agent_config.update(
         {
             "prompt_configuration": {
@@ -1539,6 +1550,7 @@ async def _resolve_agent_lab_effective_config(
     db: Any,
     agent_id: str,
     tenant_id: str,
+    runtime_defaults: dict[str, Any] | None = None,
 ) -> AgentLabEffectiveConfig:
     """Validate one recommendation against the current agent and tenant policy."""
     try:
@@ -1591,7 +1603,7 @@ async def _resolve_agent_lab_effective_config(
     selected_skills = resolve_values(config.skills, skill_catalog, "skills", allowed_skill_ids)
     selected_artifacts = resolve_values(config.artifacts, artifact_catalog, "artifacts", allowed_artifact_ids)
 
-    source_llm_config = dict(source_agent.llm_config or {})
+    source_llm_config = dict(runtime_defaults if runtime_defaults is not None else source_agent.llm_config or {})
     requested_model = runtime_overrides.model or source_llm_config.get("model")
     if not isinstance(requested_model, str) or not requested_model:
         raise HTTPException(
@@ -1643,10 +1655,20 @@ async def _resolve_agent_lab_effective_config(
     }
     try:
         build_llm_config(merged_llm_config, field_name="Agent Lab runtime settings")
+        LLMGenerationConfig.model_validate(
+            {key: value for key, value in merged_llm_config.items() if key != "response_format"}
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Recommendation runtime settings are incompatible with the selected model: {exc}",
+            detail=(
+                "These settings cannot run: "
+                + (
+                    exc.errors(include_url=False)[0]["msg"].removeprefix("Value error, ")
+                    if isinstance(exc, ValidationError)
+                    else str(exc)
+                )
+            ),
         ) from exc
 
     try:
@@ -1658,7 +1680,10 @@ async def _resolve_agent_lab_effective_config(
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Recommendation prompt blocks are invalid: {exc}",
+            detail=(
+                "This recommendation has incompatible instruction settings. "
+                "Generate new recommendations or edit its prompt blocks."
+            ),
         ) from exc
 
     return config.model_copy(
@@ -1945,6 +1970,7 @@ async def approve_agent_lab_recommendation(
         db=db,
         agent_id=source_seed.source_agent_id,
         tenant_id=getattr(current_user, "tenant_name", ""),
+        runtime_defaults=payload.get("evaluation_source", {}).get("runtime_overrides"),
     )
     runtime_overrides = AgentRuntimeOverrides.model_validate(effective_config.runtime_overrides)
     next_candidate = next_candidate.model_copy(update={"runtime_overrides": runtime_overrides})
@@ -2072,6 +2098,7 @@ async def promote_agent_lab_response(
             db=db,
             agent_id=candidate.agent_id,
             tenant_id=getattr(current_user, "tenant_name", ""),
+            runtime_defaults=_agent_lab_payload(conversation).get("evaluation_source", {}).get("runtime_overrides"),
         )
     assignments = await get_active_agent_tool_assignments(db, [candidate.agent_id])
     if effective_config is not None and effective_config.selected_tools is not None:

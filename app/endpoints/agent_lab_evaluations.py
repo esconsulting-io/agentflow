@@ -244,7 +244,11 @@ async def evaluate_lab_configurations(
             raise HTTPException(422, "Eval improvements must use configurations of the original agent")
         if response.effective_config is not None:
             resolved = await lab._resolve_agent_lab_effective_config(
-                response.effective_config, db=db, agent_id=candidate.agent_id, tenant_id=current_user.tenant_name
+                response.effective_config,
+                db=db,
+                agent_id=candidate.agent_id,
+                tenant_id=current_user.tenant_name,
+                runtime_defaults=source.runtime_overrides,
             )
             response = response.model_copy(update={"effective_config": resolved})
         try:

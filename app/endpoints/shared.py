@@ -85,6 +85,11 @@ from framework.models.agent_models import (
     ReflectionAttemptCount,
     ReflectionCriteria,
 )
+from framework.models.inline_prompt_block import (
+    PROMPT_BLOCK_BODY_MAX_CHARS,
+    PROMPT_BLOCK_NAME_MAX_CHARS,
+    InlinePromptBlock,
+)
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     PROMPT_CHIP_MAX_ITEMS,
@@ -93,12 +98,9 @@ from framework.models.prompt_chips import (
 )
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
-    default_prompt_block_message,
-    default_prompt_block_mode,
     invalidate_tenant_prompt_block_cache,
     validate_prompt_block_name,
     validate_prompt_block_placement,
-    validate_prompt_mode,
     validate_prompt_tags,
 )
 from framework.prompts.catalog import PromptBlockCatalogItem, PromptTemplateInput
@@ -192,9 +194,7 @@ SESSION_CONTEXT_MAX_ITEMS = 100
 SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
 SESSION_CONTEXT_MAX_KEY_CHARS = 128
 PROMPT_BLOCK_MAX_ITEMS = 25
-PROMPT_BLOCK_BODY_MAX_CHARS = 64_000
 PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
-PROMPT_BLOCK_NAME_MAX_CHARS = 128
 ORIGIN_METADATA_MAX_BYTES = 20_000
 TOOL_ARGUMENTS_MAX_BYTES = 50_000
 # Floor on the per-run HMAC key. Not a strength estimate — callers are expected
@@ -908,51 +908,6 @@ def _add_memory_recall_to_turn(
             user_turn_metadata = {}
         user_turn_metadata["conversation_recall"] = {"count": count_rendered_conversations(conversation_recall_body)}
     return user_turn_metadata
-
-
-class InlinePromptBlock(BaseModel):
-    """Request-time prompt block body supplied by an SDK/client."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
-    description: str | None = Field(default=None, max_length=512)
-    message: Literal["system", "user"] | None = None
-    type: Literal["static"] = "static"
-    mode: Literal["cached", "real_time"] | None = None
-    scope: Literal["conversation", "turn"] | None = None
-    tags: list[str] = Field(default_factory=list)
-    order: int | None = None
-    ttl: int | None = Field(default=None, ge=1, le=3600)
-    body: str = Field(..., max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
-    enabled: bool = True
-
-    @field_validator("name")
-    @classmethod
-    def validate_name(cls, value: str) -> str:
-        return validate_prompt_block_name(value)
-
-    @field_validator("tags")
-    @classmethod
-    def validate_tags(cls, value: list[str]) -> list[str]:
-        return validate_prompt_tags(value)
-
-    @field_validator("body")
-    @classmethod
-    def validate_body(cls, value: str) -> str:
-        if not isinstance(value, str):
-            raise ValueError("'body' must be a string")
-        return value
-
-    @model_validator(mode="after")
-    def apply_prompt_block_defaults(self) -> "InlinePromptBlock":
-        if self.scope is None:
-            self.scope = "turn"
-        if self.message is None:
-            self.message = default_prompt_block_message(self.scope)
-        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.name)
-        self.mode = validate_prompt_mode(self.mode, default=default_prompt_block_mode(self.scope))
-        return self
 
 
 async def _principal_can_submit_system_prompt_blocks(current_principal: AuthenticatedPrincipal) -> bool:

@@ -14,18 +14,25 @@ from config.settings import (
 )
 from framework.database.base import ConversationData
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.model_registry import (
+    LLM_CONFIG_KEYS,
+    LLMGenerationConfig,
+    background_reasoning_for_model,
+    build_llm_config,
+)
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import get_background_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AGENT_LAB_CHANGE_PATHS,
     AgentLabAutoState,
+    AgentLabEffectiveConfig,
     AgentLabEvidenceMessage,
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
     AgentLabRecommendationResult,
 )
+from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import is_sensitive_key, redact_text, redact_value, truncate_text
 from framework.services import ServiceRegistry
@@ -126,7 +133,9 @@ available_options:
   is the problem and the task does not need more reasoning.
 - temperature or top_p: these are alternative sampling controls. Change at
   most one unless the evidence specifically justifies both, and do not use
-  top_p unless the selected model advertises support for it. Lower randomness
+  top_p unless the selected model advertises support for it. Respect the selected
+  model's min_temperature and max_temperature, including fixed temperatures.
+  Omit unchanged sampling settings when changing models. Lower randomness
   for repeatability/instruction fidelity; use higher randomness only when
   variety is the actual goal.
 - max_tokens: increase it when the response was cut off or lacked room to
@@ -153,7 +162,11 @@ available_options:
   likely cause. To revise an existing block, remove its exact block ID with
   prompt_block_removals and add a replacement with a new name; do not duplicate
   an existing block ID. Keep added instructions narrow and directly tied to the
-  hypothesis.
+  hypothesis. Use scope="conversation", message="system", mode="cached" for
+  these durable behavior instructions. At runtime turn-scoped blocks MUST use
+  message="user", never "system"; do not use turn context to change durable
+  agent behavior. Placement fields are runtime contracts, not interchangeable
+  labels.
 - prompt_block_removals: remove an existing block only when its content or
   placement conflicts with the request or demonstrably contributes to the
   failure. Do not remove foundational safety, provenance, or tool-contract
@@ -274,10 +287,10 @@ def recommendation_response_format() -> dict[str, Any]:
         "properties": {
             "name": {"type": "string"},
             "description": {"type": ["string", "null"]},
-            "message": {"type": ["string", "null"], "enum": ["system", "user", None]},
+            "message": {"type": "string", "const": "system"},
             "type": {"type": "string", "enum": ["static"]},
             "mode": {"type": ["string", "null"], "enum": ["cached", "real_time", None]},
-            "scope": {"type": ["string", "null"], "enum": ["conversation", "turn", None]},
+            "scope": {"type": "string", "const": "conversation"},
             "tags": {"type": "array", "items": {"type": "string"}},
             "order": {"type": ["integer", "null"]},
             "ttl": {"type": ["integer", "null"]},
@@ -559,6 +572,29 @@ def _response_text(response: Any) -> str:
     return content
 
 
+def validate_recommendation_configuration(config: AgentLabEffectiveConfig, snapshot: AgentLabEvidenceSnapshot) -> None:
+    """Reject unrunnable analyst output before publishing it as a recommendation."""
+    for block in config.prompt_blocks or []:
+        InlinePromptBlock.model_validate(block)
+    baseline = dict(snapshot.current_agent_config.get("llm_config", {}))
+    changes = {key: value for key, value in config.runtime_overrides.items() if value is not None}
+    if "reasoning_effort" in changes:
+        baseline.pop("reasoning", None)
+    elif "reasoning" in changes:
+        baseline.pop("reasoning_effort", None)
+    merged = {key: value for key, value in {**baseline, **changes}.items() if key in LLM_CONFIG_KEYS}
+    build_llm_config(merged)
+    LLMGenerationConfig.model_validate({key: value for key, value in merged.items() if key != "response_format"})
+    if merged.get("model") not in snapshot.available_options["models"]:
+        raise ValueError("The recommended model is not available")
+    for field in ("selected_tools", "skills", "artifacts"):
+        selected = getattr(config, field)
+        catalog = "tools" if field == "selected_tools" else field
+        allowed = {item["id"] for item in snapshot.available_options.get(catalog, [])}
+        if selected is not None and (len(selected) != len(set(selected)) or not set(selected) <= allowed):
+            raise ValueError(f"The recommended {catalog} are not assigned to this agent")
+
+
 async def recommend_agent_lab_configurations(
     snapshot: AgentLabEvidenceSnapshot,
     *,
@@ -605,9 +641,18 @@ async def recommend_agent_lab_configurations(
         allow_model_policy_fallback=False,
         _resolved_model=resolved_model,
     )
-    result = AgentLabRecommendationResult.model_validate_json(_response_text(response))
-    if len(result.proposals) > 2:
-        raise ValueError("Recommendation analyst returned more than two proposals")
+    try:
+        result = AgentLabRecommendationResult.model_validate_json(_response_text(response))
+        for proposal in result.proposals:
+            validate_recommendation_configuration(proposal.effective_config, snapshot)
+    except ValueError as exc:
+        logger.warning(
+            "Recommendation failed execution validation", data={"reason": redact_text(str(exc), max_chars=512)}
+        )
+        raise ValueError(
+            "The suggested settings could not be used safely, so no recommendations were added. "
+            "Generate new recommendations or compare settings manually."
+        ) from exc
     return result
 
 
