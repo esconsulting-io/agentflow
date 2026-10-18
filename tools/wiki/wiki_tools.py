@@ -11,6 +11,7 @@ from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_value
+from framework.tools.result_serialization import tool_result_fits_history
 from framework.wiki import (
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
@@ -95,10 +96,6 @@ def _format_updated_at(value: datetime) -> str:
     return value.isoformat()
 
 
-def _format_page(path: str, content: str, updated_at: datetime) -> str:
-    return f"path: {path}\nupdated_at: {_format_updated_at(updated_at)}\n\n{content}"
-
-
 @tool(
     name="load_wiki",
     label="Load Wiki",
@@ -108,7 +105,9 @@ def _format_page(path: str, content: str, updated_at: datetime) -> str:
         "list/search; omitting it for read loads home.md. The wiki is synthesized, living knowledge stored as a "
         "markdown page tree. List returns immediate child directories/pages only; use path to progressively explore "
         "one directory at a time and pass next_cursor back as cursor while has_more is true. Use attachments/read_file "
-        "for raw evidence."
+        "for raw evidence. Reads return exact bounded text with offset/next_offset and updated_at. "
+        "Use search to locate a passage, then page the exact content; search snippets are not edit text. "
+        "Pass expected_updated_at on subsequent read pages, and restart if the page changes."
     ),
     tags=["memory", "wiki"],
     group="Memory",
@@ -122,6 +121,9 @@ async def load_wiki(
     query: WikiQuery | None = None,
     cursor: WikiCursor | None = None,
     limit: WikiLimit = 20,
+    offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+    max_chars: Annotated[int, Field(strict=True, ge=1, le=4096)] = 4096,
+    expected_updated_at: WikiExpectedUpdatedAt | None = None,
 ) -> str:
     """
     Args:
@@ -130,8 +132,15 @@ async def load_wiki(
         query: Search term. Required for action="search".
         cursor: Opaque continuation cursor returned by a prior list/search call.
         limit: Maximum list/search rows to return. Must be between 1 and 50.
+        offset: Character offset for a read page; zero for a fresh read.
+        max_chars: Maximum exact content characters in a read page.
+        expected_updated_at: Version from the first read; required when offset is positive.
     """
     inputs = {"action": action, "path": path, "query": query, "cursor": cursor, "limit": limit}
+    if action != "read" and (offset != 0 or max_chars != 4096 or expected_updated_at is not None):
+        _raise_tool_error("load_wiki", "Read paging arguments require action=read.", inputs)
+    if offset > 0 and expected_updated_at is None:
+        _raise_tool_error("load_wiki", "expected_updated_at is required for subsequent read pages.", inputs)
     if action not in WIKI_LOAD_ACTIONS:
         _raise_tool_error("load_wiki", f"action must be one of: {', '.join(WIKI_LOAD_ACTIONS)}.", inputs)
     if action != "search" and query is not None:
@@ -188,7 +197,26 @@ async def load_wiki(
                     is_retryable=False,
                     inputs=_safe_tool_inputs(inputs),
                 )
-            return _format_page(page.path, page.content, page.updated_at)
+            if expected_updated_at is not None and page.updated_at != validate_wiki_expected_updated_at(
+                expected_updated_at
+            ):
+                _raise_tool_error(
+                    "load_wiki", "Wiki page changed; restart at offset=0 without expected_updated_at.", inputs
+                )
+            if offset > len(page.content):
+                _raise_tool_error("load_wiki", "offset exceeds total_chars.", inputs)
+            end = min(offset + max_chars, len(page.content))
+            next_offset = str(end) if end < len(page.content) else "null"
+            result = (
+                f"path: {page.path}\nupdated_at: {_format_updated_at(page.updated_at)}\n"
+                f"offset: {offset}\ntotal_chars: {len(page.content)}\nnext_offset: {next_offset}\n\n"
+                f"{page.content[offset:end]}"
+            )
+            if not tool_result_fits_history(result):
+                _raise_tool_error(
+                    "load_wiki", "Wiki page exceeds the history budget; request smaller max_chars.", inputs
+                )
+            return result
 
         assert query is not None
         search_page = await search_wiki(user_id, query, directory=path, cursor=cursor, limit=validated_limit)
