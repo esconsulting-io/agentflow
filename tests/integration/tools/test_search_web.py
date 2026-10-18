@@ -312,6 +312,42 @@ async def test_search_web_reports_no_results_when_perplexity_finds_nothing(
     }
 
 
+async def test_search_web_keeps_code_literals_out_of_citation_selection(
+    tenants: tuple[str, str],
+    tenant_keys: dict[str, str],
+    perplexity: RecordedPerplexity,
+) -> None:
+    """Code indices must survive and must not displace actual cited evidence at a small result limit."""
+    payload = _recorded("sonar_postgresql_release.json")
+    synthesis = (
+        "Use `values[6]`, literal \\[6], and [6](https://example.com/manual).\n\n"
+        "```python\nvalues[6]\n```\n\nActual release evidence [2]."
+    )
+    payload["choices"][0]["message"]["content"] = synthesis
+    perplexity.reply(200, payload)
+
+    result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("code example"), "limit": 1}))
+
+    assert result["sources"] == [_RELEASE_NOTES_SOURCE]
+    assert result["synthesis"] == synthesis
+
+
+async def test_search_web_skips_a_malformed_source_url_without_losing_valid_evidence(
+    tenants: tuple[str, str],
+    tenant_keys: dict[str, str],
+    perplexity: RecordedPerplexity,
+) -> None:
+    """One malformed scraped URL must not turn an otherwise usable search into an internal error."""
+    payload = _recorded("sonar_postgresql_release.json")
+    payload["search_results"][0]["url"] = "https://[broken"
+    perplexity.reply(200, payload)
+
+    result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("malformed source")}))
+
+    assert result["sources"] == [_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE]
+    assert result["synthesis"] == _POSTGRES_SYNTHESIS_LIMIT_3
+
+
 @pytest.mark.parametrize(
     ("status", "body", "error_type", "is_retryable", "message"),
     [
@@ -383,20 +419,29 @@ async def test_search_web_recovers_when_the_retry_after_a_503_succeeds(
     assert len(perplexity.requests) == 2
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (_recorded("sonar_malformed_shape.json"), "Perplexity returned an unexpected response shape."),
+        ('{"choices":', "Perplexity returned malformed JSON."),
+    ],
+)
 async def test_search_web_fails_loudly_on_a_malformed_provider_body(
     tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     perplexity: RecordedPerplexity,
+    body: dict[str, Any] | str,
+    message: str,
 ) -> None:
     """Fails when a 200 body that breaks the provider contract is reported as an empty search."""
-    perplexity.reply(200, _recorded("sonar_malformed_shape.json"))
+    perplexity.reply(200, body)
 
     error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "PROVIDER_ERROR",
         True,
-        "Perplexity returned an unexpected response shape.",
+        message,
     )
 
 
