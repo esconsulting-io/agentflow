@@ -356,6 +356,17 @@ async def test_get_youtube_transcript_reports_bot_detection_as_blocked(
     )
 
 
+@pytest.mark.parametrize("route", ["player", "timedtext"])
+async def test_transcript_malformed_provider_documents_are_retryable_provider_errors(
+    tenant: str, youtube_web: RecordedYouTubeWeb, route: str
+) -> None:
+    youtube_web.overrides[route] = (200, "not a valid provider document")
+
+    error = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw"}))
+
+    assert (error["error_type"], error["retryable"]) == ("PROVIDER_ERROR", True)
+
+
 async def test_get_youtube_transcript_rejects_a_start_past_the_last_caption(
     tenant: str,
     youtube_web: RecordedYouTubeWeb,
@@ -379,6 +390,7 @@ async def test_get_youtube_transcript_rejects_a_start_past_the_last_caption(
         {"video_url_or_id": "jNQXAC9IVRw", "languages": ["not a code"]},
         {"video_url_or_id": "jNQXAC9IVRw", "max_chars": MAX_YOUTUBE_TRANSCRIPT_CHARS + 1},
         {"video_url_or_id": "jNQXAC9IVRw", "start_seconds": -1},
+        {"video_url_or_id": "https://[broken/"},
     ],
 )
 async def test_get_youtube_transcript_rejects_invalid_arguments_before_calling_youtube(

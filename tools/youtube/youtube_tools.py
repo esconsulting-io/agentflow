@@ -6,10 +6,15 @@ import re
 import threading
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs, urlparse
+from xml.etree.ElementTree import ParseError as XMLParseError
 
 from pydantic import AfterValidator, Field
 from requests import Session
-from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout as RequestsTimeout
+from requests.exceptions import (
+    ConnectionError as RequestsConnectionError,
+    JSONDecodeError as RequestsJSONDecodeError,
+    Timeout as RequestsTimeout,
+)
 from youtube_transcript_api import (
     AgeRestricted,
     FetchedTranscript,
@@ -291,6 +296,13 @@ async def get_youtube_transcript(
             is_retryable=True,
             details={"video_id": video_id},
         ) from exc
+    except (RequestsJSONDecodeError, XMLParseError) as exc:
+        raise _transcript_error(
+            "YouTube returned an invalid transcript response; retry once.",
+            error_type="PROVIDER_ERROR",
+            is_retryable=True,
+            details={"video_id": video_id, "reason": "malformed_provider_document"},
+        ) from exc
     except YouTubeTranscriptApiException as exc:
         raise _transcript_error(
             f"Could not retrieve the YouTube transcript ({type(exc).__name__}).",
@@ -355,7 +367,15 @@ def _extract_video_id(value: str) -> str:
     if YOUTUBE_VIDEO_ID_RE.fullmatch(value):
         return value
 
-    parsed = urlparse(value)
+    try:
+        parsed = urlparse(value)
+    except ValueError as exc:
+        raise ToolError(
+            "video_url_or_id must be a valid YouTube video URL or 11-character video ID",
+            tool_name="get_youtube_transcript",
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        ) from exc
     host = parsed.netloc.lower().removeprefix("www.")
     if host == "youtu.be":
         candidate = parsed.path.strip("/").split("/", 1)[0]
