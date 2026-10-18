@@ -386,6 +386,52 @@ async def test_begin_operation_replay_dedupes_and_conflicts_on_real_rows() -> No
         await _delete_operation(operation_id)
 
 
+@pytest.mark.parametrize(
+    "admitted_policy",
+    [None, {"file": {"image_text": {"version": "pdf-page-v1", "model": "openai/gpt-5.4-mini", "max_pages": 64}}}],
+)
+async def test_upload_replay_retains_admitted_processing_policy_when_server_defaults_change(admitted_policy) -> None:
+    """A delayed identical upload must reuse its receipt and original processing policy."""
+    marker = uuid.uuid4().hex[:10]
+    common = {
+        "tenant_id": TENANT,
+        "actor_id": "integration-seams",
+        "idempotency_key": f"seam-processing-policy-{marker}",
+        "name": f"seam-processing-policy-kb-{marker}",
+        "source_type": "files",
+        "settings": {"chunk_size": None},
+        "runtime_context": {},
+        "manifests": [_manifest(object_key=f"temp/op/{marker}/sources/notes.txt")],
+    }
+    first, created = await begin_operation_with_status(source_processing_config=admitted_policy, **common)
+    assert created
+    operation_id = uuid.UUID(first["id"])
+    try:
+        changed_policy = {
+            "file": {"image_text": {"version": "pdf-page-v1", "model": "openai/gpt-5.4-mini", "max_pages": 32}}
+        }
+        replay, replay_created = await begin_operation_with_status(source_processing_config=changed_policy, **common)
+        assert replay["id"] == first["id"] and not replay_created
+        async with get_async_session() as session:
+            stored_settings = await session.scalar(
+                sa.text("SELECT settings FROM kb_creation_operations WHERE id=:id"), {"id": operation_id}
+            )
+            attempts = await session.scalar(
+                sa.text("SELECT count(*) FROM kb_creation_attempts WHERE operation_id=:id"), {"id": operation_id}
+            )
+        expected = (
+            common["settings"] if admitted_policy is None else {**common["settings"], "source_config": admitted_policy}
+        )
+        assert stored_settings == expected and attempts == 1
+        with pytest.raises(CreationConflictError):
+            await begin_operation_with_status(
+                **{**common, "settings": {"chunk_size": 500}},
+                source_processing_config=changed_policy,
+            )
+    finally:
+        await _delete_operation(operation_id)
+
+
 async def test_scoped_binding_intent_survives_persistence_and_idempotent_replay() -> None:
     """A queued/replayed upload must retain the exact selected owner intent.
 

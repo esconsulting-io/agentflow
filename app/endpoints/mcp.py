@@ -1827,7 +1827,7 @@ async def _discover_mcp_server(
         actor_user_id=current_user.user_id,
     )
     if not provisioned:
-        _invalidate_tool_registry_after_committed_mcp_mutation("mcp discovery")
+        await _invalidate_mcp_provisioning_caches(server.id)
     return await _discovery_response(discovery, server=server)
 
 

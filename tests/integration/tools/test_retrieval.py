@@ -869,3 +869,48 @@ async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(see
         f"Retrieval timed out after {budget} seconds",
     )
     assert budget <= elapsed < budget + 5
+
+
+async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded) -> None:
+    """A copied kb:// locator must exclude competing documents and assigned KBs."""
+    from framework.knowledge.citation_locator import build_kb_document_locator
+
+    document_id = "original/原本"
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, "
+                    "embedding, embedding_dim, source_file, s3_key, created_at, updated_at) "
+                    "SELECT 'source-copy-' || id, kb_id, :document, chunk_index, content, "
+                    "chunk_metadata || jsonb_build_object('document_id', CAST(:document AS text)), "
+                    "embedding, embedding_dim, source_file, s3_key, created_at, updated_at "
+                    "FROM kb_documents WHERE kb_id = :kb"
+                ),
+                {"kb": seeded.kb_a.id, "document": document_id},
+            )
+            await session.commit()
+    source = build_kb_document_locator(seeded.kb_a.id, document_id)
+    broad = _model_view(
+        await _run(seeded, {"query": "warranty", "search_type": "keyword", "limit": 20}, agent_id=seeded.agent_z)
+    )
+    assert len({passage["source"] for passage in broad["results"]}) > 1
+    scoped = _model_view(
+        await _run(seeded, {"query": "warranty", "search_type": "keyword", "source": source}, agent_id=seeded.agent_z)
+    )
+    assert {passage["source"] for passage in scoped["results"]} == {source}
+    assert any("37-month" in chunk["content"] for passage in scoped["results"] for chunk in passage["chunks"])
+    for kb_id in (seeded.kb_b.id, str(uuid.uuid4())):
+        error = _error(
+            await _run(
+                seeded,
+                {"query": "warranty", "source": build_kb_document_locator(kb_id, document_id)},
+                agent_id=seeded.agent_x,
+            )
+        )
+        assert (error["error_type"], error["retryable"], error["error_message"]) == (
+            "NOT_FOUND",
+            False,
+            "Source is outside the selected readable knowledge bases.",
+        )

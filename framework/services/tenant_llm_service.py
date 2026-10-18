@@ -62,6 +62,7 @@ from framework.llm.model_registry import (
     supports_vision,
     validate_json_schema_model_id,
 )
+from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
@@ -119,7 +120,7 @@ _REQUIRED_RATE_CARD_METERS_BY_OPERATION = {
 }
 LLM_KEY_MODES = {"platform", "byo"}
 SUPPORTED_PROVIDER_IDS = frozenset(
-    {"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
+    {"openai", "anthropic", "google", "xai", "cohere", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
 )
 SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 
@@ -162,6 +163,7 @@ def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
 
 
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
+    "cohere": SUPPORTED_RERANK_MODEL_IDS,
     "openai": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openai/")),
     "bedrock": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("bedrock/")),
     "openrouter": frozenset(
@@ -170,7 +172,7 @@ EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
 }
 _PLATFORM_NON_CHAT_MODEL_IDS = frozenset(
     model
-    for model in [*get_supported_model_ids(), DEFAULT_EMBEDDING_MODEL]
+    for model in [*get_supported_model_ids(), *SUPPORTED_RERANK_MODEL_IDS, DEFAULT_EMBEDDING_MODEL]
     if model and get_model_category(model) != "chat"
 )
 __all__ = [
@@ -317,18 +319,19 @@ def resolve_model_access_availability(
     provider_access: "ProviderModelAccess | None" = None,
     require_provider_access: bool = False,
 ) -> ModelAccessAvailability:
-    """Check capability, credential access, and reviewed static embedding rates without billing I/O."""
+    """Check capability, credential access, and reviewed non-chat rates without billing I/O."""
     if get_model_category(model_id) == "chat" and not supports_tools(model_id):
         return ModelAccessAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
-    if get_model_category(model_id) == "embedding" and not requires_exact_provider_cost_receipt(model_id):
+    category = get_model_category(model_id)
+    if category in {"embedding", "rerank"} and not requires_exact_provider_cost_receipt(model_id):
         from framework.billing.code_pricing import code_catalog_rate_card
         from framework.billing.provider_rate_cards import ProviderRateCardPricingError
 
         try:
-            code_catalog_rate_card(model=model_id, provider=get_model_provider(model_id), operation="embedding")
+            code_catalog_rate_card(model=model_id, provider=get_model_provider(model_id), operation=category)
         except (KeyError, ProviderRateCardPricingError):
             return ModelAccessAvailability(
-                False, "No reviewed embedding price is available for this model.", "unavailable"
+                False, f"No reviewed {category} price is available for this model.", "unavailable"
             )
     if provider_access is not None and provider_access.accessible is False:
         return ModelAccessAvailability(
@@ -437,7 +440,10 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     model_ids = {
         model
         for model in model_ids
-        if model in SUPPORTED_EMBEDDING_MODEL_IDS or is_model_catalog_candidate(model) or is_catalog_model(model)
+        if model in SUPPORTED_EMBEDDING_MODEL_IDS
+        or model in SUPPORTED_RERANK_MODEL_IDS
+        or is_model_catalog_candidate(model)
+        or is_catalog_model(model)
     }
     return sort_model_ids_for_display(model_ids)
 

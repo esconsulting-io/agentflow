@@ -53,6 +53,66 @@ async def _empty_ids() -> list[str]:
     return []
 
 
+@pytest.mark.asyncio
+async def test_signed_customer_session_cannot_discover_or_execute_resource_author(configured_runtime, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from agents.main_agent import MainAgent
+    from agents.resource_author_agent import ResourceAuthorAgent
+    from app.endpoints import execution, meta, shared
+
+    main = MainAgent()
+    author = ResourceAuthorAgent()
+    main_id = main.config.id
+    author_id = author.config.id
+    assert main_id is not None and author_id is not None
+    execute = Mock(side_effect=AssertionError("Denied authoring must never execute"))
+    monkeypatch.setattr(author, "run", execute)
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
+    monkeypatch.setattr(
+        meta,
+        "list_agent_catalog",
+        AsyncMock(
+            return_value=[
+                (main, {"id": main_id, "name": main.name}),
+                (author, {"id": author_id, "name": author.name}),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        shared,
+        "get_agent_registry",
+        lambda: SimpleNamespace(
+            get_agent_by_id=AsyncMock(return_value=author),
+        ),
+    )
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
+    app.include_router(meta.router, prefix="/api/v1")
+    app.include_router(execution.router, prefix="/api/v1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        headers = {"Authorization": f"Bearer {exchanged.json()['accessToken']}"}
+        catalog = await client.get("/api/v1/agents", headers=headers)
+        assert catalog.status_code == 200
+        assert catalog.json() == [{"id": main_id, "name": main.name}]
+        denied = await client.post(
+            f"/api/v1/agent/{author_id}/chat",
+            headers=headers,
+            json={
+                "message": "Create a tool",
+                "message_id": "customer-authoring-denied",
+                "stream": False,
+            },
+        )
+        assert denied.status_code == 403, denied.text
+        assert denied.json() == {"detail": "Tenant admin permission required for this agent."}
+    execute.assert_not_called()
+
+
 class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []

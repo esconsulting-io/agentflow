@@ -663,6 +663,12 @@ class AgentFactory:
         return bool(getattr(impl_class, "_inherit_parent_tools", False))
 
     @classmethod
+    def is_admin_only(cls, agent_name: str) -> bool:
+        """Read access restrictions from code, never mutable tenant metadata."""
+        cls.ensure_implementations_registered()
+        return getattr(cls._implementations.get(agent_name), "_admin_only", False) is True
+
+    @classmethod
     def clear_registrations(cls) -> None:
         """
         Clear all registered implementations.

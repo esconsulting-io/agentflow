@@ -17,7 +17,7 @@ from app.endpoints import (
     execution as execution_endpoints,
 )
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
@@ -1791,15 +1791,17 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
 
 
 @pytest.mark.asyncio
-async def test_tool_run_aggregated_events_returns_events_key(test_registry, monkeypatch):
+@pytest.mark.parametrize("selected_scope", [False, True])
+async def test_tool_run_aggregated_events_returns_events_key(test_registry, monkeypatch, selected_scope):
     # Reuse same agent; register a trivial tool that returns a dict
-    from framework.context.tool_context import get_agent_id
+    from framework.context.tool_context import get_agent_id, get_auth_principal
     from framework.tools.tool import Tool
 
     seen: dict[str, str | None] = {}
 
     def simple_tool(x: int = 1) -> dict:
         seen["agent_id"] = get_agent_id()
+        seen["account_id"] = get_auth_principal().runtime_scope_path[-1]["scopeId"] if selected_scope else None
         return {"x": x}
 
     master = Agent(name="MainAgent", description="test2")
@@ -1808,6 +1810,21 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
     master.register_tool(t)
     agent_id = test_registry.register(master)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
+    headers = {"Authorization": "Bearer test-token"}
+    if selected_scope:
+        headers.update(
+            {
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "account-1",
+            }
+        )
+
+        async def resolve_selected_scope(http_request, current_user):
+            assert http_request.headers["x-agentflow-scope-id"] == "account-1"
+            return _runtime_scoped_principal()
+
+        monkeypatch.setattr(direct_run_endpoints, "get_execution_principal", resolve_selected_scope)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1820,7 +1837,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
             json=payload,
-            headers={"Authorization": "Bearer test-token"},
+            headers=headers,
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -1831,6 +1848,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
         assert seen["agent_id"] == "db-agent-tool-test"
+        assert seen["account_id"] == ("account-1" if selected_scope else None)
 
 
 @pytest.mark.asyncio
@@ -1874,7 +1892,11 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry):
+@pytest.mark.parametrize("principal_source", ["signed_runtime", "selected_admin"])
+@pytest.mark.parametrize("denied_resource", ["tool", "integration"])
+async def test_tool_run_direct_rejects_runtime_scope_denial(
+    test_registry, monkeypatch, principal_source, denied_resource
+):
     from framework.tools.tool import Tool
 
     ran = False
@@ -1885,23 +1907,51 @@ async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry
         return {"ok": True}
 
     master = Agent(name="MainAgent", description="scoped direct tool")
-    master.register_tool(Tool(name="scoped_off_tool", description="scoped", func=scoped_off_tool))
+    integration_id = "6e48246f-9b7a-4cd7-9c1d-c8d95575c30f"
+    master.register_tool(
+        Tool(
+            name="scoped_off_tool",
+            description="scoped",
+            func=scoped_off_tool,
+            integration_dependencies=[{"provider_id": integration_id}] if denied_resource == "integration" else None,
+        )
+    )
     agent_id = test_registry.register(master)
     principal = _runtime_scoped_principal(
-        resource_decisions=[_runtime_denial("tool", "scoped_off_tool")],
+        resource_decisions=[
+            _runtime_denial(denied_resource, integration_id if denied_resource == "integration" else "scoped_off_tool")
+        ],
     )
 
-    async def _scoped_user():
-        return principal
+    headers = {"Authorization": "Bearer test-token"}
+    if principal_source == "signed_runtime":
 
-    app.dependency_overrides[get_current_principal] = _scoped_user
+        async def _scoped_user():
+            return principal
+
+        app.dependency_overrides[get_current_principal] = _scoped_user
+    else:
+        headers.update(
+            {
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "account-1",
+            }
+        )
+
+        async def resolve_selected_scope(http_request, current_user):
+            assert http_request.headers["x-agentflow-scope-id"] == "account-1"
+            assert not current_user.runtime_scope_path
+            return principal
+
+        monkeypatch.setattr(direct_run_endpoints, "get_execution_principal", resolve_selected_scope)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/tools/scoped_off_tool/run",
             json={"arguments": {}, "stream": False},
-            headers={"Authorization": "Bearer test-token"},
+            headers=headers,
         )
 
     assert resp.status_code == 404
@@ -1993,26 +2043,83 @@ async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_exec
 
 
 @pytest.mark.asyncio
-async def test_subagent_run_direct_rejects_signed_runtime_scope_denial(test_registry, monkeypatch):
+@pytest.mark.parametrize("principal_source", ["signed_runtime", "selected_admin"])
+async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, monkeypatch, principal_source):
     master = Agent(name="MainAgent", description="scoped direct sub-agent")
     sub_agent = MinimalSubAgent()
     master.register_sub_agent(sub_agent)
     agent_id = test_registry.register(master)
-    monkeypatch.setattr(
-        direct_run_endpoints,
-        "resource_is_enabled_by_runtime_decisions",
-        lambda *_args, **_kwargs: False,
+    principal = _runtime_scoped_principal(
+        resource_decisions=[_runtime_denial("sub_agent", str(sub_agent.id))],
     )
+    headers = {"Authorization": "Bearer test-token"}
+    if principal_source == "signed_runtime":
+
+        async def _scoped_user():
+            return principal
+
+        app.dependency_overrides[get_current_principal] = _scoped_user
+    else:
+        headers.update(
+            {
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "account-1",
+            }
+        )
+
+        async def resolve_selected_scope(http_request, current_user):
+            assert http_request.headers["x-agentflow-scope-id"] == "account-1"
+            assert not current_user.runtime_scope_path
+            return principal
+
+        monkeypatch.setattr(direct_run_endpoints, "get_execution_principal", resolve_selected_scope)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
             json={"message": "run", "message_id": "m_scope_denial", "stream": False, "verbose": False},
-            headers={"Authorization": "Bearer test-token"},
+            headers=headers,
         )
 
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["tools/scoped_tool/run", "subagents/scoped_subagent/run"])
+async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_registry, monkeypatch, route):
+    principal = _runtime_scoped_principal().model_copy(update={"token_use": RUNTIME_SESSION_TOKEN_USE})
+
+    async def signed_user():
+        return principal
+
+    app.dependency_overrides[get_current_principal] = signed_user
+    lookup = AsyncMock(side_effect=AssertionError("Denied selection must not load an agent"))
+    monkeypatch.setattr(direct_run_endpoints, "get_agent_by_id", lookup)
+    body = (
+        {"arguments": {}, "stream": False}
+        if route.startswith("tools/")
+        else {
+            "message": "run",
+            "message_id": "m_scope_override",
+            "stream": False,
+        }
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/api/v1/agent/selected-agent/{route}",
+            json=body,
+            headers={
+                "Authorization": "Bearer test-token",
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "another-account",
+            },
+        )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Runtime session scope cannot be overridden by request headers."
+    lookup.assert_not_awaited()
 
 
 @pytest.mark.asyncio

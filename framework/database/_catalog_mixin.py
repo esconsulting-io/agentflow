@@ -6,6 +6,7 @@ import json
 from typing import Any
 import uuid
 
+from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,7 @@ from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_tool_assignment_service import session_scope
+from framework.skills.frontmatter import validate_skill_frontmatter
 
 logger = get_logger()
 
@@ -59,7 +61,7 @@ class _ContentCatalogMixin:
                         "WITH target AS ("
                         "  SELECT id, name, available, owner_provider, owner_scope_type, owner_scope_id "
                         "  FROM knowledge_bases "
-                        "  WHERE id = CAST(:id AS uuid) AND is_active = true "
+                        "  WHERE id = CAST(:id AS uuid) AND (is_active = true OR source_index_empty = true) "
                         "  FOR UPDATE"
                         "), updated AS ("
                         "  UPDATE knowledge_bases AS kb "
@@ -165,6 +167,7 @@ class _ContentCatalogMixin:
         body: str,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
         is_system_skill: bool = False,
@@ -185,12 +188,15 @@ class _ContentCatalogMixin:
                         "body": body,
                         "tags": json.dumps(list(tags or [])),
                         "required_tools": json.dumps(list(required_tools or [])),
+                        "frontmatter": json.dumps(
+                            validate_skill_frontmatter({} if frontmatter is None else frontmatter)
+                        ),
                         "created_by_user_id": created_by_user_id,
                         "is_system_skill": is_system_skill,
                         "enabled": True,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"tags", "required_tools"}),
+                    jsonb_fields=frozenset({"tags", "required_tools", "frontmatter"}),
                     update_fields=frozenset(
                         {
                             "name",
@@ -198,6 +204,7 @@ class _ContentCatalogMixin:
                             "body",
                             "tags",
                             "required_tools",
+                            "frontmatter",
                             "is_system_skill",
                             "is_active",
                         }
@@ -241,7 +248,7 @@ class _ContentCatalogMixin:
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, "
                             "enabled, "
-                            "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                            "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
                         ),
                         {"id": id},
@@ -251,7 +258,7 @@ class _ContentCatalogMixin:
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, "
                             "enabled, "
-                            "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                            "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
                         ),
                         {"name": name},
@@ -286,6 +293,7 @@ class _ContentCatalogMixin:
         body: str,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
     ) -> dict[str, Any]:
@@ -296,6 +304,7 @@ class _ContentCatalogMixin:
             body=body,
             tags=tags,
             required_tools=required_tools,
+            frontmatter=frontmatter,
             files=files,
             created_by_user_id=created_by_user_id,
             is_system_skill=False,
@@ -309,6 +318,7 @@ class _ContentCatalogMixin:
         body: str | None = None,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        frontmatter: dict[str, JsonValue] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
         expected_revision: int | None = None,
@@ -331,6 +341,10 @@ class _ContentCatalogMixin:
         if required_tools is not None:
             sets.append("required_tools = CAST(:required_tools AS jsonb)")
             params["required_tools"] = json.dumps(list(required_tools))
+
+        if frontmatter is not None:
+            sets.append("frontmatter = CAST(:frontmatter AS jsonb)")
+            params["frontmatter"] = json.dumps(validate_skill_frontmatter(frontmatter))
 
         if not sets and upsert_files is None and delete_file_paths is None:
             return await self.get_db_skill(id=skill_id, include_disabled=True)
@@ -540,8 +554,8 @@ class _ContentCatalogMixin:
         column is retained for schema compatibility; runtime eligibility is
         resolved from the tenant model policy. Effective values, including
         cadence, follow new defaults only until a tenant customizes the
-        guardrail. Runtime participation belongs exclusively to the per-agent
-        assignment.
+        guardrail. Tenant enablement is preserved independently of configuration
+        customization and gates every existing agent assignment.
         """
         try:
             previous = await self.get_db_guardrail(id=id)

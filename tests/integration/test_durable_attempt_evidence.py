@@ -124,6 +124,12 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
                 importlib.import_module("migrations.versions.0253_historical_exclusions").upgrade()
 
         await conn.run_sync(upgrade_historical_exposure)
+
+        def upgrade_enrollment_requests(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0258_funder_enrollment_requests").upgrade()
+
+        await conn.run_sync(upgrade_enrollment_requests)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
     class TestDatabase:
@@ -192,7 +198,7 @@ async def arm(context, *, ceiling=None):
     )
 
 
-async def record(attempt, *, context=None):
+async def record(attempt, *, context=None, model="openai/gpt-5.4-mini"):
     charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="receipt:" + attempt.usage_event_key,
@@ -211,7 +217,7 @@ async def record(attempt, *, context=None):
     return await llm.record_llm_usage_event(
         tenant_id=attempt.tenant_id,
         context=LLMUsageContext(budget_context=context),
-        model="openai/gpt-5.4-mini",
+        model=model,
         input_tokens=10,
         output_tokens=2,
         cached_tokens=0,

@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import os
 import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -21,7 +21,11 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_litellm_credentials,
 )
 
+if TYPE_CHECKING:
+    from framework.services.tenant_llm_service import TenantLLMService
+
 _PROVIDER_LIST_URLS: dict[str, str] = {
+    "cohere": "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000",
     "openai": "https://api.openai.com/v1/models",
     "anthropic": "https://api.anthropic.com/v1/models",
     "xai": "https://api.x.ai/v1/models",
@@ -93,6 +97,20 @@ def _normalize_provider_model_ids(provider: str, payload: Any) -> set[str]:
     if not isinstance(payload, dict):
         return set()
 
+    if provider == "cohere":
+        models = payload.get("models")
+        if not isinstance(models, list) or payload.get("next_page_token") is not None:
+            raise ProviderCredentialValidationError("Cohere model discovery returned an incomplete response")
+        if any(
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("name"), str)
+            or not entry["name"]
+            or entry["name"] != entry["name"].strip()
+            for entry in models
+        ):
+            raise ProviderCredentialValidationError("Cohere model discovery returned invalid model names")
+        return {entry["name"] for entry in models}
+
     if provider == "google":
         models = payload.get("models")
         if not isinstance(models, list):
@@ -152,6 +170,7 @@ _PROVIDER_ENV_KEYS: dict[str, str] = {
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GEMINI_API_KEY",
     "xai": "XAI_API_KEY",
+    "cohere": "COHERE_API_KEY",
     OPENROUTER_PROVIDER_ID: "OPENROUTER_API_KEY",
 }
 
@@ -167,7 +186,7 @@ def _provider_env_api_key(provider: str) -> str | None:
 def _provider_model_list_payload_is_authoritative(provider: str, payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    list_field = "models" if provider == "google" else "data"
+    list_field = "models" if provider in {"google", "cohere"} else "data"
     return isinstance(payload.get(list_field), list)
 
 
@@ -623,3 +642,59 @@ async def assert_model_provider_access(*, tenant_id: str, model_id: str) -> None
     if result is None or result.accessible is not False:
         return
     raise ValueError(result.reason or f"Model '{model_id}' is not accessible with configured provider credentials.")
+
+
+async def resolve_scope_provider_access(
+    service: TenantLLMService,
+    *,
+    tenant_id: str,
+    model_ids: list[str],
+    credential_mode: Literal["platform", "byo"],
+) -> dict[str, ProviderModelAccess]:
+    """Resolve credential-scoped inventory, including exact Bedrock inference targets."""
+    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+    from framework.services.tenant_llm_service import BEDROCK_PROVIDER_ID
+
+    access = await resolve_provider_model_access(
+        tenant_id=tenant_id,
+        model_ids=model_ids,
+        credential_mode=credential_mode,
+        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+    )
+    bedrock_model_ids = [
+        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
+    ]
+    if not bedrock_model_ids:
+        return access
+    try:
+        accessible_ids = await service.get_bedrock_accessible_model_ids(
+            tenant_id,
+            model_ids=bedrock_model_ids,
+            credential_mode=credential_mode,
+            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+        )
+    except (BedrockModelDiscoveryError, RuntimeError, ValueError):
+        access.update(
+            {
+                model_id: ProviderModelAccess(
+                    accessible=None,
+                    reason="Bedrock access could not be verified for this exact inference target.",
+                )
+                for model_id in bedrock_model_ids
+            }
+        )
+        return access
+    access.update(
+        {
+            model_id: ProviderModelAccess(
+                accessible=model_id in accessible_ids,
+                reason=(
+                    None
+                    if model_id in accessible_ids
+                    else "Bedrock did not list this exact inference target for the resolved credentials and region."
+                ),
+            )
+            for model_id in bedrock_model_ids
+        }
+    )
+    return access

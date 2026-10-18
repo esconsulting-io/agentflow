@@ -43,6 +43,35 @@ created_by_user_id, updated_by_user_id, created_at, updated_at
 
 
 class _AgentCatalogMixin:
+    async def remove_main_agent_authoring_assignments(self) -> None:
+        """Retire the former authoring grants in one bounded bootstrap transaction."""
+        from config.settings import MAIN_AGENT_NAME
+        from framework.agents.resource_authoring import AUTHORING_ARTIFACT_TYPES, AUTHORING_SKILL_NAMES
+        from framework.artifacts.defaults import artifact_id_for
+        from framework.skills.defaults import skill_id_for
+
+        async with self.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "UPDATE agent_skills SET is_active = false WHERE is_active = true "
+                    "AND agent_id IN (SELECT id FROM agents WHERE name = :agent_name AND is_system_agent = true) "
+                    "AND skill_id = ANY(CAST(:resource_ids AS uuid[]))"
+                ),
+                {"agent_name": MAIN_AGENT_NAME, "resource_ids": [skill_id_for(name) for name in AUTHORING_SKILL_NAMES]},
+            )
+            await session.execute(
+                text(
+                    "UPDATE agent_artifacts SET is_active = false WHERE is_active = true "
+                    "AND agent_id IN (SELECT id FROM agents WHERE name = :agent_name AND is_system_agent = true) "
+                    "AND artifact_id = ANY(CAST(:resource_ids AS uuid[]))"
+                ),
+                {
+                    "agent_name": MAIN_AGENT_NAME,
+                    "resource_ids": [artifact_id_for(name) for name in AUTHORING_ARTIFACT_TYPES],
+                },
+            )
+            await session.commit()
+
     async def _assert_agent_name_available(
         self,
         session: AsyncSession,
@@ -1031,7 +1060,7 @@ class _AgentCatalogMixin:
         result = await session.execute(
             text(
                 """
-                SELECT g.id::text AS id, g.available_in_catalog,
+                SELECT g.id::text AS id, (g.enabled AND g.available_in_catalog) AS available_in_catalog,
                        EXISTS (
                            SELECT 1
                            FROM agent_guardrails existing
@@ -1244,7 +1273,7 @@ class _AgentCatalogMixin:
                         WHERE g.id = CAST(:guardrail_id AS uuid)
                           AND g.is_active = true
                           AND (
-                              g.available_in_catalog = true
+                              (g.enabled = true AND g.available_in_catalog = true)
                               OR EXISTS (
                                   SELECT 1
                                   FROM agent_guardrails existing
@@ -1311,11 +1340,12 @@ class _AgentCatalogMixin:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "SELECT guardrail_slug AS id, guardrail_slug AS slug, stage, execution_mode, evaluator_type, "
-                        "policy, model, config, replacement_message, cadence "
-                        "FROM agent_guardrails "
-                        "WHERE agent_id = :agent_id AND is_active = true "
-                        "ORDER BY guardrail_slug"
+                        "SELECT a.guardrail_slug AS id, a.guardrail_slug AS slug, a.stage, a.execution_mode, "
+                        "a.evaluator_type, a.policy, a.model, a.config, a.replacement_message, a.cadence, "
+                        "COALESCE(g.enabled, true) AS tenant_enabled "
+                        "FROM agent_guardrails a LEFT JOIN guardrails g ON g.slug = a.guardrail_slug "
+                        "WHERE a.agent_id = :agent_id AND a.is_active = true "
+                        "ORDER BY a.guardrail_slug"
                     ),
                     {"agent_id": agent_id},
                 )

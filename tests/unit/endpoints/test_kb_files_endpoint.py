@@ -182,6 +182,8 @@ async def test_filter_kb_documents_preserves_filter_pagination_and_response_cont
     ]
 
     class _FilterKB:
+        id = "d4e5f6a7-b8c9-0123-defa-345678901234"
+
         def __init__(self) -> None:
             self.calls: list[dict] = []
 
@@ -213,6 +215,7 @@ async def test_filter_kb_documents_preserves_filter_pagination_and_response_cont
     assert kb.calls == [
         {
             "metadata_filters": {"category": "Support"},
+            "denied_resource_ids": [],
             "limit": 2,
             "offset": 4,
             "sort_by": "category",

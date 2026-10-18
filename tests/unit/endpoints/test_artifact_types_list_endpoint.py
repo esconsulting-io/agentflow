@@ -137,10 +137,7 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
     expected_names = (
-        "draft_artifact_renderer",
         "draft_plan",
-        "draft_skill",
-        "draft_tool",
         "html_canvas",
         "magazine",
         "model_council",

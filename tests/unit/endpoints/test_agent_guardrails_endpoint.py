@@ -51,6 +51,7 @@ def _catalog_setting(
         "allowed_models": ["openai/gpt-5.4-mini"] if evaluator_type == "llm" else [],
         "cadence": cadence,
         "enabled": enabled,
+        "mandatory": False,
         "available_in_catalog": available_in_catalog,
         "is_custom": False,
     }

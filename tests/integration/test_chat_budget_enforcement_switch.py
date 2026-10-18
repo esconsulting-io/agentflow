@@ -303,6 +303,7 @@ async def test_missing_authority_never_dispatches_even_when_caps_are_unenforced(
         monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
         monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
         from framework.budget import funder_first_use
 
         monkeypatch.setattr(
@@ -323,6 +324,7 @@ async def test_missing_authority_never_dispatches_even_when_caps_are_unenforced(
             ),
             "context": LLMUsageContext(budget_context=context),
             "operation": operation,
+            "request_params": {"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
         }
         with pytest.raises(llm.BudgetEnforcementUnavailable, match="not enrolled"):
             await llm.arm_provider_dispatch_accounting(**kwargs)

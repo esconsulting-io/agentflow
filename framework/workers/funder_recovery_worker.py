@@ -10,6 +10,7 @@ from typing import Any
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_delivery import deliver_funder_events, recover_funder_reservations
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget, resolve_tenant_budget_context
+from framework.budget.funder_enrollment_requests import reconcile_requested_funders
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
 from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
@@ -126,8 +127,19 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
         )
         enrollment = "unavailable"
     safe_increment("budget.enrollment", tags=[f"tenant:{_tenant_id}", f"outcome:{enrollment}"])
+    # Existing authorities receive recovery before new scoped enrollment, so a
+    # slow scope resolver cannot consume the tenant poll budget ahead of them.
     rollover = await roll_over_due_funders(get_async_session, _authority.get())
     reconciliation = await reconcile_due_funders(get_async_session, _authority.get())
+    try:
+        scoped_enrollment = await reconcile_requested_funders(get_async_session, _authority.get())
+    except Exception as exc:  # noqa: BLE001 - preserve independent recovery on infrastructure failure
+        logger.error(
+            "Scoped budget enrollment unavailable",
+            event="budget.scoped_enrollment.failed",
+            data={"tenant": _tenant_id, "error": redact_text(str(exc))},
+        )
+        scoped_enrollment = {"unavailable": 1}
     try:
         from config import settings as config
 
@@ -151,6 +163,7 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
         )
     return {
         "enrollment": enrollment,
+        "scoped_enrollment": scoped_enrollment,
         "initialization": initialization,
         "users": users,
         "rollover": rollover,

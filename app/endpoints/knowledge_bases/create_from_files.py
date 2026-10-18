@@ -47,6 +47,7 @@ from framework.knowledge.creation_runtime import (
     register_kb_in_registry,
 )
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
+from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
     LLMRateLimitExceeded,
@@ -54,6 +55,7 @@ from framework.llm.litellm_service import (
     UserBudgetExceeded,
 )
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
+from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
@@ -63,7 +65,6 @@ from framework.utils.file_utils import (
     determine_source_type,
     resolve_kb_upload_dir,
     safe_extract_zip,
-    safe_upload_filename,
     save_temp_file,
     save_uploaded_files,
     validate_uploaded_files,
@@ -611,6 +612,14 @@ async def create_kb_from_files(
 
         await validate_uploaded_files(all_files)
 
+        file_source_config: dict[str, Any] = {}
+        if any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
+            try:
+                image_text_config = await default_file_image_text_config(current_user.tenant_name)
+            except TenantModelPolicyError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            file_source_config = {"file": {"image_text": image_text_config.model_dump()}}
+
         # Save uploaded files
         saved_files = await save_uploaded_files(
             all_files,
@@ -636,7 +645,7 @@ async def create_kb_from_files(
                 saved_files,
                 source_type=source_type,
                 operation_id=operation_id,
-                original_filenames=[safe_upload_filename(file_obj.filename) for file_obj in all_files],
+                original_filenames=[cast(str, file_obj.filename) for file_obj in all_files],
             )
             shutil.rmtree(
                 resolve_kb_upload_dir(tenant=current_user.tenant_name, kb_id=str(upload_staging_id)),
@@ -682,6 +691,7 @@ async def create_kb_from_files(
                     name=name,
                     source_type="archive" if archive is not None or archive_bytes is not None else "files",
                     settings=settings,
+                    source_processing_config=file_source_config,
                     manifests=manifests,
                     runtime_context={
                         "tenant_id": current_user.tenant_name,
@@ -778,13 +788,14 @@ async def create_kb_from_files(
             is_public=True,
             created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
+            source_config=file_source_config,
             owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
             kb_id=str(target_kb_id),
         )
 
         # Persist and index the KB (S3 upload + chunking + enrichment + embedding + vector storage)
         # Enrichment happens during chunking if enabled (cached, async)
-        await process_and_index_kb(kb)
+        await process_and_index_kb(kb, original_filenames=[cast(str, file_obj.filename) for file_obj in all_files])
 
         # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)

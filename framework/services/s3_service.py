@@ -9,6 +9,7 @@ API verified: boto3 v1.x
 
 import asyncio
 from collections.abc import Callable
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -31,6 +32,7 @@ from botocore.exceptions import (
 
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.timeout_utils import DEFAULT_TIMEOUTS, run_with_timeout
 
 logger = get_logger()
@@ -771,13 +773,55 @@ class S3Service:
 
     async def _run_upload(self, upload_sync: Callable[[], None]) -> None:
         """Run one blocking upload, naming a missing tenant bucket for what it is."""
+        completion = asyncio.create_task(asyncio.to_thread(upload_sync))
         try:
-            await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+            await asyncio.wait_for(asyncio.shield(completion), timeout=DEFAULT_TIMEOUTS["general"])
+        except (TimeoutError, asyncio.CancelledError):
+            await self._settle_storage_write(completion)
+            raise
         except ClientError as error:
             error_code = str(error.response.get("Error", {}).get("Code", ""))
             if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
                 raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
             raise
+
+    async def upload_bytes_if_absent(self, content: bytes, s3_key: str, *, content_type: str) -> bool:
+        """Create an immutable object; a concurrent winner is never overwritten."""
+        created = True
+
+        def upload_sync() -> None:
+            nonlocal created
+            try:
+                self._get_s3_client().put_object(
+                    Bucket=self.bucket_name, Key=s3_key, Body=content, ContentType=content_type, IfNoneMatch="*"
+                )
+            except ClientError as error:
+                if error.response["Error"]["Code"] != "PreconditionFailed":
+                    raise
+                created = False
+
+        await self._run_upload(upload_sync)
+        return created
+
+    async def download_bytes(self, s3_key: str, *, max_bytes: int) -> bytes:
+        """Read a bounded object and close its stream on every outcome."""
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise ValueError("max_bytes must be a positive integer")
+
+        def read_sync() -> bytes:
+            response = self._get_s3_client().get_object(Bucket=self.bucket_name, Key=s3_key)
+            body = response["Body"]
+            try:
+                if response["ContentLength"] > max_bytes:
+                    raise ValueError("Stored object exceeds its byte limit")
+                content = body.read(max_bytes + 1)
+                if len(content) > max_bytes or len(content) != response["ContentLength"]:
+                    raise ValueError("Stored object has an invalid size")
+                return content
+            finally:
+                body.close()
+
+        return await run_with_timeout(read_sync, timeout_type="general", wrap_errors=False)
 
     async def upload_file(
         self,
@@ -924,8 +968,13 @@ class S3Service:
         def download_sync():
             return self._get_s3_client().download_file(self.bucket_name, s3_key, local_file_path)
 
+        completion = asyncio.create_task(asyncio.to_thread(download_sync))
         try:
-            await run_with_timeout(download_sync, timeout_type="general", wrap_errors=False)
+            try:
+                await asyncio.wait_for(asyncio.shield(completion), timeout=DEFAULT_TIMEOUTS["general"])
+            except (TimeoutError, asyncio.CancelledError):
+                await self._settle_storage_write(completion)
+                raise
         except BaseException:
             if owns_temp_file:
                 try:
@@ -1020,18 +1069,39 @@ class S3Service:
             "metadata": response.get("Metadata", {}),
         }
 
-    async def upload_kb_file(self, kb_id: str, local_file_path: str) -> str:
+    async def upload_kb_file(self, kb_id: str, local_file_path: str, *, original_filename: str | None = None) -> str:
         """Upload a KB source file under knowledge_bases/{kb_id}/ and return its s3_key."""
         from pathlib import Path
 
         filename = Path(local_file_path).name
-        return await self.upload_file(
+        pending = self.start_file_upload(
             local_file_path,
             "knowledge_bases",
             kb_id,
             filename,
-            metadata={"kb_id": kb_id, "original_filename": filename},
+            metadata={
+                "kb_id": kb_id,
+                **({"original_filename": original_filename} if original_filename is not None else {}),
+            },
         )
+        try:
+            return await self.await_file_upload(pending)
+        except (TimeoutError, asyncio.CancelledError):
+            self._observe_abandoned_file_upload(pending)
+            # A creation/update owner may delete this prefix and its local
+            # inputs immediately after this call fails. The blocking transfer
+            # must stop writing first; preserve the original timeout/cancel.
+            await self._settle_storage_write(pending.completion)
+            raise
+
+    async def _settle_storage_write(self, completion: asyncio.Task[None]) -> None:
+        """Drain an owned SDK write before its caller removes storage or local files."""
+
+        async def settle() -> None:
+            with contextlib.suppress(Exception):
+                await completion
+
+        await await_cancellation_safe(settle())
 
     async def list_kb_files(self, kb_id: str) -> list[dict[str, Any]]:
         """List all files for a knowledge base."""

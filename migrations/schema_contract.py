@@ -87,6 +87,10 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_table("funder_authorities", "generation-fenced funder recovery uses explicit SQL"),
     _migration_table("funder_attempt_bindings", "immutable admission enrollment uses explicit SQL"),
     _migration_table("funder_delivery_events", "transactional budget delivery intents use explicit SQL"),
+    _migration_table("funder_enrollment_requests", "trusted scoped enrollment intents use explicit SQL"),
+    _migration_index(
+        "funder_enrollment_requests", "funder_enrollment_requests_due", "bounded enrollment claims use SQL"
+    ),
     _migration_table("funder_policy_changes", "durable authority policy handoffs use explicit SQL"),
     _migration_table("funder_rebuild_runs", "privileged rebuild audit and checkpoints use explicit SQL"),
     _migration_table("llm_request_blobs", "content-addressed request snapshots are raw-SQL storage"),

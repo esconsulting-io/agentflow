@@ -271,26 +271,32 @@ async def get_authorized_kb_from_database(
     request: Request | None | object = _REQUEST_SCOPE_DECISION_REQUIRED,
     write: bool = False,
     require_available: bool = False,
+    management: bool = False,
 ) -> KnowledgeBase:
-    """Load a KB and enforce same-tenant owner/public/admin access."""
+    """Enforce same-tenant owner/public/admin access; management reads never initialize an index."""
     if request is _REQUEST_SCOPE_DECISION_REQUIRED:
         raise TypeError("request= must be provided explicitly for knowledge-base authorization")
     if request is not None and not isinstance(request, Request):
         raise TypeError("request= must be a Request or None")
     selected_scope_path = await knowledge_base_owner_scope_path(request, current_user)
     is_admin = await _is_tenant_admin(current_user)
-    # Always the runtime (connection-only) load. Source-loading here made every
+    # Search callers use the runtime (connection-only) load. Source-loading here made every
     # write-authorized request (PUT, update-files, reindex submit) synchronously
     # re-chunk and re-embed from the local staging directory whenever the KB's
     # cache fingerprint had changed — a latency and cost hazard that also
     # depends on staging files existing on the serving replica. Mutating
     # operations own their source loading explicitly (``add_content`` and
     # ``_rebuild_with_source_paths`` construct their own sources).
-    kb = await get_kb_from_database(
-        kb_id,
-        include_unavailable=write or is_admin,
-        load_source=False,
-    )
+    if management:
+        kb = await load_knowledge_base_without_initialization(kb_id, include_unavailable=True, include_empty=True)
+        if kb is None:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    else:
+        kb = await get_kb_from_database(
+            kb_id,
+            include_unavailable=write or is_admin,
+            load_source=False,
+        )
     resolved_kb_id = str(getattr(kb, "id", None) or kb_id)
     if not await selected_scope_allows_knowledge_base(
         request,
@@ -309,6 +315,8 @@ async def get_authorized_kb_from_database(
     ):
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if require_available and not kb.available:
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    if management and not kb.available and not (write or is_admin or kb.created_by_user_id == current_user.user_id):
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if write:
         allowed = (kb.created_by_user_id is not None and kb.created_by_user_id == current_user.user_id) or is_admin
@@ -335,7 +343,7 @@ async def get_authorized_kb_for_deletion(
     if request is not None and not isinstance(request, Request):
         raise TypeError("request= must be a Request or None")
     selected_scope_path = await knowledge_base_owner_scope_path(request, current_user)
-    kb = await load_knowledge_base_without_initialization(kb_id)
+    kb = await load_knowledge_base_without_initialization(kb_id, include_empty=True)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     resolved_kb_id = str(getattr(kb, "id", None) or kb_id)
