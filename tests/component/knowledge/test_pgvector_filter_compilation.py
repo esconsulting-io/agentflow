@@ -283,9 +283,9 @@ def test_exists_checks_top_level_and_legacy_custom_metadata(db: PGVectorDB):
     where, params = db._compile_filters({"team": {"$exists": True}})
 
     assert where == (
-        "((chunk_metadata ? $1::text OR "
+        "(COALESCE((chunk_metadata ? $1::text OR "
         "(jsonb_typeof(chunk_metadata->'custom') = 'object' "
-        "AND (chunk_metadata->'custom') ? $1::text)))"
+        "AND (chunk_metadata->'custom') ? $1::text)), FALSE))"
     )
     assert params == ["team"]
 
