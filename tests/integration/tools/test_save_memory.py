@@ -7,11 +7,17 @@ LiteLLM transport boundary.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
+import threading
 from typing import Any
 
+import httpx
+import litellm
 import pytest
 import sqlalchemy as sa
 
@@ -40,6 +46,58 @@ pytestmark = [
 # The autouse clean_test_environment fixture clears REDIS_URL for each test; restarting the admission pool inside a
 # test restores the URL the module-scoped pool was opened with.
 _REDIS_URL = os.environ.get("REDIS_URL")
+
+
+class UnavailableEmbeddingProvider:
+    """Count every real HTTP attempt, including retries inside provider SDKs."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        provider = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                provider.requests.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+                body = json.dumps({"error": {"message": "provider unavailable", "type": "server_error"}}).encode()
+                self.send_response(503)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return None
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base_url = f"http://127.0.0.1:{self._server.server_address[1]}/v1"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
+@asynccontextmanager
+async def _unavailable_provider() -> AsyncIterator[UnavailableEmbeddingProvider]:
+    stub = UnavailableEmbeddingProvider()
+    stub.start()
+    previous = litellm.aclient_session
+    client = httpx.AsyncClient()
+    litellm.aclient_session = client
+    litellm.in_memory_llm_clients_cache.flush_cache()
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("OPENAI_BASE_URL", stub.base_url)
+            yield stub
+    finally:
+        litellm.aclient_session = previous
+        litellm.in_memory_llm_clients_cache.flush_cache()
+        await client.aclose()
+        stub.stop()
 
 
 async def _rows(tenant: Tenant) -> list[dict[str, Any]]:
@@ -248,3 +306,34 @@ async def test_rows_written_before_the_result_change_are_recalled(tenant: Tenant
         "kind": "core",
         "scope": "user",
     }
+
+
+async def test_archival_save_makes_one_provider_attempt_when_the_provider_is_down(tenant: Tenant) -> None:
+    content = "Codename is BLUEHERON."
+    async with _unavailable_provider() as stub:
+        error = tool_error(await tenant.run(save_memory, {"content": content, "kind": "archival"}))
+
+    assert len(stub.requests) == 1
+    [request] = stub.requests
+    assert (request["input"], request["dimensions"]) == ([content], MEMORY_EMBEDDING_DIM)
+    assert error["error_type"] == "ServiceUnavailableError"
+    assert tenant.provider.requests == []
+    assert await _rows(tenant) == []
+
+
+async def test_recall_makes_one_provider_attempt_and_degrades_to_keyword_when_the_provider_is_down(
+    tenant: Tenant,
+) -> None:
+    content = "Project BLUEHERON launches in March."
+    memory_id = _saved_id(
+        tool_result(await tenant.run(save_memory, {"content": content, "kind": "archival"})), "Memory saved."
+    )
+    async with _unavailable_provider() as stub:
+        recalled = json.loads(tool_result(await tenant.run(recall_memory, {"query": "BLUEHERON"})))
+
+    assert len(stub.requests) == 1
+    assert stub.requests[0]["input"] == ["BLUEHERON"]
+    assert recalled["search"] == "keyword_only"
+    assert [(item["id"], item["content"], item["kind"]) for item in recalled["memories"]] == [
+        (memory_id, content, "archival")
+    ]

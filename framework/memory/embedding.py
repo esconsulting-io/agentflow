@@ -20,7 +20,8 @@ from framework.services.tenant_llm_service import resolve_tenant_litellm_credent
 MEMORY_EMBEDDING_DIM = DEFAULT_EMBEDDING_DIMENSION
 MEMORY_EMBEDDING_MODEL = DEFAULT_EMBEDDING_MODEL
 # Memory embeds one short text per request inside a user's turn, so a slow provider must fail fast rather than hold
-# the turn until the 300 s tool timeout. The provider client does not retry; the failure reaches the caller.
+# the turn until the 300 s tool timeout. Setting this timeout makes the embedder send each request exactly once (no
+# LiteLLM or OpenAI SDK retry), so a failing provider costs one request and at most this many seconds.
 MEMORY_EMBEDDING_TIMEOUT_SECONDS = 10.0
 
 _embedder: LiteLLMEmbedder | None = None
