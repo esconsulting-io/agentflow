@@ -80,7 +80,7 @@ ConversationBound = Annotated[
         "excluded (use search_current_conversation for it). Matching is Postgres full-text on word stems, not "
         "semantic: any term can match and conversations containing all terms rank first, so pass 2-5 distinctive "
         "terms (names, codenames, numbers), not common words. Returns up to 3 sections, each headed "
-        '`[Conversation] title="..." id="..."` with about 5 records either side of the best match as '
+        '`[Conversation] id="..." title="..."` with about 5 records either side of the best match as '
         "`[seq:N | Role]` lines (the match line tagged `| match`, showing the record or, for a long record, an "
         "excerpt around the hit), plus `[more_matches_omitted]` when more conversations matched; otherwise "
         "'No matching past conversations.'. For time-scoped requests pass start_datetime/end_datetime as ISO 8601 "
@@ -139,7 +139,10 @@ async def search_past_conversations(
             error_type="VALIDATION_ERROR",
         )
 
-    settings = await SettingsService().get_settings(user_id)
+    try:
+        settings = await SettingsService().get_settings(user_id)
+    except SQLAlchemyError as e:
+        raise _recall_failed(e) from e
     if not settings["capabilities"]["memoryEnabled"]:
         raise ToolError(
             "Memory is turned off in the user's settings, so past conversations can't be searched. "

@@ -233,7 +233,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `[omitted: …]` / `[more_matches_omitted: …]`. Failures are typed: `CONVERSATION_NOT_FOUND`, `MISSING_CONTEXT`,
   `MEMORY_DISABLED`, and retryable `CONVERSATION_RECALL_FAILED` (never the empty-result sentinel).
   `read_conversation` returns the same opaque `CONVERSATION_NOT_FOUND` for unknown ids and other agents' or users'
-  conversations, reads the root thread only, honours Memory-off for past conversations, renders whole records in
+  conversations, reads the root thread (or only the current delegated thread), honours Memory-off for past conversations, renders whole records in
   ~12K-char pages, and ends each page with `[end_of_conversation]`, `[next_seq: N]`, or
   `[next_seq: N, part_offset: M]` when a record longer than a page continues.
 

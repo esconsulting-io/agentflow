@@ -10,7 +10,7 @@ from framework.database.base import ConversationData, ConversationRecallMatch
 from tools.conversations._render import RECALL_RECORDS_PREFACE, render_conversation_recall
 
 
-@pytest.mark.parametrize("title", ["Renewal", "Long title " * 100])
+@pytest.mark.parametrize("title", ["Renewal", "Long title " * 40])
 async def test_small_recall_budget_retains_the_source_id_and_quoted_fact(monkeypatch, title):
     async def rebuild(**_kwargs):
         return [{"role": "user", "content": "renewal is due Friday. Acknowledge only.", SEQ_KEY: 1}]

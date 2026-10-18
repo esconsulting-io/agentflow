@@ -902,3 +902,91 @@ async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: T
     page = _result(await _run(read_conversation, {"target_conversation_id": own}, tenant, user=user))
     assert "The final approver is Mira." in page and page.endswith("[end_of_conversation]")
     assert excluded == [] and disabled is None
+
+
+async def test_current_search_bounds_one_large_merged_window(tenant: Tenant) -> None:
+    """Dense matches must not turn one merged window into an unbounded tool result."""
+    user = _user_id("dense-budget")
+    special = {seq: ("user", f"Ordinary context {seq}. " + "x" * 640) for seq in range(21)}
+    special.update({seq: ("user", f"Nimbus checkpoint {seq}. " + "x" * 640) for seq in (2, 6, 10, 14, 18)})
+    conversation_id = await _seed_conversation(tenant, user, "Dense" * 100, special, 21)
+
+    body = _result(await _search_current(tenant, "Nimbus checkpoint", conversation_id, user))
+
+    assert len(body) <= 6_000
+    assert f'[Conversation] id="{conversation_id}"' in body
+    assert "Nimbus checkpoint" in body and "| match]" in body
+    assert "[omitted:" in body and "read_conversation(" in body
+
+
+async def test_current_search_drill_in_reads_only_the_delegated_thread(tenant: Tenant) -> None:
+    """The child must be able to read a search hit without gaining access to root records."""
+    user = _user_id("delegated-drill")
+    conversation_id = await _conversation(tenant, "Root and delegate", owner=user)
+    await _user(tenant, conversation_id, 0, "Root private planning")
+    await _part(
+        tenant,
+        conversation_id,
+        10,
+        AGENT_TEXT_PART_TYPE,
+        content="Nimbus delegated fact. " + "z" * 900,
+        parent_call_id="delegate_1",
+        root_call_id="root_1",
+        call_id="delegate_1",
+    )
+    await _part(
+        tenant,
+        conversation_id,
+        11,
+        AGENT_TEXT_PART_TYPE,
+        content="Sibling private planning",
+        parent_call_id="delegate_2",
+        root_call_id="root_1",
+        call_id="delegate_2",
+    )
+    runtime = {
+        "conversation_id": conversation_id,
+        "agent": tenant.other_agent,
+        "parent_call_id": "delegate_1",
+        "root_call_id": "root_1",
+    }
+    body = _result(await _search_current(tenant, "Nimbus delegated", user=user, **runtime))
+    assert f'id="{conversation_id}"' in body and "read_conversation from_seq=10" in body
+
+    page = _result(
+        await _run(
+            read_conversation, {"target_conversation_id": conversation_id, "from_seq": 10}, tenant, user=user, **runtime
+        )
+    )
+    assert "Nimbus delegated fact. " + "z" * 900 in page
+    assert "Root private planning" not in page and "Sibling private planning" not in page
+    whole_thread = _result(
+        await _run(read_conversation, {"target_conversation_id": conversation_id}, tenant, user=user, **runtime)
+    )
+    assert "Root private planning" not in whole_thread and "Sibling private planning" not in whole_thread
+    assert "Nimbus delegated fact." in whole_thread
+
+
+@pytest.mark.parametrize("reader", ["read", "past"])
+async def test_conversation_readers_return_typed_settings_outages(tenant: Tenant, reader: str) -> None:
+    """A failed prerequisite SQL lookup must not expose SQL text in a generic execution error."""
+    user = _user_id("settings-outage")
+    conversation_id = await _acme_conversation(tenant, user)
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(text("ALTER TABLE user_settings RENAME TO unavailable_user_settings"))
+            await session.commit()
+        try:
+            events = (
+                await _run(read_conversation, {"target_conversation_id": conversation_id}, tenant, user=user)
+                if reader == "read"
+                else await _search_past(tenant, {"query": "Acme renewal"}, user)
+            )
+        finally:
+            async with db.async_session_factory() as session:
+                await session.execute(text("ALTER TABLE unavailable_user_settings RENAME TO user_settings"))
+                await session.commit()
+    error = _error(events)
+    assert (error["error_type"], error["retryable"]) == ("CONVERSATION_RECALL_FAILED", True)
+    assert "SELECT" not in str(error) and "unavailable_user_settings" not in str(error)

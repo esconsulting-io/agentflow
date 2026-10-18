@@ -106,7 +106,11 @@ async def search_current_conversation(
     except SQLAlchemyError as e:
         raise _recall_failed(e) from e
     if not matches:
-        if not await verify_conversation_access(conversation_id, user_id, required_access_level="viewer"):
+        try:
+            has_access = await verify_conversation_access(conversation_id, user_id, required_access_level="viewer")
+        except SQLAlchemyError as e:
+            raise _recall_failed(e) from e
+        if not has_access:
             raise ToolError(
                 "Conversation not found.",
                 tool_name=_TOOL_NAME,

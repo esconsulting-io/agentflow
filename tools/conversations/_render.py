@@ -560,6 +560,35 @@ def _render_window_group(parts: list[Any], group: _WindowGroup, snippets: dict[i
     return "\n".join(lines)
 
 
+def _fit_current_group(
+    parts: list[Any], group: _WindowGroup, snippets: dict[int, str], *, anchor_seq: int, max_chars: int
+) -> str:
+    """Keep a bounded contiguous window around the best hit, preserving loaded tool pairs."""
+    anchor = next(index for index in range(group.start, group.end + 1) if parts[index].seq == anchor_seq)
+    partners = _pair_partner_indexes(parts)
+    start, end = _extend_to_tool_pairs(partners, anchor, anchor)
+    kept = _WindowGroup(start, end, group.best_rank, group.anchor_seqs)
+    block = _render_window_group(parts, kept, snippets)
+    if len(block) > max_chars:
+        # An unusually wide tool block can itself exceed the budget. Show the
+        # complete match excerpt, and explicitly route to the paged reader.
+        record = part_record(parts[anchor])
+        line = _anchor_line(record, snippets[anchor_seq]) if record is not None else ""
+        return line if len(line) <= max_chars else ""
+    while kept.start > group.start or kept.end < group.end:
+        if kept.start > group.start and (kept.end == group.end or anchor - kept.start <= kept.end - anchor):
+            start, end = kept.start - 1, kept.end
+        else:
+            start, end = kept.start, kept.end + 1
+        start, end = _extend_to_tool_pairs(partners, start, end)
+        candidate = _WindowGroup(start, end, group.best_rank, group.anchor_seqs)
+        expanded = _render_window_group(parts, candidate, snippets)
+        if len(expanded) > max_chars:
+            break
+        kept, block = candidate, expanded
+    return block
+
+
 async def render_current_conversation_recall(
     matches: list[ConversationRecallMatch],
     *,
@@ -569,8 +598,8 @@ async def render_current_conversation_recall(
     """Render merged ±2-part windows around current-conversation FTS matches.
 
     Each group renders in seq order; groups are ordered by their best anchor
-    rank and added whole while they fit ``max_total_chars``. The best group is
-    always shown; groups left out are announced with an ``[omitted: …]`` line.
+    rank and added whole while they fit ``max_total_chars``. An oversized best
+    group shrinks around its best anchor; all omissions carry a paged-read hint.
     """
     from framework.services.conversation_service import ConversationService
 
@@ -585,31 +614,60 @@ async def render_current_conversation_recall(
         parent_call_id=parent_call_id,
     )
     groups = _current_window_groups(parts, matches)
+    if not groups:
+        return ""
     snippets = {match.anchor_seq: match.snippet for match in matches}
-    header = _conversation_header(conversation)
+
+    def omitted_marker(count: int, seq: int, *, partial: bool = False) -> str:
+        noun = "group" if count == 1 else "groups"
+        detail = f"{count} more matching {noun}" if not partial else "matching window context and later groups"
+        return (
+            f"[omitted: {detail}; narrow the query or call "
+            f'read_conversation(target_conversation_id="{conversation.id}", from_seq={seq})]'
+        )
+
+    reserve = 1 + max(
+        len(omitted_marker(len(groups), part.seq, partial=partial)) for part in parts for partial in (False, True)
+    )
+    anchor_seq = matches[groups[0].best_rank].anchor_seq
+    anchor = next(part_record(part) for part in parts if part.seq == anchor_seq)
+    if anchor is None:
+        return ""
+    anchor_size = len(_anchor_line(anchor, snippets[anchor_seq]))
+    header = _conversation_header(
+        conversation,
+        max_chars=max_total_chars - len(RECALL_RECORDS_PREFACE) - 3 - reserve - anchor_size,
+    )
+    if not header:
+        return ""
     used = len(RECALL_RECORDS_PREFACE) + 2 + len(header) + 1
     rendered: list[str] = []
     omitted: list[_WindowGroup] = []
+    partial = False
     for group in groups:
         block = _render_window_group(parts, group, snippets)
         if not block:
             continue
         separator_size = len(SECTION_SEPARATOR) if rendered else 0
-        if rendered and (omitted or used + separator_size + len(block) > max_total_chars):
-            omitted.append(group)
-            continue
+        if omitted or used + separator_size + len(block) > max_total_chars - reserve:
+            if rendered:
+                omitted.append(group)
+                continue
+            block = _fit_current_group(
+                parts, group, snippets, anchor_seq=anchor_seq, max_chars=max_total_chars - reserve - used
+            )
+            partial = True
+            if not block:
+                return ""
         rendered.append(block)
         used += separator_size + len(block)
     if not rendered:
         return ""
 
     body = f"{RECALL_RECORDS_PREFACE}\n\n{header}\n" + SECTION_SEPARATOR.join(rendered)
-    if omitted:
-        noun = "group" if len(omitted) == 1 else "groups"
-        body += (
-            f"\n[omitted: {len(omitted)} more matching {noun}; narrow the query or call "
-            f'read_conversation(target_conversation_id="{conversation.id}", from_seq={min(omitted[0].anchor_seqs)})]'
-        )
+    if partial or omitted:
+        seq = parts[groups[0].start].seq if partial else min(omitted[0].anchor_seqs)
+        body += "\n" + omitted_marker(len(omitted), seq, partial=partial)
     return body
 
 
