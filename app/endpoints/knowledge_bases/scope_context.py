@@ -228,9 +228,10 @@ async def scope_context_allows_knowledge_base(
 ) -> bool:
     """Apply owner boundary first, then binding/snapshot narrowing."""
     projection = context.execution_projection()
-    if projection is None:
-        return True
     owner_scope = getattr(kb, "owner_scope", None)
+    if projection is None:
+        # Compatibility preserves the ownerless namespace, never classified KBs.
+        return owner_scope is None
     kb_id = str(getattr(kb, "id", ""))
     return projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=manage)
 

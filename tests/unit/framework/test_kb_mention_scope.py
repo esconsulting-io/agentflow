@@ -47,6 +47,9 @@ def _provider_module():
 
 @pytest.mark.asyncio
 async def test_kb_mention_search_hides_signed_scope_denials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        _provider_module(), "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     kb_id = str(uuid.uuid4())
     monkeypatch.setattr(_provider_module(), "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
@@ -66,6 +69,9 @@ async def test_kb_mention_search_hides_signed_scope_denials(monkeypatch: pytest.
 
 @pytest.mark.asyncio
 async def test_kb_mention_search_keeps_a_kb_inside_signed_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        _provider_module(), "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     kb_id = str(uuid.uuid4())
     monkeypatch.setattr(_provider_module(), "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
@@ -85,6 +91,9 @@ async def test_kb_mention_search_keeps_a_kb_inside_signed_scope(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_kb_mention_hydration_hides_signed_scope_denials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        _provider_module(), "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     kb_id = str(uuid.uuid4())
     principal = _scoped_principal()
     set_auth_principal(principal)

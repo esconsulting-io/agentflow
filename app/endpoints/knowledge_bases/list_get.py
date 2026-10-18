@@ -97,6 +97,8 @@ async def list_knowledge_bases(
                 " AND concat_ws(chr(31), k.owner_provider, k.owner_scope_type, k.owner_scope_id) "
                 "= ANY(CAST(:owner_scope_keys AS text[]))"
             )
+        else:
+            where_clause += " AND k.owner_provider IS NULL AND k.owner_scope_type IS NULL AND k.owner_scope_id IS NULL"
         if scoped_kb_ids is not None:
             params["scoped_kb_ids"] = scoped_kb_ids
             params["path_bound_kb_ids"] = path_bound_kb_ids or []

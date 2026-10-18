@@ -8,17 +8,22 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from starlette.requests import Request
 
+from app.endpoints.knowledge_bases import helpers as kb_helpers, list_get as kb_catalog
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
+from framework.services import knowledge_base_scope_service
 from scripts.kb_owner_inventory import (
     ManifestApplyError,
     _canonical_manifest,
@@ -26,6 +31,7 @@ from scripts.kb_owner_inventory import (
     inventory_tenant,
     validate_manifest_coverage,
 )
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
@@ -629,3 +635,66 @@ async def test_owner_downgrade_refuses_quarantine_only_and_creation_intent_only(
         )
         assert "refusing to discard classified knowledge-base ownership" in refusal
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_postgres(monkeypatch) -> None:
+    """Compatibility may read legacy rows, but cannot recover a sibling by omitting scope."""
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _OWNER_REVISION)
+        engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"))
+        legacy_id, scoped_id = str(uuid4()), str(uuid4())
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    sa.text("""
+                        INSERT INTO knowledge_bases (id, name, config, is_public, available,
+                            owner_provider, owner_scope_type, owner_scope_id)
+                        VALUES (CAST(:id AS uuid), :name, '{}'::jsonb, true, true,
+                            :provider, :scope_type, :scope_id)
+                    """),
+                    [
+                        {"id": legacy_id, "name": "Legacy", "provider": None, "scope_type": None, "scope_id": None},
+                        {
+                            "id": scoped_id,
+                            "name": "Scoped secret",
+                            "provider": "xplor",
+                            "scope_type": "account",
+                            "scope_id": "airport",
+                        },
+                    ],
+                )
+
+            async def agents_by_kb(ids):
+                return {kb_id: [] for kb_id in ids}
+
+            database = SimpleNamespace(
+                async_session_factory=async_sessionmaker(engine),
+                get_agent_names_by_kb=agents_by_kb,
+            )
+            monkeypatch.setattr(kb_catalog, "get_database", AsyncMock(return_value=database))
+            monkeypatch.setattr(kb_helpers, "get_database", AsyncMock(return_value=database))
+            monkeypatch.setattr(knowledge_base_scope_service, "get_database", AsyncMock(return_value=database))
+            monkeypatch.setattr(kb_helpers, "_is_tenant_admin", AsyncMock(return_value=True))
+            principal = authenticated_principal_fixture(
+                user_id="reviewer", email="review@example.com", tenant_name="review"
+            )
+            request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "state": {}})
+            catalog = await kb_catalog.list_knowledge_bases(
+                request=request,
+                current_user=principal,
+                include_unavailable=False,
+                limit=100,
+                offset=0,
+                search=None,
+            )
+            assert [item["id"] for item in catalog] == [legacy_id]
+            assert await kb_helpers.visible_knowledge_base_ids(request, principal, [scoped_id, legacy_id]) == [
+                legacy_id
+            ]
+            assert await knowledge_base_scope_service.runtime_visible_knowledge_base_scope([scoped_id, legacy_id]) == [
+                legacy_id
+            ]
+        finally:
+            await engine.dispose()

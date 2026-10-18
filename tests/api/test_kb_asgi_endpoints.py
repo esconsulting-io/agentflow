@@ -155,6 +155,14 @@ class FakeSession:
                 records = [
                     record for record in records if record.id in scoped_kb_ids or record.id not in path_bound_kb_ids
                 ]
+            if "k.owner_provider is null" in statement_lower:
+                records = [
+                    record
+                    for record in records
+                    if record.owner_provider is None
+                    and record.owner_scope_type is None
+                    and record.owner_scope_id is None
+                ]
             if params and "owner_scope_keys" in params:
                 owner_scope_keys = {str(value) for value in params["owner_scope_keys"]}
                 records = [
@@ -1542,9 +1550,11 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_strict_scope_catalog_cannot_be_bypassed_by_omitting_headers(
+@pytest.mark.parametrize("mode", ["compatible", "strict_creation", "strict"])
+async def test_scope_catalog_cannot_be_bypassed_by_omitting_headers(
     monkeypatch: pytest.MonkeyPatch,
     admin_user: AuthenticatedPrincipal,
+    mode: str,
 ) -> None:
     """Dropping the browser selection must not restore tenant-wide KB reads."""
     sibling = FakeKnowledgeBaseRecord(
@@ -1556,8 +1566,9 @@ async def test_strict_scope_catalog_cannot_be_bypassed_by_omitting_headers(
         owner_scope_type="account",
         owner_scope_id="airport",
     )
-    fake_db = FakeDatabase(records=[sibling], agent_rows=[])
-    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict")
+    legacy = FakeKnowledgeBaseRecord(id=str(uuid4()), name="Legacy", is_public=True)
+    fake_db = FakeDatabase(records=[sibling, legacy], agent_rows=[])
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", mode)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
 
     try:
@@ -1566,9 +1577,14 @@ async def test_strict_scope_catalog_cannot_be_bypassed_by_omitting_headers(
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.get("/api/v1/knowledge-bases")
 
-        assert response.status_code == 403
-        assert response.json()["detail"] == "Knowledge-base scope selection is required."
-        assert fake_db.session.statements == []
+        if mode == "strict":
+            assert response.status_code == 403
+            assert response.json()["detail"] == "Knowledge-base scope selection is required."
+            assert fake_db.session.statements == []
+        else:
+            assert response.status_code == 200, response.text
+            assert [item["id"] for item in response.json()] == [legacy.id]
+        assert "SIBLING_SCOPE_SECRET" not in response.text
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

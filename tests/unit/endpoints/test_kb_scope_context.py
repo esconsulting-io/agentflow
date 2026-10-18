@@ -542,21 +542,35 @@ async def test_bulk_assignment_authorizer_loads_once_and_returns_only_manageable
     assert "knowledge_bases.metadata" not in statement
 
 
-async def test_unscoped_assignment_projection_is_a_noop_without_database_io(
+@pytest.mark.parametrize("manage", [False, True])
+async def test_omitted_scope_only_allows_ownerless_legacy_knowledge_bases(manage: bool) -> None:
+    context = KnowledgeBaseScopeContext(authority=None)
+    ownerless = SimpleNamespace(id="legacy", owner_scope=None)
+    scoped = SimpleNamespace(id="scoped", owner_scope=_path()[-1])
+    assert await scope_context_allows_knowledge_base(context, ownerless, manage=manage)
+    assert not await scope_context_allows_knowledge_base(context, scoped, manage=manage)
+
+
+async def test_unscoped_assignment_projection_excludes_classified_owners(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kb_id = str(uuid.uuid4())
-    request = _request()
+    legacy_id, scoped_id = str(uuid.uuid4()), str(uuid.uuid4())
+    session = _Session(
+        [
+            SimpleNamespace(id=legacy_id, owner_provider=None, owner_scope_type=None, owner_scope_id=None),
+            SimpleNamespace(id=scoped_id, owner_provider="xplor", owner_scope_type="account", owner_scope_id="airport"),
+        ]
+    )
     monkeypatch.setattr(
         helpers_module,
         "resolve_knowledge_base_scope_context",
         AsyncMock(return_value=KnowledgeBaseScopeContext(authority=None)),
     )
-    get_database = AsyncMock(side_effect=AssertionError("unscoped projection must not query knowledge bases"))
-    monkeypatch.setattr(helpers_module, "get_database", get_database)
-
-    assert await visible_knowledge_base_ids(request, SimpleNamespace(), [kb_id]) == [kb_id]
-    get_database.assert_not_awaited()
+    monkeypatch.setattr(
+        helpers_module, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session))
+    )
+    assert await visible_knowledge_base_ids(_request(), SimpleNamespace(), [legacy_id, scoped_id]) == [legacy_id]
+    assert session.execute.await_count == 1
 
 
 @pytest.mark.parametrize("deletion", [False, True])

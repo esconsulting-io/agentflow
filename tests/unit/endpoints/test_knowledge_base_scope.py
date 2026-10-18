@@ -41,6 +41,7 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
         assert request is http_request
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 
+    monkeypatch.setattr(knowledge_base_scope, "visible_knowledge_base_ids", AsyncMock(return_value=["private-kb"]))
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", deny_private_kb)
 
     with pytest.raises(HTTPException) as exc_info:

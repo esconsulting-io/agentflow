@@ -112,10 +112,15 @@ async def test_explicit_kb_selection_does_not_impersonate_scope_authority() -> N
     set_knowledge_bases([_KB_ID])
     try:
         authorizer = await edit_settings_module._settings_kb_assignment_authorizer()
+        assert authorizer is not None
+        row = SimpleNamespace(id=_KB_ID, owner_provider="xplor", owner_scope_type="account", owner_scope_id="airport")
+        session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
+        authorization = await authorizer([_KB_ID], session)
     finally:
         clear_context()
 
-    assert authorizer is None
+    assert authorization.readable_ids == frozenset()
+    assert authorization.manageable_ids == frozenset()
 
 
 async def test_editable_paths_are_visible_through_read_settings_but_read_only_paths_stay_excluded() -> None:
@@ -359,6 +364,9 @@ async def test_non_main_system_agent_restricts_edits_to_existing_reflection_cont
 
 
 async def test_resource_changes_have_bounded_validation_and_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        edit_settings_module, "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     before_agent = _agent()
     database, commit = _database(before_agent)
     database.update_agent_configuration_in_session.return_value = before_agent

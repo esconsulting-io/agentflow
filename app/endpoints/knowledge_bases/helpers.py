@@ -75,9 +75,6 @@ async def _knowledge_base_scope_authorizer(
     ) -> KnowledgeBaseAssignmentAuthorization:
         if not kb_ids:
             return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
-        if scope_context.authority is None:
-            unscoped_ids = frozenset(kb_ids)
-            return KnowledgeBaseAssignmentAuthorization(unscoped_ids, unscoped_ids)
 
         async def project(active_session: Any) -> KnowledgeBaseAssignmentAuthorization:
             rows = await active_session.execute(

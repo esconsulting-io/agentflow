@@ -237,6 +237,9 @@ async def test_explicit_agent_id_overrides_executing_agent_id(monkeypatch: pytes
 
 
 async def test_resource_section_loads_each_assignment_source_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        read_settings_module, "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     database = _database(_agent())
     get_tool_assignments = AsyncMock(
         return_value={
@@ -274,6 +277,9 @@ async def test_resource_settings_hide_durable_kb_assignments_outside_signed_scop
     monkeypatch: pytest.MonkeyPatch,
     request_projection: list[str] | None,
 ) -> None:
+    monkeypatch.setattr(
+        read_settings_module, "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     database = _database(_agent())
     monkeypatch.setattr(read_settings_module, "get_database", AsyncMock(return_value=database))
     set_auth_principal(
@@ -309,6 +315,9 @@ async def test_resource_settings_hide_durable_kb_assignments_outside_signed_scop
 async def test_resource_settings_use_request_projected_kb_assignments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        read_settings_module, "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     database = _database(_agent())
     database.get_knowledge_bases.return_value = ["kb-local", "kb-foreign"]
     monkeypatch.setattr(read_settings_module, "get_database", AsyncMock(return_value=database))

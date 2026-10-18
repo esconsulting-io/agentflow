@@ -76,3 +76,14 @@ async def test_strict_worker_without_saved_scope_denies_every_knowledge_base(mon
     assert authorization.readable_ids == frozenset()
     assert authorization.manageable_ids == frozenset()
     assert await runtime_visible_knowledge_base_scope([HQ_KB, ACCOUNT_KB]) == []
+
+
+@pytest.mark.asyncio
+async def test_compatible_worker_without_saved_scope_only_sees_ownerless_legacy(monkeypatch) -> None:
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
+    clear_context()
+    authorizer = await runtime_knowledge_base_assignment_authorizer()
+    assert authorizer is not None
+    authorization = await authorizer([HQ_KB, ACCOUNT_KB, SIBLING_KB, OWNERLESS_KB], _Session())
+    assert authorization.readable_ids == frozenset({OWNERLESS_KB})
+    assert authorization.manageable_ids == frozenset({OWNERLESS_KB})

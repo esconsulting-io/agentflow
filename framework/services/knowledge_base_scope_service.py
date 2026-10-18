@@ -18,11 +18,9 @@ from framework.services.knowledge_base_assignments import (
 
 
 async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer | None:
-    """Build an authorizer only when an explicit execution authority exists."""
+    """Keep unsaved compatibility work inside the ownerless legacy namespace."""
     projection = get_knowledge_base_scope()
-    if projection is None:
-        if not strict_knowledge_base_reads_enabled():
-            return None
+    if projection is None and strict_knowledge_base_reads_enabled():
 
         async def deny_all(
             kb_ids: list[str],
@@ -69,10 +67,15 @@ async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignm
                     row.owner_scope_type,
                     row.owner_scope_id,
                 )
-                if projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=False):
-                    readable_ids.add(kb_id)
-                if projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=True):
-                    manageable_ids.add(kb_id)
+                if projection is None:
+                    if owner_scope is None:
+                        readable_ids.add(kb_id)
+                        manageable_ids.add(kb_id)
+                else:
+                    if projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=False):
+                        readable_ids.add(kb_id)
+                    if projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=True):
+                        manageable_ids.add(kb_id)
             return KnowledgeBaseAssignmentAuthorization(
                 readable_ids=frozenset(readable_ids),
                 manageable_ids=frozenset(manageable_ids),
