@@ -107,3 +107,29 @@ def test_invalid_structured_batch_cannot_change_original(operations):
 def test_malformed_operations_are_rejected_before_application(operation):
     with pytest.raises(ValidationError):
         ADAPTER.validate_python({"format": "json_patch", "operations": [operation]})
+
+
+@pytest.mark.parametrize("expected, accepted", [({"nested": [1.0, True]}, True), ({"nested": [1, 1]}, False)])
+def test_json_tests_compare_numbers_numerically_but_keep_nested_booleans_distinct(expected, accepted):
+    content = {"data": {"nested": [1, True]}}
+    patch = ADAPTER.validate_python(
+        {"format": "json_patch", "operations": [{"op": "test", "path": "/data", "value": expected}]}
+    )
+    if accepted:
+        assert apply_artifact_content_patch(content, patch) == content
+    else:
+        with pytest.raises(ValueError, match="operation 1"):
+            apply_artifact_content_patch(content, patch)
+
+
+def test_repeated_nested_copies_cannot_expand_a_small_request_without_bound():
+    content = {"data": {"body": "keep" * 1000}}
+    patch = ADAPTER.validate_python(
+        {
+            "format": "json_patch",
+            "operations": [{"op": "copy", "from": "/data", "path": f"/data/copy-{index}"} for index in range(12)],
+        }
+    )
+    with pytest.raises(ValueError, match="staging budget"):
+        apply_artifact_content_patch(content, patch)
+    assert content == {"data": {"body": "keep" * 1000}}
