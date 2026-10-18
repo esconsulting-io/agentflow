@@ -385,7 +385,7 @@ async def test_agent_scope_stores_the_runtime_agent(tenant: Tenant) -> None:
 async def test_disabled_memory_rejects_without_writing(tenant: Tenant) -> None:
     """Fails when save_memory writes a row while the user has turned memory off, or hides that reason."""
     async with tenant_context(tenant.name):
-        await SettingsService().update_user_settings(
+        await SettingsService().update_settings(
             tenant.user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
         )
 
