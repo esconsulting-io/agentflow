@@ -39,6 +39,7 @@ from framework.knowledge.kb_source_objects import (
     read_kb_source_object,
 )
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
@@ -149,7 +150,17 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
     ):
         raise _not_found("not_readable", kb_id=kb_id, document_id=document_id)
 
-    reference = await lookup_kb_document_reference(kb_id=kb_id, document_id=document_id, file_path=None)
+    try:
+        reference = await lookup_kb_document_reference(
+            kb_id=kb_id,
+            document_id=document_id,
+            file_path=None,
+            source_is_readable=lambda source_id, source_file: runtime_managed_file_is_enabled(
+                principal, kb_id=kb_id, document_id=source_id, resource_name=source_file
+            ),
+        )
+    except KBSourceObjectIntegrityError as exc:
+        raise _error("SOURCE_INTEGRITY", "KB document source text is unavailable. Reindex the knowledge base.") from exc
     if reference is None:
         raise _not_found("document_missing", kb_id=kb_id, document_id=document_id)
     source_file = reference["source_file"]
@@ -158,14 +169,19 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
     ):
         raise _not_found("runtime_file_denied", kb_id=kb_id, document_id=document_id)
     web_sourced = resolve_document_source_type(reference, default_source_type=kb.source_type) in WEB_SOURCE_TYPES
+    source_text = (
+        SourceTextReference.model_validate_json(reference["source_text"]) if "source_text" in reference else None
+    )
 
     try:
         source_object = await read_kb_source_object(
             tenant_id=tenant_id,
             kb_id=kb_id,
             document_id=document_id,
-            s3_key=reference["s3_key"],
+            s3_key=source_text.object_key if source_text is not None else reference["s3_key"],
             max_bytes=MAX_KB_DOCUMENT_BYTES,
+            expected_size_bytes=source_text.size_bytes if source_text is not None else None,
+            expected_checksum_sha256=source_text.checksum_sha256 if source_text is not None else None,
             s3_service_factory=get_s3_service,
         )
     except KBSourceObjectTooLargeError as exc:
@@ -180,7 +196,7 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
             data={"kb_id": kb_id, "document_id": document_id, "error_class": type(exc).__name__, "reason": exc.reason},
         )
         raise _error(
-            "SOURCE_INTEGRITY", "This document's stored source is unavailable. Ask an admin to re-ingest the KB."
+            "SOURCE_INTEGRITY", "This document's stored source is unavailable. Refresh or re-ingest the knowledge base."
         ) from exc
     except KBSourceObjectStoreError as exc:
         logger.error(
@@ -194,7 +210,11 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
         ) from exc
 
     try:
-        text = await extract_file_bytes(source_object.content, source_name=source_file)
+        text = (
+            source_object.content.decode("utf-8")
+            if source_text is not None
+            else await extract_file_bytes(source_object.content, source_name=source_file)
+        )
     except Exception as exc:  # noqa: BLE001 - parser failures of every format share one model-facing outcome
         logger.error(
             "KB document text extraction failed",
@@ -215,7 +235,7 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
     start_index = start_line - 1
     window = lines[start_index : start_index + max_lines] if max_lines else lines[start_index:]
     window_text = "\n".join(window)
-    name = source_file if web_sourced else Path(source_file).name
+    name = source_file if web_sourced else Path(reference.get("file_name") or source_file).name
 
     def render(page_lines: list[str]) -> str:
         return _render_page(

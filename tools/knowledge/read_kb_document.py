@@ -27,7 +27,7 @@ logger = get_logger()
     ),
     tags=["read", "kb", "knowledge_base"],
     group="Agent Capabilities",
-    icon="circle_stack",
+    icon="database",
     evictable=True,
 )
 async def read_kb_document(
@@ -35,7 +35,7 @@ async def read_kb_document(
         str,
         Field(
             min_length=1,
-            max_length=512,
+            max_length=4096,
             description="kb://<kb_id>/<document_id> from a retrieval passage, e.g. "
             "kb://550e8400-e29b-41d4-a716-446655440000/handbook-7f3a.",
         ),

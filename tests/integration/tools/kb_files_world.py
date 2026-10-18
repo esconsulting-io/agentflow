@@ -36,7 +36,7 @@ from framework.budget.funder_runtime import runtime_authority
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_reconciliation import reconcile_users
 from framework.context.tool_context import clear_context, set_conversation_id
-from framework.database.connection import _tenant_database_registry, get_async_session, get_database, tenant_context
+from framework.database.connection import close_database, get_async_session, get_database, tenant_context
 from framework.database.migration_models import Agent
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.executable import Event, EventType
@@ -151,9 +151,12 @@ async def disposable_tenant(prefix: str) -> AsyncIterator[str]:
         yield tenant
     finally:
         clear_context()
-        # The tenant engine holds connections opened on other tests' event loops; drop the reference and let the
-        # forced drop terminate them instead of closing them from this loop.
-        _tenant_database_registry.detach_for_testing(tenant)
+        from framework.knowledge import kb_registry
+        from framework.knowledge.vectordb.pgvector_db import close_shared_pools
+
+        kb_registry.clear(global_clear=True)
+        await close_shared_pools()
+        await close_database()
         await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
@@ -219,3 +222,9 @@ def tool_error(events: list[Event]) -> dict[str, Any]:
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert len(errors) == 1
     return tool_result_to_jsonable(errors[0])
+
+
+@pytest.fixture
+def cleanup_created_knowledge_bases() -> Iterator[None]:
+    """The disposable tenant owns every KB row; generic row cleanup must not follow database deletion."""
+    yield

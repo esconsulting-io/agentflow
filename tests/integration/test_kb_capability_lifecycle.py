@@ -137,7 +137,7 @@ def _tenant_context():
 @pytest.fixture(autouse=True)
 async def _fresh_db_instance(_tenant_context):
     await close_database()
-    for module in ("tools.internal.retrieval", "tools.basic.file_operations"):
+    for module in ("tools.internal.retrieval", "tools.basic.attachment_tools", "tools.knowledge.read_kb_document"):
         importlib.import_module(module)
     await tool_registry.ensure_system_tools_synced_to_db(await get_database())
     yield

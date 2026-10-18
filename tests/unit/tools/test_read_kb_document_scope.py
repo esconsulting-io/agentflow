@@ -213,7 +213,7 @@ async def test_read_kb_document_surfaces_source_integrity_failure(monkeypatch: p
     monkeypatch.setattr(kb_document_reader, "lookup_kb_document_reference", _document_reference)
     monkeypatch.setattr(kb_document_reader, "read_kb_source_object", _missing_source)
 
-    with pytest.raises(ToolError, match="Ask an admin to re-ingest the KB"):
+    with pytest.raises(ToolError, match="Refresh or re-ingest"):
         await kb_document_reader.read_kb_document_page(f"kb://{kb_id}/{document_id}", max_lines=0, start_line=1)
 
 

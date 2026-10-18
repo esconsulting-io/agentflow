@@ -18,6 +18,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+import sqlalchemy as sa
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
@@ -46,7 +47,7 @@ from tools.basic.attachment_tools import edit_file, read_attachment, search_atta
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.asyncio(loop_scope="function"),
 ]
 
 _U1 = canonical_test_user_id("attachment-tools-u1")
@@ -96,7 +97,7 @@ async def _conversation(tenant: str, owner: str, title: str) -> str:
     return conversation.id
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World]:
     async with disposable_tenant("processing-test-attachments-") as tenant:
         s3 = install_in_memory_s3(tenant)
@@ -316,6 +317,52 @@ async def test_search_attachments_separates_generated_files_from_uploads(world: 
     assert f"file_id {written['file_id']}" in pages["generated"]
     assert pages["uploaded"].splitlines()[0] == "Found 1 attachment(s); showing 1-1:"
     assert f"file_id {upload_id}" in pages["uploaded"]
+
+
+async def test_search_pagination_never_advertises_an_offset_outside_its_schema(world: World) -> None:
+    """A large authorized listing must stop at its offset bound and give usable narrowing guidance."""
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("""
+                    INSERT INTO attachments (id, conversation_id, filename, file_type, file_size, file_path)
+                    SELECT gen_random_uuid()::text, :conversation_id, 'bulk-' || n || '.txt', '.txt', 0, 'unused'
+                    FROM generate_series(1, 10051) AS n
+                """),
+                {"conversation_id": world.conversation_a},
+            )
+            await session.commit()
+        statements: list[str] = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _many):
+            if "FROM attachments" in statement:
+                statements.append(statement)
+
+        sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            pages = []
+            for limit in (1, 50):
+                statements.clear()
+                pages.append(
+                    tool_result(
+                        await run_tool(
+                            search_attachments,
+                            {"attachment_conversation_id": world.conversation_a, "offset": 10000, "limit": limit},
+                            tenant=world.tenant,
+                            user_id=_U1,
+                        )
+                    )
+                )
+                assert len(statements) == 1, statements
+        finally:
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+    for page in pages:
+        assert "More available:" not in page
+        assert (
+            "Pagination limit reached. Narrow query, conversation, file_type or origin and restart with offset=0."
+            in page
+        )
 
 
 @pytest.mark.parametrize(
@@ -599,3 +646,32 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
     assert set(RETIRED_TOOLS) == {"read_file"}
     assert [tool_registry.get_tool(name) for name in ("list_directory", "list_knowledge_bases")] == [None, None]
     assert tool_registry.is_evictable("read_file") is True
+
+
+@pytest.mark.parametrize("operation", ["read", "edit", "lookup"])
+async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(world: World, operation: str) -> None:
+    """Metadata/access lookup failures must not expose SQL or read an unauthorized object's bytes."""
+    tool, arguments = {
+        "read": (read_attachment, {"file_id": world.notes_id}),
+        "edit": (edit_file, {"file_id": world.notes_id, "old_text": "Heronfield", "new_text": "Changed"}),
+        "lookup": (search_attachments, {"file_id": world.notes_id}),
+    }[operation]
+    reads = world.s3.reads()
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("ALTER TABLE attachments RENAME TO unavailable_attachments"))
+            await session.commit()
+        try:
+            events = await run_tool(tool, arguments, tenant=world.tenant, user_id=_U1)
+        finally:
+            async with db.async_session_factory() as session:
+                await session.execute(sa.text("ALTER TABLE unavailable_attachments RENAME TO attachments"))
+                await session.commit()
+    error = tool_error(events)
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "STORAGE_UNAVAILABLE",
+        True,
+        "Attachment metadata is temporarily unavailable. Retry shortly.",
+    )
+    assert "SELECT" not in str(error) and world.s3.reads() == reads

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from io import BytesIO
+import os
 from pathlib import Path
 import sys
 import uuid
@@ -25,11 +26,13 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
+from config import settings as config
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge import kb_registry
+from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.kb_document_reader import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.tools.result_serialization import READ_PAGE_CHARS
@@ -37,6 +40,7 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 from tests.integration.tools.kb_files_world import (
     DeterministicEmbeddingProvider,
     InMemoryS3,
+    cleanup_created_knowledge_bases as cleanup_created_knowledge_bases,
     create_agent,
     disposable_tenant,
     install_in_memory_s3,
@@ -52,9 +56,10 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.knowledge,
-    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.asyncio(loop_scope="function"),
 ]
 
+_REDIS_URL = os.getenv("REDIS_URL")
 _U1 = canonical_test_user_id("read-kb-document-u1")
 _U2 = canonical_test_user_id("read-kb-document-u2")
 _HANDBOOK_LINES = [
@@ -139,8 +144,11 @@ async def _document_ids(kb_id: str) -> dict[str, str]:
         return {Path(row.source_file).name: row.document_id for row in rows}
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World]:
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
+async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+    if not _REDIS_URL:
+        pytest.fail("KB document integration tests require REDIS_URL for admission")
+    monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
     provider = DeterministicEmbeddingProvider()
     previous_session = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handle))
@@ -249,7 +257,7 @@ async def _read(world: World, source: str, **arguments: int) -> list:
 
 
 def _source(world: World, kb: KnowledgeBase, key: str) -> str:
-    return f"kb://{kb.id}/{world.documents[key]}"
+    return build_kb_document_locator(kb.id, world.documents[key])
 
 
 def _content_lines(page: str) -> list[str]:
@@ -260,8 +268,21 @@ def _content_lines(page: str) -> list[str]:
     return body.split("\n")
 
 
-async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> None:
+@pytest.mark.parametrize("long_source_id", [False, True])
+async def test_a_short_document_is_one_page_named_by_its_file(world: World, long_source_id: bool) -> None:
     """Fails when the page header changes shape, shows the server ingestion path, or the text is altered."""
+    if long_source_id:
+        old_id = world.documents["A/kestrel_restart.md"]
+        document_id = "源" * 255
+        async with tenant_context(world.tenant):
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text("UPDATE kb_documents SET document_id = :new WHERE kb_id = :kb AND document_id = :old"),
+                    {"new": document_id, "kb": world.kb_a.id, "old": old_id},
+                )
+                await session.commit()
+        world.documents["A/kestrel_restart.md"] = document_id
     page = tool_result(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
 
     assert page == "\n".join(

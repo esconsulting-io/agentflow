@@ -16,6 +16,7 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_current_tenant
 from framework.database.migration_models import Agent, AgentKnowledgeBases
 from framework.exceptions import ToolError
+from framework.knowledge import kb_document_reader
 from framework.knowledge.creation_runtime import rebuild_provisional_kb
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
@@ -32,7 +33,7 @@ from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.test_kb_source_creation import _stage, pipeline as pipeline
 from tests.unit.knowledge.test_pdf_image_ingestion import IMAGE_TEXT, _model, _pdf
-from tools.basic import file_operations
+from tools.knowledge.read_kb_document import read_kb_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -113,12 +114,12 @@ async def test_full_document_read_reuses_complete_published_text_after_reload(
         assert hashlib.sha256(pipeline.stored[original.object_key]).hexdigest() == original.checksum_sha256
         assert receipt.original_key == original.object_key and receipt.original_sha256 == original.checksum_sha256
         assert receipt.processing_fingerprint == build_kb_cache_fingerprint(fresh)
-        monkeypatch.setattr(file_operations, "get_s3_service", lambda _tenant: pipeline.storage)
-        read = await file_operations.read_kb_document(f"kb://{kb.id}/{original.document_id}")
+        monkeypatch.setattr(kb_document_reader, "get_s3_service", lambda _tenant: pipeline.storage)
+        read = await read_kb_document(f"kb://{kb.id}/{original.document_id}")
         assert "Native procurement overview; retained verbatim." in read
         assert "Native supplier section heading" in read
         assert IMAGE_TEXT in read
-        assert "**Extracted text size:**" in read
+        assert "**Lines:**" in read
         assert model.create_chat_completion.await_count == 1
         rows = await list_source_files(kb_id=UUID(kb.id))
         assert [(row.document_id, row.state, row.chunk_count) for row in rows] == [(original.document_id, "indexed", 2)]
@@ -126,15 +127,15 @@ async def test_full_document_read_reuses_complete_published_text_after_reload(
         saved = pipeline.stored[receipt.object_key]
         pipeline.stored[receipt.object_key] = b"X" * len(saved)
         with pytest.raises(ToolError, match="Refresh or re-ingest"):
-            await file_operations.read_kb_document(f"kb://{kb.id}/{original.document_id}")
+            await read_kb_document(f"kb://{kb.id}/{original.document_id}")
         pipeline.stored[receipt.object_key] = saved
         # Admission bounds are checked before a body download.
-        monkeypatch.setattr(file_operations, "MAX_KB_DOCUMENT_BYTES", receipt.size_bytes - 1)
+        monkeypatch.setattr(kb_document_reader, "MAX_KB_DOCUMENT_BYTES", receipt.size_bytes - 1)
         monkeypatch.setattr(
             pipeline.storage, "download_file", lambda *_args, **_kwargs: pytest.fail("Oversized body was downloaded")
         )
         with pytest.raises(ToolError, match="too large"):
-            await file_operations.read_kb_document(f"kb://{kb.id}/{original.document_id}")
+            await read_kb_document(f"kb://{kb.id}/{original.document_id}")
     finally:
         await fresh.close()
 
@@ -175,11 +176,11 @@ async def test_inconsistent_source_text_cannot_bypass_published_original_binding
             )
         await session.commit()
     monkeypatch.setattr(
-        file_operations, "get_s3_service", lambda _tenant: pytest.fail("Invalid receipt reached storage")
+        kb_document_reader, "get_s3_service", lambda _tenant: pytest.fail("Invalid receipt reached storage")
     )
     if fault == "scoped_off":
         with pytest.raises(ToolError, match="Reindex the knowledge base"):
-            await file_operations.read_kb_document(f"kb://{kb.id}/{original.document_id}")
+            await read_kb_document(f"kb://{kb.id}/{original.document_id}")
         principal = owned_source_kb.principal.model_copy(
             update={
                 "runtime_context": {
@@ -213,7 +214,7 @@ async def test_inconsistent_source_text_cannot_bypass_published_original_binding
     with pytest.raises(
         ToolError, match="KB document not found" if fault == "scoped_off" else "Reindex the knowledge base"
     ) as error:
-        await file_operations.read_kb_document(f"kb://{kb.id}/{original.document_id}")
+        await read_kb_document(f"kb://{kb.id}/{original.document_id}")
     if fault == "scoped_off":
         assert error.value.error_type == "NOT_FOUND"
     assert model.create_chat_completion.await_count == 1
@@ -261,8 +262,8 @@ async def test_failed_extracted_text_upload_preserves_the_previous_complete_proj
             await kb.process_file_incrementally(original.object_key, force_reprocess=True, source_record=records[0])
     after = await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None)
     assert after == before
-    monkeypatch.setattr(file_operations, "get_s3_service", lambda _tenant: pipeline.storage)
-    read = await file_operations.read_kb_document(f"kb://{kb.id}/{original.document_id}")
+    monkeypatch.setattr(kb_document_reader, "get_s3_service", lambda _tenant: pipeline.storage)
+    read = await read_kb_document(f"kb://{kb.id}/{original.document_id}")
     assert IMAGE_TEXT in read and "Native procurement overview; retained verbatim." in read
     assert model.create_chat_completion.await_count == 1  # Retry reused vision; neither read repeated it.
 

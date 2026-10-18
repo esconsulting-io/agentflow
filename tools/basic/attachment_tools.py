@@ -13,6 +13,7 @@ import uuid
 
 from fastapi import HTTPException
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
 from framework.attachments import get_attachment_metadata, ingest_bytes, search_attachment_page
@@ -111,26 +112,39 @@ def _require_tenant(tool_name: str) -> str:
 
 async def _authorized_metadata(file_id: str, *, tenant_id: str, tool_name: str) -> dict[str, Any]:
     """Return an attachment's metadata when the request principal may read it; NOT_FOUND otherwise."""
-    metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
-    if metadata is None:
-        raise _not_found(tool_name, file_id, "missing")
-    if get_is_tenant_admin():
-        return metadata
-    user_id = get_user_id()
-    conversation_id = metadata_conversation_id(metadata)
-    if conversation_id:
-        if not user_id:
-            raise _not_found(tool_name, file_id, "no_user_context")
-        try:
-            await require_conversation_access(conversation_id, user_id)
-        except HTTPException as exc:
-            if exc.status_code in {401, 403, 404}:
-                raise _not_found(tool_name, file_id, "conversation_access_denied") from exc
-            raise
-        return metadata
-    if user_id and metadata["uploaded_by_user_id"] == user_id:
-        return metadata
-    raise _not_found(tool_name, file_id, "not_uploader")
+    try:
+        metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
+        if metadata is None:
+            raise _not_found(tool_name, file_id, "missing")
+        if get_is_tenant_admin():
+            return metadata
+        user_id = get_user_id()
+        conversation_id = metadata_conversation_id(metadata)
+        if conversation_id:
+            if not user_id:
+                raise _not_found(tool_name, file_id, "no_user_context")
+            try:
+                await require_conversation_access(conversation_id, user_id)
+            except HTTPException as exc:
+                if exc.status_code in {401, 403, 404}:
+                    raise _not_found(tool_name, file_id, "conversation_access_denied") from exc
+                raise
+            return metadata
+        if user_id and metadata["uploaded_by_user_id"] == user_id:
+            return metadata
+        raise _not_found(tool_name, file_id, "not_uploader")
+    except SQLAlchemyError as error:
+        logger.warning(
+            "Attachment metadata unavailable",
+            event=f"tool.{tool_name}.failed",
+            data={"error_class": type(error).__name__},
+        )
+        raise _error(
+            tool_name,
+            "STORAGE_UNAVAILABLE",
+            "Attachment metadata is temporarily unavailable. Retry shortly.",
+            retryable=True,
+        ) from error
 
 
 _READ_HINT = "Use read_attachment(file_id) to read contents."
@@ -268,11 +282,13 @@ async def search_attachments(
             return f"No attachments match at offset={offset} (filters: {filters}). Call again with offset=0."
         return f"No attachments match (filters: {filters})."
     shown_end = offset + len(rows)
-    more = (
-        f"More available: call search_attachments again with the same filters and offset={shown_end}."
-        if shown_end < total
-        else None
-    )
+    more = None
+    if shown_end < total:
+        more = (
+            f"More available: call search_attachments again with the same filters and offset={shown_end}."
+            if shown_end <= MAX_ATTACHMENT_SEARCH_OFFSET
+            else "Pagination limit reached. Narrow query, conversation, file_type or origin and restart with offset=0."
+        )
     lines = [f"Found {total} attachment(s); showing {offset + 1}-{shown_end}:"]
     if more is not None:
         lines.append(more)

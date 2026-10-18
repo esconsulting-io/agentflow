@@ -35,6 +35,8 @@ _TURN_TIMEOUT_SECONDS = 300.0
 _CALL_TYPES = {"tool", "sub_tool"}
 _RETIRED = {"read_file"}
 _DELETED = {"list_directory", "list_knowledge_bases"}
+_OWNED_CONVERSATIONS: set[str] = set()
+_OWNED_UPLOADS: set[str] = set()
 
 _VENDORS = (
     "vendor,category,spend_usd\n"
@@ -98,6 +100,27 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=httpx.Timeout(_TURN_TIMEOUT_SECONDS, connect=10.0))
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
+async def _cleanup_created_resources() -> AsyncIterator[None]:
+    """Track IDs at creation so failed assertions also leave no test-owned uploads or conversations."""
+    try:
+        yield
+    finally:
+        failures = []
+        async with _client() as client:
+            # Delete standalone uploads before conversations, whose deletion cascades their attachments.
+            for path in [
+                *(f"attachments/{file_id}" for file_id in _OWNED_UPLOADS),
+                *(f"conversations/{conversation_id}" for conversation_id in _OWNED_CONVERSATIONS),
+            ]:
+                response = await client.delete(f"{_BASE_URL}/api/v1/{path}", headers=_headers())
+                if response.status_code != 200:
+                    failures.append((path, response.status_code, response.text[:500]))
+        _OWNED_UPLOADS.clear()
+        _OWNED_CONVERSATIONS.clear()
+        assert not failures, failures
+
+
 async def _main_agent_id(client: httpx.AsyncClient) -> str:
     response = await client.get(f"{_BASE_URL}/api/v1/agents", headers=_headers())
     assert response.status_code == 200, response.text[:500]
@@ -131,6 +154,8 @@ async def _chat(message: str, *, conversation_id: str | None = None) -> ChatTurn
                 content = event.get("content")
                 if event.get("type") == "stream_accepted":
                     turn.conversation_id = content["conversation_id"]
+                    if conversation_id is None:
+                        _OWNED_CONVERSATIONS.add(turn.conversation_id)
                 elif event.get("type") == "start" and event.get("parent_call_id") is None:
                     root_call_id = event.get("call_id")
                 elif (
@@ -177,7 +202,10 @@ async def _upload(name: str, text: str, *, conversation_id: str | None = None) -
             headers=_headers(None),
         )
     assert response.status_code == 200, response.text[:500]
-    return response.json()["file_id"]
+    file_id = response.json()["file_id"]
+    if conversation_id is None:
+        _OWNED_UPLOADS.add(file_id)
+    return file_id
 
 
 def _assert_no_retired_tool_ran(turn: ChatTurn) -> None:
@@ -212,19 +240,17 @@ async def kestrel_kb() -> AsyncIterator[str]:
         )
         assert response.status_code == 201, response.text[:800]
         kb_id = response.json()["id"]
-        agent_id = await _main_agent_id(client)
-        attached = await client.post(
-            f"{_BASE_URL}/api/v1/agents/{agent_id}/knowledge-bases/{kb_id}", headers=_headers()
-        )
-        assert attached.status_code == 200, attached.text[:500]
     try:
+        async with _client() as client:
+            agent_id = await _main_agent_id(client)
+            attached = await client.post(
+                f"{_BASE_URL}/api/v1/agents/{agent_id}/knowledge-bases/{kb_id}", headers=_headers()
+            )
+            assert attached.status_code == 200, attached.text[:500]
         yield kb_id
     finally:
         async with _client() as client:
-            detached = await client.delete(
-                f"{_BASE_URL}/api/v1/agents/{agent_id}/knowledge-bases/{kb_id}", headers=_headers()
-            )
-            assert detached.status_code == 200, detached.text[:500]
+            # KB deletion also removes its agent assignments, including a partially completed attach.
             deleted = await client.delete(f"{_BASE_URL}/api/v1/knowledge-bases/{kb_id}", headers=_headers())
             assert deleted.status_code == 200, deleted.text[:500]
 
@@ -272,6 +298,7 @@ async def _store_pre_split_conversation(file_id: str) -> str:
         )
     assert response.status_code == 200, response.text[:500]
     conversation_id = response.json()["conversation"]["id"]
+    _OWNED_CONVERSATIONS.add(conversation_id)
     cursor = (
         base64.urlsafe_b64encode(
             json.dumps({"file_id": file_id, "offset": _STORED_PAGE_CHARS}, separators=(",", ":")).encode()
