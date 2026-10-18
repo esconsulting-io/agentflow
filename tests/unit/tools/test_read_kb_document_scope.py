@@ -7,6 +7,7 @@ from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError
 from framework.knowledge import kb_document_reader
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
+from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.unit
@@ -74,6 +75,67 @@ async def test_read_kb_document_denies_empty_signed_projection_before_database_l
 
     assert exc_info.value.error_type == "NOT_FOUND"
     database_lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_denies_name_scoped_kb_before_document_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb_id = "66666666-6666-4666-8666-666666666666"
+    kb_name = "Private operating handbook"
+    user_id = canonical_test_user_id("auth0|reader")
+    principal = authenticated_principal_fixture(
+        user_id=user_id,
+        tenant_name="syncly",
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
+        runtime_context={
+            "effectiveConfigDetail": {
+                "resourceDecisions": [
+                    {
+                        "resourceType": "knowledge_base",
+                        "resourceId": kb_name,
+                        "strategy": "enablement",
+                        "registered": True,
+                        "version": "v1",
+                        "bindingAction": "override",
+                        "enabled": False,
+                        "scopeType": "account",
+                        "scopeId": "account-1",
+                    }
+                ]
+            }
+        },
+    )
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="syncly", user_id=user_id, agent_id="agent-with-kbs", auth_principal=principal
+    )
+    monkeypatch.setattr(
+        kb_document_reader,
+        "get_database",
+        AsyncMock(return_value=SimpleNamespace(get_knowledge_bases=AsyncMock(return_value=[kb_id]))),
+    )
+    monkeypatch.setattr(
+        kb_document_reader,
+        "list_knowledge_bases",
+        AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    id=kb_id,
+                    name=kb_name,
+                    owner_scope=ScopeRef(provider="external", scope_type="account", scope_id="account-1"),
+                    source_type="file",
+                )
+            ]
+        ),
+    )
+    monkeypatch.setattr(kb_document_reader, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
+    document_lookup = AsyncMock(side_effect=AssertionError("must not inspect a name-scoped-off KB"))
+    monkeypatch.setattr(kb_document_reader, "lookup_kb_document_reference", document_lookup)
+
+    with pytest.raises(ToolError) as exc_info:
+        await kb_document_reader.read_kb_document_page(f"kb://{kb_id}/doc-1", max_lines=0, start_line=1)
+
+    assert exc_info.value.error_type == "NOT_FOUND"
+    document_lookup.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -199,7 +261,7 @@ async def test_read_kb_document_surfaces_source_integrity_failure(monkeypatch: p
         return _Database()
 
     async def _registered_kbs(**_kwargs):
-        return [SimpleNamespace(id=kb_id, owner_scope=None, source_type="file")]
+        return [SimpleNamespace(id=kb_id, name="Document KB", owner_scope=None, source_type="file")]
 
     async def _document_reference(**_kwargs):
         return {"document_id": document_id, "source_file": "report.md", "s3_key": "missing-key"}
@@ -236,7 +298,7 @@ async def test_read_kb_document_denies_managed_file_before_storage_read(monkeypa
     monkeypatch.setattr(
         kb_document_reader,
         "list_knowledge_bases",
-        AsyncMock(return_value=[SimpleNamespace(id=kb_id, owner_scope=None, source_type="file")]),
+        AsyncMock(return_value=[SimpleNamespace(id=kb_id, name="Document KB", owner_scope=None, source_type="file")]),
     )
     monkeypatch.setattr(kb_document_reader, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(

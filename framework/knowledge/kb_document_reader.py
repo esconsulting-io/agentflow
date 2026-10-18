@@ -149,6 +149,10 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
         kb, user_id=get_user_id(), is_tenant_admin=get_is_tenant_admin()
     ):
         raise _not_found("not_readable", kb_id=kb_id, document_id=document_id)
+    if not runtime_resource_is_enabled(
+        principal, resource_type="knowledge_base", resource_name=kb.name, resource_id=kb_id
+    ):
+        raise _not_found("runtime_resource_denied", kb_id=kb_id, document_id=document_id)
 
     try:
         reference = await lookup_kb_document_reference(
