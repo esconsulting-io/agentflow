@@ -105,7 +105,9 @@ async def test_forget_memory_wraps_database_failure(caplog):
         "Memory could not be forgotten because of a database error; do not retry in this turn."
     )
     assert exc_info.value.is_retryable is False
-    [failure] = [record for record in caplog.records if getattr(record, "event", None) == "forget_memory_database_failure"]
+    [failure] = [
+        record for record in caplog.records if getattr(record, "event", None) == "forget_memory_database_failure"
+    ]
     assert failure.data == {"error_type": "SQLAlchemyError"}
     assert "DELETE FROM memories" not in caplog.text and "secret-row" not in caplog.text
 
