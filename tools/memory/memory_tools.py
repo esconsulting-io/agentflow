@@ -269,12 +269,20 @@ async def recall_memory(query: MemoryQuery = "", *, runtime: ToolRuntimeContext)
     policy = runtime.memory_policy
     try:
         # One extra archival row tells whether more matches exist than the policy's limit.
-        archival, core = await asyncio.gather(
+        archival_task = asyncio.create_task(
             recall_archival_matches(
                 user_id, query, agent_id=agent_id, limit=policy.archival_limit + 1, min_score=policy.min_score
-            ),
-            recall_core_matches(user_id, query, agent_id=agent_id),
+            )
         )
+        core_task = asyncio.create_task(recall_core_matches(user_id, query, agent_id=agent_id))
+        try:
+            archival, core = await asyncio.gather(archival_task, core_task)
+        finally:
+            # A sibling storage failure must stop the paid embedding before recall returns its error.
+            for task in (archival_task, core_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(archival_task, core_task, return_exceptions=True)
     except SQLAlchemyError:
         _raise_memory_error(
             "recall_memory",
