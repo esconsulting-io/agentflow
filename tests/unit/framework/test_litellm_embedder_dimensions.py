@@ -63,16 +63,17 @@ async def test_prepare_model_updates_dimension_after_policy_remap() -> None:
     assert embedder.get_embedding_dimension() == 1024
 
 
-def test_embedding_request_shape_uses_resolved_cohere_model_capabilities() -> None:
-    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=1536)
-    resolved_model = "bedrock/eu.cohere.embed-v4:0"
+@pytest.mark.parametrize("resolved_model", ["bedrock/eu.cohere.embed-v4:0", "cohere/embed-v4.0"])
+def test_embedding_request_shape_uses_resolved_cohere_model_capabilities(resolved_model) -> None:
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=512)
 
     document_kwargs = embedder._document_embedding_kwargs(resolved_model, ["document"])
     query_kwargs = embedder._query_embedding_kwargs(resolved_model, ["query"])
 
-    assert document_kwargs["dimensions"] == 1536
+    assert embedder._dimension_for_model(resolved_model) == 512
+    assert document_kwargs["dimensions"] == 512
     assert document_kwargs["input_type"] == "search_document"
-    assert query_kwargs["dimensions"] == 1536
+    assert query_kwargs["dimensions"] == 512
     assert query_kwargs["input_type"] == "search_query"
 
 

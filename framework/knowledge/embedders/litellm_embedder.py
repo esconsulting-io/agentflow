@@ -400,7 +400,7 @@ class LiteLLMEmbedder(BaseEmbedder):
     @staticmethod
     def _supports_dimensions(model: str) -> bool:
         normalized = model.lower()
-        return "text-embedding-3" in normalized or "cohere.embed-v4" in normalized
+        return "text-embedding-3" in normalized or "cohere.embed-v4" in normalized or "cohere/embed-v4" in normalized
 
     async def initialize(self) -> None:
         """Initialize embedder (no-op — dimension is resolved from model name)."""
