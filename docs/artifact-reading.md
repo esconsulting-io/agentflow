@@ -17,7 +17,8 @@ passage. No fuzzy matching, first-match guessing or automatic rebase occurs. Ope
 isolated candidate; failure rejects the entire batch. The complete candidate still passes the existing schema,
 asset authorization, and protected-action checks before one conditional save. JSON Patch includes all RFC 6902
 operations; `from`, `test`, root replacements and nested paths address only editable content. Server-managed fields
-are absent from the editable projection and remain owned by the service. Tests compare JSON numbers numerically (1 equals 1.0) and keep booleans distinct, including inside containers.
+are absent from the editable projection and remain owned by the service. Tests compare JSON numbers numerically
+(1 equals 1.0) and keep booleans distinct, including inside containers.
 To bound repeated copy amplification, intermediate candidates may not exceed the larger of 2 MB or twice the
 original JSON byte size. Exceeding that staging budget rejects the batch; it does not truncate or partially save.
 
