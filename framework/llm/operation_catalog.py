@@ -59,3 +59,9 @@ def load_operation_prices(path: Path) -> tuple[Mapping[str, OperationPrice], dat
 OPERATION_PRICES, OPERATION_EFFECTIVE_FROM, OPERATION_CATALOG_DIGEST = load_operation_prices(
     Path(__file__).with_name("catalog") / "operations.json"
 )
+
+DEFAULT_RERANKER_MODEL = "cohere/rerank-v4.0-fast"
+RERANK_MODEL_NAMES = {DEFAULT_RERANKER_MODEL: "Rerank 4 Fast"}
+SUPPORTED_RERANK_MODEL_IDS = frozenset(
+    model for model, price in OPERATION_PRICES.items() if price.operation == "rerank"
+)

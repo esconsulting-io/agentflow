@@ -496,3 +496,39 @@ async def test_shutdown_cancels_tenant_initialization_after_drain_timeout() -> N
     assert created[0].close_calls == 1
     assert await registry.reset_after_shutdown() is True
     assert registry._draining is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "expected"), [(True, [1, 2, 1, 0]), (False, [])])
+async def test_managed_registry_keeps_reporting_the_checked_out_gauge(enabled, expected, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import QueuePool
+
+    reported: list[int] = []
+
+    def gauge(name, value, **kwargs):
+        if name == "database.pool.checked_out":
+            assert kwargs == {"include_tenant": False}
+            reported.append(value)
+
+    monkeypatch.setattr(tenant_registry_module, "safe_gauge", gauge)
+    sync_engine = create_engine("sqlite://", poolclass=QueuePool, pool_size=2, max_overflow=0)
+
+    def create_database(tenant_name: str) -> _FakeDatabase:
+        database = _FakeDatabase(tenant_name)
+        database.engine = SimpleNamespace(sync_engine=sync_engine)
+        return database
+
+    registry = TenantDatabaseRegistry(
+        create_database=create_database, max_instances=10, settings=_settings(enabled=enabled)
+    )
+    try:
+        await registry.get_or_create("gauge-tenant")
+        with sync_engine.connect(), sync_engine.connect():
+            assert registry._entries["gauge-tenant"].checked_out == 2
+        assert reported == expected
+    finally:
+        await registry.shutdown()
+        sync_engine.dispose()

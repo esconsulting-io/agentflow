@@ -1,6 +1,8 @@
 """Hourly reconciliation uses durable admission evidence, never reporting totals."""
 
+from dataclasses import replace
 from decimal import Decimal
+import uuid
 
 import pytest
 import sqlalchemy as sa
@@ -64,7 +66,9 @@ async def test_reconciliation_repairs_drift_without_repricing_or_changing_histor
         assert (await authority.read(fence_from_row(row))).settled_usd == Decimal("0.25")
 
 
-async def test_hourly_recovery_restarts_its_expired_checkpoint_without_losing_exposure(monkeypatch):
+@pytest.mark.parametrize("healthy_backlog", [0, 12])
+async def test_hourly_recovery_restarts_its_expired_checkpoint_without_losing_exposure(monkeypatch, healthy_backlog):
+    from framework.budget.funder_rebuild import initialize_funder
     from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -73,12 +77,44 @@ async def test_hourly_recovery_restarts_its_expired_checkpoint_without_losing_ex
         await authority.redis.delete(fence.state_key)
         assert await reconcile_funder(sessions, authority, fence) == "checkpointed"
         await expire_operator_lease(sessions)
-        assert await reconcile_due_funders(sessions, authority) == {"checkpointed": 1}
-        assert await reconcile_due_funders(sessions, authority) == {"recovered": 1}
         async with sessions() as session:
-            row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
-        state = await authority.read(fence_from_row(row))
-        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 1, 1)
+            # An unsuccessful recovery has a retry timestamp. Healthy funders
+            # with no audit timestamp must not displace the blocked funder.
+            await session.execute(sa.text("UPDATE funder_authorities SET reconciled_at=now()-interval '59 minutes'"))
+            await session.commit()
+        healthy = []
+        try:
+            for _ in range(healthy_backlog):
+                other = replace(fence, subject_key=uuid.uuid4().hex * 2, generation=uuid.uuid4())
+                healthy.append(other)
+                await initialize_funder(sessions, authority, other, actor="qa", reason="healthy audit backlog")
+            first = {"checkpointed": 1}
+            second = {"recovered": 1}
+            if healthy_backlog:
+                first["matched"] = 9
+                second["matched"] = 3
+            assert await reconcile_due_funders(sessions, authority) == first
+            assert await reconcile_due_funders(sessions, authority) == second
+            async with sessions() as session:
+                row = (
+                    (
+                        await session.execute(
+                            sa.text("SELECT * FROM funder_authorities WHERE subject_key=:subject"),
+                            {"subject": fence.subject_key},
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+            state = await authority.read(fence_from_row(row))
+            assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 1, 1)
+            for other in healthy:
+                state = await authority.read(other)
+                assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 0, 0)
+        finally:
+            keys = [key for other in healthy async for key in authority.redis.scan_iter(match=f"{other.prefix}:*")]
+            if keys:
+                await authority.redis.delete(*keys)
 
 
 async def test_failed_funder_gets_retry_timestamp_without_aborting_the_batch(monkeypatch):

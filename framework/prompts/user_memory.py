@@ -6,6 +6,7 @@ import asyncio
 
 from framework.context.tool_context import get_agent_id, get_memory_policy, get_user_id
 from framework.database.base import MemoryData
+from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
 from framework.prompts.block_registry import PromptBlockEmpty
 
 USER_MEMORY_OVERFLOW_NOTICE = (
@@ -24,6 +25,11 @@ async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryDat
     user_id = get_user_id()
     if not user_id:
         raise PromptBlockEmpty()
+    try:
+        current_personal_scope_partition()
+    except PersonalScopePartitionRequired as exc:
+        # Activated unscoped execution has no Memory namespace; omit the block rather than read legacy rows.
+        raise PromptBlockEmpty() from exc
     agent_id = get_agent_id()
     policy = get_memory_policy() or {}
     include_user_core = bool(policy.get("include_user_core", True))

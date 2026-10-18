@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.guardrails.definitions import load_guardrail_definitions
 from framework.services import tenant_config_service
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -18,6 +20,29 @@ class _CatalogDB:
 
     async def list_active_db_guardrails(self) -> list[dict[str, object]]:
         return self.rows
+
+
+@pytest.mark.asyncio
+async def test_tenant_disable_rejects_mandatory_guardrails_before_writing(monkeypatch: pytest.MonkeyPatch) -> None:
+    definition = replace(
+        next(item for item in load_guardrail_definitions() if item.slug == "maximum_response_length"), mandatory=True
+    )
+    get_database = AsyncMock()
+    monkeypatch.setattr(tenant_config_service, "_guardrail_definitions_by_slug", lambda: {definition.slug: definition})
+    monkeypatch.setattr(tenant_config_service, "get_current_tenant", lambda: "mandatory-test")
+    monkeypatch.setattr(tenant_config_service, "get_database", get_database)
+    with pytest.raises(ValueError, match="Guardrail 'maximum_response_length' is mandatory and cannot be disabled"):
+        await tenant_config_service.set_guardrail_setting(
+            definition.slug,
+            policy=None,
+            model=None,
+            replacement_message=definition.default_replacement_message,
+            config=definition.default_config,
+            cadence=definition.cadence,
+            enabled=False,
+            updated_by="mandatory-test",
+        )
+    get_database.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

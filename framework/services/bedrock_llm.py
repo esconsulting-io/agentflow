@@ -265,9 +265,17 @@ def _is_supported_bedrock_model(model_id: str) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class BedrockDiscoveryEvidence:
+    models: tuple[BedrockDiscoveredModel, ...]
+    observed_at: float
+    expires_at: float
+
+
 class BedrockModelDiscovery:
     def __init__(self) -> None:
-        self._cache: OrderedDict[str, tuple[list[BedrockDiscoveredModel], float]] = OrderedDict()
+        self._cache: OrderedDict[str, BedrockDiscoveryEvidence] = OrderedDict()
+        self._inflight: dict[str, asyncio.Task[BedrockDiscoveryEvidence]] = {}
 
     def invalidate_tenant(self, tenant_id: str) -> None:
         stale_keys = [cache_key for cache_key in self._cache if cache_key.startswith(f"{tenant_id}:")]
@@ -282,20 +290,51 @@ class BedrockModelDiscovery:
         refresh: bool = False,
         target_model_ids: Collection[str] | None = None,
     ) -> list[BedrockDiscoveredModel]:
+        evidence = await self.discover_evidence(
+            tenant_id, credentials, refresh=refresh, target_model_ids=target_model_ids
+        )
+        return list(evidence.models)
+
+    async def discover_evidence(
+        self,
+        tenant_id: str,
+        credentials: BedrockCredentialPayload,
+        *,
+        refresh: bool = False,
+        target_model_ids: Collection[str] | None = None,
+    ) -> BedrockDiscoveryEvidence:
         cache_key = self._cache_key(tenant_id, credentials, target_model_ids=target_model_ids)
         cached = self._cache.get(cache_key)
         if cached is not None and not refresh:
-            value, expiry = cached
-            if time.monotonic() < expiry:
+            if time.monotonic() < cached.expires_at:
                 self._cache.move_to_end(cache_key)
-                return value
+                return cached
             del self._cache[cache_key]
+        task = self._inflight.get(cache_key)
+        if task is None:
+            task = asyncio.create_task(self._discover_and_cache(cache_key, credentials, target_model_ids))
+            self._inflight[cache_key] = task
+            task.add_done_callback(lambda completed: self._discovery_completed(cache_key, completed))
+        return await asyncio.shield(task)
 
+    def _discovery_completed(self, key: str, task: asyncio.Task[BedrockDiscoveryEvidence]) -> None:
+        if self._inflight.get(key) is task:
+            del self._inflight[key]
+        if not task.cancelled():
+            task.exception()
+
+    async def _discover_and_cache(
+        self, key: str, credentials: BedrockCredentialPayload, target_model_ids: Collection[str] | None
+    ) -> BedrockDiscoveryEvidence:
+        observed_at = time.monotonic()
         models = await self.discover_from_payload(credentials, target_model_ids=target_model_ids)
+        evidence = BedrockDiscoveryEvidence(
+            tuple(models), observed_at, observed_at + _BEDROCK_MODEL_DISCOVERY_CACHE_TTL
+        )
         if len(self._cache) >= _BEDROCK_MODEL_DISCOVERY_CACHE_MAX:
             self._cache.popitem(last=False)
-        self._cache[cache_key] = (models, time.monotonic() + _BEDROCK_MODEL_DISCOVERY_CACHE_TTL)
-        return models
+        self._cache[key] = evidence
+        return evidence
 
     async def discover_from_payload(
         self,
@@ -578,7 +617,11 @@ class BedrockModelDiscovery:
             raise ValueError("Bedrock model availability API is not available in the configured AWS SDK.")
         try:
             response = get_availability(modelId=model_id)
-        except (BotoCoreError, ClientError) as exc:
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"AccessDeniedException", "UnauthorizedException"}:
+                return False
+            raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
+        except BotoCoreError as exc:
             raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
         if not isinstance(response, dict):
             raise ValueError("Bedrock model availability response must be an object.")

@@ -73,10 +73,12 @@ from framework.models.prompt_chips import (
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
+from framework.services.agent_catalog_service import get_active_agent_config
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
+    session_scope,
 )
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.subagent_service import (
@@ -196,8 +198,6 @@ class _SubAgentAssignments(BaseModel):
     @classmethod
     def validate_parent_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
         validated = _validate_assignment_list(value, info.field_name)
-        if not validated:
-            raise ValueError("'parent_ids' must contain at least one parent agent ID")
         return validated
 
 
@@ -207,6 +207,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     name: str = Field(..., min_length=1, max_length=255, description="Sub-agent name")
     label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str = Field(..., min_length=1, description="Sub-agent description")
+    enabled: StrictBool = Field(default=True, description="Initial parent relationship availability")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     icon: str | None = Field(default="group", description="UI icon name")
@@ -570,22 +571,19 @@ async def _load_sub_agent_assignments(
 async def _load_list_sub_agent_assignments(
     db: Any,
     agent_ids: list[str],
+    *,
+    session=None,
 ) -> dict[str, tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]]:
     """Load each resource type once and omit children no longer active."""
-    (
-        kb_ids_by_agent_id,
-        skill_ids_by_agent_id,
-        artifact_ids_by_agent_id,
-        guardrail_ids_by_agent_id,
-        tool_snapshots,
-    ) = await asyncio.gather(
-        db.get_knowledge_bases_by_agent_ids(agent_ids),
-        db.get_skills_by_agent_ids(agent_ids),
-        db.get_artifacts_by_agent_ids(agent_ids),
-        db.get_guardrails_by_agent_ids(agent_ids),
-        get_active_agent_tool_assignments(db, agent_ids),
-    )
-    artifact_ids_by_agent_id = await exposed_artifact_assignment_ids_by_agent(db, artifact_ids_by_agent_id)
+    async with session_scope(db, session) as scoped_session:
+        kb_ids_by_agent_id = await db.get_knowledge_bases_by_agent_ids(agent_ids, session=scoped_session)
+        skill_ids_by_agent_id = await db.get_skills_by_agent_ids(agent_ids, session=scoped_session)
+        artifact_ids_by_agent_id = await db.get_artifacts_by_agent_ids(agent_ids, session=scoped_session)
+        guardrail_ids_by_agent_id = await db.get_guardrails_by_agent_ids(agent_ids, session=scoped_session)
+        tool_snapshots = await get_active_agent_tool_assignments(db, agent_ids, session=scoped_session)
+        artifact_ids_by_agent_id = await exposed_artifact_assignment_ids_by_agent(
+            db, artifact_ids_by_agent_id, session=scoped_session
+        )
     kb_ids_by_agent_id = {
         agent_id: runtime_visible_knowledge_base_ids(kb_ids) for agent_id, kb_ids in kb_ids_by_agent_id.items()
     }
@@ -635,6 +633,7 @@ async def _require_related_sub_agent(
     subagent_id: str,
     *,
     include_disabled: bool = False,
+    allow_unassigned: bool = False,
 ) -> AgentConfig:
     """Require that a sub-agent belongs to the parent route scope."""
     try:
@@ -642,6 +641,7 @@ async def _require_related_sub_agent(
             parent_agent_id,
             subagent_id,
             include_disabled=include_disabled,
+            **({"allow_unassigned": True} if allow_unassigned else {}),
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
@@ -673,19 +673,28 @@ async def list_sub_agents(
         await _require_sub_agent_control_plane_admin(current_user)
     else:
         await _require_user_or_sub_agent_control_plane_admin(current_user)
-    await get_agent_by_id(id)
+    # Before the lease: first-request bootstrap must never nest inside it.
+    await get_agent_registry().ensure_tenant_ready()
     db = await get_database()
-    relationships = await SubAgentService.list_sub_agent_relationships(
-        parent_agent_id=id,
-        include_system_agents=True,
-        include_disabled=include_disabled,
-    )
-    sub_agents = [agent for agent, _enabled in relationships]
-    resource_assignments = await _load_list_sub_agent_assignments(db, [agent.id for agent in sub_agents])
-
-    # Read the full override map once so the N response builds skip
-    # individual lookups.
-    overrides = await get_agent_display_name_overrides()
+    async with db.async_session_factory() as session:
+        await get_active_agent_config(id, session=session)
+        relationships = await SubAgentService.list_sub_agent_relationships(
+            parent_agent_id=id,
+            include_system_agents=True,
+            include_disabled=include_disabled,
+            session=session,
+        )
+        if include_disabled:
+            listed_ids = {agent.id for agent, _enabled in relationships}
+            relationships.extend(
+                (agent, False)
+                for agent in await SubAgentService.list_unassigned_agents(session=session)
+                if agent.id not in listed_ids
+            )
+        resource_assignments = await _load_list_sub_agent_assignments(
+            db, [agent.id for agent, _enabled in relationships], session=session
+        )
+        overrides = await get_agent_display_name_overrides(session=session)
 
     result: list[SubAgentResponse] = []
     for agent, enabled in relationships:
@@ -722,7 +731,7 @@ async def create_sub_agent(
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)
-        if request.parent_ids is not None and id not in request.parent_ids:
+        if request.parent_ids and id not in request.parent_ids:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="parent_ids must include the parent agent from the request path",
@@ -732,6 +741,7 @@ async def create_sub_agent(
             user_id=current_user.user_id,
             name=request.name,
             description=request.description,
+            enabled=request.enabled,
             label=request.label,
             llm_config=request.llm_config,
             memory_policy=request.memory_policy,
@@ -783,6 +793,7 @@ async def create_sub_agent(
         artifact_ids,
         guardrail_ids,
         tool_assignments,
+        enabled=request.enabled,
     )
 
 
@@ -868,9 +879,10 @@ async def get_sub_agent_config(
         try:
             agent = await _require_related_sub_agent(id, subagent_id, include_disabled=True)
         except HTTPException as disabled_exc:
-            if disabled_exc.status_code == status.HTTP_404_NOT_FOUND:
-                raise exc from disabled_exc
-            raise
+            if disabled_exc.status_code != status.HTTP_404_NOT_FOUND:
+                raise
+            await _require_sub_agent_control_plane_admin(current_user)
+            agent = await _require_related_sub_agent(id, subagent_id, allow_unassigned=True)
         await _require_sub_agent_control_plane_admin(current_user)
 
     db = await get_database()
@@ -922,8 +934,8 @@ async def update_sub_agent(
     """
     Update a sub-agent.
 
-    System sub-agents accept tenant-owned parent and resource assignments; their
-    code-managed configuration remains immutable.
+    System sub-agents accept tenant-owned memory and reflection preferences, parent
+    assignments, and resource assignments; their code-managed configuration remains immutable.
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)
@@ -944,6 +956,7 @@ async def update_sub_agent(
             agent_id=subagent_id,
             updates=updates,
             parent_agent_id=id,
+            allow_unassigned=True,
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
@@ -964,8 +977,8 @@ async def update_sub_agent(
         _load_sub_agent_assignments(db, updated.id),
         SubAgentService.get_relationship_enabled(id, updated.id),
     )
-    if relationship_enabled is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
+    # The authorized update may target an agent with no parent assignment.
+    # Match the admin list: no relationship means delegation is not enabled.
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
     return await _build_sub_agent_response(
         updated,
@@ -974,7 +987,7 @@ async def update_sub_agent(
         artifact_ids,
         guardrail_ids,
         tool_assignments,
-        enabled=relationship_enabled,
+        enabled=relationship_enabled is True,
     )
 
 
@@ -1000,6 +1013,9 @@ async def delete_sub_agent(
         success = await SubAgentService.delete_sub_agent(
             agent_id=subagent_id,
             parent_agent_id=id,
+            allow_unassigned=await is_tenant_admin_principal(
+                current_user, detail="Tenant admin permission required to manage parentless agents."
+            ),
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e

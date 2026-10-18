@@ -70,7 +70,7 @@ def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
     kb_read_schema = file_operations.read_kb_document.get().input_schema_openai
     assert kb_read_schema["required"] == ["source"]
     assert "path" not in kb_read_schema["properties"]
-    assert kb_read_schema["properties"]["source"]["maxLength"] == file_operations.MAX_FILE_PATH_CHARS
+    assert kb_read_schema["properties"]["source"]["maxLength"] == file_operations.MAX_KB_SOURCE_URI_CHARS
 
     search_schema = file_operations.search_attachments.get().input_schema_openai
     assert search_schema["properties"]["limit"]["maximum"] == file_operations.MAX_ATTACHMENT_SEARCH_LIMIT

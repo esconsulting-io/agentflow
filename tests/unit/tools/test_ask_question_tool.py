@@ -122,7 +122,7 @@ async def test_ask_question_answered_status_carries_answers(monkeypatch: pytest.
 
 
 async def test_ask_question_timeout_is_not_answered(monkeypatch: pytest.MonkeyPatch):
-    """Prod: 300s waits complete as timeout — must not look like answered."""
+    """Explicitly configured timeouts must not look like answered questions."""
     events = await _run_ask_question(
         monkeypatch,
         response=QuestionResponse(

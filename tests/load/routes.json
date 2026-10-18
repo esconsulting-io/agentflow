@@ -1,0 +1,44 @@
+{
+  "exclude": [
+    {"pattern": "^/(health|ready)?$", "reason": "No tenant work"},
+    {"pattern": "^/internal/", "reason": "Machine-to-machine routes with their own credentials"},
+    {"pattern": "/stream$", "reason": "Server-sent event stream; belongs to the chat profile"},
+    {"pattern": "^/api/v1/mcp/oauth/", "reason": "OAuth redirect flow, not a data read"}
+  ],
+  "provider_bound": [
+    "^/api/v1/llm/config$",
+    "^/api/v1/llm/config/model-options$",
+    "^/api/v1/models$",
+    "^/api/v1/documents/download$"
+  ],
+  "fixtures": {
+    "inventory_kb_id": {"path": "/api/v1/knowledge-bases?search=Load%20test%20source%20inventory", "field": "id"}
+  },
+  "path_params": [
+    {"pattern": "^/api/v1/knowledge-bases/[^/]+/sources$", "param": "id", "fixture": "inventory_kb_id"},
+    {"pattern": "^/api/v1/(tenant/)?agents?/", "param": "id", "fixture": "agent_id"},
+    {"pattern": "^/api/v1/agents/", "param": "name", "fixture": "agent_name"},
+    {"pattern": "", "param": "subagent_id", "fixture": "subagent_id"},
+    {"pattern": "", "param": "conversation_id", "fixture": "conversation_id"},
+    {"pattern": "", "param": "tool_identifier", "fixture": "tool_id"},
+    {"pattern": "^/api/v1/approvals/tools/", "param": "tool_id", "fixture": "tool_id"},
+    {"pattern": "", "param": "integration_id", "fixture": "integration_id"},
+    {"pattern": "", "param": "catalog_id", "fixture": "mcp_catalog_id"},
+    {"pattern": "", "param": "server_id", "fixture": "mcp_server_id"},
+    {"pattern": "", "param": "tenant", "fixture": "tenant"},
+    {"pattern": "", "param": "block_id", "fixture": "prompt_block_id"},
+    {"pattern": "^/api/v1/prompt-blocks/", "param": "name", "fixture": "prompt_block_name"},
+    {"pattern": "^/api/v1/skills/", "param": "id_or_name", "fixture": "skill_name"},
+    {"pattern": "^/api/v1/artifact-types/", "param": "id_or_name", "fixture": "artifact_type_name"},
+    {"pattern": "mention", "param": "id_or_key", "fixture": "mention_type_key"}
+  ],
+  "query": {
+    "/api/v1/conversations/search": {"q": "Load test"},
+    "/api/v1/admin/usage/user-breakdown": {"user_id": "{user_id}"},
+    "/api/v1/conversation-topics/analytics": {"start": "{month_ago}", "end": "{today}"},
+    "/api/v1/wiki/page": {"path": "load-test/{seed_unique}.md"},
+    "/api/v1/wiki/search": {"query": "Load test"},
+    "/api/v1/agents/{id}/mentions/{id_or_key}/search": {"q": "a"},
+    "/api/v1/mention-types/{id_or_key}/search": {"q": "a"}
+  }
+}

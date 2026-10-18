@@ -9359,31 +9359,6 @@
       "is_default": true
     },
     {
-      "tool": "list_knowledge_bases",
-      "arguments": {},
-      "result": {
-        "knowledge_bases": [
-          {
-            "id": "kb-sales-001",
-            "name": "Sales Playbooks",
-            "description": "Opportunity qualification, pricing, and renewal guidance"
-          },
-          {
-            "id": "kb-product-001",
-            "name": "Product Documentation",
-            "description": "Product capabilities, configuration, and integration guides"
-          },
-          {
-            "id": "kb-legal-001",
-            "name": "Legal and Compliance",
-            "description": "Contract standards, security reviews, and compliance policies"
-          }
-        ]
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
       "tool": "load_wiki",
       "arguments": {},
       "result": "path: projects/launch.md\nupdated_at: 2026-07-10T09:00:00+00:00\n\n# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement",

@@ -1793,19 +1793,7 @@ async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
-    knowledge_bases = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-kb-list-expanded",
-        tool_name="list_knowledge_bases",
-        arguments={},
-    )
-    assert {kb["name"] for kb in knowledge_bases["knowledge_bases"]} == {
-        "Sales Playbooks",
-        "Product Documentation",
-        "Legal and Compliance",
-    }
-
+async def test_core_fixture_writes_minimal_q3_page():
     page = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
         conversation_id="core-q3-page-minimal",
@@ -2286,9 +2274,7 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
     assert "Pricing follow-up sent" not in serialized_fixture
     replacement_scenarios = [scenario for scenario in first if scenario["id"].startswith("core_kb_catalog_")]
     assert len(replacement_scenarios) == 2
-    assert all(
-        turn["reference_tool_calls"] == ["list_knowledge_bases"] for s in replacement_scenarios for turn in s["turns"]
-    )
+    assert all(turn["reference_tool_calls"] == [] for s in replacement_scenarios for turn in s["turns"])
 
 
 @pytest.mark.asyncio

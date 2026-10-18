@@ -1,0 +1,234 @@
+"""Read-only agent metadata; executable graphs belong to execution loading."""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
+from framework.agent_request_options import validate_exact_non_empty_string
+from framework.agents.agent import Agent
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.display_name import resolve_agent_display_name
+from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
+from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
+from framework.database.connection import get_database
+from framework.integrations.availability import agent_available_for_integrations
+from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentConfig
+from framework.models.enums import ExecutionType
+from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
+from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
+from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.skills import count_skills_by_agent_ids
+from framework.utils.icon_resolver import get_icon_metadata
+
+logger = get_logger()
+
+if TYPE_CHECKING:
+    from framework.agents.database_registry import DatabaseBackedRegistry
+
+
+@dataclass(frozen=True)
+class AgentCatalogEntry:
+    config: AgentConfig
+    implementation: type[Agent]
+
+    @property
+    def name(self) -> str:
+        return self.config.name
+
+    @property
+    def _db_agent_id(self) -> str | None:
+        return self.config.id
+
+    @property
+    def role(self) -> ExecutionType:
+        return ExecutionType.SUB_AGENT if issubclass(self.implementation, SubAgent) else ExecutionType.AGENT
+
+    @property
+    def integration_dependencies(self):
+        return getattr(self.implementation, "integration_dependencies", ())
+
+
+def agent_catalog_entry(config: AgentConfig) -> AgentCatalogEntry:
+    if config.is_system_agent:
+        AgentFactory.ensure_implementations_registered()
+        implementation = AgentFactory._implementations.get(config.name)
+        if implementation is None:
+            raise ValueError(f"Invariant violation: missing implementation for system agent '{config.name}'")
+    else:
+        # Same boundary as the execution build: only user-created agents take
+        # their approval policy from metadata, so only they are validated here.
+        AgentFactory.metadata_requires_approval(config)
+        implementation = SubAgent
+    return AgentCatalogEntry(
+        config=AgentConfig.merge(getattr(implementation, "_agent_config", None), config),
+        implementation=implementation,
+    )
+
+
+async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
+    """Validate an active metadata identity without bootstrap or runtime hydration."""
+    try:
+        validated_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Agent ID is required") from None
+    assert validated_id is not None
+    try:
+        db = await get_database()
+        config = await db.get_agent(validated_id, session=session)
+    except AgentRegistryUnavailable:
+        raise
+    except DATABASE_UNAVAILABLE_ERRORS as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not load the requested agent.",
+            operation="get_agent_by_id",
+            agent_id=validated_id,
+        ) from exc
+    if config is None or not config.is_active:
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_id}' not found")
+    try:
+        return agent_catalog_entry(config).config
+    except ValueError as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not build the requested agent.",
+            operation="get_agent_by_id",
+            agent_id=validated_id,
+        ) from exc
+
+
+async def _authority_by_agent(read: Any, db: Any, agent_ids: list[str], session: AsyncSession) -> dict[str, Any]:
+    """Read one authority set for every agent; isolate malformed rows per agent.
+
+    The set-wise read raises ValueError for the whole batch when one row is
+    malformed. Only then re-read per agent on the same lease and leave the
+    offending agents out, so the projection skips them instead of failing.
+    """
+    try:
+        return await read(db, agent_ids, session=session)
+    except ValueError:
+        logger.warning(
+            "Falling back to per-agent authority validation because the batch snapshot contains malformed metadata"
+        )
+    by_agent: dict[str, Any] = {}
+    for agent_id in agent_ids:
+        try:
+            by_agent.update(await read(db, [agent_id], session=session))
+        except ValueError as exc:
+            logger.warning(f"Agent '{agent_id}' has malformed authority metadata: {exc}")
+    return by_agent
+
+
+async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
+    """Six set-wise reads on one short lease, then pure metadata projection."""
+    # Before the lease: first-request bootstrap must never nest inside it.
+    await registry.ensure_tenant_ready()
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            configs = await db.list_agents(limit=None, active_only=True, session=session)
+            if not any(config.name == MAIN_AGENT_NAME for config in configs):
+                raise AgentRegistryUnavailable(
+                    f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive.",
+                    operation="list_active_agents",
+                )
+            agent_ids: list[str] = []
+            for config in configs:
+                if config.id is None:
+                    raise ValueError("Persisted agent configuration must have an ID")
+                agent_ids.append(config.id)
+            assignments = await _authority_by_agent(get_active_agent_tool_assignments, db, agent_ids, session)
+            relationships = await _authority_by_agent(get_active_sub_agent_relationships, db, agent_ids, session)
+            kb_ids = await db.get_knowledge_bases_by_agent_ids(agent_ids, session=session)
+            skill_counts = await count_skills_by_agent_ids(db, agent_ids, session=session)
+            overrides = await get_agent_display_name_overrides(session=session)
+    except AgentRegistryUnavailable:
+        raise
+    except DATABASE_UNAVAILABLE_ERRORS as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not list active agents.",
+            operation="list_active_agents",
+        ) from exc
+
+    result = []
+    for config in configs:
+        try:
+            entry = agent_catalog_entry(config)
+            if (
+                config.is_system_agent
+                and entry.role == ExecutionType.SUB_AGENT
+                and not getattr(entry.implementation, "_parent_agent_names", [])
+            ):
+                continue
+            cfg = entry.config
+            assert cfg.id is not None
+            children = relationships[cfg.id]
+            if AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
+                child_count = 0
+                for child in children:
+                    if await agent_available_for_integrations(child.child_name, parent_agent_name=cfg.name):
+                        child_count += 1
+            else:
+                child_count = len(children)
+            icon = get_icon_metadata(
+                icon=cfg.icon or getattr(entry.implementation, "_default_icon", None),
+                icon_type=getattr(entry.implementation, "icon_type", "heroicon"),
+            )
+            cached = registry.cached_performance_stats(cfg.id)
+            payload = {
+                "id": cfg.id,
+                "name": cfg.name,
+                "display_name": resolve_agent_display_name(
+                    name=cfg.name, decorator_label=cfg.label, tenant_override=overrides.get(cfg.name)
+                ),
+                "description": cfg.description or f"Executable: {cfg.name}",
+                "icon": icon.get("icon"),
+                "icon_type": icon.get("type"),
+                "icon_url": icon.get("url"),
+                "icon_display": icon.get("display"),
+                "role": entry.role.value,
+                "performance_stats": cached
+                or {
+                    "name": cfg.name,
+                    "total_requests": 0,
+                    "success_count": 0,
+                    "error_count": 0,
+                    "success_rate": 0.0,
+                    "total_duration": 0.0,
+                    "avg_duration": 0.0,
+                },
+                "sub_agent_count": child_count,
+                "knowledge_base_count": len(kb_ids[cfg.id]),
+                "capabilities": {"reflection": cfg.enable_reflection},
+                "icon_color": cfg.icon_color,
+                "llm_config": cfg.llm_config,
+                "memory_policy": cfg.memory_policy.model_dump(),
+                "tool_count": assignments[cfg.id].tool_count,
+                "skill_count": skill_counts[cfg.id],
+                "can_be_chat_root": not AgentFactory.inherits_parent_tools(cfg.name),
+                "status": "active",
+                "prompt_chips": [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)],
+                "prompt_chips_source": prompt_chip_source(cfg.prompt_chips),
+                "default_prompt_chips": [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS],
+            }
+            if entry.role == ExecutionType.SUB_AGENT:
+                # SubAgent.to_dict() keys; a registry-loaded agent has no parent.
+                payload["parent_agent_id"] = None
+                payload["tool_definition"] = sub_agent_tool_definition(
+                    entry.implementation, name=cfg.name, description=cfg.description
+                )
+                payload["sub_agent_type"] = "sub_agent"
+            result.append((entry, payload))
+        except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
+            if config.name == MAIN_AGENT_NAME:
+                raise AgentRegistryUnavailable(
+                    "Required main agent could not be listed.",
+                    operation="list_agents",
+                    agent_id=config.id,
+                    agent_name=config.name,
+                ) from exc
+            logger.warning(f"Skipping agent '{config.id}' in /agents listing: {exc}")
+    return result

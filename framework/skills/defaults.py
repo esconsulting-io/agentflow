@@ -28,11 +28,14 @@ from pathlib import Path
 import re
 import uuid
 
+from pydantic import JsonValue
+
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
 from framework.extensions.contributions import extension_contribution_registry
 from framework.logging.enhanced_logger import get_logger
+from framework.skills.frontmatter import ignored_skill_frontmatter_fields, validate_skill_frontmatter
 from framework.skills.validation import (
     validate_skill_description,
     validate_skill_name,
@@ -43,6 +46,7 @@ from framework.skills.validation import (
 logger = get_logger()
 
 ALLOWED_FRONTMATTER_FIELDS = {
+    "name",
     "description",
     "agents",
     "tags",
@@ -58,7 +62,6 @@ _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
 
 DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
-    "artifact-authoring",
     "brand",
     "goal-management",
     "html-canvas",
@@ -66,8 +69,6 @@ DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
     "motion-html-canvas",
     "podcast-production",
     "report-preparation",
-    "skill-authoring",
-    "tool-authoring",
 )
 
 
@@ -87,6 +88,7 @@ class SkillDefault:
     required_tools: list[str] = field(default_factory=list)  # callable tools required before this skill is exposed
     enabled_env: str | None = None  # optional env var that must equal "1" for discovery
     files: dict[str, str] = field(default_factory=dict)  # path → content
+    frontmatter: dict[str, JsonValue] = field(default_factory=dict)
     is_templated: bool = False  # True when body + files are Jinja templates rendered per-tenant at bootstrap
 
 
@@ -227,6 +229,12 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
     if errors:
         raise ValueError("; ".join(errors))
 
+    frontmatter = validate_skill_frontmatter(
+        {key: value for key, value in metadata.items() if key not in ALLOWED_FRONTMATTER_FIELDS}
+    )
+    ignored = ignored_skill_frontmatter_fields(frontmatter)
+    if ignored:
+        logger.warning(f"Skill {name!r} preserves frontmatter fields without applying them: {ignored}")
     description = str(metadata["description"])
     default_agents = _validate_default_agents(metadata.get("agents"))
     tags = validate_skill_tags(metadata.get("tags", []))
@@ -262,6 +270,7 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
         enabled_env=enabled_env,
         files=files,
         is_templated=is_templated,
+        frontmatter=frontmatter,
     )
 
 
@@ -287,18 +296,16 @@ def _find_skill_md(skill_dir: Path) -> Path | None:
 
 
 def _validate(metadata: dict, folder_name: str) -> list[str]:
-    """Validate frontmatter and the folder-derived canonical name.
-
-    Rejecting ``name:`` in frontmatter keeps the folder as the single source
-    of truth for the canonical identifier.
-    """
+    """Validate runtime fields and portable metadata against the folder name."""
     errors: list[str] = []
-
-    extras = set(metadata) - ALLOWED_FRONTMATTER_FIELDS
-    if extras:
-        errors.append(
-            f"Unexpected frontmatter fields: {sorted(extras)}. Allowed: {sorted(ALLOWED_FRONTMATTER_FIELDS)}."
+    if "name" in metadata and metadata["name"] != folder_name:
+        errors.append("Skill frontmatter name must match its folder name")
+    try:
+        validate_skill_frontmatter(
+            {key: value for key, value in metadata.items() if key not in ALLOWED_FRONTMATTER_FIELDS}
         )
+    except ValueError as exc:
+        errors.append(str(exc))
 
     try:
         validate_skill_name(folder_name)

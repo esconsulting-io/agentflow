@@ -376,6 +376,12 @@ async def _prewarm_llm_providers() -> None:
 async def _close_shared_http_client() -> None:
     """Close shared httpx clients at shutdown."""
     try:
+        from framework.llm.provider_metadata_http import close_provider_metadata_client
+
+        await close_provider_metadata_client()
+    except Exception as e:  # noqa: BLE001 — attempt the other independent cleanup owners
+        logger.warning(f"Error closing shared model inventory HTTP client: {e}")
+    try:
         from framework.llm.http_client import close_shared_http_client
 
         await close_shared_http_client()

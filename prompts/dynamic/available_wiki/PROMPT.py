@@ -10,6 +10,7 @@ from framework.context.tool_context import get_user_id
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.evals.context import active_prompt_fixture_set
 from framework.evals.dispatcher import get_fixture_initial_state_value
+from framework.execution.runtime_partition import PersonalScopePartitionRequired
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
@@ -26,7 +27,11 @@ logger = get_logger()
 def _wiki_scope_key() -> str:
     fixture_set = active_prompt_fixture_set() or "live"
     base_key = f"{make_tool_scope_key('load_wiki')()}|fixture:{fixture_set}"
-    scope_partition_key = wiki_service.active_wiki_scope_partition()
+    try:
+        scope_partition_key = wiki_service.active_wiki_scope_partition()
+    except PersonalScopePartitionRequired:
+        # The builder omits the block for the same reason; never share a key with the legacy map.
+        return f"{base_key}|partition:unavailable"
     if scope_partition_key is None:
         return base_key
     return f"{base_key}|partition:{scope_partition_key}"

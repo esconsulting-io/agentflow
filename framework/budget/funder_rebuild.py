@@ -16,9 +16,10 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.budget.identity import TenantShardIdentity
+from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
 
 LEASE_SECONDS = 600
@@ -68,7 +69,8 @@ local statekind = redis.call('TYPE', KEYS[2]).ok
 if statekind ~= 'none' and statekind ~= 'hash' then return 'corrupt' end
 redis.call('HSET', KEYS[1], 'epoch', ARGV[1], 'token', ARGV[2], 'generation', ARGV[3], 'until', ARGV[4])
 redis.call('HSET', KEYS[2], 'blocked', ARGV[2])
-redis.call('HSET', KEYS[3], 'cursor', '0', 'settled', ARGV[6], 'reserved', '0', 'active', '0', 'checksum', ARGV[5])
+redis.call('HSET', KEYS[3], 'cursor', '0', 'settled', ARGV[6], 'reserved', ARGV[7], 'active', ARGV[8],
+  'checksum', ARGV[5])
 return 'applied'
 """
 
@@ -205,6 +207,70 @@ async def initialize_funder(
     await rebuild_funder(sessions, authority, fence, actor=actor, reason=reason, initial=True)
 
 
+async def _lock_repair_context(
+    session: Any,
+    fence: FunderFence,
+    context: BudgetContext,
+    owner_digest: str | None,
+) -> None:
+    """Operator precondition under scope -> policy -> authority lock order.
+
+    Existing worker/recovery callers retain their captured-fence contract. The
+    explicit repair caller additionally fences the inspected owner document.
+    """
+    from framework.billing.canonical_json import canonical_json_digest
+    from framework.budget.policy import require_single_funder_policy
+    from framework.budget.policy_store import get_active_budget_policy_in_session
+    from framework.extensions.budget_context import resolve_scoped_budget_funding
+    from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+
+    if canonical_budget_subject_key(context) != fence.subject_key:
+        raise AuthorityUnavailable("Repair context subject changed")
+    scope = context.allowance_override_scope or (context.override_path[-1] if context.override_path else None)
+    if scope is not None:
+        await ScopedConfigOverrideService._lock(session, scope.provider, scope.scope_type, scope.scope_id)
+        document = await session.scalar(
+            sa.text("""SELECT override_document FROM scoped_config_overrides
+            WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),
+            {"provider": scope.provider, "type": scope.scope_type, "id": scope.scope_id},
+        )
+        if document is None or owner_digest is None or canonical_json_digest(document) != owner_digest:
+            raise AuthorityUnavailable("Repair cap owner changed after inspection")
+        definition = resolve_scoped_budget_funding(scope=scope, document=document.get("budget", {}))
+        if (
+            context.funder_subject.identity_key not in {subject.identity_key for subject in definition.subjects}
+            or definition.policy_template_id != context.policy_template_id
+            or definition.allowance_override_usd != context.allowance_override_usd
+        ):
+            raise AuthorityUnavailable("Repair scoped funding changed after inspection")
+    await session.execute(
+        sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:policy FOR UPDATE"),
+        {"policy": context.policy_template_id},
+    )
+    policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+    require_single_funder_policy(policy.document)
+    cap = (
+        context.allowance_override_usd
+        if context.allowance_override_usd is not None
+        else policy.document.monthly_cap_usd
+    )
+    if cap != fence.cap_usd:
+        raise AuthorityUnavailable("Repair policy cap changed after inspection")
+
+
+def _require_repair_authority(row: Any, fence: FunderFence, context: BudgetContext) -> None:
+    scope = context.allowance_override_scope or (context.override_path[-1] if context.override_path else None)
+    if (
+        row["generation"] != fence.generation
+        or row["status"] not in {"active", "rebuilding"}
+        or row["policy_template_id"] != context.policy_template_id
+        or row["has_cap_override"] != (context.allowance_override_usd is not None)
+        or (row["cap_scope_provider"], row["cap_scope_type"], row["cap_scope_id"])
+        != ((scope.provider, scope.scope_type, scope.scope_id) if scope else (None, None, None))
+    ):
+        raise AuthorityUnavailable("Repair authority changed after inspection")
+
+
 async def rebuild_funder(
     sessions: SessionFactory,
     authority: FunderRedisAuthority,
@@ -215,6 +281,8 @@ async def rebuild_funder(
     initial: bool = False,
     resume_run_id: uuid.UUID | None = None,
     max_pages: int = MAX_PAGES,
+    expected_context: BudgetContext | None = None,
+    expected_cap_owner_digest: str | None = None,
 ) -> FunderFence:
     """Freeze enrollment, replay a stable cutoff, publish blocked, audit, then open.
 
@@ -235,11 +303,15 @@ async def rebuild_funder(
     if resume_run_id is not None:
         async with bounded_session(sessions) as session:
             await require_recovery_role(session)
+            if expected_context is not None:
+                await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
             checkpoint = (
                 (
                     await session.execute(
                         sa.text("""
                     SELECT r.*, a.lease_until, a.policy_digest, a.cap_usd, a.environment, a.shard_key,
+                        a.status, a.policy_template_id, a.has_cap_override,
+                        a.cap_scope_provider, a.cap_scope_type, a.cap_scope_id,
                         clock_timestamp() AS database_now
                     FROM funder_rebuild_runs r JOIN funder_authorities a USING(subject_key, period_start)
                     WHERE r.run_id=:run AND a.tenant_name=:tenant AND a.subject_key=:subject
@@ -254,6 +326,10 @@ async def rebuild_funder(
             )
         if checkpoint is None:
             raise AuthorityUnavailable("Resume requires the current unexpired rebuild lease")
+        if expected_context is not None:
+            _require_repair_authority(checkpoint, fence, expected_context)
+            if checkpoint["actor"] != actor:
+                raise AuthorityUnavailable("Repair resume actor differs from retained run")
         if (checkpoint["environment"], checkpoint["shard_key"], checkpoint["policy_digest"], checkpoint["cap_usd"]) != (
             fence.shard.environment,
             fence.shard.tenant_shard_key,
@@ -269,12 +345,15 @@ async def rebuild_funder(
     else:
         async with bounded_session(sessions) as session:
             await require_recovery_role(session)
+            if expected_context is not None:
+                await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
             current = (
                 (
                     await session.execute(
                         sa.text("""
                 SELECT generation, epoch, policy_digest, cap_usd, environment, shard_key,
                     track_legacy, include_unscoped, legacy_revision, legacy_dirty,
+                    status, policy_template_id, has_cap_override, cap_scope_provider, cap_scope_type, cap_scope_id,
                     lease_until > clock_timestamp() AS leased
                 FROM funder_authorities WHERE subject_key=:subject AND period_start=:period
                     AND tenant_name=:tenant FOR UPDATE
@@ -285,6 +364,8 @@ async def rebuild_funder(
                 .mappings()
                 .one()
             )
+            if expected_context is not None:
+                _require_repair_authority(current, fence, expected_context)
             if current["leased"] and not current["legacy_dirty"]:
                 raise AuthorityUnavailable("A funder rebuild lease is already held")
             if initial and (current["epoch"] != 0 or current["generation"] != fence.generation):
@@ -297,7 +378,12 @@ async def rebuild_funder(
             ):
                 raise AuthorityUnavailable("Rebuild shard identity differs from durable authority")
             epoch = current["epoch"] + 1
-            legacy = {"legacy_settled_usd": Decimal(0), "legacy_event_count": 0}
+            legacy = {
+                "legacy_settled_usd": Decimal(0),
+                "legacy_event_count": 0,
+                "legacy_reserved_usd": Decimal(0),
+                "legacy_active_attempts": 0,
+            }
             if current["track_legacy"]:
                 from framework.budget.funder_cutover import legacy_snapshot_in_session
 
@@ -335,9 +421,10 @@ async def rebuild_funder(
                 sa.text("""
                 INSERT INTO funder_rebuild_runs(run_id, subject_key, period_start, epoch, generation,
                     previous_generation, actor, reason, event_cutoff, enrollment_cutoff,
-                    legacy_revision, legacy_settled_usd, legacy_event_count)
+                    legacy_revision, legacy_settled_usd, legacy_event_count,
+                    legacy_reserved_usd, legacy_active_attempts)
                 VALUES (:token, :subject, :period, :epoch, :generation, :previous, :actor, :reason, :events, :bindings,
-                    :legacy_revision,:legacy_settled_usd,:legacy_event_count)
+                    :legacy_revision,:legacy_settled_usd,:legacy_event_count,:legacy_reserved_usd,:legacy_active_attempts)
             """),
                 {
                     **params,
@@ -380,6 +467,8 @@ async def rebuild_funder(
                 "legacy_revision": cutoffs["legacy_revision"],
                 "legacy_settled_usd": str(cutoffs["legacy_settled_usd"]),
                 "legacy_event_count": cutoffs["legacy_event_count"],
+                "legacy_reserved_usd": str(cutoffs["legacy_reserved_usd"]),
+                "legacy_active_attempts": cutoffs["legacy_active_attempts"],
             },
             sort_keys=True,
         ).encode()
@@ -395,17 +484,23 @@ async def rebuild_funder(
             int(lease_until.timestamp()) - 5,
             checksum,
             usd_units(cutoffs["legacy_settled_usd"]),
+            usd_units(cutoffs["legacy_reserved_usd"]),
+            cutoffs["legacy_active_attempts"],
         ],
     )
     cursor = 0
-    settled, reserved, active = cutoffs["legacy_settled_usd"], Decimal(0), 0
+    settled, reserved, active = (
+        cutoffs["legacy_settled_usd"],
+        cutoffs["legacy_reserved_usd"],
+        cutoffs["legacy_active_attempts"],
+    )
     if checkpoint is not None:
         cursor = checkpoint["checkpoint_cursor"]
         checksum = checkpoint["checkpoint_checksum"] or checksum
         settled, reserved, active = (
             checkpoint["checkpoint_settled"] if cursor else checkpoint["legacy_settled_usd"],
-            checkpoint["checkpoint_reserved"],
-            checkpoint["checkpoint_active"],
+            checkpoint["checkpoint_reserved"] if cursor else checkpoint["legacy_reserved_usd"],
+            checkpoint["checkpoint_active"] if cursor else checkpoint["legacy_active_attempts"],
         )
     for _page in range(max_pages):
         async with bounded_session(sessions) as session:
@@ -501,6 +596,27 @@ async def rebuild_funder(
         [guard, stage, target.state_key],
         [str(token), checksum, str(target.generation), target.policy_digest, usd_units(target.cap_usd)],
     )
+    async with bounded_session(sessions) as session:
+        has_historical_treatment = await session.scalar(
+            sa.text(
+                "SELECT EXISTS(SELECT 1 FROM historical_exposure_holds "
+                "WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period "
+                "UNION ALL SELECT 1 FROM historical_exposure_exclusions "
+                "WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period)"
+            ),
+            params,
+        )
+    if has_historical_treatment:
+        # Holds and exclusions change historical user reservations; later actual
+        # receipts change spend. Publish the user baseline before reopening.
+        # A concurrent receipt also dirties legacy_revision, so certification
+        # below refuses any stale funder snapshot.
+        from framework.budget.user_reconciliation import reconcile_users
+
+        if not await reconcile_users(
+            sessions, authority, tenant_id=tenant, shard=target.shard, period_start=target.period_start
+        ):
+            raise AuthorityUnavailable("Historical exposure user baseline changed before recovery")
     async with bounded_session(sessions) as session:
         # Generation CAS: a late worker cannot certify a replacement's state.
         certified = await session.scalar(
