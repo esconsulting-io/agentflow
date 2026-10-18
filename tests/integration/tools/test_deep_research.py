@@ -120,6 +120,8 @@ class RecordedOpenAI:
         self.base_url = ""
         self._runner: web.AppRunner | None = None
         self.query_content: str | None = None
+        self.gap_query_content: str | None = None
+        self.gap_analysis_content: str | None = None
         self.summary: str | None = None
 
     async def start(self) -> None:
@@ -154,6 +156,10 @@ class RecordedOpenAI:
         response = json.loads((_LLM_FIXTURES / _LLM_RECORDINGS[phase]).read_text())
         if phase == "research_queries" and self.query_content is not None:
             response["choices"][0]["message"]["content"] = self.query_content
+        if phase == "research_queries" and self.phases.count(phase) > 1 and self.gap_query_content is not None:
+            response["choices"][0]["message"]["content"] = self.gap_query_content
+        if phase == "gap_analysis" and self.gap_analysis_content is not None:
+            response["choices"][0]["message"]["content"] = self.gap_analysis_content
         return web.json_response(response)
 
 
@@ -437,6 +443,30 @@ async def test_deep_research_invalid_query_response_is_a_retryable_provider_fail
     assert (error["error_type"], error["retryable"]) == ("PROVIDER_ERROR", True)
     assert perplexity.requests == []
     assert llm.phases == ["research_queries"]
+
+
+@pytest.mark.parametrize("llm", ["recorded"], indirect=True)
+async def test_failed_followup_queries_return_explicit_partial_report_without_new_searches(
+    keyed_tenant: str, llm: RecordedOpenAI, perplexity: RecordedPerplexity
+) -> None:
+    llm.gap_analysis_content = json.dumps(
+        {"knowledge_gaps": ["Older releases"], "quality_score": 0.4, "assessment_notes": "More evidence needed"}
+    )
+    llm.gap_query_content = "not JSON"
+    perplexity.always(200, _recorded("sonar_postgresql_release.json"))
+
+    events = await _run_deep_research(keyed_tenant, {"query": "PostgreSQL stable release", "max_iterations": 2})
+    result = _final_result(events)
+
+    assert result["completion_reason"] == "assessment_unavailable"
+    assert result["confidence_score"] == 0.4  # The first round was assessed; no replacement score is invented.
+    assert result["sources"]
+    assert llm.phases == ["research_queries", "gap_analysis", "research_queries", "synthesis"]
+    assert sorted(perplexity.searched_queries()) == sorted(result["search_queries_tried"])
+    assert len(perplexity.requests) == 3
+    fallback = [update for update in _progress(events) if update["phase"] == "gap_analysis_fallback"]
+    assert len(fallback) == 1
+    assert "invalid structured response" in fallback[0]["error"]
 
 
 async def test_deep_research_retries_then_surfaces_rate_limiting_when_every_search_is_throttled(
