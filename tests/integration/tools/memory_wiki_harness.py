@@ -100,6 +100,7 @@ class Tenant:
         user_id: str | None = None,
         ambient_user_id: str | None = None,
         memory_policy: MemoryPolicy | None = None,
+        agent_approval_opt_out: bool = False,
     ) -> list[Event]:
         """Run ``tool`` through ``Tool.run`` as ``user_id`` (default: the tenant user).
 
@@ -122,7 +123,10 @@ class Tenant:
                         RuntimeContext(memory_policy=memory_policy.model_dump()) if memory_policy is not None else None
                     ),
                 )
-                return [event async for event in tool.get().run(arguments, runtime=runtime)]
+                # Store/CAS cases may explicitly exercise the supported per-agent approval opt-out.
+                # Default approval is proved separately through the real agent factory and executor.
+                run_options = {"approval_config_override": None} if agent_approval_opt_out else {}
+                return [event async for event in tool.get().run(arguments, runtime=runtime, **run_options)]
             finally:
                 clear_context()
 

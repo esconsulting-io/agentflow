@@ -377,21 +377,37 @@ async def test_delete_wiki_deletes_only_the_current_version(tenant: Tenant) -> N
     page = await tenant.seed_page("scratch/old-plan.md", "# Old plan")
 
     stale = tool_error(
-        await tenant.run(delete_wiki, {"path": "scratch/old-plan.md", "expected_updated_at": "2020-01-01T00:00:00"})
+        await tenant.run(
+            delete_wiki,
+            {"path": "scratch/old-plan.md", "expected_updated_at": "2020-01-01T00:00:00"},
+            agent_approval_opt_out=True,
+        )
     )
     assert error_summary(stale) == _conflict("scratch/old-plan.md", page["updated_at"], "nothing was deleted")
     missing = tool_error(
-        await tenant.run(delete_wiki, {"path": "scratch/missing.md", "expected_updated_at": "2020-01-01T00:00:00"})
+        await tenant.run(
+            delete_wiki,
+            {"path": "scratch/missing.md", "expected_updated_at": "2020-01-01T00:00:00"},
+            agent_approval_opt_out=True,
+        )
     )
     assert error_summary(missing) == _not_found("scratch/missing.md", "nothing was deleted")
     malformed = tool_error(
-        await tenant.run(delete_wiki, {"path": "scratch/old-plan.md", "expected_updated_at": "yesterday"})
+        await tenant.run(
+            delete_wiki,
+            {"path": "scratch/old-plan.md", "expected_updated_at": "yesterday"},
+            agent_approval_opt_out=True,
+        )
     )
     assert malformed["error_type"] == "ToolValidationError"
     assert (await tenant.page("scratch/old-plan.md"))["content"] == "# Old plan"
 
     deleted = tool_result(
-        await tenant.run(delete_wiki, {"path": "scratch/old-plan.md", "expected_updated_at": _ts(page["updated_at"])})
+        await tenant.run(
+            delete_wiki,
+            {"path": "scratch/old-plan.md", "expected_updated_at": _ts(page["updated_at"])},
+            agent_approval_opt_out=True,
+        )
     )
     assert deleted == "Wiki page deleted: scratch/old-plan.md"
     assert await tenant.page("scratch/old-plan.md") is None
