@@ -8,6 +8,7 @@ import inspect
 from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
+from framework.llm.model_registry import validate_model_response_format
 from framework.models.agent_models import AgentConfig
 
 
@@ -21,6 +22,7 @@ def agent(
     icon: str | None = None,
     icon_type: str | None = None,
     label: str | None = None,
+    admin_only: bool = False,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
@@ -34,6 +36,8 @@ def agent(
 
     Stores an AgentConfig instance on the class for later use during
     instantiation. It does NOT handle sub-agents (use @sub_agent for those).
+    ``admin_only`` is code-owned access policy: catalogs and dispatch require
+    a verified control-plane admin; customer runtime sessions are excluded.
     """
 
     def decorator(cls: type) -> type:
@@ -75,7 +79,10 @@ def agent(
             agent_id=agent_id,
         )
 
-        cls._agent_config = AgentConfig(**config_kwargs)
+        config = AgentConfig(**config_kwargs)
+        validate_model_response_format(config.llm_config["model"], config.llm_config.get("response_format"))
+        cls._agent_config = config
+        cls._admin_only = admin_only
 
         return cls
 

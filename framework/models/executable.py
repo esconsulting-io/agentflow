@@ -1037,6 +1037,11 @@ class Executable(ABC):
                     )
                     is_reasoning_delta = is_reasoning_content_type(content_type)
                     if is_this_call and event.type == EventType.DELTA and event.content is not None:
+                        if event_additional_data.get("guardrail_block") is True:
+                            full_result.clear()
+                            full_result_segments.clear()
+                            current_result_segment = None
+                            saw_non_string_result_delta = False
                         if is_reasoning_delta:
                             if not is_tool_called_sub_agent:
                                 full_reasoning_result.append(event.content)
@@ -1408,7 +1413,12 @@ class Executable(ABC):
                 pass
 
             # Failed/cancelled root agent runs: clear stale response chain and persist terminal metrics.
-            if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
+            if (
+                not success
+                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+                and parent_call_id is None
+                and context.conversation_id
+            ):
                 context.custom_metrics.pop("last_response_id", None)
                 context.custom_metrics.pop("last_response_provider", None)
                 context.custom_metrics.pop("last_response_model", None)

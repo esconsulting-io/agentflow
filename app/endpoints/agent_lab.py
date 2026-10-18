@@ -27,6 +27,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
+from framework.budget.context import BudgetContext
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -550,6 +551,7 @@ async def _schedule_agent_lab_title_generation(
     seed_message: str,
     *,
     user_id: str,
+    budget_context: BudgetContext | None,
 ) -> None:
     if not _agent_lab_should_auto_title(conversation):
         return
@@ -567,7 +569,7 @@ async def _schedule_agent_lab_title_generation(
             return
 
     fire_and_forget(
-        generate_title_background(conversation.id, seed_message),
+        generate_title_background(conversation.id, seed_message, budget_context=budget_context),
         description="generate conversation title",
         on_error=on_error,
     )
@@ -1439,6 +1441,7 @@ async def _build_agent_lab_recommendation_evidence(
             "supports_top_p": spec.supports_top_p,
             "supported_reasoning_efforts": supported_reasoning_efforts_payload(spec.reasoning),
             "supports_tools": spec.supports_tools,
+            "supports_json_object_response_format": spec.supports_json_object_response_format,
             "supports_json_schema_response_format": spec.supports_json_schema_response_format,
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,
         }
@@ -1550,12 +1553,16 @@ async def _resolve_agent_lab_effective_config(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Recommendation runtime settings require a configured model",
         )
-    effective_response_format = config.runtime_overrides.get(
-        "response_format",
-        source_llm_config.get("response_format"),
+    effective_response_format = (
+        runtime_overrides.response_format
+        if runtime_overrides.response_format is not None
+        else source_llm_config.get("response_format")
     )
     require_json_schema = (
         isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_schema"
+    )
+    require_json_object = (
+        isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_object"
     )
     require_tools = bool(selected_tools if selected_tools is not None else allowed_tool_ids)
     try:
@@ -1564,6 +1571,7 @@ async def _resolve_agent_lab_effective_config(
             requested_model,
             allow_fallback=False,
             require_tools=require_tools,
+            require_json_object=require_json_object,
             require_json_schema=require_json_schema,
         )
     except TenantModelPolicyError as exc:
@@ -2693,7 +2701,9 @@ async def create_agent_lab_message(
         prompt=request.message,
         stored_lanes=stored_lane_messages,
     )
-    await _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
+    await _schedule_agent_lab_title_generation(
+        conversation, request.message, user_id=current_user.user_id, budget_context=current_user.runtime_budget_context
+    )
     logger.info(
         f"Created Agent Lab message: {message_id}",
         event="agent_lab_message_created",

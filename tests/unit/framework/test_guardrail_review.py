@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData, ConversationRunData
 from framework.guardrails.constants import (
@@ -120,6 +121,16 @@ def test_index_runs_by_message_id_keeps_newest_run_per_message():
     assert indexed["msg_1"].id == "run_new"
 
 
+def _guardrail_timeline_messages(
+    user_part: ConversationPartData, assistant_part: ConversationPartData, run: ConversationRunData
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    messages = TimelineBuilder([user_part, assistant_part], metrics=[], runs=[run]).build()
+    return (
+        next(message for message in messages if message["role"] == "user"),
+        next(message for message in messages if message["role"] == "assistant"),
+    )
+
+
 def test_timeline_builder_attaches_guardrail_review_to_user_and_assistant_messages():
     user_part = ConversationPartData(
         id="msg_user",
@@ -178,14 +189,7 @@ def test_timeline_builder_attaches_guardrail_review_to_user_and_assistant_messag
         },
     )
 
-    messages = TimelineBuilder(
-        [user_part, assistant_part],
-        metrics=[],
-        runs_by_message_id=index_runs_by_message_id([run]),
-    ).build()
-
-    user_message = next(message for message in messages if message["role"] == "user")
-    assistant_message = next(message for message in messages if message["role"] == "assistant")
+    user_message, assistant_message = _guardrail_timeline_messages(user_part, assistant_part, run)
 
     assert user_message["metadata"]["guardrails"]["status"] == "blocked"
     assert user_message["metadata"]["guardrails"]["state"] == GUARDRAIL_BLOCK_STATE
@@ -247,14 +251,7 @@ def test_timeline_builder_surfaces_caution_on_user_message_without_assistant_blo
         },
     )
 
-    messages = TimelineBuilder(
-        [user_part, assistant_part],
-        metrics=[],
-        runs_by_message_id=index_runs_by_message_id([run]),
-    ).build()
-
-    user_message = next(message for message in messages if message["role"] == "user")
-    assistant_message = next(message for message in messages if message["role"] == "assistant")
+    user_message, assistant_message = _guardrail_timeline_messages(user_part, assistant_part, run)
 
     assert user_message["metadata"]["guardrails"]["status"] == "caution"
     assert "guardrails" not in assistant_message["metadata"]

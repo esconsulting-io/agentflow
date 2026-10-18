@@ -52,6 +52,29 @@ Deno.test("client uses saved auth for every scheme and returns JSON", async () =
   }
 });
 
+Deno.test("empty client paths preserve the saved endpoint exactly", async () => {
+  const original = globalThis.fetch;
+  try {
+    for (
+      const base_url of [
+        "https://api.example.com/get",
+        "https://api.example.com/v1/",
+        "https://api.example.com",
+      ]
+    ) {
+      setHostRpcSender(async () => ({ base_url, auth_type: "none" }));
+      globalThis.fetch = async (input) => {
+        assert(String(input) === new URL(base_url).href);
+        return Response.json({ ok: true });
+      };
+      await integration.client("customer_api").get("");
+    }
+  } finally {
+    globalThis.fetch = original;
+    setHostRpcSender(null);
+  }
+});
+
 Deno.test("client blocks other origins before resolving credentials", async () => {
   setHostRpcSender(async () => {
     throw new Error("should not resolve");

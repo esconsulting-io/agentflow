@@ -482,6 +482,7 @@ class SearchExecutor:
                     query=query,
                     search_type=search_type.value,
                     metadata_filters=request.get_enhanced_filters(),
+                    denied_resource_ids=request.denied_resource_ids,
                     alpha=request.alpha,
                     rrf_k=request.rrf_k,
                     freshness_boost=request.freshness_boost,

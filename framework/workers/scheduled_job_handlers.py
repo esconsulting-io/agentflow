@@ -253,6 +253,7 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
                 cleanup = await delete_kb_resources_by_identity(
                     kb_id=ingestion.kb_id,
                     kb_name=ingestion.kb_name,
+                    include_legacy_uploads=False,
                 )
             except Exception as exc:  # noqa: BLE001 - one stale ingestion must not block the tenant sweep.
                 logger.error(

@@ -36,7 +36,7 @@ from framework.execution.runtime_session_tokens import (
     runtime_session_issuers as _runtime_session_issuers,
     runtime_session_secret,
 )
-from framework.execution.scoped_runtime import validate_runtime_effective_config
+from framework.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
 from framework.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
@@ -1320,6 +1320,17 @@ async def _build_runtime_session_principal(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Runtime session scope authority is stale or invalid.",
         )
+    # Empty authority is valid only for an explicitly issued tenant-level user
+    # session. A scoped snapshot must never degrade to the unscoped baseline.
+    fallback = runtime_context.get("fallback")
+    if not scope_path and (
+        principal_type == "machine" or not isinstance(fallback, dict) or fallback.get("tenantLevel") is not True
+    ):
+        raise HTTPException(status_code=401, detail="Runtime session scope authority is stale or invalid.")
+    if scope_path:
+        detail = runtime_context.get("effectiveConfigDetail")
+        if not isinstance(detail, dict) or not isinstance(detail.get("resourceDecisions"), list):
+            raise HTTPException(status_code=401, detail="Runtime session scope policy is missing or invalid.")
     await _validate_runtime_snapshot_scope(
         runtime_principal=runtime_principal,
         runtime_provider=runtime_provider or "",
@@ -1367,32 +1378,35 @@ async def _build_runtime_session_principal(
 
     await _apply_tenant_service_tier_context()
 
-    return _bind_authenticated_principal(
-        AuthenticatedPrincipal(
-            identity=identity,
-            credential_identity=identity,
-            email=email,
-            tenant_name=tenant_name,
-            name=name,
-            auth0_client_id=client_id,
-            token_scopes=tuple(_extract_token_scopes(claims)),
-            token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
-            account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
-            authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
-            parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,
-            root_account_id=str(claims.get("root_account_id") or "").strip() or None,
-            account_type=str(claims.get("account_type") or "").strip() or None,
-            role=str(claims.get("role") or "").strip() or None,
-            deployment_env=str(claims.get("deployment_env") or runtime_context.get("provider") or "").strip() or None,
-            runtime_provider=runtime_provider,
-            runtime_scope_path=tuple(scope_path),
-            runtime_effective_config=dict(effective_config),
-            runtime_budget_context=budget_context,
-            runtime_context=dict(runtime_context),
-            token_claims=dict(claims),
-            raw_token=raw_token if principal_type == "user" else None,
-        )
+    principal = AuthenticatedPrincipal(
+        identity=identity,
+        credential_identity=identity,
+        email=email,
+        tenant_name=tenant_name,
+        name=name,
+        auth0_client_id=client_id,
+        token_scopes=tuple(_extract_token_scopes(claims)),
+        token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
+        account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
+        authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
+        parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,
+        root_account_id=str(claims.get("root_account_id") or "").strip() or None,
+        account_type=str(claims.get("account_type") or "").strip() or None,
+        role=str(claims.get("role") or "").strip() or None,
+        deployment_env=str(claims.get("deployment_env") or runtime_context.get("provider") or "").strip() or None,
+        runtime_provider=runtime_provider,
+        runtime_scope_path=tuple(scope_path),
+        runtime_effective_config=dict(effective_config),
+        runtime_budget_context=budget_context,
+        runtime_context=dict(runtime_context),
+        token_claims=dict(claims),
+        raw_token=raw_token if principal_type == "user" else None,
     )
+    try:
+        runtime_resource_decisions(principal)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="Runtime session scope policy is missing or invalid.") from exc
+    return _bind_authenticated_principal(principal)
 
 
 def _optional_header_value(request: Request | None, header_name: str) -> str | None:

@@ -21,6 +21,8 @@ def require_resource_scope_for_machine(
     principals need an explicit resource scope because M2M tokens should not
     inherit broad browser-user admin behavior.
     """
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail="Runtime sessions cannot modify resource definitions.")
     if current_user.principal_type != "machine":
         return
 

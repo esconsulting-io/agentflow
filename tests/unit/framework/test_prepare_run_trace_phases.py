@@ -19,6 +19,7 @@ from framework.agents._models import RuntimeContextInvariants
 from framework.agents.agent import Agent, _PromptGuardrailError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
+from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 
 pytestmark = pytest.mark.unit
 
@@ -70,14 +71,14 @@ def prepared_agent(monkeypatch) -> Agent:
     return agent
 
 
-async def _prepare_run_trace_events(agent: Agent):
+async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
     context = ExecutionContext(call_id="setup_call", root_call_id="setup_call")
     run_state = await agent._prepare_run(
         input="hello",
         context=context,
         execution_start=0.0,
         max_turns=None,
-        model=None,
+        model=model,
         temperature=None,
         max_tokens=None,
         top_p=None,
@@ -96,6 +97,42 @@ async def _prepare_run_trace_events(agent: Agent):
         allow_background_cold_start_summary=False,
     )
     return run_state.trace_events
+
+
+@pytest.mark.parametrize(
+    ("configured_model", "override_model", "response_format", "error"),
+    [
+        (
+            "openai/gpt-5.4-mini",
+            "anthropic/claude-sonnet-4-6",
+            {"type": "json_object"},
+            "JSON object",
+        ),
+        (
+            "openai/gpt-5.4-mini",
+            "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+            {"type": "json_object"},
+            "JSON object",
+        ),
+        (
+            "anthropic/claude-sonnet-4-6",
+            None,
+            {"type": "json_object"},
+            "JSON object",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_prepare_run_rejects_model_incompatible_with_saved_format(
+    prepared_agent, monkeypatch, configured_model, override_model, response_format, error
+):
+    """A model-only chat override must honor the persisted agent format too."""
+    prepared_agent.config.llm_config.update(model=configured_model, response_format=response_format)
+    monkeypatch.setattr("framework.agents.agent.get_tenant_id", lambda: None)
+    monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolve_tenant_model)
+
+    with pytest.raises(TenantModelPolicyError, match=error):
+        await _prepare_run_trace_events(prepared_agent, model=override_model)
 
 
 def _phase_events(events, event_type: EventType, phase_name: str):  # noqa: ANN001

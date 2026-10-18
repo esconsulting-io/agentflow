@@ -8,12 +8,14 @@ from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     prepare_knowledge_base_scope_access,
     resolve_history_for_rewrite,
+    selected_knowledge_base_operation_scope,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.budget.context import budget_context_scope
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
@@ -88,6 +90,7 @@ async def search_knowledge_base(
     Search results are ranked by relevance and can be filtered using metadata
     with metadata filters for precise control over returned documents.
     """
+    _, current_user = await selected_knowledge_base_operation_scope(http_request, current_user)
     kb = await get_authorized_kb_from_database(id, current_user, request=http_request)
 
     history_for_rewrite = await resolve_history_for_rewrite(
@@ -97,7 +100,8 @@ async def search_knowledge_base(
     )
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
-        search_results = await kb.search(query=params.query, params=params)
+        with budget_context_scope(current_user.runtime_budget_context):
+            search_results = await kb.search(query=params.query, params=params)
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except SearchError as e:
@@ -145,6 +149,8 @@ async def search_multiple_knowledge_bases(
             current_user=current_user,
         )
 
+    _, current_user = await selected_knowledge_base_operation_scope(http_request, current_user)
+
     # Prime shared scope state before concurrent loads so one request performs
     # one effective-config lookup rather than racing one lookup per KB.
     await prepare_knowledge_base_scope_access(http_request, current_user)
@@ -182,12 +188,13 @@ async def search_multiple_knowledge_bases(
 
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
-        result = await search_multiple_kbs(
-            knowledge_bases=knowledge_bases,
-            params=params,
-            limit=search_request.limit,
-            per_kb_limit=per_kb_limit,
-        )
+        with budget_context_scope(current_user.runtime_budget_context):
+            result = await search_multiple_kbs(
+                knowledge_bases=knowledge_bases,
+                params=params,
+                limit=search_request.limit,
+                per_kb_limit=per_kb_limit,
+            )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 

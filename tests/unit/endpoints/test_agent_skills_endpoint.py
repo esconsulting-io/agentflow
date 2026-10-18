@@ -386,12 +386,12 @@ async def test_delete_skill_invalidates_tenant_runtime_caches(monkeypatch: pytes
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
     monkeypatch.setattr(skills_endpoint, "record_audit_event", AsyncMock())
-    _patch_admin_lookup(monkeypatch, is_admin=False)
+    _patch_admin_lookup(monkeypatch, is_admin=True)
 
     response = await skills_endpoint.delete_skill(
         id_or_name="custom-skill",
         current_user=SimpleNamespace(
-            tenant_name="tenant-a", user_id="auth0|user", principal_type="user", token_scopes=[]
+            tenant_name="tenant-a", user_id="auth0|admin", principal_type="user", token_scopes=["agentflow:admin"]
         ),
     )
 

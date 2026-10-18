@@ -50,6 +50,7 @@ class GuardrailRuntime:
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
     user_prompt_only: bool = False
     mandatory: bool = False
+    tenant_enabled: bool = True
 
     def __post_init__(self) -> None:
         if self.evaluator_type == "llm":
@@ -137,6 +138,9 @@ def _runtime_from_row(
     # tenant rather than deep-copied per read. Park a read-only view on the
     # runtime so an evaluator cannot rewrite the entry everyone else reads.
     config = MappingProxyType(validate_guardrail_config(definition, row.get("config")))
+    tenant_enabled = row.get("tenant_enabled")
+    if not isinstance(tenant_enabled, bool):
+        raise ValueError(f"Guardrail {slug!r} requires tenant enablement")
     return GuardrailRuntime(
         slug=slug,
         resource_id=str(row.get("id") or slug),
@@ -151,6 +155,7 @@ def _runtime_from_row(
         deterministic_evaluator=definition.deterministic_evaluator if evaluator_type == "deterministic" else None,
         user_prompt_only=definition.user_prompt_only,
         mandatory=definition.mandatory,
+        tenant_enabled=tenant_enabled,
     )
 
 
@@ -171,7 +176,8 @@ async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExe
         guardrail
         for row in await list_active_agent_guardrails_cached(db, agent_id)
         if (guardrail := _runtime_from_row(row, definitions)).mandatory
-        or resource_is_enabled_by_runtime_decisions(
+        or guardrail.tenant_enabled
+        and resource_is_enabled_by_runtime_decisions(
             resource_decisions,
             resource_type="guardrail",
             resource_name=guardrail.slug,
@@ -224,7 +230,8 @@ async def evaluate_guardrails(
         guardrail
         for guardrail in guardrails
         if guardrail.mandatory
-        or resource_is_enabled_by_runtime_decisions(
+        or guardrail.tenant_enabled
+        and resource_is_enabled_by_runtime_decisions(
             decisions,
             resource_type="guardrail",
             resource_name=guardrail.slug,

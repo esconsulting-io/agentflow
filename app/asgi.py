@@ -75,6 +75,7 @@ from app.schemas.errors import ApiError
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.database.errors import DatabaseBusyError
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
@@ -90,7 +91,7 @@ from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
 )
 from framework.services.prompt_config_service import PromptConfigReadTimeout
-from framework.services.s3_service import TenantStorageNotProvisioned
+from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.request_dedup import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
@@ -394,6 +395,25 @@ async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
     )
 
 
+@app.exception_handler(TenantBootstrapDeferred)
+async def tenant_bootstrap_deferred_handler(request: Request, exc: TenantBootstrapDeferred):
+    """Expose transient catalog contention during explicit provisioning."""
+    logger.warning(
+        f"Tenant bootstrap deferred at {request.url.path}",
+        event="tenant.bootstrap.deferred",
+        data={"tenant": exc.tenant, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_bootstrap_deferred",
+        category="tenant_bootstrap",
+        message="Tenant catalog convergence is already in progress. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
+    )
+
+
 @app.exception_handler(PromptConfigReadTimeout)
 async def prompt_config_read_timeout_handler(request: Request, _exc: PromptConfigReadTimeout):
     """Report a bounded required-context read failure as retryable."""
@@ -450,8 +470,31 @@ async def tenant_storage_not_provisioned_handler(request: Request, exc: TenantSt
         status_code=503,
         code="tenant_storage_not_provisioned",
         category="tenant_storage",
-        message=str(exc),
+        message="Tenant storage is not configured for durable knowledge-base uploads. Contact an administrator.",
         retryable=False,
+    )
+
+
+@app.exception_handler(TenantStorageUnavailable)
+async def tenant_storage_unavailable_handler(request: Request, exc: TenantStorageUnavailable):
+    """Map storage-policy validation failures to an actionable 503."""
+    logger.error(
+        f"Tenant storage unavailable at {request.url.path}: {exc}",
+        event="tenant_storage.unavailable",
+        data={"tenant": exc.tenant, "bucket_name": exc.bucket_name, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_storage_unavailable",
+        category="tenant_storage",
+        message=(
+            "Tenant storage is temporarily unavailable. Try again shortly."
+            if exc.retryable
+            else "Tenant storage configuration requires administrator attention."
+        ),
+        retryable=exc.retryable,
+        retry_after_seconds=30 if exc.retryable else None,
     )
 
 

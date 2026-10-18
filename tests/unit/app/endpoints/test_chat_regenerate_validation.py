@@ -20,12 +20,14 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import chat_preparation as prep_mod, execution as execution_module
+from app.endpoints import cancellation, chat_preparation as prep_mod, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework import cancellation as cancellation_registry
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
@@ -37,6 +39,7 @@ from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -556,6 +559,65 @@ def test_regenerate_cancels_active_runs_before_cascade(regenerate_client, monkey
     assert events.index("cancel_active_runs") < events.index("mark_parts_replaced")
     assert len(captured["cancel_active_runs_calls"]) == 1
     assert captured["cancel_active_runs_calls"][0][0] == _CONVERSATION_ID
+    assert captured["cancel_active_runs_calls"][0][1]["require_settled"] is True
+
+
+def test_regenerate_preserves_question_history_when_cancellation_is_unconfirmed(regenerate_client, monkeypatch) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+    monkeypatch.setattr(
+        prep_mod,
+        "cancel_active_runs_for_conversation",
+        AsyncMock(
+            side_effect=HTTPException(status_code=409, detail="Previous turn cancellation is not confirmed."),
+        ),
+    )
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 409
+    assert captured["marked_replaced_calls"] == []
+    assert captured.get("persist_calls", []) == []
+    assert captured["agent_run_calls"] == []
+
+
+@pytest.mark.parametrize("has_cancellation_handle", [True, False])
+def test_regenerate_preserves_history_for_unregistered_queued_run(
+    regenerate_client, monkeypatch, has_cancellation_handle: bool
+) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+    root = RealTestDataFactory.create_unique_id("queued-root") if has_cancellation_handle else None
+    monkeypatch.setattr(
+        prep_mod, "cancel_active_runs_for_conversation", cancellation.cancel_active_runs_for_conversation
+    )
+    monkeypatch.setattr(
+        ConversationService,
+        "list_runs",
+        AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    id=RealTestDataFactory.create_unique_id("queued-run"),
+                    root_call_id=root,
+                    status="queued",
+                    metadata={},
+                )
+            ]
+        ),
+    )
+    # A queued root is absent from both registries, but can still register later.
+    monkeypatch.setattr(cancellation_registry, "_read_distributed_active_call", AsyncMock(return_value=None))
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "The previous turn's cancellation is not yet confirmed. Reload the conversation and try again."
+    )
+    assert captured["marked_replaced_calls"] == []
+    assert captured["invalidated_for"] == []
+    assert captured.get("persist_calls", []) == []
+    assert captured["agent_run_calls"] == []
 
 
 def test_regenerate_skips_preloaded_last_response(regenerate_client) -> None:

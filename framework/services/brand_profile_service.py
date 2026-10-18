@@ -333,9 +333,10 @@ async def render_and_persist_brand_skill() -> None:
                 name=brand_default.name,
                 description=brand_default.description,
                 body=body,
-                # Forward ``tags`` so a profile / asset write doesn't clear the
-                # tag list seeded by ``_sync_resource_catalog`` at bootstrap.
+                # Rendering must retain the metadata and requirements seeded at bootstrap.
                 tags=brand_default.tags,
+                required_tools=brand_default.required_tools,
+                frontmatter=brand_default.frontmatter,
                 files=files,
                 is_system_skill=True,
             )

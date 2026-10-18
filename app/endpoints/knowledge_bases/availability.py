@@ -37,6 +37,7 @@ async def update_knowledge_base_availability(
         current_user,
         request=http_request,
         write=True,
+        management=True,
     )
     db = await get_database()
     try:

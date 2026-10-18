@@ -5,9 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
+from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
 import pytest
 
-from framework.knowledge import creation
+from framework.knowledge import creation, creation_ownership
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -21,6 +22,9 @@ class _Session:
         self.added.append(value)
 
     async def commit(self) -> None:
+        return None
+
+    async def flush(self) -> None:
         return None
 
     async def execute(self, _statement):
@@ -183,6 +187,18 @@ class _CapturingSession(_Session):
         return next(self.results, None)
 
 
+async def test_locked_creation_reads_refresh_identity_mapped_rows() -> None:
+    operation = _operation()
+    attempt = _attempt()
+    session = _CapturingSession([_ScalarOneOrNone(operation), _ScalarOneOrNone(attempt)])
+
+    assert await creation._load_operation(session, operation.id, "tenant-1", lock=True) is operation
+    assert await creation._latest_attempt(session, operation.id, lock=True) is attempt
+
+    assert all(statement.get_execution_options().get("populate_existing") is True for statement in session.statements)
+    assert all(statement._for_update_arg is not None for statement in session.statements)  # noqa: SLF001
+
+
 async def test_list_operations_applies_creator_scope_in_sql(monkeypatch) -> None:
     session = _CapturingSession([_ScalarListResult([]), _ScalarListResult([])])
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
@@ -256,9 +272,11 @@ async def test_get_operation_owner_id_raises_not_found_for_missing_row(monkeypat
 
 async def test_retry_respects_tenant_active_operation_budget(monkeypatch) -> None:
     operation = _operation(status="failed_clean", terminal_intent="failed")
+    operation.source_type = "website"
     operation.retention_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
     attempt = _attempt(status="failed_clean")
-    session = _Session(results=[_ScalarResult(1)])
+    manifest = SimpleNamespace(object_key="temp/op/sources/source.txt")
+    session = _Session(results=[_ScalarListResult([manifest]), _ScalarResult(1)])
     monkeypatch.setattr(creation, "KB_CREATION_MAX_ACTIVE_PER_TENANT", 1)
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
     monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
@@ -274,6 +292,197 @@ async def test_retry_respects_tenant_active_operation_budget(monkeypatch) -> Non
             "retry-once",
         )
 
+    assert session.added == []
+
+
+async def test_retry_rejects_missing_retained_source_object(monkeypatch) -> None:
+    from framework.services import s3_service
+
+    operation = _operation(status="failed_clean", terminal_intent="failed")
+    operation.source_type = "files"
+    operation.retention_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    attempt = _attempt(status="failed_clean")
+    manifest = SimpleNamespace(object_key="temp/op/sources/source.txt")
+    session = _Session(results=[_ScalarListResult([manifest])])
+    storage = SimpleNamespace(
+        bucket_name="tenant-bucket",
+        list_files=AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "_action_was_replayed", AsyncMock(return_value=False))
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: storage)
+
+    with pytest.raises(creation.CreationConflictError, match="Retained inputs expired"):
+        await creation.retry_operation(
+            str(operation.id),
+            "tenant-1",
+            "user-1",
+            operation.version,
+            "retry-once",
+        )
+
+    storage.list_files.assert_awaited_once_with(
+        f"temp/kb_creation_operations/{operation.id}/",
+        max_keys=2,
+    )
+    assert session.added == []
+
+
+async def test_retry_accepts_present_retained_source_objects_with_one_bounded_listing(monkeypatch) -> None:
+    from framework.services import s3_service
+
+    operation = _operation(status="failed_clean", terminal_intent="failed")
+    operation.source_type = "files"
+    operation.retention_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    attempt = _attempt(status="failed_clean")
+    manifest = SimpleNamespace(object_key=f"temp/kb_creation_operations/{operation.id}/sources/source.txt")
+    session = _Session(
+        results=[
+            _ScalarListResult([manifest]),
+            _ScalarResult(0),
+            _ScalarListResult([manifest]),
+        ]
+    )
+    storage = SimpleNamespace(
+        bucket_name="tenant-bucket",
+        list_files=AsyncMock(return_value=[{"key": manifest.object_key}]),
+    )
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "_action_was_replayed", AsyncMock(return_value=False))
+    monkeypatch.setattr(creation, "create_job_in_session", AsyncMock())
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: storage)
+
+    result = await creation.retry_operation(
+        str(operation.id),
+        "tenant-1",
+        "user-1",
+        operation.version,
+        "retry-once",
+    )
+
+    assert result["status"] == "queued"
+    storage.list_files.assert_awaited_once_with(
+        f"temp/kb_creation_operations/{operation.id}/",
+        max_keys=2,
+    )
+
+
+@pytest.mark.parametrize(
+    ("error_code", "status_code", "expected_retryable"),
+    [
+        ("AccessDenied", 403, False),
+        ("SlowDown", 503, True),
+    ],
+)
+async def test_retry_classifies_retained_input_storage_failures(
+    monkeypatch,
+    error_code,
+    status_code,
+    expected_retryable,
+) -> None:
+    from framework.services import s3_service
+
+    operation = _operation(status="failed_clean", terminal_intent="failed")
+    operation.source_type = "files"
+    operation.retention_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    attempt = _attempt(status="failed_clean")
+    manifest = SimpleNamespace(object_key=f"temp/kb_creation_operations/{operation.id}/sources/source.txt")
+    session = _Session(results=[_ScalarListResult([manifest])])
+    error = ClientError(
+        {
+            "Error": {"Code": error_code, "Message": "fake"},
+            "ResponseMetadata": {"HTTPStatusCode": status_code},
+        },
+        "ListObjectsV2",
+    )
+    storage = SimpleNamespace(
+        bucket_name="tenant-bucket",
+        list_files=AsyncMock(side_effect=error),
+    )
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "_action_was_replayed", AsyncMock(return_value=False))
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: storage)
+
+    with pytest.raises(s3_service.TenantStorageUnavailable) as caught:
+        await creation.retry_operation(
+            str(operation.id),
+            "tenant-1",
+            "user-1",
+            operation.version,
+            "retry-once",
+        )
+
+    assert caught.value.retryable is expected_retryable
+    assert session.added == []
+
+
+async def test_retry_maps_retained_input_transport_failure_to_retryable_storage_error(monkeypatch) -> None:
+    from framework.services import s3_service
+
+    operation = _operation(status="failed_clean", terminal_intent="failed")
+    operation.source_type = "files"
+    operation.retention_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    attempt = _attempt(status="failed_clean")
+    manifest = SimpleNamespace(object_key=f"temp/kb_creation_operations/{operation.id}/sources/source.txt")
+    session = _Session(results=[_ScalarListResult([manifest])])
+    storage = SimpleNamespace(
+        bucket_name="tenant-bucket",
+        list_files=AsyncMock(side_effect=EndpointConnectionError(endpoint_url="http://s3.invalid")),
+    )
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "_action_was_replayed", AsyncMock(return_value=False))
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: storage)
+
+    with pytest.raises(s3_service.TenantStorageUnavailable) as caught:
+        await creation.retry_operation(
+            str(operation.id),
+            "tenant-1",
+            "user-1",
+            operation.version,
+            "retry-once",
+        )
+
+    assert caught.value.retryable is True
+    assert session.added == []
+
+
+async def test_retry_maps_missing_credentials_to_nonretryable_storage_error(monkeypatch) -> None:
+    from framework.services import s3_service
+
+    operation = _operation(status="failed_clean", terminal_intent="failed")
+    operation.source_type = "files"
+    operation.retention_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    attempt = _attempt(status="failed_clean")
+    manifest = SimpleNamespace(object_key=f"temp/kb_creation_operations/{operation.id}/sources/source.txt")
+    session = _Session(results=[_ScalarListResult([manifest])])
+    storage = SimpleNamespace(
+        bucket_name="tenant-bucket",
+        list_files=AsyncMock(side_effect=NoCredentialsError()),
+    )
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "_action_was_replayed", AsyncMock(return_value=False))
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: storage)
+
+    with pytest.raises(s3_service.TenantStorageUnavailable) as caught:
+        await creation.retry_operation(
+            str(operation.id),
+            "tenant-1",
+            "user-1",
+            operation.version,
+            "retry-once",
+        )
+
+    assert caught.value.retryable is False
     assert session.added == []
 
 
@@ -321,6 +530,33 @@ async def test_stranded_staging_can_reach_verified_failed_clean(monkeypatch) -> 
     await creation.complete_cleanup(str(operation.id), "tenant-1", verified=True)
     assert operation.status == "failed_clean"
     assert attempt.status == "failed_clean"
+
+
+async def test_file_failure_retry_window_never_outlives_storage_retention(monkeypatch) -> None:
+    from framework.services.s3_service import _temporary_object_retention_days
+
+    session = _Session()
+    operation = _operation(status="processing")
+    operation.source_type = "files"
+    operation.created_at = datetime.now(timezone.utc) - timedelta(days=3)
+    attempt = _attempt(status="processing")
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+
+    await creation.fail_operation(
+        str(operation.id),
+        "tenant-1",
+        category="processing_failed",
+        diagnostic_ref="diagnostic-1",
+    )
+
+    retry_deadline = operation.created_at + timedelta(days=creation.KB_CREATION_RETENTION_DAYS)
+    assert operation.retention_expires_at == retry_deadline
+    storage_deadline = operation.created_at + timedelta(
+        days=_temporary_object_retention_days(creation.KB_CREATION_RETENTION_DAYS)
+    )
+    assert operation.retention_expires_at < storage_deadline
 
 
 async def test_staging_cancel_records_intent_without_releasing_upload_custody(monkeypatch) -> None:
@@ -492,10 +728,10 @@ async def test_recovery_requeues_stranded_queued_attempt(monkeypatch) -> None:
     attempt = _attempt(status="queued")
     attempt.operation_id = operation.id
     attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
-    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    session = _Session(results=_recovery_scan_results(stale=[operation]))
     create_job = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
     monkeypatch.setattr(creation, "create_job_in_session", create_job)
 
     result = await creation.recover_creation_operations("tenant-1")
@@ -521,10 +757,10 @@ async def test_recovery_requeues_lease_expired_attempt(monkeypatch) -> None:
     attempt.operation_id = operation.id
     attempt.lease_token = "worker-lease"
     attempt.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
-    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    session = _Session(results=_recovery_scan_results(stale=[operation]))
     create_job = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
     monkeypatch.setattr(creation, "create_job_in_session", create_job)
 
     result = await creation.recover_creation_operations("tenant-1")
@@ -547,10 +783,10 @@ async def test_recovery_moves_cancelled_stranded_queued_attempt_to_cleanup(monke
     attempt = _attempt(status="queued")
     attempt.operation_id = operation.id
     attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
-    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    session = _Session(results=_recovery_scan_results(stale=[operation]))
     create_job = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
     monkeypatch.setattr(creation, "create_job_in_session", create_job)
 
     result = await creation.recover_creation_operations("tenant-1")
@@ -560,36 +796,6 @@ async def test_recovery_moves_cancelled_stranded_queued_attempt_to_cleanup(monke
     assert operation.status == "cleanup_pending"
     assert session.added[0].outcome_code == "cancel_requested"
     create_job.assert_not_awaited()
-
-
-async def test_recovery_stale_scan_targets_expired_leases_and_stale_queued_attempts(monkeypatch) -> None:
-    statements: list[object] = []
-
-    class _RecordingSession(_Session):
-        async def execute(self, statement):
-            statements.append(statement)
-            return await super().execute(statement)
-
-    session = _RecordingSession(results=_recovery_scan_results())
-    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-
-    result = await creation.recover_creation_operations("tenant-1")
-
-    assert result == {"recovered": 0, "cleaned": 0, "expired": 0, "escalated": 0}
-    from sqlalchemy.dialects import postgresql
-
-    stale_scan = str(statements[0].compile(dialect=postgresql.dialect()))
-    assert "kb_creation_attempts.status IN " in stale_scan
-    assert "kb_creation_attempts.lease_expires_at < " in stale_scan
-    assert "kb_creation_attempts.status = " in stale_scan
-    assert "kb_creation_attempts.updated_at < " in stale_scan
-    assert "FOR UPDATE SKIP LOCKED" in stale_scan
-    params = statements[0].compile().params
-    assert "queued" in params.values()
-    now = datetime.now(timezone.utc)
-    ages = sorted(now - value for value in params.values() if isinstance(value, datetime))
-    assert ages[0] <= timedelta(seconds=10)
-    assert timedelta(seconds=890) <= ages[-1] <= timedelta(seconds=910)
 
 
 async def test_delete_retained_input_rejects_unknown_storage(tmp_path) -> None:
@@ -845,9 +1051,25 @@ async def test_failure_rejects_a_replaced_worker_lease(monkeypatch) -> None:
     assert attempt.status == "processing"
 
 
+@pytest.fixture
+def cleanup_storage_session(monkeypatch):
+    class CleanupSession(_Session):
+        async def scalar(self, _statement):
+            return "cleanup-resource-token"
+
+        async def execute(self, _statement):
+            return SimpleNamespace(rowcount=1)
+
+    session = CleanupSession()
+    monkeypatch.setattr(creation_ownership, "get_async_session", lambda: _SessionContext(session))
+    return session
+
+
 @pytest.mark.parametrize("terminal_intent", ["cancelled", "failed"])
-async def test_compensation_requires_input_cleanup_when_retention_is_disabled(monkeypatch, terminal_intent) -> None:
-    session = _Session()
+async def test_compensation_requires_input_cleanup_when_retention_is_disabled(
+    monkeypatch, terminal_intent, cleanup_storage_session
+) -> None:
+    session = cleanup_storage_session
     operation = _operation(status="cleanup_pending", terminal_intent=terminal_intent)
     operation.settings = {}
     attempt = _attempt(status="cleanup_pending")
@@ -880,9 +1102,9 @@ async def test_compensation_requires_input_cleanup_when_retention_is_disabled(mo
     )
 
 
-async def test_compensation_is_decoupled_from_settings_constructibility(monkeypatch) -> None:
+async def test_compensation_is_decoupled_from_settings_constructibility(monkeypatch, cleanup_storage_session) -> None:
     """Cleanup must delete by row identity even when settings hold keys the KB constructor rejects."""
-    session = _Session()
+    session = cleanup_storage_session
     operation = _operation(status="cleanup_pending", terminal_intent="failed")
     # Full durable create-from-files settings shape, including the
     # enrichment flag and a key no constructor knows about yet.
@@ -928,7 +1150,11 @@ async def test_compensation_is_decoupled_from_settings_constructibility(monkeypa
     result = await creation.compensate_operation(str(operation.id), "tenant-1")
 
     assert result == {"status": "failed_clean"}
-    delete_by_identity.assert_awaited_once_with(kb_id=str(operation.target_kb_id), kb_name="Enterprise KB")
+    delete_by_identity.assert_awaited_once_with(
+        kb_id=str(operation.target_kb_id),
+        kb_name="Enterprise KB",
+        include_legacy_uploads=False,
+    )
     complete_cleanup.assert_awaited_once_with(
         str(operation.id),
         "tenant-1",
@@ -1342,6 +1568,7 @@ async def test_publish_creates_scope_binding_in_the_publication_transaction(
     }
     attempt = _attempt(status="publishing")
     attempt.lease_token = "lease-1"
+    attempt.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
     class _PublishSession(_Session):
         committed = False

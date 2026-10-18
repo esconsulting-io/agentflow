@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
@@ -301,13 +302,20 @@ def test_sub_agent_update_openapi_advertises_null_only_for_reset_fields() -> Non
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
-def test_sub_agent_mutation_requests_require_at_least_one_parent(request_model) -> None:
+def test_sub_agent_mutation_requests_accept_empty_parent_set(request_model) -> None:
     kwargs = {"parent_ids": []}
     if request_model is subagents.SubAgentCreateRequest:
-        kwargs.update(name="Research helper", description="Researches an account")
+        kwargs.update(
+            name="Research helper",
+            description="Researches an account",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
 
-    with pytest.raises(ValidationError, match="at least one parent"):
-        request_model(**kwargs)
+    assert request_model(**kwargs).parent_ids == []
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
@@ -325,17 +333,18 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
     async def noop_check(_current_user):
         return None
 
-    async def noop_parent_lookup(_parent_id: str):
+    async def noop_parent_lookup(_parent_id: str, **_kwargs):
         return SimpleNamespace()
 
-    async def fail_kb_lookup(_agent_ids: list[str]):
+    async def fail_kb_lookup(_agent_ids: list[str], **_kwargs):
         raise ConnectionError("knowledge base assignments unavailable")
 
-    async def empty_assignments(agent_ids: list[str]):
+    async def empty_assignments(agent_ids: list[str], **_kwargs):
         return {agent_id: [] for agent_id in agent_ids}
 
     async def fake_database():
         return SimpleNamespace(
+            async_session_factory=lambda: nullcontext(object()),
             get_knowledge_bases_by_agent_ids=fail_kb_lookup,
             get_skills_by_agent_ids=empty_assignments,
             get_artifacts_by_agent_ids=empty_assignments,
@@ -349,7 +358,8 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
         return {}
 
     monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", noop_check)
-    monkeypatch.setattr(subagents, "get_agent_by_id", noop_parent_lookup)
+    monkeypatch.setattr(subagents, "get_active_agent_config", noop_parent_lookup)
+    monkeypatch.setattr(subagents, "get_agent_registry", lambda: SimpleNamespace(ensure_tenant_ready=AsyncMock()))
     monkeypatch.setattr(subagents, "get_database", fake_database)
     monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_tool_assignments)
     monkeypatch.setattr(subagents.SubAgentService, "list_sub_agent_relationships", fake_relationships)

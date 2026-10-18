@@ -278,6 +278,12 @@ async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
     created_configs = []
 
     class FakeDatabase:
+        engine = None
+        async_session_factory = staticmethod(lambda: None)
+
+        def install_session_factory(self, factory):
+            self.async_session_factory = factory
+
         def __init__(self, config):
             self.config = config
             self.initialized = False
@@ -312,6 +318,12 @@ async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monk
     created_configs = []
 
     class FakeDatabase:
+        engine = None
+        async_session_factory = staticmethod(lambda: None)
+
+        def install_session_factory(self, factory):
+            self.async_session_factory = factory
+
         def __init__(self, config):
             self.config = config
             self.initialized = False

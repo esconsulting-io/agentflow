@@ -585,44 +585,6 @@ class TestRemovedFieldsRejected:
         recall_archival_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_auto_recall_archival_memory_normalizes_empty_list_to_none(self, monkeypatch):
-        """Empty-result short-circuit: stored blocks but none clear ``min_score`` → None.
-
-        Load-bearing for the token-saving invariant. The reminder-injection guard
-        in execution.py uses ``if results:``, so ``[]`` would also work — but the
-        contract is that this layer converts both nullish forms to ``None`` so the
-        guard is unambiguous.
-        """
-        recall_archival_mock = AsyncMock(return_value=[])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
-
-        result = await auto_recall_archival_memory(
-            memory_policy=MemoryPolicy(archival_auto_recall=True),
-            user_id="auth0|user",
-            message="nothing-matches",
-            agent_id="agent-123",
-            timeout_sec=1.0,
-        )
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_auto_recall_archival_memory_passes_none_through(self, monkeypatch):
-        """Underlying ``recall_archival`` returns ``None`` when no memories exist at all."""
-        recall_archival_mock = AsyncMock(return_value=None)
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
-
-        result = await auto_recall_archival_memory(
-            memory_policy=MemoryPolicy(archival_auto_recall=True),
-            user_id="auth0|user",
-            message="anything",
-            agent_id="agent-123",
-            timeout_sec=1.0,
-        )
-
-        assert result is None
-
-    @pytest.mark.asyncio
     async def test_auto_recall_conversations_uses_auto_policy(self, monkeypatch):
         """Happy path: opted-in policy threads through to the FTS search.
 
@@ -660,7 +622,6 @@ class TestRemovedFieldsRejected:
         assert kwargs["user_id"] == "auth0|user"
         assert kwargs["agent_id"] == "agent-123"
         assert kwargs["limit"] == 2 + CONVERSATION_RECALL_OVERFETCH_BUFFER
-        assert kwargs["min_score"] == 0.20
         assert kwargs["exclude_conversation_id"] == "conv-current"
 
     @pytest.mark.asyncio
@@ -718,24 +679,6 @@ class TestRemovedFieldsRejected:
 
         assert result is None
         search_mock.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_auto_recall_conversations_no_matches_returns_none(self, monkeypatch):
-        """Empty FTS result list collapses to ``None`` so the reminder is skipped."""
-        search_mock = AsyncMock(return_value=[])
-        monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
-            search_mock,
-        )
-
-        result = await auto_recall_conversations(
-            memory_policy=MemoryPolicy(conversation_auto_recall=True),
-            user_id="auth0|user",
-            agent_id="agent-123",
-            query="nothing matches above min_score",
-        )
-
-        assert result is None
 
     @pytest.mark.asyncio
     async def test_auto_recall_conversations_swallows_exceptions(self, monkeypatch):

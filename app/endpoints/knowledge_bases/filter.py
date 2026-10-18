@@ -5,19 +5,93 @@ Provides metadata-only document filtering without semantic search.
 Useful for browsing, administrative views, and filtering by enriched metadata.
 """
 
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timezone
+from typing import Annotated, Any
+from uuid import UUID
 
-from fastapi import Depends, Path, Query, Request
-from pydantic import BaseModel, Field
+from fastapi import Depends, HTTPException, Path, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import router
+from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.metadata_schema import (
+    KnowledgeBaseMetadataSample,
+    MetadataSchemaAnalysis,
+    MetadataSchemaResponse,
+    MultiKnowledgeBaseMetadataRequest,
+    MultiKnowledgeBaseMetadataResponse,
+    describe_metadata,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.database.connection import get_async_session
+from framework.execution.scoped_runtime import (
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
+)
+from framework.knowledge.file_access import managed_file_read_predicate
+from framework.knowledge.metadata_filters import validate_metadata_filters
+
+
+@router.post(
+    "/metadata-schema",
+    response_model=MultiKnowledgeBaseMetadataResponse,
+    response_model_exclude_none=True,
+    summary="Describe sampled metadata across selected knowledge bases",
+    description="Read up to 100 chunks per KB, across at most 25 readable active KBs. Not an exhaustive schema.",
+)
+async def get_multiple_kb_metadata_schema(
+    http_request: Request,
+    request: MultiKnowledgeBaseMetadataRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> MultiKnowledgeBaseMetadataResponse:
+    access = await knowledge_base_catalog_access(http_request, current_user)
+    params = {**access.params, "kb_ids": [str(kb_id) for kb_id in request.kb_ids], "sample_size": request.sample_size}
+    file_predicate = managed_file_read_predicate("CAST(:denied_files AS text[])", include_source_inventory=True)
+    async with get_async_session() as session:
+        # These SQL fragments come only from the shared authorization builder and file policy.
+        # codeql[py/sql-injection]
+        result = await session.execute(
+            text(f"""
+            WITH readable AS MATERIALIZED (
+                SELECT k.id FROM knowledge_bases k
+                WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
+                  AND k.is_active = true AND k.available = true {access.sql}
+            )
+            SELECT k.id::text AS kb_id, COALESCE(sample.metadata, '[]'::jsonb) AS metadata
+            FROM readable k
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(d.chunk_metadata ORDER BY d.id) AS metadata
+                FROM (
+                    SELECT id, COALESCE(chunk_metadata, '{{}}'::jsonb) AS chunk_metadata FROM kb_documents
+                    WHERE kb_id = k.id AND {file_predicate}
+                    ORDER BY id LIMIT :sample_size
+                ) d
+            ) sample ON true
+        """),
+            params,
+        )
+        samples = {row["kb_id"]: row["metadata"] for row in result.mappings()}
+    if set(samples) != set(params["kb_ids"]):
+        # Fail the whole selection without revealing which missing, scoped or denied KB caused it.
+        raise HTTPException(status_code=404, detail="One or more selected knowledge bases are unavailable.")
+    metadata_rows = [metadata for kb_id in params["kb_ids"] for metadata in samples[kb_id] if metadata is not None]
+    return MultiKnowledgeBaseMetadataResponse(
+        fields=describe_metadata(metadata_rows),
+        total_documents_analyzed=len(metadata_rows),
+        samples=[
+            KnowledgeBaseMetadataSample(kb_id=kb_id, sample_count=len(samples[str(kb_id)])) for kb_id in request.kb_ids
+        ],
+        sample_size=request.sample_size,
+        timestamp=datetime.now(timezone.utc),
+    )
 
 
 class DocumentFilterRequest(BaseModel):
     """Request model for metadata-based document filtering."""
+
+    model_config = ConfigDict(extra="forbid")
 
     metadata_filters: dict[str, Any] | None = Field(
         None,
@@ -35,6 +109,13 @@ class DocumentFilterRequest(BaseModel):
         description="Metadata field to sort by (e.g., 'last_modified', 'category', 'urgency')",
     )
     sort_order: str = Field("asc", description="Sort order: 'asc' or 'desc'", pattern="^(asc|desc)$")
+
+    @field_validator("metadata_filters")
+    @classmethod
+    def validate_filters(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            validate_metadata_filters(value)
+        return value
 
 
 class DocumentFilterResponse(BaseModel):
@@ -147,6 +228,8 @@ async def filter_kb_documents(
     # List documents with filters
     documents = await kb.list_documents(
         metadata_filters=request.metadata_filters,
+        denied_resource_ids=runtime_denied_managed_file_document_ids(current_user, kb_id=str(kb.id))
+        + runtime_denied_managed_file_names(current_user),
         limit=request.limit,
         offset=request.offset,
         sort_by=request.sort_by,
@@ -186,140 +269,31 @@ async def filter_kb_documents(
 @router.get(
     "/{id}/metadata-schema",
     summary="Get KB Metadata Schema",
-    description=(
-        "Analyze documents in the knowledge base to discover available metadata fields "
-        "and their possible values. Returns only fields that actually exist in the data."
-    ),
+    description="Describe observed metadata in a bounded sample of readable chunks. This is not an exhaustive schema.",
+    response_model=MetadataSchemaResponse,
+    response_model_exclude_none=True,
 )
 async def get_kb_metadata_schema(
     http_request: Request,
-    id: str = Path(..., description="UUID of the knowledge base"),
-    sample_size: int = Query(100, ge=10, le=1000, description="Number of documents to sample for analysis"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> dict[str, Any]:
-    """
-    Analyze KB documents to discover available metadata fields and values.
-
-    This endpoint inspects the actual metadata from documents in the KB to build
-    a dynamic schema showing what fields are available and what values they contain.
-    Perfect for building dynamic filter UIs that only show relevant options.
-    """
-    kb = await get_authorized_kb_from_database(id, current_user, request=http_request)
-
-    # Sample documents to analyze metadata
-    sample_docs = await kb.list_documents(limit=sample_size, include_content=False)
-
-    if not sample_docs:
-        return {"fields": [], "total_documents_analyzed": 0, "enrichment_enabled": bool(kb.enrichment_schema)}
-
-    # Analyze metadata to discover fields and values
-    field_analysis = {}
-
-    for doc in sample_docs:
-        # Get flattened metadata (includes both direct fields and custom)
-        if hasattr(doc.metadata, "_to_mapping"):
-            metadata = doc.metadata._to_mapping()
-        else:
-            metadata = dict(doc.metadata) if doc.metadata else {}
-
-        # Also include custom metadata
-        if hasattr(doc.metadata, "custom") and doc.metadata.custom:
-            metadata.update(doc.metadata.custom)
-
-        for field, value in metadata.items():
-            if value is None or value == "":
-                continue
-
-            if field not in field_analysis:
-                field_analysis[field] = {"type": None, "values": set(), "count": 0}
-
-            field_analysis[field]["count"] += 1
-
-            # Determine field type and collect values
-            if isinstance(value, bool):
-                field_analysis[field]["type"] = "boolean"
-                field_analysis[field]["values"].add(str(value).lower())
-            elif isinstance(value, (int, float)):
-                field_analysis[field]["type"] = "number"
-                # For numbers, don't collect all values, just note the range
-                if "min" not in field_analysis[field]:
-                    field_analysis[field]["min"] = value
-                    field_analysis[field]["max"] = value
-                else:
-                    field_analysis[field]["min"] = min(field_analysis[field]["min"], value)
-                    field_analysis[field]["max"] = max(field_analysis[field]["max"], value)
-            elif isinstance(value, list):
-                # Handle array values (like http_method_type: ["GET", "POST"])
-                field_analysis[field]["type"] = "select"  # Arrays are always select (multi-select)
-                for item in value:
-                    if item and len(field_analysis[field]["values"]) < 50:
-                        field_analysis[field]["values"].add(str(item))
-            elif isinstance(value, str):
-                # First check for known enriched metadata field types
-                if field in ["sentiment"] or field.endswith("_sentiment"):
-                    field_analysis[field]["type"] = "select"  # sentiment is always select type
-                elif field in [
-                    "category",
-                    "content_category",
-                    "urgency",
-                    "priority",
-                    "department",
-                ] or field.endswith("_category"):
-                    field_analysis[field]["type"] = "select"  # categories are select types
-                elif "method" in field.lower() and (
-                    "http" in field.lower() or "api" in field.lower() or field.endswith("_type")
-                ):
-                    field_analysis[field]["type"] = "select"  # HTTP methods are select
-                # Try to detect date fields (only for actual date-related field names)
-                elif any(
-                    date_indicator in field.lower() for date_indicator in ["date", "time", "created", "modified", "_at"]
-                ):
-                    field_analysis[field]["type"] = "date"
-                # For text fields with limited unique values, treat as select
-                elif len(field_analysis[field]["values"]) < 20:
-                    field_analysis[field]["type"] = "select"
-                else:
-                    field_analysis[field]["type"] = "text"
-
-                # Collect sample values for select fields
-                if len(field_analysis[field]["values"]) < 50:  # Reasonable limit
-                    field_analysis[field]["values"].add(str(value))
-
-    # Convert analysis to frontend format
-    fields = []
-    for field_name, analysis in field_analysis.items():
-        # Skip internal/technical fields that aren't useful for filtering
-        if field_name in ["id", "content", "embeddings", "vector", "chunk_quality"]:
-            continue
-
-        field_info = {
-            "value": field_name,
-            "label": field_name.replace("_", " ").title(),
-            "type": analysis["type"] or "text",
-            "description": f"Found in {analysis['count']}/{len(sample_docs)} documents",
-            "coverage": round(analysis["count"] / len(sample_docs) * 100, 1),
-        }
-
-        # Add possible values for select fields
-        if analysis["type"] in ["select", "boolean"] and analysis["values"]:
-            values_list = sorted(analysis["values"])
-            field_info["possibleValues"] = values_list[:20]  # Limit to reasonable number
-            field_info["sampleValues"] = values_list[:5]
-
-        # Add range info for numbers
-        elif analysis["type"] == "number" and "min" in analysis:
-            field_info["min"] = analysis["min"]
-            field_info["max"] = analysis["max"]
-            field_info["sampleValues"] = [str(analysis["min"]), str(analysis["max"])]
-
-        fields.append(field_info)
-
-    # Sort by coverage (most common fields first) then by name
-    fields.sort(key=lambda x: (-x["coverage"], x["label"]))
-
-    return {
-        "fields": fields,
-        "total_documents_analyzed": len(sample_docs),
-        "enrichment_enabled": bool(kb.enrichment_schema),
-        "analysis_metadata": {"timestamp": datetime.now().isoformat(), "kb_id": id, "kb_name": kb.name},
-    }
+    id: Annotated[UUID, Path(description="UUID of the knowledge base")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    sample_size: Annotated[int, Query(ge=10, le=1000, description="Maximum chunks in the metadata sample")] = 100,
+) -> MetadataSchemaResponse:
+    kb = await get_authorized_kb_from_database(str(id), current_user, request=http_request)
+    sample_docs = await kb.list_documents(
+        limit=sample_size,
+        include_content=False,
+        denied_resource_ids=runtime_denied_managed_file_document_ids(current_user, kb_id=str(kb.id))
+        + runtime_denied_managed_file_names(current_user),
+    )
+    return MetadataSchemaResponse(
+        fields=describe_metadata([doc.metadata for doc in sample_docs]),
+        total_documents_analyzed=len(sample_docs),
+        enrichment_enabled=bool(kb.enrichment_schema),
+        analysis_metadata=MetadataSchemaAnalysis(
+            timestamp=datetime.now(timezone.utc),
+            kb_id=id,
+            kb_name=kb.name,
+            sample_size=sample_size,
+        ),
+    )
