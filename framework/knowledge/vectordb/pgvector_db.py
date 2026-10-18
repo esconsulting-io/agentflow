@@ -1733,7 +1733,7 @@ class PGVectorDB(HybridSearchMixin):
                             f"OR (jsonb_typeof(chunk_metadata->'custom') = 'object' "
                             f"AND (chunk_metadata->'custom') ? {field_param}))"
                         )
-                    return has_key if v else f"NOT (COALESCE({has_key}, FALSE))"
+                    return f"COALESCE({has_key}, FALSE)" if v else f"NOT (COALESCE({has_key}, FALSE))"
 
                 parts = [_compile_op(op, v) for op, v in value.items()]
                 return "(" + " AND ".join(parts) + ")"

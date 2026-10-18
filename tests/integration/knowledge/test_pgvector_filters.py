@@ -231,6 +231,16 @@ async def test_semantic_search_filters_legacy_nested_custom_metadata() -> None:
         )
         assert [document.content for document, _score in missing] == [unlabeled_content]
 
+        negated_existing = await database.search(
+            query_embedding=_unit_vector(20),
+            top_k=5,
+            threshold=-1.0,
+            query="handbook",
+            search_type="semantic",
+            metadata_filters={"$not": {"team": {"$exists": True}}},
+        )
+        assert [document.content for document, _score in negated_existing] == [unlabeled_content]
+
         conflicting = await database.search(
             query_embedding=_unit_vector(20),
             top_k=5,
