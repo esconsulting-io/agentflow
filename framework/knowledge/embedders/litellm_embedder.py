@@ -89,6 +89,25 @@ class _SingleAttemptAsyncOpenAI(AsyncOpenAI):
         return None
 
 
+class _SingleAttemptAsyncHTTPHandler(AsyncHTTPHandler):
+    """Keep LiteLLM's HTTP embedding adapters without its connection-error redispatch."""
+
+    async def post(self, url: str, **kwargs: Any) -> Any:
+        kwargs.pop("logging_obj", None)
+        stream = kwargs.pop("stream", False)
+        data = kwargs.pop("data", None)
+        if isinstance(data, (str, bytes)):
+            kwargs["content"] = data
+        elif data is not None:
+            kwargs["data"] = data
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = self.timeout
+        request = self.client.build_request("POST", url, **kwargs)
+        response = await self.client.send(request, stream=stream)
+        response.raise_for_status()
+        return response
+
+
 async def _aembedding_single_attempt(**kwargs: Any) -> Any:
     provider = provider_for_model(kwargs["model"])
     if provider != "openai":
@@ -107,11 +126,14 @@ async def _aembedding_single_attempt(**kwargs: Any) -> Any:
 async def aembedding_with_exact_provider_receipt(*, single_attempt: bool, **kwargs: Any) -> Any:
     """Use LiteLLM while retaining OpenRouter's raw decimal embedding charge.
 
-    ``single_attempt`` sends the request to the provider exactly once, with no provider-client retry.
+    ``single_attempt`` disables LiteLLM retries and pins the OpenAI SDK and HTTP adapters to one attempt.
     """
+    provider = provider_for_model(kwargs["model"])
     if single_attempt:
+        kwargs["num_retries"] = 0
+    if single_attempt and provider == "openai":
         return await _aembedding_single_attempt(**kwargs)
-    if provider_for_model(kwargs["model"]) != "openrouter":
+    if not single_attempt and provider != "openrouter":
         return await litellm.aembedding(**kwargs)
 
     exact_receipt: ProviderCostReceipt | None = None
@@ -119,9 +141,11 @@ async def aembedding_with_exact_provider_receipt(*, single_attempt: bool, **kwar
     async def capture_raw_receipt(response: Any) -> None:
         nonlocal exact_receipt
         await response.aread()
-        exact_receipt = openrouter_embedding_receipt_from_response(response.content)
+        if provider == "openrouter":
+            exact_receipt = openrouter_embedding_receipt_from_response(response.content)
 
-    http_client = AsyncHTTPHandler(event_hooks={"response": [capture_raw_receipt]})
+    handler = _SingleAttemptAsyncHTTPHandler if single_attempt else AsyncHTTPHandler
+    http_client = handler(event_hooks={"response": [capture_raw_receipt]})
     try:
         response = await litellm.aembedding(client=http_client, **kwargs)
     finally:
@@ -170,9 +194,9 @@ class LiteLLMEmbedder(BaseEmbedder):
             resolve_tenant_model_policy: Whether to remap the model through the
                 tenant KB embedding selection. Memory embeddings keep this off
                 because their vector column is pinned to the default model.
-            request_timeout_seconds: Per-request provider timeout. When set, each
-                embedding is sent to the provider exactly once (OpenAI models
-                only), so a slow or failing provider fails within this bound;
+            request_timeout_seconds: Per-request provider timeout. When set,
+                LiteLLM retries are disabled and the OpenAI SDK and HTTP adapters
+                dispatch once, so a slow or failing provider fails within this bound;
                 retry is left to the caller. ``None`` keeps the provider
                 client's own timeout and retry defaults.
         """
