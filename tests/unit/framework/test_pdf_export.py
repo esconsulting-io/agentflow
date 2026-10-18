@@ -49,6 +49,22 @@ async def test_pdf_long_code_wraps_without_dropping_characters() -> None:
     assert text.replace("\n", "") == code.replace("\n", "")
 
 
+async def test_pdf_embeds_cjk_glyphs_in_titles_body_tables_and_code() -> None:
+    data = await markdown_to_pdf(
+        "## 日本語\n\nOffice: **東京** and café.\n\n"
+        "| Region | City |\n| --- | --- |\n| 中文 | 北京 |\n\n"
+        "```text\n    한국어 = 東京\n```",
+        title="東京 report",
+    )
+    page = PdfReader(io.BytesIO(data)).pages[0]
+    text = page.extract_text()
+    for expected in ("東京 report", "日本語", "Office: 東京 and café.", "中文", "北京", "한국어 = 東京"):
+        assert expected in text
+    fonts = page["/Resources"]["/Font"].values()
+    embedded = [font["/FontDescriptor"]["/FontFile2"].get_data() for font in fonts if "/FontDescriptor" in font]
+    assert embedded, "CJK glyphs must be embedded, not dependent on viewer-installed fonts"
+
+
 @pytest.fixture
 def framework_log_records() -> Iterator[list[logging.LogRecord]]:
     """Capture WARNING-and-above records on the ``agent_framework`` logger.

@@ -27,7 +27,8 @@ import io
 import re
 from typing import TYPE_CHECKING, Any, cast
 
-from bs4 import BeautifulSoup, Tag  # pyright: ignore[reportPrivateImportUsage]
+from bs4 import BeautifulSoup, Comment, Tag  # pyright: ignore[reportPrivateImportUsage]
+import pymupdf
 from xhtml2pdf import pisa
 
 from framework.exceptions import ToolError
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 _DEFAULT_TITLE = "Report"
+_CJK_TEXT = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+")
 
 # Conservative print stylesheet keeps the PDF readable with default fonts and
 # wraps long table cells. xhtml2pdf supports a subset of CSS; everything used
@@ -135,14 +137,18 @@ async def markdown_to_pdf(
     _rewrite_attachment_images(soup, image_bytes_by_id=image_bytes_by_id)
 
     document_title = (title or "").strip() or _DEFAULT_TITLE
-    title_html = f"<h1>{html_lib.escape(document_title)}</h1>" if title and title.strip() else ""
+    if title and title.strip():
+        heading = soup.new_tag("h1")
+        heading.string = document_title
+        soup.insert(0, heading)
+    cjk_css = _prepare_cjk_text(soup)
     full_html = (
         "<!DOCTYPE html><html><head>"
         f'<meta charset="utf-8">'
         f"<title>{html_lib.escape(document_title)}</title>"
-        f"<style>{_PDF_BASE_CSS}</style>"
+        f"<style>{_PDF_BASE_CSS}{cjk_css}</style>"
         "</head><body>"
-        f"{title_html}{soup.decode()}"
+        f"{soup.decode()}"
         "</body></html>"
     )
 
@@ -154,6 +160,33 @@ async def markdown_to_pdf(
             tool_name="markdown_to_pdf",
         )
     return buf.getvalue()
+
+
+def _prepare_cjk_text(soup: BeautifulSoup) -> str:
+    """Embed the existing PyMuPDF font only for CJK runs; retain Latin styles and code spacing."""
+    found = False
+    for text in list(soup.find_all(string=_CJK_TEXT)):
+        if isinstance(text, Comment) or text.parent is None or text.parent.name == "style":
+            continue
+        pieces: list[Tag | str] = []
+        start = 0
+        for match in _CJK_TEXT.finditer(str(text)):
+            pieces.append(str(text)[start : match.start()])
+            span = soup.new_tag("span", attrs={"class": "report-cjk"})
+            span.string = match.group()
+            pieces.append(span)
+            start = match.end()
+        pieces.append(str(text)[start:])
+        text.replace_with(*pieces)
+        found = True
+    if not found:
+        return ""
+    # A subset of the TrueType font is embedded by ReportLab, so downloads work offline in any viewer.
+    encoded = base64.b64encode(pymupdf.Font("cjk").buffer).decode("ascii")
+    return (
+        f"@font-face {{ font-family: ReportCJK; src: url(data:font/ttf;base64,{encoded}); }}"
+        ".report-cjk { font-family: ReportCJK; }"
+    )
 
 
 def _prepare_list_markers(soup: BeautifulSoup) -> None:
