@@ -490,10 +490,12 @@ class _KnowledgeBaseOwnerProjection:
 async def _knowledge_base_scope_authorizer(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
-) -> KnowledgeBaseAssignmentAuthorizer | None:
+) -> KnowledgeBaseAssignmentAuthorizer:
     """Build a batched owner/binding guard from the direct-route authority."""
     if request is None:
-        return None
+        # Internal/SDK callers still need the canonical signed-principal or
+        # legacy-ownerless decision. Absence of an HTTP selector is no bypass.
+        request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "state": {}})
     scope_context = await resolve_knowledge_base_scope_context(request, current_user)
 
     async def authorize(
@@ -548,7 +550,7 @@ async def _knowledge_base_scope_authorizer(
 async def knowledge_base_assignment_authorizer(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
-) -> KnowledgeBaseAssignmentAuthorizer | None:
+) -> KnowledgeBaseAssignmentAuthorizer:
     """Build a batched management guard for durable KB assignments."""
     return await _knowledge_base_scope_authorizer(request, current_user)
 
@@ -559,8 +561,8 @@ async def visible_knowledge_base_ids(
     kb_ids: list[str],
 ) -> list[str]:
     """Project assigned IDs through selected/runtime read authority in one query."""
+    if not kb_ids:
+        return []
     authorizer = await _knowledge_base_scope_authorizer(request, current_user)
-    if authorizer is None or not kb_ids:
-        return kb_ids
     authorization = await authorizer(list(dict.fromkeys(kb_ids)), None)
     return [kb_id for kb_id in kb_ids if kb_id in authorization.readable_ids]

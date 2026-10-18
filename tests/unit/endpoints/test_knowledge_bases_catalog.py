@@ -5,7 +5,9 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import knowledge_bases_catalog as catalog, shared as shared_endpoint
+from app.endpoints.knowledge_bases.scope_context import KnowledgeBaseScopeContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.knowledge_bases import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -54,7 +56,11 @@ def _agent():
 def isolate_owner_projection_boundary(monkeypatch):
     # These route tests own signed-resource decisions and payloads; the owner
     # projection has separate API/PostgreSQL and scaling coverage.
-    monkeypatch.setattr(catalog, "visible_knowledge_base_ids", AsyncMock(side_effect=lambda _req, _user, ids: ids))
+    monkeypatch.setattr(
+        catalog,
+        "resolve_knowledge_base_scope_context",
+        AsyncMock(return_value=KnowledgeBaseScopeContext(authority=None)),
+    )
     monkeypatch.setattr(catalog, "knowledge_base_assignment_authorizer", AsyncMock(return_value=None))
 
 
@@ -136,14 +142,17 @@ async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(
             ]
         ),
     )
-    allows = AsyncMock(return_value=["kb-owned"])
-    monkeypatch.setattr(catalog, "visible_knowledge_base_ids", allows)
+    context = KnowledgeBaseScopeContext(
+        authority=KnowledgeBaseScopeAuthority((owner,)),
+        effective_kb_ids=frozenset({"kb-owned"}),
+        exact_projection=True,
+    )
+    monkeypatch.setattr(catalog, "resolve_knowledge_base_scope_context", AsyncMock(return_value=context))
     monkeypatch.setattr(catalog, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
 
     result = await catalog.get_agent_knowledge_bases(request=_request(), id="MainAgent", current_user=_scoped_user())
 
     assert result == [{"id": "kb-owned", "name": "Owned", "description": None, "file_count": 0, "chunk_count": 0}]
-    assert allows.await_args.args[2] == ["kb-owned"]
 
 
 @pytest.mark.asyncio

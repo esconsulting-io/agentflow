@@ -458,6 +458,13 @@ def _patch_common_chat_dependencies(
 ):
     fake_agent = fake_agent or _FakeAgent()
 
+    # This fixture owns replay/retrieval orchestration, with KB content access
+    # supplied by each test. Owner projection has separate boundary coverage.
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_base_scope.visible_knowledge_base_ids",
+        AsyncMock(side_effect=lambda _request, _principal, ids: ids),
+    )
+
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), fake_agent
 

@@ -93,6 +93,30 @@ def test_owner_columns_are_all_or_none_and_trimmed() -> None:
         owner_scope_from_columns("xplor", "account", " ")
 
 
+@pytest.mark.parametrize("runtime", [False, True])
+@pytest.mark.parametrize("effective", [None, frozenset(), frozenset({"allowed"})])
+@pytest.mark.parametrize("bound", [None, frozenset()])
+def test_saved_explicit_ids_remain_a_read_ceiling_without_exact_flag(runtime, effective, bound) -> None:
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority((DOWNTOWN,)),
+        effective_kb_ids=effective,
+        bound_kb_ids=bound,
+        runtime=runtime,
+    )
+    restored = KnowledgeBaseScopeProjection.from_payload(projection.to_payload())
+
+    assert restored.allows(kb_id="other", owner_scope=DOWNTOWN, manage=False) is (effective is None)
+    assert restored.allows(kb_id="allowed", owner_scope=DOWNTOWN, manage=False) is (effective != frozenset())
+
+
+def test_saved_execution_projection_rejects_operator_inventory_authority() -> None:
+    payload = KnowledgeBaseScopeProjection(authority=KnowledgeBaseScopeAuthority((DOWNTOWN,))).to_payload()
+    payload["inventory"] = True
+
+    with pytest.raises(KnowledgeBaseOwnerError, match="inventory"):
+        KnowledgeBaseScopeProjection.from_payload(payload)
+
+
 def test_signed_runtime_path_parser_denies_invalid_paths() -> None:
     assert scope_refs_from_runtime_path(
         [

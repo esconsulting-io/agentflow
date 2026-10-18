@@ -21,7 +21,10 @@ from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
     resolve_history_for_rewrite,
-    visible_knowledge_base_ids,
+)
+from app.endpoints.knowledge_bases.scope_context import (
+    resolve_knowledge_base_scope_context,
+    scope_context_allows_knowledge_base,
 )
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
@@ -96,7 +99,7 @@ async def get_agent_knowledge_bases(
         include_private=await _is_agent_kb_admin(current_user),
         enforce_read_policy=True,
     )
-    visible_ids = set(await visible_knowledge_base_ids(request, current_user, [kb.id for kb in kbs]))
+    scope_context = await resolve_knowledge_base_scope_context(request, current_user)
     visible = []
     for kb in kbs:
         if not runtime_resource_is_enabled(
@@ -106,7 +109,7 @@ async def get_agent_knowledge_bases(
             resource_id=kb.id,
         ):
             continue
-        if kb.id not in visible_ids:
+        if not await scope_context_allows_knowledge_base(scope_context, kb, manage=False):
             continue
         visible.append(_kb_to_dict(kb))
     if not visible:

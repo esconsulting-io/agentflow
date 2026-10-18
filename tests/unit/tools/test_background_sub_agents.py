@@ -1808,10 +1808,14 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
     peak = 0
     release = asyncio.Event()
 
+    admitted = asyncio.Event()
+
     async def _trigger_agent_follow_up(**_kwargs):
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
+        if running == 2:
+            admitted.set()
         try:
             await release.wait()
         finally:
@@ -1820,6 +1824,12 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
     monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
+
+    # Capacity is independent of durable goal/scope loading. Keep this test's
+    # admission barrier free of ambient database startup and network latency.
+    monkeypatch.setattr(
+        "framework.services.goal_follow_up_context.load_goal_follow_up_context", AsyncMock(return_value=None)
+    )
 
     wakes = [
         asyncio.create_task(
@@ -1835,13 +1845,13 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
         )
         for i in range(6)
     ]
-    # Let the semaphore admit as many parent turns as the cap allows.
-    await asyncio.sleep(0.05)
-    assert peak == 2, f"expected at most 2 concurrent interim wakes, saw peak {peak}"
-    assert running == 2
-
-    release.set()
-    await asyncio.wait_for(asyncio.gather(*wakes), timeout=2.0)
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5.0)
+        assert peak == 2, f"expected at most 2 concurrent interim wakes, saw peak {peak}"
+        assert running == 2
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*wakes), timeout=2.0)
     assert peak == 2
 
 

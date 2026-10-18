@@ -12,6 +12,16 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _owner_projection(monkeypatch):
+    # These tests own assignment/content authorization; the batched owner
+    # projection is covered at its helper and PostgreSQL boundaries.
+    async def readable_assigned_ids(_request, _principal, ids):
+        return ids
+
+    monkeypatch.setattr(knowledge_base_scope, "visible_knowledge_base_ids", readable_assigned_ids)
+
+
 def _user(user_id: str = canonical_test_user_id("auth0|reader")) -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(user_id=user_id, email="reader@example.com", tenant_name="syncly")
 
@@ -93,6 +103,16 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
         knowledge_base_scope,
         "get_database",
         pytest.fail,
+    )
+    assert (
+        await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            db=None,
+            agent_db_id="agent-db-id",
+            agent_name="MainAgent",
+            requested_kb_ids=None,
+            current_user=_user(),
+        )
+        is None
     )
 
 

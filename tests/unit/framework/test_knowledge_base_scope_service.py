@@ -117,16 +117,14 @@ async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypat
 
     from framework.agents import agent as agent_module
     from framework.knowledge_bases import KnowledgeBase
-    from framework.services import knowledge_base_scope_service
 
     catalog = [
         KnowledgeBase(id=HQ_KB, name="Inherited but excluded", description=None, owner_scope=HQ),
         KnowledgeBase(id=ACCOUNT_KB, name="Allowed", description=None, owner_scope=ACCOUNT),
     ]
-    database = SimpleNamespace(async_session_factory=lambda: _SessionContext())
+    database = object()
     monkeypatch.setattr(agent_module, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(agent_module, "list_knowledge_bases", AsyncMock(return_value=catalog))
-    monkeypatch.setattr(knowledge_base_scope_service, "get_database", AsyncMock(return_value=database))
     set_knowledge_base_scope(
         KnowledgeBaseScopeProjection(
             authority=KnowledgeBaseScopeAuthority((PRODUCT, HQ, ACCOUNT)),
@@ -141,11 +139,3 @@ async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypat
         assert [kb.id for kb in await agent.list_knowledge_bases()] == [ACCOUNT_KB]
     finally:
         clear_context()
-
-
-class _SessionContext(_Session):
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None

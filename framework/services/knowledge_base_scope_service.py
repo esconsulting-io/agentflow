@@ -40,7 +40,9 @@ async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignm
             path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
             projection = KnowledgeBaseScopeProjection(
                 authority=KnowledgeBaseScopeAuthority(selected_path=path, deny_all=not path),
-                effective_kb_ids=frozenset(runtime_effective_resources(principal).knowledge_bases or ()),
+                effective_kb_ids=(
+                    frozenset(runtime_effective_resources(principal).knowledge_bases or ()) if governed else None
+                ),
                 exact_projection=governed,
                 runtime=True,
             )

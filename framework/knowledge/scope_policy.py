@@ -193,6 +193,10 @@ class KnowledgeBaseScopeProjection:
     exact_projection: bool = False
     runtime: bool = False
 
+    def __post_init__(self) -> None:
+        if self.authority.inventory:
+            raise KnowledgeBaseOwnerError("Operator inventory authority cannot be used for an execution projection")
+
     def allows(self, *, kb_id: str, owner_scope: ScopeRef | None, manage: bool) -> bool:
         owner_allowed = (
             self.authority.can_manage_owner(owner_scope) if manage else self.authority.can_read_owner(owner_scope)
@@ -203,7 +207,9 @@ class KnowledgeBaseScopeProjection:
             return True
 
         effective_ids = self.effective_kb_ids or frozenset()
-        if self.exact_projection:
+        # An explicit list, including [], can only narrow owner authority.
+        # Neither runtime mode nor partial-binding metadata may widen it.
+        if self.exact_projection or self.effective_kb_ids is not None:
             return kb_id in effective_ids
         if self.runtime:
             return True

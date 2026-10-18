@@ -100,7 +100,9 @@ async def resolve_knowledge_base_scope_context(
             governed = runtime_resource_type_is_governed(current_user, resource_type="knowledge_base")
             context = KnowledgeBaseScopeContext(
                 authority=KnowledgeBaseScopeAuthority(selected_path=path or (), deny_all=not path),
-                effective_kb_ids=frozenset(runtime_effective_resources(current_user).knowledge_bases or ()),
+                effective_kb_ids=(
+                    frozenset(runtime_effective_resources(current_user).knowledge_bases or ()) if governed else None
+                ),
                 exact_projection=governed,
                 runtime=True,
             )

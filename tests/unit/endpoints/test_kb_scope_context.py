@@ -189,14 +189,12 @@ async def test_binding_on_unrelated_branch_does_not_narrow_owner_or_sibling_path
     # Downtown-only decision therefore does not appear in either context.
     product_context = KnowledgeBaseScopeContext(
         authority=KnowledgeBaseScopeAuthority(selected_path=_path()[:1]),
-        effective_kb_ids=frozenset(),
         bound_kb_ids=frozenset(),
     )
     airport_context = KnowledgeBaseScopeContext(
         authority=KnowledgeBaseScopeAuthority(
             selected_path=(*_path()[:2], ScopeRef(provider="xplor", scope_type="account", scope_id="airport"))
         ),
-        effective_kb_ids=frozenset(),
         bound_kb_ids=frozenset(),
     )
 
@@ -330,8 +328,10 @@ async def test_omitted_scope_only_allows_ownerless_legacy_knowledge_bases(manage
     assert not await scope_context_allows_knowledge_base(context, scoped, manage=manage)
 
 
+@pytest.mark.parametrize("request_present", [False, True])
 async def test_unscoped_assignment_projection_excludes_classified_owners(
     monkeypatch: pytest.MonkeyPatch,
+    request_present: bool,
 ) -> None:
     legacy_id, scoped_id = str(uuid.uuid4()), str(uuid.uuid4())
     session = _Session(
@@ -348,7 +348,8 @@ async def test_unscoped_assignment_projection_excludes_classified_owners(
     monkeypatch.setattr(
         helpers_module, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session))
     )
-    assert await visible_knowledge_base_ids(_request(), SimpleNamespace(), [legacy_id, scoped_id]) == [legacy_id]
+    request = _request() if request_present else None
+    assert await visible_knowledge_base_ids(request, SimpleNamespace(), [legacy_id, scoped_id]) == [legacy_id]
     assert session.execute.await_count == 1
 
 

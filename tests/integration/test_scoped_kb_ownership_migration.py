@@ -1027,6 +1027,7 @@ async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_p
             assert await kb_helpers.visible_knowledge_base_ids(request, principal, [scoped_id, legacy_id]) == [
                 legacy_id
             ]
+            assert await kb_helpers.visible_knowledge_base_ids(None, principal, [scoped_id, legacy_id]) == [legacy_id]
             assert await knowledge_base_scope_service.runtime_visible_knowledge_base_scope([scoped_id, legacy_id]) == [
                 legacy_id
             ]

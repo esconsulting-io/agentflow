@@ -93,7 +93,7 @@ from framework.guardrails.execution import (
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
-from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
@@ -1248,15 +1248,13 @@ class Agent(PromptMixin, Executable):
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
         if not self._db_agent_id:
             return []
-        from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
-
         catalog = await list_knowledge_bases(db=await get_database(), agent_id=self._db_agent_id)
-        visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in catalog]))
         return [
             knowledge_base
             for knowledge_base in catalog
-            if knowledge_base.id in visible_ids
-            and runtime_principal_can_read_owner(get_auth_principal(), knowledge_base.owner_scope)
+            if runtime_principal_can_read_knowledge_base(
+                get_auth_principal(), str(knowledge_base.id), knowledge_base.owner_scope
+            )
             and runtime_resource_is_enabled(
                 get_auth_principal(),
                 resource_type="knowledge_base",
