@@ -200,10 +200,32 @@ INVALID_EMAIL_HTML = """<!doctype html>
 
 
 @pytest.mark.parametrize(
-    ("content", "visible_content", "persisted_content", "error_type"),
+    ("response_format", "content", "visible_content", "persisted_content", "error_type"),
     [
-        ('{"answer":"done"}', ['{"answer":"done"}'], [("final", '{"answer":"done"}')], None),
-        ('{"answer":3}', [], [], "ResponseFormatValidationError"),
+        (
+            strict_json_schema("workflow_response", properties={"answer": {"type": "string"}}),
+            '{"answer":"done"}',
+            ['{"answer":"done"}'],
+            [("final", '{"answer":"done"}')],
+            None,
+        ),
+        (
+            strict_json_schema("workflow_response", properties={"answer": {"type": "string"}}),
+            '{"answer":3}',
+            [],
+            [],
+            "ResponseFormatValidationError",
+        ),
+        (
+            {"type": "json_object"},
+            '{"letters":["A","B"]}',
+            ['{"letters":["A","B"]}'],
+            [("final", '{"letters":["A","B"]}')],
+            None,
+        ),
+        ({"type": "json_object"}, '["A","B"]', [], [], "ResponseFormatValidationError"),
+        ({"type": "json_object"}, "Here is your answer.", [], [], "ResponseFormatValidationError"),
+        ({"type": "json_object"}, '```json\n{"answer":"done"}\n```', [], [], "ResponseFormatValidationError"),
     ],
 )
 @pytest.mark.parametrize("stream", [True, False], ids=["streaming", "non_streaming"])
@@ -211,13 +233,13 @@ INVALID_EMAIL_HTML = """<!doctype html>
 async def test_structured_final_response_is_validated_before_publish(
     monkeypatch,
     captured_persist,
+    response_format,
     content,
     visible_content,
     persisted_content,
     error_type,
     stream,
 ):
-    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
     agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
     context = _context()
     context.stream = stream

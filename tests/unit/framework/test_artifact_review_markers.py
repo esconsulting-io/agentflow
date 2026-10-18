@@ -33,6 +33,7 @@ def _spec(**overrides):
     values = {
         "name": "draft_email",
         "requires_review": True,
+        "is_active": True,
         "review_resolves_on": ("sent",),
         "label": "Email",
         "summarizer_name": "draft_email",

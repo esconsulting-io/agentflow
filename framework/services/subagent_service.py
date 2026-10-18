@@ -45,6 +45,7 @@ from framework.services.agent_resource_tool_requirements import (
     expand_required_tool_ids,
     resolve_agent_tool_snapshot,
 )
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.services.prompt_config_service import (
@@ -201,7 +202,9 @@ async def validate_guardrail_ids(
         row = catalog.get(slug)
         if row is None:
             raise ValueError(f"Guardrail '{slug}' not found")
-        if not bool(row["available_in_catalog"]) and (agent_id is None or slug not in assigned):
+        if not (bool(row["enabled"]) and bool(row["available_in_catalog"])) and (
+            agent_id is None or slug not in assigned
+        ):
             raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to this agent")
         resolved.append(str(row["id"]))
     return resolved
@@ -417,9 +420,12 @@ class SubAgentService:
         tool_approval_overrides: dict[str, bool] | None = None,
         block_ids: list[str] | None = None,
         block_mutations: list[dict[str, Any]] | None = None,
+        enabled: bool = True,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
@@ -522,7 +528,9 @@ class SubAgentService:
             )
             await db.create_agent_in_session(session, agent_config)
             await session.flush()
-            await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, desired_parent_ids)
+            await SubAgentService._set_parent_agent_ids_in_session(
+                session, agent_id, desired_parent_ids, enabled=enabled
+            )
             await db.replace_agent_assignments_in_session(
                 session,
                 agent_id,
@@ -613,6 +621,7 @@ class SubAgentService:
                 raise PermissionError("Cannot change MainAgent parent assignments")
 
         if agent.is_system_agent and updates.keys() - {
+            "memory_policy",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
@@ -798,10 +807,12 @@ class SubAgentService:
         parent_agent_id: str,
         include_system_agents: bool = True,
         include_disabled: bool = False,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[tuple[AgentConfig, bool]]:
         """List sub-agent relationships assigned to a parent agent."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             stmt = (
                 select(AgentModel, AgentSubagents.is_active)
                 .join(AgentModel, AgentModel.id == AgentSubagents.child_id)
@@ -815,14 +826,14 @@ class SubAgentService:
                 stmt = stmt.where(AgentSubagents.is_active.is_(True))
             if not include_system_agents:
                 stmt = stmt.where(AgentModel.is_system_agent.is_(False))
-            result = await session.execute(stmt)
+            result = await scoped_session.execute(stmt)
             return [(agent_model_to_config(agent), bool(enabled)) for agent, enabled in result.fetchall()]
 
     @staticmethod
-    async def list_unassigned_agents() -> list[AgentConfig]:
+    async def list_unassigned_agents(*, session: AsyncSession | None = None) -> list[AgentConfig]:
         """Tenant-local parentless agents for the authorized admin settings catalog."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             active_parent = (
                 select(AgentSubagents.child_id)
                 .where(
@@ -831,7 +842,7 @@ class SubAgentService:
                 )
                 .exists()
             )
-            result = await session.execute(
+            result = await scoped_session.execute(
                 select(AgentModel).where(AgentModel.is_active.is_(True), ~active_parent).order_by(AgentModel.id)
             )
             agents = [agent_model_to_config(row) for row in result.scalars().all()]
@@ -1056,6 +1067,8 @@ class SubAgentService:
         session: AsyncSession,
         child_id: str,
         parent_ids: list[str],
+        *,
+        enabled: bool = True,
     ) -> list[str]:
         if len(parent_ids) != len(set(parent_ids)):
             raise ValueError("Parent agent assignments cannot contain duplicate values")
@@ -1097,11 +1110,11 @@ class SubAgentService:
             await session.execute(
                 text(
                     "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-                    "VALUES (:parent_id, :child_id, true) "
+                    "VALUES (:parent_id, :child_id, :enabled) "
                     "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
-                    "is_active = true, updated_at = CURRENT_TIMESTAMP"
+                    "is_active = :enabled, updated_at = CURRENT_TIMESTAMP"
                 ),
-                {"parent_id": parent_id, "child_id": child_id},
+                {"parent_id": parent_id, "child_id": child_id, "enabled": enabled},
             )
         for parent_id in current_parent_ids - desired_parent_ids:
             await session.execute(

@@ -72,7 +72,9 @@ class ConversationTitleService:
         while len(self._conversation_titles) > _TITLE_CACHE_MAX_ENTRIES:
             self._conversation_titles.popitem(last=False)
 
-    async def generate_title(self, message: str, conversation_id: str, max_length: int = 50) -> str | None:
+    async def generate_title(
+        self, message: str, conversation_id: str, max_length: int = 50, *, force: bool = False
+    ) -> str | None:
         """Generate a concise title for a conversation."""
         if not message or not message.strip():
             return None
@@ -88,9 +90,10 @@ class ConversationTitleService:
         async with self._inflight_lock:
             existing_task = self._inflight.get(inflight_key)
             if existing_task is None:
-                existing_title = await self.get_title(conversation_id)
-                if existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
-                    return existing_title
+                if not force:
+                    existing_title = await self.get_title(conversation_id)
+                    if existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
+                        return existing_title
                 task = asyncio.ensure_future(
                     self._do_generate_title(message, conversation_id, max_length, cache_tenant=tenant)
                 )

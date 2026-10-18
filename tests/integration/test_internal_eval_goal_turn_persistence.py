@@ -294,12 +294,9 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
 
     draft_content = {
-        "name": "renewal-follow-up",
-        "description": "Guide an agent through preparing a supervised renewal follow-up.",
-        "body": "Confirm the recipient, summarize the renewal context, and prepare the next useful step.",
-        "tags": ["renewal"],
-        "required_tools": [],
-        "files": {},
+        "to": "renewal@example.test",
+        "subject": "Renewal follow-up",
+        "body": "Please review the renewal follow-up before sending it.",
     }
 
     class ScriptedReviewLLM(MockLLMService):
@@ -330,7 +327,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
                             name="create_artifact_for_review",
                             arguments=json.dumps(
                                 {
-                                    "artifact_type": "draft_skill",
+                                    "artifact_type": "draft_email",
                                     "content": draft_content,
                                 }
                             ),
@@ -348,14 +345,14 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
                             arguments=json.dumps(
                                 {
                                     "artifact_id": self.created_artifact_id,
-                                    "summary": "Review the renewal follow-up skill draft and approve or request edits.",
+                                    "summary": "Review the renewal follow-up email draft and send or request edits.",
                                 }
                             ),
                         ),
                     )
                 ]
             assert self.created_artifact_id is not None
-            return f'Skill draft ready: <artifact ref="{self.created_artifact_id}" />', None
+            return f'Email draft ready: <artifact ref="{self.created_artifact_id}" />', None
 
     scripted_llm = ScriptedReviewLLM()
     ServiceRegistry.register("llm_service", scripted_llm)
@@ -379,8 +376,8 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
             f"/api/v1/conversations/{conversation_id}/goal",
             headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
             json={
-                "objective": "Prepare one renewal follow-up skill draft for review.",
-                "criteria": [{"title": "The user reviewed the skill draft."}],
+                "objective": "Prepare one renewal follow-up email draft for review.",
+                "criteria": [{"title": "The user reviewed the email draft."}],
             },
         )
         assert goal_response.status_code == 201, goal_response.text
@@ -403,14 +400,14 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     artifact = await ArtifactService.get_artifact(scripted_llm.created_artifact_id)
     assert artifact is not None
     assert artifact.conversation_id == conversation_id
-    assert artifact.artifact_type == "draft_skill"
+    assert artifact.artifact_type == "draft_email"
     assert {field: artifact.content[field] for field in draft_content} == draft_content
     assert start.goal.goal.status == "waiting"
     assert start.goal.goal.extra_metadata["waiting_on_artifact"] == {
         "artifact_id": artifact.id,
-        "artifact_type": "draft_skill",
+        "artifact_type": "draft_email",
         "goal_version": start.goal.goal.version,
-        "summary": "Review the renewal follow-up skill draft and approve or request edits.",
+        "summary": "Review the renewal follow-up email draft and send or request edits.",
     }
     assert any(part.part_type == "agent_text" and f'id="{artifact.id}"' in part.content for part in start.transcript)
     assert overview["goal"]["status"] == "waiting"
@@ -427,4 +424,4 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     assert len(review_markers) == 1
     assert review_markers[0]["kind"] == "needs_review"
     assert review_markers[0]["state"] == "active"
-    assert review_markers[0]["value"]["artifact_type"] == "draft_skill"
+    assert review_markers[0]["value"]["artifact_type"] == "draft_email"

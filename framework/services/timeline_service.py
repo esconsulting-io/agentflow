@@ -31,6 +31,7 @@ from framework.database.base import (
 from framework.guardrails.review import (
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
+    index_runs_by_message_id,
 )
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
@@ -427,14 +428,16 @@ class TimelineBuilder:
         metrics: list[Any],
         attachments: list[Any] | None = None,
         conversation_metadata: dict[str, Any] | None = None,
-        runs_by_message_id: dict[str, ConversationRunData] | None = None,
+        runs: list[ConversationRunData] | None = None,
         memory_recall_viewer_user_id: str | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
         self._attachments = attachments or []
         self._conversation_metadata = conversation_metadata or {}
-        self._runs_by_message_id = runs_by_message_id or {}
+        self._runs_by_message_id = index_runs_by_message_id(runs or [])
+        # Root identity also covers retained retries and model-comparison siblings.
+        self._runs_by_root_call_id = {run.root_call_id: run for run in reversed(runs or []) if run.root_call_id}
         self._memory_recall_viewer_user_id = memory_recall_viewer_user_id
 
         # Lookup tables built during _prepare()
@@ -1209,6 +1212,12 @@ class TimelineBuilder:
             # showed via variant_index.
             asst_metadata["root_call_id"] = root_call_id
             compare_group_id = compare_variant_group(root_call_id)
+            identity_run = self._runs_by_root_call_id.get(root_call_id) or self._runs_by_root_call_id.get(
+                compare_group_id
+            )
+            agent_id = identity_run.metadata.get("agent_id") if identity_run is not None else None
+            if isinstance(agent_id, str) and agent_id:
+                asst_metadata["agent_id"] = agent_id
             if compare_group_id and (
                 split_compare_variant_root_call_id(root_call_id) is not None
                 or self._compare_group_root_counts.get(compare_group_id, 0) > 1

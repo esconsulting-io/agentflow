@@ -145,8 +145,8 @@ def test_pack_context_escapes_xml_like_attributes():
 
     assert 'name="Acme &amp; Sons &lt;Source&gt;"' in packed.llm_input
     assert 'uuid="kb&quot;1"' in packed.llm_input
-    assert 'filename="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
-    assert 'file="bad&quot;name&lt;&amp;.txt"' not in packed.llm_input
+    assert 'file="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
+    assert 'filename="bad&quot;name&lt;&amp;.txt"' not in packed.llm_input
     assert 'id="file&quot;1"' in packed.llm_input
     assert 'file="report&lt;&amp;.txt"' in packed.llm_input
     assert 'id="001&lt;&amp;"' in packed.llm_input
@@ -174,7 +174,7 @@ def test_pack_does_not_invent_kb_source_locator_from_document_id() -> None:
         },
     )
     assert "kb://" not in packed.llm_input
-    assert 'filename="guide.md"' in packed.llm_input
+    assert 'file="guide.md"' in packed.llm_input
 
 
 def test_pack_connected_source_bodies_cannot_close_context_wrappers():
@@ -208,7 +208,7 @@ def test_pack_connected_source_bodies_cannot_close_context_wrappers():
 def test_pack_kb_result_tag_carries_exactly_the_model_view_attributes():
     """A <result> tag carries the chunk's model view and nothing internal.
 
-    The id is the exact citation_id, the filename is the document's file name
+    The id is the exact citation_id, the file attribute is the document's file name
     (never the ingestion path), and the kb, chunk and document identifiers the
     full search result carries stay out of the prompt.
     """
@@ -244,7 +244,7 @@ def test_pack_kb_result_tag_carries_exactly_the_model_view_attributes():
     assert tag is not None
     assert dict(re.findall(r'([a-z_]+)="([^"]*)"', tag.group(1))) == {
         "index": "1",
-        "filename": "guide.md",
+        "file": "guide.md",
         "type": "kb",
         "id": "kb-1:kb-1:chunk-7:3",
         "chunk_index": "3",
@@ -311,7 +311,7 @@ def test_pack_kb_results_with_free_form_metadata_never_fail_the_turn():
     assert len(tags) == 1
     assert dict(re.findall(r'([a-z_]+)="([^"]*)"', tags[0])) == {
         "index": "1",
-        "filename": "https://example.com/guide",
+        "file": "https://example.com/guide",
         "type": "kb",
         "chunk_index": "2",
         "source": "kb://kb-1/doc-9",

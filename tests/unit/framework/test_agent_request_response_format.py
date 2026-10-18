@@ -3,9 +3,9 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints import shared
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from framework.agent_request_options import AgentRequestOptions
+from framework.llm import model_registry
 from framework.llm.response_formats import strict_json_schema
 from framework.utils.kwargs_utils import build_execution_kwargs
 
@@ -123,7 +123,7 @@ def test_request_contracts_accept_json_object_response_format(model: type) -> No
 
 
 def test_runtime_overrides_allow_json_object_for_model_without_json_schema_support(monkeypatch) -> None:
-    monkeypatch.setattr(shared, "supports_json_schema_response_format", lambda _model: False)
+    monkeypatch.setattr(model_registry, "supports_json_schema_response_format", lambda _model: False)
 
     overrides = AgentRuntimeOverrides(
         model="openai/gpt-5.4",
@@ -133,8 +133,17 @@ def test_runtime_overrides_allow_json_object_for_model_without_json_schema_suppo
     assert overrides.response_format == {"type": "json_object"}
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["anthropic/claude-sonnet-4-6", "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"],
+)
+def test_runtime_overrides_reject_json_object_for_unsupported_model(model: str) -> None:
+    with pytest.raises(ValidationError, match="does not support JSON object"):
+        AgentRuntimeOverrides(model=model, response_format={"type": "json_object"})
+
+
 def test_runtime_overrides_reject_structured_output_for_unsupported_model(monkeypatch) -> None:
-    monkeypatch.setattr(shared, "supports_json_schema_response_format", lambda _model: False)
+    monkeypatch.setattr(model_registry, "supports_json_schema_response_format", lambda _model: False)
 
     with pytest.raises(ValidationError, match="does not support strict JSON Schema"):
         AgentRuntimeOverrides(

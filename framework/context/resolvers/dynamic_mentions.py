@@ -71,5 +71,5 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
                 event="mention_provider.hydrate_failed",
                 data={"system": "dynamic", "mention_type": ref["ref_type"], "error": safe_error},
             )
-            resolved.append(build_unresolved_ref(ref["ref_id"]))
+            resolved.append(build_unresolved_ref(ref))
     return resolved

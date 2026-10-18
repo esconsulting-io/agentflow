@@ -273,6 +273,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         updated_at=updated_at,
         enrichment_completed_at=None,
         available=True,
+        source_index_empty=False,
         owner_provider="xplor",
         owner_scope_type="account",
         owner_scope_id="downtown",

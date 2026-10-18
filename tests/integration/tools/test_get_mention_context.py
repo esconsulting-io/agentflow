@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.discovery import import_context_modules
 from framework.context.tool_context import clear_context
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.connection import close_database, get_database, tenant_context
 from framework.database.migration_models import Agent, Attachment, KnowledgeBaseModel
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_persistence import build_kb_config_dict
@@ -40,7 +40,7 @@ from tools.mentions.mention_tools import get_mention_context
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.asyncio(loop_scope="function"),
 ]
 
 _TENANT_PREFIX = "processing-test-mentions-"
@@ -101,7 +101,7 @@ def _attachment_row(filename: str, *, owner: str) -> Attachment:
     )
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def seeded() -> AsyncIterator[Seeded]:
     if not os.getenv("DATABASE_URL"):
         pytest.fail("get_mention_context integration tests require DATABASE_URL for a disposable tenant database")
@@ -146,7 +146,12 @@ async def seeded() -> AsyncIterator[Seeded]:
         )
     finally:
         clear_context()
-        _tenant_database_registry.detach_for_testing(tenant)
+        from framework.knowledge import kb_registry
+        from framework.knowledge.vectordb.pgvector_db import close_shared_pools
+
+        kb_registry.clear(global_clear=True)
+        await close_shared_pools()
+        await close_database()
         await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
@@ -385,3 +390,61 @@ async def test_mention_id_with_surrounding_whitespace_is_rejected_not_trimmed(se
 
     assert error["error_type"] == "ToolValidationError"
     assert error["retryable"] is False
+
+
+async def test_a_provider_failure_does_not_poison_another_type_with_the_same_id(seeded: Seeded) -> None:
+    """One failed dynamic source must not mark a healthy same-ID mention unavailable in model context."""
+    from framework.context.entity_resolvers import resolve_entities
+    from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+
+    broken_key = "broken_ticket"
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        await db.create_db_mention_type(
+            key=broken_key,
+            label="Broken ticket",
+            provider_key="static",
+            source_config={"options": [{"id": "SUP-42", "name": "Broken source"}]},
+            created_by_user_id=_U1,
+        )
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("UPDATE mention_types SET source_config = '{\"options\": 42}'::jsonb WHERE key = :key"),
+                {"key": broken_key},
+            )
+            await session.commit()
+        set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=_U1, agent_id=seeded.agent_x)
+        try:
+            resolution = await resolve_entities(
+                [{"ref_system": "dynamic", "ref_type": key, "ref_id": "SUP-42"} for key in ("ticket", broken_key)],
+                db=db,
+            )
+        finally:
+            clear_context()
+    model_input = build_llm_input_with_context_tags(
+        message="Use the available ticket.",
+        entities=resolution.entities,
+        unavailable=resolution.unavailable,
+    ).llm_input
+    assert '<resolved_mention system="dynamic" type="ticket" id="SUP-42" name="Billing outage">' in model_input
+    unavailable = model_input.split("<context_refs_unavailable>", 1)[1].split("</context_refs_unavailable>", 1)[0]
+    assert f'<context_ref system="dynamic" type="{broken_key}" id="SUP-42" reason="error" />' in unavailable
+    assert 'type="ticket"' not in unavailable
+
+
+async def test_mention_catalog_outage_is_a_typed_provider_failure(seeded: Seeded) -> None:
+    """A failure before resolver dispatch must retain the public typed error contract and hide SQL."""
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("ALTER TABLE mention_type_availability RENAME TO unavailable_mentions"))
+            await session.commit()
+        try:
+            events = await _run(seeded, "file", seeded.file_u1)
+        finally:
+            async with db.async_session_factory() as session:
+                await session.execute(sa.text("ALTER TABLE unavailable_mentions RENAME TO mention_type_availability"))
+                await session.commit()
+    [error] = [event.content for event in events if event.type == EventType.ERROR]
+    assert (error["error_type"], error["retryable"]) == ("MENTION_PROVIDER_ERROR", True)
+    assert "SELECT" not in str(error) and "mention_type_availability" not in str(error)

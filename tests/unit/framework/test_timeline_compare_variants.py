@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from framework.database.base import ConversationPartData
+from framework.database.base import ConversationPartData, ConversationRunData
 from framework.services.timeline_service import TimelineBuilder
 
 pytestmark = [pytest.mark.unit]
@@ -85,6 +85,52 @@ def test_compare_turn_renders_one_assistant_card_per_variant():
     assert _variant_cards(_compare_turn_parts()) == [
         ("Answer A", "call_root", 0),
         ("Answer B", "call_root", 1),
+    ]
+
+
+def _run(*, message_id: str, root_call_id: str, agent_id: str) -> ConversationRunData:
+    return ConversationRunData(
+        id=root_call_id,
+        conversation_id="conv_compare",
+        message_id=message_id,
+        root_call_id=root_call_id,
+        status="completed",
+        started_at=_CONVERSATION_START,
+        updated_at=_CONVERSATION_START,
+        metadata={"agent_id": agent_id},
+    )
+
+
+def test_reloaded_responses_keep_their_executing_agent_across_turns_and_variants():
+    """A later agent switch must not relabel earlier replies or comparison cards."""
+    parts = _compare_turn_parts() + [
+        _part(part_id="user_2", part_type="user", seq=5, content="Another question"),
+        _part(part_id="agent_2", part_type="agent_text", seq=6, content="Answer C", root_call_id="call_research"),
+    ]
+    runs = [
+        _run(message_id="user_2", root_call_id="call_research", agent_id="research-agent"),
+        _run(message_id="user_1", root_call_id="call_root", agent_id="tasks-agent"),
+    ]
+    messages = TimelineBuilder(parts, metrics=[], runs=runs).build()
+
+    assert [(m["content"], m["metadata"].get("agent_id")) for m in messages if m["role"] == "assistant"] == [
+        ("Answer A", "tasks-agent"),
+        ("Answer B", "tasks-agent"),
+        ("Answer C", "research-agent"),
+    ]
+
+
+def test_agent_identity_matches_the_response_root_instead_of_the_latest_run_for_the_user_message():
+    """Retries share a user message, but each retained root has its own identity."""
+    runs = [
+        _run(message_id="user_1", root_call_id="call_retry", agent_id="research-agent"),
+        _run(message_id="user_1", root_call_id="call_root", agent_id="tasks-agent"),
+    ]
+    messages = TimelineBuilder(_compare_turn_parts(), metrics=[], runs=runs).build()
+
+    assert [m["metadata"].get("agent_id") for m in messages if m["role"] == "assistant"] == [
+        "tasks-agent",
+        "tasks-agent",
     ]
 
 

@@ -84,46 +84,54 @@ async def _chat(
     client: httpx.AsyncClient, agent_id: str, message: str, *, conversation_id: str | None = None
 ) -> ChatTurn:
     """Stream one MainAgent turn, then read its child calls from the persisted conversation timeline."""
-    turn = ChatTurn()
-    body: dict[str, Any] = {"message": message, "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}", "stream": True}
-    if conversation_id is not None:
-        body["conversation_id"] = conversation_id
-    async with client.stream("POST", f"/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()) as response:
-        assert response.status_code == 200, (await response.aread()).decode()[:500]
-        async for line in response.aiter_lines():
-            if not line.startswith("data: "):
-                continue
-            event = json.loads(line[6:])
-            content = event.get("content")
-            if event.get("type") == "stream_accepted":
-                conversation_id = content["conversation_id"]
-            elif (
-                event.get("type") == "end"
-                and event.get("parent_call_id") is None
-                and isinstance(content, dict)
-                and isinstance(content.get("result"), str)
-            ):
-                turn.answer = content["result"]
-                turn.root_succeeded = True
-    assert turn.root_succeeded, "MainAgent turn did not reach a successful root END event"
-    assert conversation_id is not None
-    timeline = await client.get(f"/api/v1/conversations/{conversation_id}/timeline", headers=_headers())
-    assert timeline.status_code == 200, timeline.text[:500]
+    owns_conversation = conversation_id is None
+    try:
+        turn = ChatTurn()
+        body: dict[str, Any] = {"message": message, "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}", "stream": True}
+        if conversation_id is not None:
+            body["conversation_id"] = conversation_id
+        async with client.stream("POST", f"/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()) as response:
+            assert response.status_code == 200, (await response.aread()).decode()[:500]
+            async for line in response.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                event = json.loads(line[6:])
+                content = event.get("content")
+                if event.get("type") == "stream_accepted":
+                    conversation_id = content["conversation_id"]
+                elif (
+                    event.get("type") == "end"
+                    and event.get("parent_call_id") is None
+                    and isinstance(content, dict)
+                    and isinstance(content.get("result"), str)
+                ):
+                    turn.answer = content["result"]
+                    turn.root_succeeded = True
+        assert turn.root_succeeded, "MainAgent turn did not reach a successful root END event"
+        assert conversation_id is not None
+        timeline = await client.get(f"/api/v1/conversations/{conversation_id}/timeline", headers=_headers())
+        assert timeline.status_code == 200, timeline.text[:500]
 
-    calls_by_id: dict[str, ToolCall] = {}
-    for timeline_message in timeline.json()["messages"]:
-        for event in timeline_message.get("unifiedEvents", []):
-            call_id = event["call_id"]
-            if event.get("parent_call_id") is None:
-                continue
-            if event["type"] == "start" and event.get("call_type") == "tool":
-                call = ToolCall(name=event["call_name"], arguments=_json_object(event["content"].get("input")) or {})
-                calls_by_id[call_id] = call
-                turn.tool_calls.append(call)
-            elif event["type"] == "end" and call_id in calls_by_id:
-                calls_by_id[call_id].result = _json_object(event["content"])
-                calls_by_id[call_id].succeeded = True
-    return turn
+        calls_by_id: dict[str, ToolCall] = {}
+        for timeline_message in timeline.json()["messages"]:
+            for event in timeline_message.get("unifiedEvents", []):
+                call_id = event["call_id"]
+                if event.get("parent_call_id") is None:
+                    continue
+                if event["type"] == "start" and event.get("call_type") == "tool":
+                    call = ToolCall(
+                        name=event["call_name"], arguments=_json_object(event["content"].get("input")) or {}
+                    )
+                    calls_by_id[call_id] = call
+                    turn.tool_calls.append(call)
+                elif event["type"] == "end" and call_id in calls_by_id:
+                    calls_by_id[call_id].result = _json_object(event["content"])
+                    calls_by_id[call_id].succeeded = True
+        return turn
+    finally:
+        if owns_conversation and conversation_id is not None:
+            deleted = await client.delete(f"/api/v1/conversations/{conversation_id}", headers=_headers())
+            assert deleted.status_code == 200, deleted.text[:500]
 
 
 async def _create_knowledge_base(client: httpx.AsyncClient, *, name: str, text: str) -> str:
@@ -196,27 +204,33 @@ async def test_file_mention_is_identified_by_the_mention_lookup() -> None:
             "/api/v1/conversations", json={"agent_id": agent_id}, headers=_headers()
         )
         assert upload_conversation.status_code == 200, upload_conversation.text[:500]
-        uploaded = await client.post(
-            f"/api/v1/agents/{agent_id}/attachments",
-            headers=_headers(json_body=False),
-            data={"conversation_id": upload_conversation.json()["conversation"]["id"]},
-            files={
-                "file": (
-                    f"{stem}.md",
-                    b"# Bramblewick Orchard\n\nThe Bramblewick orchard ships 1,284 crates of pears every Thursday.\n",
-                    "text/markdown",
-                )
-            },
-        )
-        assert uploaded.status_code == 200, uploaded.text[:500]
-        file_id = uploaded.json()["file_id"]
+        upload_conversation_id = upload_conversation.json()["conversation"]["id"]
+        try:
+            uploaded = await client.post(
+                f"/api/v1/agents/{agent_id}/attachments",
+                headers=_headers(json_body=False),
+                data={"conversation_id": upload_conversation_id},
+                files={
+                    "file": (
+                        f"{stem}.md",
+                        b"# Bramblewick Orchard\n\n"
+                        b"The Bramblewick orchard ships 1,284 crates of pears every Thursday.\n",
+                        "text/markdown",
+                    )
+                },
+            )
+            assert uploaded.status_code == 200, uploaded.text[:500]
+            file_id = uploaded.json()["file_id"]
 
-        turn = await _chat(
-            client,
-            agent_id,
-            f'What is the file name of <mention type="file" id="{file_id}" />, and when was it uploaded? '
-            "I only need those details, not its contents.",
-        )
+            turn = await _chat(
+                client,
+                agent_id,
+                f'What is the file name of <mention type="file" id="{file_id}" />, and when was it uploaded? '
+                "I only need those details, not its contents.",
+            )
+        finally:
+            deleted = await client.delete(f"/api/v1/conversations/{upload_conversation_id}", headers=_headers())
+            assert deleted.status_code == 200, deleted.text[:500]
 
     [lookup, *_] = _lookups(turn, "file", file_id)
     assert f"{stem}.md" in json.dumps(lookup.result)

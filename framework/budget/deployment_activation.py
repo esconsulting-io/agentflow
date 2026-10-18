@@ -4,7 +4,7 @@ Writers must be stopped unless the caller explicitly accepts live legacy-writer
 risk in development. Existing authorities and historical prices are preserved.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import uuid
 
 import sqlalchemy as sa
@@ -158,7 +158,11 @@ async def provision_deployment_recovery_role(sessions: SessionFactory) -> None:
 
 
 async def inspect_tenant_activation(
-    sessions: SessionFactory, *, environment: str, context: BudgetContext | None = None
+    sessions: SessionFactory,
+    *,
+    environment: str,
+    context: BudgetContext | None = None,
+    period_start: date | None = None,
 ) -> tuple[FunderFence, dict]:
     """Read-only preflight, including actual history and unresolved accounting.
 
@@ -174,7 +178,11 @@ async def inspect_tenant_activation(
         context.override_path[-1] if context.override_path and not include_unscoped else None
     )
     subject = canonical_budget_subject_key(context)
-    period = BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
+    period = (
+        period_start if period_start is not None else BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
+    )
+    if period.day != 1:
+        raise ValueError("Budget enrollment period must start on the first of the month")
     shard = TenantShardIdentity.from_tenant_database(environment=environment, tenant_database=tenant)
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)

@@ -1,15 +1,17 @@
-"""Shared HTML extraction for URL-backed knowledge sources."""
+"""Shared HTML extraction for web pages and uploaded documents."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 import re
 
 from bs4 import BeautifulSoup, Tag
 from bs4.element import NavigableString
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
@@ -67,11 +69,13 @@ def _inline_text(tag: Tag) -> str:
 
 
 def _table_rows(table: Tag) -> Iterator[str]:
+    caption = table.find("caption", recursive=False)
+    if caption is not None:
+        yield _normalize_for_comparison(caption.get_text(" ", strip=True))
     for row in table.find_all("tr"):
         cells = row.find_all(("th", "td"), recursive=False)
         values = [_normalize_for_comparison(cell.get_text(" ", strip=True)) for cell in cells]
-        values = [value for value in values if value]
-        if values:
+        if any(values):
             yield " | ".join(values)
 
 
@@ -153,22 +157,26 @@ def _walk_container(container: Tag | BeautifulSoup) -> Iterator[str]:
     yield from flush_direct_text()
 
 
-def extract_html_text(soup: BeautifulSoup) -> HtmlTextExtraction:
+def extract_html_text(soup: BeautifulSoup, *, full_document: bool = False) -> HtmlTextExtraction:
     """Extract disjoint, whitespace-preserving semantic blocks from HTML."""
     title_tag = soup.find("title")
     title = title_tag.get_text(" ", strip=True) if isinstance(title_tag, Tag) else ""
 
-    for element in soup(_REMOVED_TAGS):
+    removed_tags = ("script", "style", "nav", "noscript", "template") if full_document else _REMOVED_TAGS
+    for element in soup(removed_tags):
         element.decompose()
 
-    root: Tag | BeautifulSoup = soup
-    for selector in _CONTENT_ROOT_SELECTORS:
-        selected = soup.select_one(selector)
-        if selected is not None:
-            root = selected
-            break
+    root: Tag | BeautifulSoup = soup.body or soup
+    if full_document:
+        for image in soup.find_all("img"):
+            alt = image.get("alt")
+            image.replace_with(alt if isinstance(alt, str) else "")
     else:
-        root = soup.body or soup
+        for selector in _CONTENT_ROOT_SELECTORS:
+            selected = soup.select_one(selector)
+            if selected is not None:
+                root = selected
+                break
 
     candidates: list[str] = []
     if title:
@@ -179,7 +187,7 @@ def extract_html_text(soup: BeautifulSoup) -> HtmlTextExtraction:
     blocks: list[str] = []
     for block in candidates:
         comparison_key = _normalize_for_comparison(block)
-        if not comparison_key or comparison_key in seen:
+        if not comparison_key or (not full_document and comparison_key in seen):
             continue
         seen.add(comparison_key)
         blocks.append(block)
@@ -204,3 +212,20 @@ def extract_html_text(soup: BeautifulSoup) -> HtmlTextExtraction:
         duplicate_block_count=duplicate_count,
         duplicate_block_ratio=duplicate_ratio,
     )
+
+
+async def read_html(file_path: str) -> tuple[str, dict]:
+    """Read every document section while excluding executable and navigation markup."""
+
+    def read_sync():
+        soup = BeautifulSoup(Path(file_path).read_text(encoding="utf-8"), "html.parser")
+        extraction = extract_html_text(soup, full_document=True)
+        return extraction.text, {
+            "html_extraction": {
+                "candidate_block_count": extraction.candidate_block_count,
+                "duplicate_block_count": extraction.duplicate_block_count,
+                "duplicate_block_ratio": extraction.duplicate_block_ratio,
+            }
+        }
+
+    return await run_with_timeout(read_sync, timeout_type="general", wrap_errors=False)

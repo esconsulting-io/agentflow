@@ -37,6 +37,86 @@ pytestmark = [
 
 
 @pytest.mark.asyncio
+async def test_tenant_disable_suspends_custom_agent_instances_without_rewriting_assignments() -> None:
+    async with disposable_guardrail_tenant("tenant-disable") as (_tenant, db):
+        agent = await db.upsert_agent({"name": f"Guardrail Tenant Gate {uuid.uuid4().hex}"})
+        unassigned_agent = await db.upsert_agent({"name": f"Guardrail Unassigned {uuid.uuid4().hex}"})
+        catalog = await db.get_db_guardrail(slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        assert catalog is not None
+        assert await db.assign_guardrail(agent.id, catalog["id"]) is True
+        await set_agent_guardrail_setting(
+            agent.id,
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message="Agent-specific limit.",
+            config={"max_characters": 19},
+            cadence="first_message",
+            updated_by="tenant-disable-test",
+        )
+        before = await db.get_agent_guardrail_instance(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        warm_plan = await resolve_guardrail_execution_plan(agent.id)
+        assert MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID in {item.slug for item in warm_plan.response_blocking}
+
+        disabled = await set_guardrail_setting(
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message=catalog["replacement_message"],
+            config=catalog["config"],
+            cadence=catalog["cadence"],
+            enabled=False,
+            updated_by="tenant-disable-test",
+        )
+        assert disabled["enabled"] is False
+        disabled_plan = await resolve_guardrail_execution_plan(agent.id)
+        assert MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID not in {item.slug for item in disabled_plan.response_blocking}
+        assert await db.get_agent_guardrail_instance(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID) == before
+        assert await db.assign_guardrail(unassigned_agent.id, catalog["id"]) is False
+        edited_while_disabled = await set_agent_guardrail_setting(
+            agent.id,
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message="Agent-specific limit.",
+            config={"max_characters": 19},
+            cadence="first_message",
+            updated_by="tenant-disable-test",
+        )
+        assert edited_while_disabled["enabled"] is False
+        assert edited_while_disabled["available_in_catalog"] is False
+        assert edited_while_disabled["assigned"] is True
+
+        # Saving other agent settings must retain the disabled assignment and its snapshot.
+        await db.update_agent_configuration(
+            agent.id, {"description": "Edited while disabled"}, guardrail_ids=[catalog["id"]]
+        )
+        await tenant_bootstrap._sync_guardrail_catalog(db)
+        still_disabled = {item["id"]: item for item in await get_guardrail_settings()}
+        assert still_disabled[MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID]["enabled"] is False
+
+        await set_guardrail_setting(
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message=catalog["replacement_message"],
+            config=catalog["config"],
+            cadence=catalog["cadence"],
+            enabled=True,
+            updated_by="tenant-disable-test",
+        )
+        resumed = await resolve_guardrail_execution_plan(agent.id)
+        runtime = next(item for item in resumed.response_blocking if item.slug == MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        assert runtime.config == {"max_characters": 19}
+        assert runtime.replacement_message == "Agent-specific limit."
+        assert runtime.cadence == "first_message"
+        after = await db.get_agent_guardrail_instance(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        assert after is not None and before is not None
+        for field in ("instance_id", "policy", "model", "config", "replacement_message", "cadence", "is_active"):
+            assert after[field] == before[field]
+
+
+@pytest.mark.asyncio
 async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

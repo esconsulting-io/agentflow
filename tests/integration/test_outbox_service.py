@@ -19,13 +19,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from framework.database.migration_models import Agent, Conversation
+from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_LLM_USAGE,
@@ -319,9 +321,11 @@ class TestDrainOutbox:
         assert processed == 0
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope_partition_key", [None, "scope:v1:sha256:" + "a" * 64], ids=["legacy", "scoped"])
     async def test_child_message_wake_survives_outbox_drain_and_completes_from_the_durable_job(
         self,
         monkeypatch,
+        scope_partition_key,
     ):
         from framework.batch.processor import process_async_job
         from framework.services import outbox_service
@@ -332,12 +336,14 @@ class TestDrainOutbox:
         monkeypatch.setattr(outbox_service, "fire_and_forget", _capture_post_commit)
 
         child_job_id = "sub_agent_call_outbox_integration"
+        conversation_id = f"conv_outbox_{uuid4().hex}"
+        agent_id = f"agent_outbox_{uuid4().hex}"
         seq = 424242
         wake_job_id = child_message_wake_job_id(child_job_id=child_job_id, seq=seq)
         payload = {
             "user_id": canonical_test_user_id("auth0|outbox-integration"),
             "job_id": child_job_id,
-            "conversation_id": "conv_outbox_integration",
+            "conversation_id": conversation_id,
             "sub_agent_name": "ResearchAgent",
             "child_call_id": "call_outbox_integration",
             "message": "Need a decision.",
@@ -346,6 +352,19 @@ class TestDrainOutbox:
         }
 
         try:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                session.add(Agent(id=agent_id, name=agent_id))
+                await session.flush()
+                session.add(
+                    Conversation(
+                        id=conversation_id,
+                        owner_user_id=payload["user_id"],
+                        agent_id=agent_id,
+                        scope_partition_key=scope_partition_key,
+                    )
+                )
+                await session.commit()
             await enqueue_outbox(
                 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
                 payload,
@@ -372,11 +391,14 @@ class TestDrainOutbox:
             assert row["metadata"]["config"]["child_job_id"] == child_job_id
             assert row["metadata"]["config"]["message"] == "Need a decision."
 
-            wake_parent = AsyncMock()
-            monkeypatch.setattr(
-                "framework.batch.processor.ConversationService.get_conversation",
-                AsyncMock(return_value=SimpleNamespace(agent_id="OutboxIntegrationAgent")),
-            )
+            async def _wake_parent_in_conversation_partition(**_kwargs):
+                assert current_runtime_scope_partition() == scope_partition_key
+                assert current_personal_scope_partition() == scope_partition_key
+
+            monkeypatch.setattr("config.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+            wake_parent = AsyncMock(side_effect=_wake_parent_in_conversation_partition)
+            # Keep discovery real: the worker must find this scoped conversation
+            # before it can bind the durable partition for the wake-up handler.
             monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", wake_parent)
 
             request_payload = dict(row["metadata"]["config"])
@@ -387,6 +409,7 @@ class TestDrainOutbox:
                 tenant_id=os.environ["TENANT"],
                 user_id=payload["user_id"],
             )
+            assert current_runtime_scope_partition() is None
 
             wake_parent.assert_awaited_once_with(
                 job_id=child_job_id,
@@ -415,6 +438,8 @@ class TestDrainOutbox:
                     sa.text("DELETE FROM batch_jobs WHERE id = :job_id"),
                     {"job_id": wake_job_id},
                 )
+                await session.execute(sa.delete(Conversation).where(Conversation.id == conversation_id))
+                await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
                 await session.commit()
 
 

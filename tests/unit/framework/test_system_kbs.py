@@ -268,7 +268,8 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
             calls.append(f"replace_files:{paths}")
             self._last_build_chunk_count = 2
 
-    async def load_from_database(kb_id: str):
+    async def load_from_database(kb_id: str, *, include_unavailable: bool, include_empty: bool):
+        assert include_unavailable is True and include_empty is True
         calls.append(f"load:{kb_id}")
         return _FakeKB()
 
@@ -333,7 +334,8 @@ async def test_reindex_system_website_does_not_count_preserved_old_index_as_succ
             assert force_rebuild is True
             return set()
 
-    async def load_from_database(_kb_id: str) -> _FakeKB:
+    async def load_from_database(_kb_id: str, *, include_unavailable: bool, include_empty: bool) -> _FakeKB:
+        assert include_unavailable is True and include_empty is True
         return _FakeKB()
 
     from framework.knowledge.knowledge_base import KnowledgeBase

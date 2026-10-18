@@ -60,6 +60,10 @@ ARTIFACT_AUTHOR_ROLE = (
     "(`>`). Do not emit A2MDX as nested XML children of the artifact tag. "
     "Every array in `example_data` must contain exactly one representative "
     "item. "
+    "Preserve the requested JSON value types in both `@data` and "
+    "`example_data`: a count such as 42 is a JSON number, not the string "
+    '"42". Do not coerce numbers or booleans to strings to fit presentation '
+    "props; bind them as text content when necessary. "
     "The first source line MUST be `@surface <kebab-case-id> catalog=basic`; "
     "the surface id is required and `@surface` without an id is invalid. "
     "Always close the tag with `</draft_artifact_renderer>`.\n"
@@ -98,6 +102,7 @@ static_block(
     icon="ui-card",
     icon_type="heroicon",
     label="Artifact Author",
+    admin_only=True,
     verbosity="low",
 )
 class ArtifactAuthorAgent(Agent):

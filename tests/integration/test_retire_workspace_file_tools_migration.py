@@ -1,7 +1,7 @@
 """PostgreSQL proof for the retired file and KB-catalog tool migration (0251).
 
 A disposable database is migrated to the previous revision, seeded with the assignments and prompt compositions a
-tenant holds before the split, then upgraded to 0251.
+tenant holds before the split, then upgraded through the joined retirement head.
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from framework.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
-_PREVIOUS_REVISION = "0250_conversation_root_turn_leases"
-_MIGRATION_REVISION = "0251_retire_workspace_file_tools"
+_PREVIOUS_REVISION = "0260_prompt_block_owner_scope"
+_MIGRATION_REVISION = "0261_merge_workspace_file_tools"
 _KB_MARKER = {"_managed_by_kb_capability": True}
 
 

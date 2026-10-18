@@ -8,7 +8,7 @@ import uuid
 from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
 import pytest
 
-from framework.knowledge import creation
+from framework.knowledge import creation, creation_ownership
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -728,10 +728,10 @@ async def test_recovery_requeues_stranded_queued_attempt(monkeypatch) -> None:
     attempt = _attempt(status="queued")
     attempt.operation_id = operation.id
     attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
-    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    session = _Session(results=_recovery_scan_results(stale=[operation]))
     create_job = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
     monkeypatch.setattr(creation, "create_job_in_session", create_job)
 
     result = await creation.recover_creation_operations("tenant-1")
@@ -757,10 +757,10 @@ async def test_recovery_requeues_lease_expired_attempt(monkeypatch) -> None:
     attempt.operation_id = operation.id
     attempt.lease_token = "worker-lease"
     attempt.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
-    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    session = _Session(results=_recovery_scan_results(stale=[operation]))
     create_job = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
     monkeypatch.setattr(creation, "create_job_in_session", create_job)
 
     result = await creation.recover_creation_operations("tenant-1")
@@ -783,10 +783,10 @@ async def test_recovery_moves_cancelled_stranded_queued_attempt_to_cleanup(monke
     attempt = _attempt(status="queued")
     attempt.operation_id = operation.id
     attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
-    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    session = _Session(results=_recovery_scan_results(stale=[operation]))
     create_job = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
     monkeypatch.setattr(creation, "create_job_in_session", create_job)
 
     result = await creation.recover_creation_operations("tenant-1")
@@ -796,36 +796,6 @@ async def test_recovery_moves_cancelled_stranded_queued_attempt_to_cleanup(monke
     assert operation.status == "cleanup_pending"
     assert session.added[0].outcome_code == "cancel_requested"
     create_job.assert_not_awaited()
-
-
-async def test_recovery_stale_scan_targets_expired_leases_and_stale_queued_attempts(monkeypatch) -> None:
-    statements: list[object] = []
-
-    class _RecordingSession(_Session):
-        async def execute(self, statement):
-            statements.append(statement)
-            return await super().execute(statement)
-
-    session = _RecordingSession(results=_recovery_scan_results())
-    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
-
-    result = await creation.recover_creation_operations("tenant-1")
-
-    assert result == {"recovered": 0, "cleaned": 0, "expired": 0, "escalated": 0}
-    from sqlalchemy.dialects import postgresql
-
-    stale_scan = str(statements[0].compile(dialect=postgresql.dialect()))
-    assert "kb_creation_attempts.status IN " in stale_scan
-    assert "kb_creation_attempts.lease_expires_at < " in stale_scan
-    assert "kb_creation_attempts.status = " in stale_scan
-    assert "kb_creation_attempts.updated_at < " in stale_scan
-    assert "FOR UPDATE SKIP LOCKED" in stale_scan
-    params = statements[0].compile().params
-    assert "queued" in params.values()
-    now = datetime.now(timezone.utc)
-    ages = sorted(now - value for value in params.values() if isinstance(value, datetime))
-    assert ages[0] <= timedelta(seconds=10)
-    assert timedelta(seconds=890) <= ages[-1] <= timedelta(seconds=910)
 
 
 async def test_delete_retained_input_rejects_unknown_storage(tmp_path) -> None:
@@ -1081,9 +1051,25 @@ async def test_failure_rejects_a_replaced_worker_lease(monkeypatch) -> None:
     assert attempt.status == "processing"
 
 
+@pytest.fixture
+def cleanup_storage_session(monkeypatch):
+    class CleanupSession(_Session):
+        async def scalar(self, _statement):
+            return "cleanup-resource-token"
+
+        async def execute(self, _statement):
+            return SimpleNamespace(rowcount=1)
+
+    session = CleanupSession()
+    monkeypatch.setattr(creation_ownership, "get_async_session", lambda: _SessionContext(session))
+    return session
+
+
 @pytest.mark.parametrize("terminal_intent", ["cancelled", "failed"])
-async def test_compensation_requires_input_cleanup_when_retention_is_disabled(monkeypatch, terminal_intent) -> None:
-    session = _Session()
+async def test_compensation_requires_input_cleanup_when_retention_is_disabled(
+    monkeypatch, terminal_intent, cleanup_storage_session
+) -> None:
+    session = cleanup_storage_session
     operation = _operation(status="cleanup_pending", terminal_intent=terminal_intent)
     operation.settings = {}
     attempt = _attempt(status="cleanup_pending")
@@ -1116,9 +1102,9 @@ async def test_compensation_requires_input_cleanup_when_retention_is_disabled(mo
     )
 
 
-async def test_compensation_is_decoupled_from_settings_constructibility(monkeypatch) -> None:
+async def test_compensation_is_decoupled_from_settings_constructibility(monkeypatch, cleanup_storage_session) -> None:
     """Cleanup must delete by row identity even when settings hold keys the KB constructor rejects."""
-    session = _Session()
+    session = cleanup_storage_session
     operation = _operation(status="cleanup_pending", terminal_intent="failed")
     # Full durable create-from-files settings shape, including the
     # enrichment flag and a key no constructor knows about yet.
@@ -1582,6 +1568,7 @@ async def test_publish_creates_scope_binding_in_the_publication_transaction(
     }
     attempt = _attempt(status="publishing")
     attempt.lease_token = "lease-1"
+    attempt.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
     class _PublishSession(_Session):
         committed = False

@@ -37,6 +37,7 @@ from framework.database.migration_models import KnowledgeBaseModel
 from framework.exceptions import ToolError, ToolValidationError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
+from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_lookup import (
     KnowledgeBaseLoadFailure,
@@ -277,12 +278,14 @@ def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> Retriev
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
-    icon="circle_stack",
+    icon="database",
     description=(
         "Search the knowledge bases assigned to you and return ranked passages with citations. Your KBs, with IDs and"
         " descriptions, are listed in <available_knowledge_bases> in your context. Pass KB IDs in knowledge_bases to "
         "narrow scope; omit it to search all of your KBs. Each result is a passage of consecutive chunks from one "
-        "document: matched=true marks the chunks that matched, the others are neighbouring context. Each chunk has "
+        "document. To search one file, copy its exact kb:// source into source. Hybrid/keyword lexical search "
+        "ANDs terms; use short queries, quoted phrases or OR alternatives. In each passage, "
+        "matched=true marks the chunks that matched, the others are neighbouring context. Each chunk has "
         "content, citation_id (cite claims with it), chunk_index and section; each passage has a source "
         "'kb://<kb_id>/<document_id>', and documents describes each source once (kb_name, file_name, document_title, "
         "modified_date, outline). To read a whole document, pass a passage's source unchanged to read_kb_document. "
@@ -299,6 +302,10 @@ async def retrieval(
     knowledge_bases: RetrievalKnowledgeBaseIds | None = None,
     limit: RetrievalLimit = _DEFAULT_RETRIEVAL_LIMIT,
     search_type: SearchType = "hybrid",
+    source: Annotated[
+        str | None,
+        Field(max_length=4096, description="Exact kb:// source to search; copy from the catalog or retrieval."),
+    ] = None,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for passages that answer a question.
@@ -323,6 +330,17 @@ async def retrieval(
     """
     query = _require_query(query)
     requested_ids = [str(kb_id) for kb_id in knowledge_bases] if knowledge_bases is not None else None
+    document_scope = None
+    if source is not None:
+        try:
+            document_scope = parse_kb_document_locator(source)
+        except ValueError as error:
+            raise ToolValidationError("source must be an exact kb:// document URI.", tool_name="retrieval") from error
+        if not _uuid_strings([document_scope[0]]) or (
+            requested_ids is not None and document_scope[0] not in requested_ids
+        ):
+            raise _source_not_found()
+        requested_ids = [document_scope[0]]
     logger.info(
         "[Retrieval] Starting",
         event="retrieval.started",
@@ -347,6 +365,8 @@ async def retrieval(
             log_retrieval_phase("kb_resolution", phase_started, kb_count=len(resolution.knowledge_bases))
             available_kbs = resolution.knowledge_bases
 
+            if document_scope is not None and not available_kbs and not resolution.load_failures:
+                raise _source_not_found()
             if not available_kbs and resolution.load_failures:
                 logger.error(
                     "[Retrieval] Every knowledge base failed to load",
@@ -387,6 +407,7 @@ async def retrieval(
                     query=_content_query_for_scope(query, available_kbs, explicit_scope=requested_ids is not None),
                     top_k=limit,
                     search_type=search_type,
+                    metadata_filters={"document_id": document_scope[1]} if document_scope is not None else None,
                     neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
                 )
                 result = await search_multiple_kbs(knowledge_bases=available_kbs, params=params, limit=limit)
@@ -479,3 +500,12 @@ async def retrieval(
             error_type="RETRIEVAL_EXECUTION_ERROR",
             is_retryable=transient,
         ) from e
+
+
+def _source_not_found() -> ToolError:
+    return ToolError(
+        "Source is outside the selected readable knowledge bases.",
+        tool_name="retrieval",
+        error_type="NOT_FOUND",
+        is_retryable=False,
+    )

@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import Tool as McpToolDefinition
 from pydantic import BaseModel
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
@@ -148,6 +149,37 @@ def _create_mcp_http_client(
     return httpx.AsyncClient(**kwargs)
 
 
+def _parse_discovered_tool(tool: McpToolDefinition) -> DiscoveredMcpTool:
+    remote_tool_name = validate_mcp_name_segment(tool.name, field_name="MCP tool name")
+    input_schema = validate_json_schema(
+        _model_to_jsonable(tool.inputSchema),
+        field_name=f"MCP tool {remote_tool_name!r} inputSchema",
+        require_object=True,
+    )
+    output_schema = _model_to_jsonable(tool.outputSchema)
+    if output_schema is not None and not isinstance(output_schema, dict):
+        raise McpClientError(f"MCP tool {remote_tool_name!r} returned a non-object outputSchema")
+    if output_schema is not None:
+        output_schema = validate_json_schema(
+            output_schema,
+            field_name=f"MCP tool {remote_tool_name!r} outputSchema",
+        )
+    description = tool.description
+    return DiscoveredMcpTool(
+        remote_tool_name=remote_tool_name,
+        title=tool.title or (tool.annotations.title if tool.annotations else None),
+        description=description,
+        input_schema=input_schema,
+        output_schema=output_schema,
+        digest=tool_digest(
+            remote_tool_name=remote_tool_name,
+            description=description,
+            input_schema=input_schema,
+            output_schema=output_schema,
+        ),
+    )
+
+
 class StreamableHttpMcpClient:
     """Small wrapper around the MCP SDK's Streamable HTTP client."""
 
@@ -176,37 +208,14 @@ class StreamableHttpMcpClient:
             raise _client_error(f"MCP discovery failed for {endpoint}", exc) from exc
 
         tools: list[DiscoveredMcpTool] = []
+        errors: list[str] = []
         for tool in listed.tools:
-            remote_tool_name = validate_mcp_name_segment(tool.name, field_name="MCP tool name")
-            input_schema = validate_json_schema(
-                _model_to_jsonable(tool.inputSchema),
-                field_name=f"MCP tool {remote_tool_name!r} inputSchema",
-                require_object=True,
-            )
-            output_schema = _model_to_jsonable(tool.outputSchema)
-            if output_schema is not None and not isinstance(output_schema, dict):
-                raise McpClientError(f"MCP tool {remote_tool_name!r} returned a non-object outputSchema")
-            if output_schema is not None:
-                output_schema = validate_json_schema(
-                    output_schema,
-                    field_name=f"MCP tool {remote_tool_name!r} outputSchema",
-                )
-            description = tool.description
-            tools.append(
-                DiscoveredMcpTool(
-                    remote_tool_name=remote_tool_name,
-                    title=tool.title or (tool.annotations.title if tool.annotations else None),
-                    description=description,
-                    input_schema=input_schema,
-                    output_schema=output_schema,
-                    digest=tool_digest(
-                        remote_tool_name=remote_tool_name,
-                        description=description,
-                        input_schema=input_schema,
-                        output_schema=output_schema,
-                    ),
-                )
-            )
+            try:
+                tools.append(_parse_discovered_tool(tool))
+            except (TypeError, ValueError, McpClientError) as exc:
+                errors.append(f"tool {tool.name!r}: {exc}")
+        if errors:
+            raise McpClientError(redact_text("MCP catalog validation failed: " + "; ".join(errors)))
 
         tools.sort(key=lambda item: item.remote_tool_name)
         catalog_entries = [tool.catalog_entry() for tool in tools]

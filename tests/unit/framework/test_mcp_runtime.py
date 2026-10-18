@@ -45,7 +45,6 @@ from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import (
     McpService,
     McpServiceError,
-    _catalog_status_for_imported_tool,
     _server_update_invalidates_imported_tools,
 )
 from framework.models.approval_models import ApprovalStatus
@@ -338,6 +337,85 @@ def test_mcp_tool_rejects_args_not_allowed_by_exact_input_schema() -> None:
         tool._parse_and_validate_input({"unexpected": "nope"})
 
 
+@pytest.mark.parametrize("arguments", [{}, {"_confirm": "true"}, {"_confirm": 1}, {"_confirm": True, "extra": 1}])
+def test_mcp_schema_rejects_missing_coerced_and_extra_underscore_arguments(arguments: dict[str, Any]) -> None:
+    tool = McpTool(
+        name="mcp_example__confirm",
+        description="Confirm",
+        mcp_config=_config(
+            remote_tool_name="_confirm",
+            input_schema={
+                "type": "object",
+                "properties": {"_confirm": {"type": "boolean"}},
+                "required": ["_confirm"],
+                "additionalProperties": False,
+            },
+        ),
+    )
+    with pytest.raises(ToolValidationError, match="arguments failed schema validation"):
+        tool._parse_and_validate_input(arguments)
+
+
+@pytest.mark.parametrize("modified_value", [False, "false"])
+async def test_mcp_approval_edits_use_the_remote_schema_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, modified_value: bool | str
+) -> None:
+    user_id = canonical_test_user_id("mcp-approver")
+    set_full_context_fixture(None, tenant_id="agentflow", user_id=user_id)
+    server = _server(allowed_credential_scopes=("tenant",))
+    client = _FakeMcpClient({"content": [], "isError": False})
+    tool = McpTool(
+        name="mcp_example__confirm",
+        description="Confirm",
+        mcp_config=_config(
+            server_id=server.id,
+            remote_tool_name="_confirm",
+            input_schema={
+                "type": "object",
+                "properties": {"_confirm": {"type": "boolean"}},
+                "required": ["_confirm"],
+                "additionalProperties": False,
+            },
+        ),
+        client=client,
+    )
+    monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
+    stream = tool.run(
+        input={"_confirm": True},
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4()), tenant_id="agentflow", user_id=user_id),
+    )
+    try:
+        async for event in stream:
+            if event.type == EventType.APPROVAL_REQUIRED:
+                approval_id = event.content["id"]
+                break
+        else:
+            pytest.fail("MCP tool never requested approval")
+        await get_approval_manager().respond_to_approval(
+            approval_id,
+            status=ApprovalStatus.APPROVED,
+            approver_id=user_id,
+            modified_arguments={"_confirm": modified_value},
+        )
+        events = [event async for event in stream]
+        if isinstance(modified_value, bool):
+            assert client.calls == [
+                {
+                    "endpoint_url": server.endpoint_url,
+                    "remote_tool_name": "_confirm",
+                    "arguments": {"_confirm": False},
+                    "headers": {},
+                }
+            ]
+            assert events[-1].type == EventType.END
+        else:
+            assert client.calls == []
+            assert any(event.type == EventType.ERROR for event in events)
+    finally:
+        await stream.aclose()
+        clear_context()
+
+
 def test_mcp_tool_rejects_non_boolean_user_credential_flag() -> None:
     with pytest.raises(ValueError, match="mcp_use_user_credential must be a boolean"):
         build_tool_runtime_context(
@@ -368,7 +446,9 @@ def test_mcp_user_credential_request_control_is_runtime_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_mcp_tool_preserves_underscore_fields_through_native_events_without_auth_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     result = {
         "content": [
             {
@@ -381,13 +461,28 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     }
     fake_client = _FakeMcpClient(result)
     server = _server(allowed_credential_scopes=("tenant",))
+    schema = {
+        "type": "object",
+        "properties": {
+            "_confirm": {"type": "boolean"},
+            "payload": {
+                "type": "object",
+                "properties": {"_value": {"type": "integer"}},
+                "required": ["_value"],
+            },
+            "optional": {"type": "string", "default": "do not inject"},
+        },
+        "required": ["_confirm", "payload"],
+        "additionalProperties": True,
+    }
+    arguments = {"_confirm": False, "payload": {"_value": 7}, "extra": "preserve"}
     persisted = ToolData(
         id=str(uuid.uuid4()),
-        name="mcp_retail_demo_return_policy",
+        name="mcp_retail_demo__confirm",
         description="This tool requires user approval before execution.",
         function_code=None,
         configuration={
-            "mcp": _config(server_id=server.id).__dict__,
+            "mcp": _config(server_id=server.id, remote_tool_name="_confirm", input_schema=schema).__dict__,
             "require_approval": False,
         },
         source="mcp_server",
@@ -421,7 +516,7 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
         events = [
             event
             async for event in tool.run(
-                input={},
+                input=arguments,
                 runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
                 stream=True,
                 verbose=True,
@@ -432,12 +527,13 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     assert events[-1].content["result"] == result
     assert fake_client.calls == [
         {
-            "arguments": {},
+            "arguments": arguments,
             "endpoint_url": "https://mcpdemo.tools/mcp",
             "headers": {},
-            "remote_tool_name": "return_policy",
+            "remote_tool_name": "_confirm",
         }
     ]
+    assert tool.input_schema_openai == schema
     serialized = json.dumps([_event_payload(event) for event in events], default=str).lower()
     for forbidden in ("authorization", "bearer", "credential", "access_token", "refresh_token", "secret"):
         assert forbidden not in serialized
@@ -1257,25 +1353,6 @@ def test_mcp_oauth_headers_emit_bearer_and_block_needs_reauth(monkeypatch: pytes
         get_encryption_service.cache_clear()
 
 
-def test_mcp_catalog_status_tracks_digest_without_rewriting_contract() -> None:
-    assert (
-        _catalog_status_for_imported_tool(
-            latest_tool_digests={"return_policy": "b" * 64},
-            remote_tool_name="return_policy",
-            imported_tool_digest="a" * 64,
-        )
-        == "needs_review"
-    )
-    assert (
-        _catalog_status_for_imported_tool(
-            latest_tool_digests={},
-            remote_tool_name="return_policy",
-            imported_tool_digest="a" * 64,
-        )
-        == "unavailable"
-    )
-
-
 def test_mcp_server_scope_changes_invalidate_imported_tools() -> None:
     current = _server(allowed_credential_scopes=("tenant", "user"))
     updated = McpServerRecord(
@@ -1786,8 +1863,8 @@ async def test_mcp_user_catalog_merge_never_marks_an_unobserved_tool_unavailable
         server_version="1.1.0",
         protocol_version="2025-11-25",
         tools=[
-            DiscoveredMcpTool("shared", "Shared", None, {}, None, "a" * 64),
-            DiscoveredMcpTool("new_for_this_user", "New", None, {}, None, "c" * 64),
+            DiscoveredMcpTool("shared", "Shared", None, {"type": "object"}, None, "a" * 64),
+            DiscoveredMcpTool("new_for_this_user", "New", None, {"type": "object"}, None, "c" * 64),
         ],
         catalog_digest="d" * 64,
     )
@@ -1933,7 +2010,7 @@ async def test_mcp_catalog_status_reconciliation_uses_one_read_lock_and_bulk_wri
     assert all(item["configuration"]["display_name"].startswith("Display tool_") for item in updates)
 
 
-async def test_mcp_catalog_discovery_reconciles_active_needs_review_and_unavailable_in_one_bulk_write() -> None:
+async def test_mcp_catalog_refresh_updates_contracts_and_marks_missing_tools_unavailable_in_one_bulk_write() -> None:
     server_id = str(uuid.uuid4())
     rows = [
         SimpleNamespace(
@@ -1991,7 +2068,7 @@ async def test_mcp_catalog_discovery_reconciles_active_needs_review_and_unavaila
         for item in updates
     }
     assert status_by_remote_name == {
-        "beta": "needs_review",
+        "beta": "active",
         "gamma": "unavailable",
         "delta": "active",
     }

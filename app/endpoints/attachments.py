@@ -9,7 +9,6 @@ import os
 import shutil
 import tempfile
 from typing import Any, Literal, overload
-from urllib.parse import quote
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
@@ -21,6 +20,8 @@ from app.endpoints.attachment_access import (
     require_attachment_access_via_artifact,
 )
 from app.endpoints.document_viewer import get_attachment_document_view
+from app.endpoints.download_headers import download_headers
+from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -52,6 +53,7 @@ logger = get_logger()
 router = APIRouter(
     prefix="/agents",
     tags=["attachments"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -188,29 +190,6 @@ def _agent_metadata_id(agent, fallback_id: str) -> str:
 async def _get_agent_metadata_id(agent_id: str) -> str:
     agent = await get_agent_by_id(agent_id)
     return _agent_metadata_id(agent, agent_id)
-
-
-def _content_disposition(filename: str, *, disposition: str) -> str:
-    safe_name = str(filename or "attachment").replace("\r", "").replace("\n", "")
-    safe_name = safe_name.replace("/", "_").replace("\\", "_").strip() or "attachment"
-    ascii_name = safe_name.encode("ascii", "ignore").decode("ascii").replace('"', "_") or "attachment"
-    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name, safe='')}"
-
-
-def _download_headers(filename: str, media_type: str | None) -> dict[str, str]:
-    """Pick safe Content-Disposition + sniff-block for attachment downloads.
-
-    HTML payloads force ``attachment`` to prevent the browser from rendering
-    user-uploaded markup inline (XSS surface). ``X-Content-Type-Options:
-    nosniff`` is set on every response so a wrong MIME never gets upgraded to
-    HTML by the browser's content sniffer.
-    """
-    disposition = "attachment" if media_type and media_type.startswith("text/html") else "inline"
-    return {
-        "Content-Disposition": _content_disposition(filename, disposition=disposition),
-        "Cache-Control": "private, no-store",
-        "X-Content-Type-Options": "nosniff",
-    }
 
 
 def _upload_size_error(file_size: int) -> HTTPException:
@@ -505,7 +484,7 @@ async def download_attachment(
     response = Response(
         content=file_content,
         media_type=media_type,
-        headers=_download_headers(metadata["original_name"], media_type),
+        headers=download_headers(metadata["original_name"], media_type),
     )
     return response
 
@@ -514,6 +493,7 @@ async def download_attachment(
 universal_router = APIRouter(
     prefix="/attachments",
     tags=["universal-attachments"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -828,6 +808,6 @@ async def download_universal_attachment(
     response = Response(
         content=file_content,
         media_type=media_type,
-        headers=_download_headers(metadata["original_name"], media_type),
+        headers=download_headers(metadata["original_name"], media_type),
     )
     return response

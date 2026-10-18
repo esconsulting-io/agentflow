@@ -1,0 +1,137 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException
+import pytest
+from starlette.requests import Request
+
+from app.endpoints.knowledge_bases import helpers, search
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
+from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope, get_current_budget_context
+from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.providers import tenant_budget_context
+from framework.extensions import budget_context as extensions
+from framework.knowledge.exceptions import SearchError
+from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from tests.fixtures.principals import authenticated_principal_fixture
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kb_count", [1, 3])
+@pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])
+async def test_search_provider_uses_verified_funder_not_generic_authentication(
+    monkeypatch: pytest.MonkeyPatch, kb_count: int, funding: str
+) -> None:
+    product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-a")
+    path = ScopePath(segments=(ScopeOption(ref=product, display_name="Product A"),))
+    selected = AsyncMock(return_value=("xplor", path))
+    monkeypatch.setattr(helpers, "_selected_knowledge_base_scope", selected)
+    context = BudgetContext(
+        provider="xplor",
+        funderSubject=BudgetSubject(
+            provider="xplor", subjectType="tenant" if funding == "tenant" else "hq_pool", subjectId=funding
+        ),
+        policyTemplateId="xplor-unscoped-tenant",
+        enabledGuardrailKinds=(),
+    )
+    resolve = AsyncMock(return_value=context)
+    monkeypatch.setattr(extensions.budget_primary_context_provider_registry, "get", lambda: resolve)
+    principal = authenticated_principal_fixture(user_id="search-owner", tenant_name="tenant-a")
+    if funding == "sealed":
+        principal = principal.model_copy(
+            update={"token_use": RUNTIME_SESSION_TOKEN_USE, "runtime_budget_context": context}
+        )
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+    observed: list[str] = []
+
+    async def provider_search(**_kwargs):
+        # The embedder/LLM usage context captures this same ambient funding snapshot.
+        from framework.observability.usage_context import LLMUsageContext
+
+        provider_context = LLMUsageContext().budget_context
+        assert provider_context is not None
+        observed.append(canonical_budget_subject_key(provider_context))
+        return []
+
+    async def load(kb_id, _principal, **_kwargs):
+        return SimpleNamespace(id=kb_id, name=kb_id, source_type="files", search=provider_search)
+
+    async def fused_search(*, knowledge_bases, **_kwargs):
+        await asyncio.gather(*(kb.search() for kb in knowledge_bases))
+        return {"results": [], "total_results": 0, "search_metadata": {}}
+
+    monkeypatch.setattr(search, "get_authorized_kb_from_database", load)
+    monkeypatch.setattr(search, "prepare_knowledge_base_scope_access", AsyncMock())
+    monkeypatch.setattr(search, "search_multiple_kbs", fused_search)
+    original = tenant_budget_context("tenant-a")
+    with budget_context_scope(original):
+        result = await search.search_multiple_knowledge_bases(
+            request,
+            MultiKBSearchRequest(query="welcome", kb_ids=[f"kb-{i}" for i in range(kb_count)]),
+            current_user=principal,
+        )
+        assert get_current_budget_context() is original
+    assert result["total_results"] == 0
+    assert observed == [canonical_budget_subject_key(context)] * kb_count
+    if funding == "sealed":
+        selected.assert_not_awaited()
+        resolve.assert_not_awaited()
+    else:
+        selected.assert_awaited_once()
+        resolve.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        helpers, "_selected_knowledge_base_scope", AsyncMock(side_effect=HTTPException(403, "Scope denied"))
+    )
+    load = AsyncMock()
+    monkeypatch.setattr(search, "get_authorized_kb_from_database", load)
+    with pytest.raises(HTTPException) as error:
+        await search.search_knowledge_base(
+            Request({"type": "http", "headers": []}),
+            KBSearchRequest(query="welcome"),
+            id="kb-a",
+            current_user=authenticated_principal_fixture(user_id="search-owner", tenant_name="tenant-a"),
+        )
+    assert error.value.status_code == 403
+    assert error.value.detail == "Scope denied"
+    load.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    context = BudgetContext(
+        provider="xplor", funderSubject=BudgetSubject(provider="xplor", subjectType="hq_pool", subjectId="hq-a")
+    )
+    principal = authenticated_principal_fixture(
+        user_id="search-owner",
+        tenant_name="tenant-a",
+        token_use=RUNTIME_SESSION_TOKEN_USE,
+        runtime_budget_context=context,
+    )
+
+    async def provider_search(**_kwargs):
+        assert get_current_budget_context() is context
+        raise SearchError("Provider unavailable")
+
+    monkeypatch.setattr(
+        search, "get_authorized_kb_from_database", AsyncMock(return_value=SimpleNamespace(search=provider_search))
+    )
+    original = tenant_budget_context("tenant-a")
+    with budget_context_scope(original):
+        with pytest.raises(HTTPException) as error:
+            await search.search_knowledge_base(
+                Request({"type": "http", "headers": []}),
+                KBSearchRequest(query="welcome"),
+                id="kb-a",
+                current_user=principal,
+            )
+        assert get_current_budget_context() is original
+    assert error.value.status_code == 500
+    assert error.value.detail == "Provider unavailable"

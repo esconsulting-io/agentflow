@@ -70,6 +70,7 @@ def _context_spec(
         label=label,
         actions={"sent": "sent_at"} if actions is None else actions,
         requires_review=False,
+        is_active=True,
         review_resolves_on=(),
         updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
@@ -77,7 +78,7 @@ def _context_spec(
 
 @pytest.fixture(autouse=True)
 def _accept_review_projection_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _lock(_session, projection: ArtifactReviewMarkerProjection):
+    async def _lock(_session, projection: ArtifactReviewMarkerProjection, *, include_archived: bool = False):
         return projection.projector
 
     monkeypatch.setattr(

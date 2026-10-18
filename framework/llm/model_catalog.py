@@ -833,6 +833,7 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
         not isinstance(value, bool)
         for value in (
             spec.supports_vision,
+            spec.supports_json_object_response_format,
             spec.supports_json_schema_response_format,
             spec.supports_prompt_caching,
         )

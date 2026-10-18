@@ -52,7 +52,7 @@ from framework.budget.user_reconciliation import reconcile_users
 from framework.context.tool_context import clear_context
 from framework.database.connection import (
     _build_tenant_database_url,
-    _tenant_database_registry,
+    close_database,
     get_async_session,
     get_database,
     tenant_context,
@@ -86,12 +86,13 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.knowledge,
-    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.asyncio(loop_scope="function"),
 ]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "knowledge"
 _HANDBOOK = (_FIXTURES / "heronfield_widget_handbook.md").read_text()
 _TENANT_PREFIX = "processing-test-retrieval-"
+_REDIS_URL = os.getenv("REDIS_URL")
 _U1 = canonical_test_user_id("retrieval-integration-u1")
 _U2 = canonical_test_user_id("retrieval-integration-u2")
 # Shaped like a provider key so redaction applies, but shorter than the repository secret-scan pattern.
@@ -219,6 +220,12 @@ class Seeded:
     provider: DeterministicEmbeddingProvider
 
 
+@pytest.fixture
+def cleanup_created_knowledge_bases() -> Iterator[None]:
+    """The seeded fixture drops its entire tenant; row cleanup cannot run afterwards."""
+    yield
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _provider_environment() -> Iterator[None]:
     """Use a test platform key and give boto3 no credentials at all, so no AWS service is ever reached."""
@@ -239,9 +246,12 @@ def _provider_environment() -> Iterator[None]:
         yield
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def budget_runtime() -> AsyncIterator[None]:
-    """The process-owned Redis admission pool every provider attempt is admitted through."""
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
+async def budget_runtime(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Own a real admission pool on the test loop; ordinary tests disable Redis."""
+    if not _REDIS_URL:
+        pytest.fail("retrieval integration tests require REDIS_URL for admission")
+    monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
     await start_funder_runtime()
     try:
         yield
@@ -249,7 +259,7 @@ async def budget_runtime() -> AsyncIterator[None]:
         await close_funder_runtime()
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
     embedding_provider = DeterministicEmbeddingProvider()
     previous = litellm.aclient_session
@@ -300,7 +310,7 @@ async def _create_kb(
     return kb
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def seeded(
     provider: DeterministicEmbeddingProvider,
     budget_runtime: None,
@@ -409,9 +419,9 @@ async def seeded(
         )
     finally:
         clear_context()
-        # The tenant engine holds connections opened on other tests' event loops; drop the reference and let the
-        # forced drop terminate them instead of closing them from this loop.
-        _tenant_database_registry.detach_for_testing(tenant)
+        kb_registry.clear(global_clear=True)
+        # Dispose the engine on the same per-test loop that provisioned and used it.
+        await close_database()
         await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
@@ -913,3 +923,72 @@ async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(see
         f"Retrieval timed out after {budget} seconds",
     )
     assert budget <= elapsed < budget + 5
+
+
+async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded) -> None:
+    """A copied kb:// locator must exclude competing documents and assigned KBs."""
+    from framework.knowledge.citation_locator import build_kb_document_locator
+
+    document_id = "original/原本"
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, "
+                    "embedding, embedding_dim, source_file, s3_key, created_at, updated_at) "
+                    "SELECT 'source-copy-' || id, kb_id, :document, chunk_index, content, "
+                    "chunk_metadata || jsonb_build_object('document_id', CAST(:document AS text)), "
+                    "embedding, embedding_dim, source_file, s3_key, created_at, updated_at "
+                    "FROM kb_documents WHERE kb_id = :kb"
+                ),
+                {"kb": seeded.kb_a.id, "document": document_id},
+            )
+            await session.commit()
+    source = build_kb_document_locator(seeded.kb_a.id, document_id)
+    broad = _model_view(
+        await _run(seeded, {"query": "warranty", "search_type": "keyword", "limit": 20}, agent_id=seeded.agent_z)
+    )
+    assert len({passage["source"] for passage in broad["results"]}) > 1
+    scoped = _model_view(
+        await _run(seeded, {"query": "warranty", "search_type": "keyword", "source": source}, agent_id=seeded.agent_z)
+    )
+    assert {passage["source"] for passage in scoped["results"]} == {source}
+    assert any("37-month" in chunk["content"] for passage in scoped["results"] for chunk in passage["chunks"])
+    for kb_id in (seeded.kb_b.id, str(uuid.uuid4())):
+        error = _error(
+            await _run(
+                seeded,
+                {"query": "warranty", "source": build_kb_document_locator(kb_id, document_id)},
+                agent_id=seeded.agent_x,
+            )
+        )
+        assert (error["error_type"], error["retryable"], error["error_message"]) == (
+            "NOT_FOUND",
+            False,
+            "Source is outside the selected readable knowledge bases.",
+        )
+
+
+async def test_startup_prewarm_bounds_its_initial_database_read(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A locked KB table must not hold tenant startup past the pre-warm's own budget."""
+    from framework.knowledge import kb_prewarm
+
+    configured = kb_prewarm.get_performance_constant
+    monkeypatch.setattr(
+        kb_prewarm,
+        "get_performance_constant",
+        lambda name, default: 0.01 if name == "kb_prewarm_timeout" else configured(name, default),
+    )
+    blocker = await asyncpg.connect(_build_tenant_database_url(seeded.tenant).replace("+asyncpg", "", 1))
+    try:
+        async with blocker.transaction():
+            await blocker.execute("LOCK TABLE knowledge_bases IN ACCESS EXCLUSIVE MODE")
+            async with tenant_context(seeded.tenant):
+                # The outer deadline is only a deadlock guard. The optimization's
+                # own deadline must return normally while the lock is still held.
+                await asyncio.wait_for(kb_prewarm.prewarm_knowledge_base_search(), timeout=1.0)
+    finally:
+        await blocker.close()
