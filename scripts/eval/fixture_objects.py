@@ -589,6 +589,7 @@ def build_core_initial_state() -> dict[str, Any]:
                                     {
                                         "id": "threadId",
                                         "name": "Thread ID",
+                                        "label": "Thread ID",
                                         "type": "string",
                                         "allowedOperators": ["eq", "equals"],
                                     }

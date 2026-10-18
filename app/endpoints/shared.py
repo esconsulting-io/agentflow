@@ -2912,7 +2912,6 @@ def _workflow_updated_context_from_events(
 
 
 _WORKFLOW_RUN_CALL_PART_TYPES = frozenset({"tool_request", "tool_response", "sub_agent_request", "sub_agent_response"})
-_WORKFLOW_RUN_MAX_TOOL_CALLS = 200
 
 
 def _workflow_run_tool_calls(parts: list[Any]) -> list[dict[str, Any]]:
@@ -2924,7 +2923,7 @@ def _workflow_run_tool_calls(parts: list[Any]) -> list[dict[str, Any]]:
         call = calls.setdefault(part.call_id, {"name": part.tool_name, "status": part.status})
         if part.part_type.endswith("_response") and part.status:
             call["status"] = part.status
-    return list(calls.values())[:_WORKFLOW_RUN_MAX_TOOL_CALLS]
+    return list(calls.values())
 
 
 async def _workflow_run_record_payload(

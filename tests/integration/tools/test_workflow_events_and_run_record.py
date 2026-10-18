@@ -20,7 +20,7 @@ import uuid
 import pytest
 
 from app.endpoints.shared import _workflow_run_record_payload
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import clear_context, get_user_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel
@@ -62,7 +62,9 @@ async def _owner_context(processing_tenant: str):
 
 
 async def _run_tool(tool: Tool, arguments: dict[str, Any], request_context: RuntimeContext) -> list[Any]:
-    conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, title="authoring")
+    owner = get_user_id()
+    assert owner is not None
+    conversation = await ConversationService.create_conversation(owner_user_id=owner, title="authoring")
     events: list[Any] = []
     async for event in tool.run(
         runtime=build_tool_runtime_context(
@@ -283,13 +285,47 @@ async def test_search_workflow_events_query_and_exact_event(catalog_provider) ->
 
 
 @pytest.mark.asyncio
-async def test_a_malformed_catalog_fails_loudly(catalog_provider) -> None:
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("type_name", "syncly.field_changed.object_type"),
+        ("type_shape", "syncly.field_changed.object_type"),
+        ("surfaces_shape", "event.supportedSurfaces"),
+    ],
+)
+async def test_a_malformed_catalog_fails_loudly(catalog_provider, fault, message) -> None:
     broken = json.loads(json.dumps(_CATALOG))
-    broken["journeyEventCatalog"]["sources"][0]["events"][0]["automationFilterFields"][0]["type"] = "integer"
+    event = broken["journeyEventCatalog"]["sources"][0]["events"][0]
+    if fault == "surfaces_shape":
+        event["supportedSurfaces"] = [{}]
+    else:
+        event["automationFilterFields"][0]["type"] = "integer" if fault == "type_name" else []
     catalog_provider.response = broken
     invalid = _tool_error(await _search_events(surface="automation"))
     assert invalid["error_type"] == "WORKFLOW_EVENT_CATALOG_INVALID"
-    assert "syncly.field_changed.object_type" in invalid["error_message"]
+    assert message in invalid["error_message"]
+
+    # A repaired provider must be usable on the next request, without waiting
+    # for a malformed cached response to expire.
+    catalog_provider.response = json.loads(json.dumps(_CATALOG))
+    recovered = await _search(surface="automation")
+    assert recovered["event_ids"] == ["syncly.field_changed", "mail.email_received"]
+    assert len(catalog_provider.reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_event_catalog_cache_does_not_cross_caller_identity(catalog_provider, processing_tenant) -> None:
+    first = await _search(surface="automation")
+    assert first["events"][0]["label"] == "Field value changed"
+    other = json.loads(json.dumps(_CATALOG))
+    other["journeyEventCatalog"]["sources"][0]["events"][0]["label"] = "Second user's catalog"
+    catalog_provider.response = other
+    set_full_context_fixture(
+        bearer_token=None, tenant_id=processing_tenant, user_id=canonical_test_user_id("other-event-reader")
+    )
+    second = await _search(surface="automation")
+    assert second["events"][0]["label"] == "Second user's catalog"
+    assert len(catalog_provider.reads) == 2
 
 
 @pytest.mark.asyncio

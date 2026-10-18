@@ -9,6 +9,8 @@ model-facing read of it, and the goal wait tools validate their filters against 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+from hashlib import sha256
 import re
 from time import monotonic
 from typing import Annotated, Any, Literal
@@ -16,9 +18,11 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from framework.artifacts import ProgressPhrase
+from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_id, get_user_id
 from framework.decorators.tool import tool
 from framework.evals.context import active_fixture_set
 from framework.exceptions import ToolError
+from framework.extensions.workflow_events import require_workflow_event_provider
 from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog
 from framework.utils.validation import validate_exact_string
 
@@ -50,7 +54,16 @@ _FILTER_CONTRACTS: dict[str, str] = {
     ),
 }
 
-_catalog_cache: tuple[float, dict[str, Any]] | None = None
+
+@dataclass(frozen=True, slots=True)
+class _CatalogCacheEntry:
+    cached_at: float
+    context_key: tuple[Any, ...]
+    provider: object
+    response: dict[str, Any]
+
+
+_catalog_cache: _CatalogCacheEntry | None = None
 _catalog_lock = asyncio.Lock()
 
 
@@ -101,7 +114,7 @@ def _filter_field(raw: Any, *, event_id: str, tool_name: str) -> dict[str, Any]:
     field_id = _exact(raw.get("id"), "filter field id", tool_name)
     path = f"{event_id}.{field_id}"
     field_type = raw.get("type")
-    if field_type not in _FILTER_FIELD_TYPES:
+    if not isinstance(field_type, str) or field_type not in _FILTER_FIELD_TYPES:
         raise _catalog_error(tool_name, f"invalid type for {path}")
     field: dict[str, Any] = {
         "id": field_id,
@@ -144,6 +157,8 @@ def parse_workflow_event_catalog(
             if not isinstance(raw_event, dict):
                 raise _catalog_error(tool_name, "an invalid event")
             supported = _required_list(raw_event.get("supportedSurfaces"), "event.supportedSurfaces", tool_name)
+            if any(not isinstance(item, str) or not item or item != item.strip() for item in supported):
+                raise _catalog_error(tool_name, "invalid event.supportedSurfaces")
             if not surfaces.intersection(supported):
                 continue
             if surface == "automation" and raw_event.get(fields_key) is None:
@@ -179,26 +194,61 @@ def parse_workflow_event_catalog(
     return {"event_ids": [event["event_id"] for event in events], "events": events}
 
 
-async def _fetch_catalog_response(tool_name: str) -> dict[str, Any]:
-    global _catalog_cache
+def _catalog_context_key() -> tuple[Any, ...] | None:
+    principal = get_auth_principal()
+    tenant, user = get_tenant_id(), get_user_id()
+    if principal is None or tenant is None or user is None:
+        return None
+    # Providers can use any verified grant or credential field, not just the
+    # effective user. Keep the full authority distinct without retaining tokens
+    # in the cache key itself.
+    authority = sha256(principal.model_dump_json().encode()).digest()
+    return (tenant, user, get_is_tenant_admin(), authority)
 
-    if active_fixture_set() is not None:
-        return await fetch_workflow_event_catalog(tool_name=tool_name)
-    now = monotonic()
-    if _catalog_cache is not None and now - _catalog_cache[0] < _CATALOG_TTL_SECONDS:
-        return _catalog_cache[1]
-    async with _catalog_lock:
-        now = monotonic()
-        if _catalog_cache is not None and now - _catalog_cache[0] < _CATALOG_TTL_SECONDS:
-            return _catalog_cache[1]
-        response = await fetch_workflow_event_catalog(tool_name=tool_name)
-        _catalog_cache = (monotonic(), response)
-        return response
+
+def _cached_catalog(
+    surface: WorkflowEventSurface, *, tool_name: str, context_key: tuple[Any, ...] | None, provider: object
+) -> dict[str, Any] | None:
+    global _catalog_cache
+    entry = _catalog_cache
+    if (
+        entry is None
+        or context_key is None
+        or entry.context_key != context_key
+        or entry.provider is not provider
+        or monotonic() - entry.cached_at >= _CATALOG_TTL_SECONDS
+    ):
+        return None
+    try:
+        return parse_workflow_event_catalog(entry.response, surface=surface, tool_name=tool_name)
+    except ToolError:
+        # Another surface may expose an invalid part of the raw response. Never
+        # pin a provider failure until TTL expiry after it has been repaired.
+        _catalog_cache = None
+        raise
 
 
 async def load_workflow_event_catalog(surface: WorkflowEventSurface, *, tool_name: str) -> dict[str, Any]:
-    """The parsed catalog for ``surface`` (provider response cached for a minute)."""
-    return parse_workflow_event_catalog(await _fetch_catalog_response(tool_name), surface=surface, tool_name=tool_name)
+    """Cache validated provider responses only inside the same caller authority."""
+    global _catalog_cache
+    if active_fixture_set() is not None:
+        return parse_workflow_event_catalog(
+            await fetch_workflow_event_catalog(tool_name=tool_name), surface=surface, tool_name=tool_name
+        )
+    provider = require_workflow_event_provider()
+    context_key = _catalog_context_key()
+    cached = _cached_catalog(surface, tool_name=tool_name, context_key=context_key, provider=provider)
+    if cached is not None:
+        return cached
+    async with _catalog_lock:
+        cached = _cached_catalog(surface, tool_name=tool_name, context_key=context_key, provider=provider)
+        if cached is not None:
+            return cached
+        response = await fetch_workflow_event_catalog(tool_name=tool_name)
+        parsed = parse_workflow_event_catalog(response, surface=surface, tool_name=tool_name)
+        if context_key is not None:
+            _catalog_cache = _CatalogCacheEntry(monotonic(), context_key, provider, response)
+        return parsed
 
 
 def _query_terms(query: str) -> list[str]:

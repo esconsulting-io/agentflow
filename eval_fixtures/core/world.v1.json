@@ -25,6 +25,7 @@
                   {
                     "id": "threadId",
                     "name": "Thread ID",
+                    "label": "Thread ID",
                     "type": "string",
                     "allowedOperators": [
                       "eq",
