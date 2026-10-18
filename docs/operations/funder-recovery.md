@@ -302,6 +302,42 @@ keys, reset balances, or drain the mixed outbox to relieve memory pressure.
 
 ## Budget initialization inventory and explicit repair (ES-438)
 
+### Automatic scoped enrollment
+
+When `/api/v1/admin/budget/prepare` or paid-request first use encounters missing
+policy or historical accounting without a monthly authority, it retains the
+trusted funding path in `funder_enrollment_requests`. Unused budgets initialize
+immediately without publishing a competing worker request. Historical accounting continues
+to return unavailable until the financial worker enrolls that funder from its
+retained evidence. Budget GETs remain read-only.
+
+The worker re-resolves the saved path through the configured extension and
+verifies the same funding identity before enrollment. It uses the current saved
+policy and cap, the captured UTC month, and the existing cutover/rebuild fences.
+It shares the first-use pool mutex, so an earlier enrollment request yields to
+an in-progress fresh initialization rather than racing its authority insert.
+Before scoped requests are consumed, the normal tenant handler persists all
+loaded composition policy defaults through `reconcile_missing_tenant_budget`.
+Missing registered policies therefore converge before scoped enrollment;
+unregistered templates remain blocked instead of inventing a policy or cap.
+Pooled children deduplicate to their shared funder. No external account scan,
+manual database inspection, or operator manifest is required for this ordinary
+scoped lifecycle.
+
+Each poll claims at most ten enrollment requests with thirty-second leases and
+a twenty-second processing deadline. Each enrollment replays at most one page;
+the existing authority recovery lane resumes checkpointed work. Concurrent
+workers claim disjoint requests. Interrupted claims become eligible after lease
+expiry. A blocked request retains a redacted `last_error` and retries after one
+minute, without starving other contexts. The structured
+`budget.scoped_enrollment.outcome` event identifies tenant, subject, month and
+outcome. Pending accounting, unresolved provider exposure, changed ownership,
+missing recovery permissions and infrastructure failures remain closed.
+
+Migration `0258_funder_enrollment_requests` must run before the new runtime.
+It stores recovery intent only; application rollback retains pending requests.
+Deployment and live recovery evidence remain separate from source tests.
+
 Normal bootstrap persists genuinely absent registered policy templates. The
 financial worker enrolls missing canonical tenant authority and resumes work it
 owns. It does not take over an operator-owned run. Chat success in one context

@@ -88,15 +88,6 @@ async def test_agent_kb_scope_empty_list_is_authoritative():
 
 
 @pytest.mark.asyncio
-async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch):
-    monkeypatch.setattr(
-        knowledge_base_scope,
-        "get_database",
-        pytest.fail,
-    )
-
-
-@pytest.mark.asyncio
 async def test_implicit_scoped_agent_kbs_filter_sibling_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
     class AssignedDb:
         pass
@@ -214,12 +205,14 @@ async def test_agent_kb_scope_rejects_duplicate_ids_before_database_access():
 
 
 @pytest.mark.asyncio
-async def test_opt_in_resolves_assigned_readable_catalog_without_a_kb_mention(monkeypatch):
+@pytest.mark.parametrize("kb_count", [1, 10])
+async def test_opt_in_resolves_assigned_readable_catalog_without_a_kb_mention(monkeypatch, kb_count):
     """Turning automatic search on must work for ordinary chats, while off adds no catalog read."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    catalog = AsyncMock(return_value=[SimpleNamespace(id="kb-public", name="Policies", owner_scope=None)])
+    ids = [f"{index + 1:08x}-0000-4000-8000-000000000000" for index in range(kb_count)]
+    catalog = AsyncMock(return_value=[SimpleNamespace(id=kb_id, name="Policies", owner_scope=None) for kb_id in ids])
     monkeypatch.setattr(knowledge_base_scope, "list_knowledge_bases", catalog)
     principal = _user()
     db = object()
@@ -232,10 +225,13 @@ async def test_opt_in_resolves_assigned_readable_catalog_without_a_kb_mention(mo
     }
     assert await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(**args) is None
     catalog.assert_not_awaited()
-    assert await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
-        **args,
-        resolve_default_catalog=True,
-    ) == ["kb-public"]
+    assert (
+        await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            **args,
+            resolve_default_catalog=True,
+        )
+        == ids
+    )
     catalog.assert_awaited_once_with(
         db=db,
         agent_id="agent-db-id",

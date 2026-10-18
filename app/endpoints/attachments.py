@@ -21,6 +21,7 @@ from app.endpoints.attachment_access import (
 )
 from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.download_headers import download_headers
+from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -52,6 +53,7 @@ logger = get_logger()
 router = APIRouter(
     prefix="/agents",
     tags=["attachments"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -491,6 +493,7 @@ async def download_attachment(
 universal_router = APIRouter(
     prefix="/attachments",
     tags=["universal-attachments"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 

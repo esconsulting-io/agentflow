@@ -59,7 +59,11 @@ def artifact_review_marker_projection(
         artifact_type=spec.name,
         catalog_updated_at=spec.updated_at,
         review_resolves_on=frozenset(spec.review_resolves_on) if spec.requires_review else frozenset(),
-        projector=review_marker_projector(spec, allow_missing_resolved=allow_missing_resolved),
+        # Archival resolves pending review markers. Historical interaction state
+        # must not reopen those markers after the catalog entry is archived.
+        projector=review_marker_projector(spec, allow_missing_resolved=allow_missing_resolved)
+        if spec.is_active
+        else None,
     )
 
 

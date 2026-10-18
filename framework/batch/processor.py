@@ -95,6 +95,7 @@ from framework.context.tool_context import (
     set_full_context,
     set_tenant_context,
 )
+from framework.database.base import ConversationData
 from framework.database.connection import (
     get_current_tenant,
     get_database,
@@ -104,6 +105,7 @@ from framework.database.connection import (
 from framework.evals.context import optional_fixture_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_partition import bound_scope_partition
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -1705,6 +1707,7 @@ async def process_async_job(
     conversation_id = request_payload.get("conversation_id")
     agent_id = request_payload.get("agent_id")
     resolved_agent_id: str | None = None
+    conversation: ConversationData | None = None
     if isinstance(agent_id, str) and agent_id:
         if agent_id != agent_id.strip():
             raise ValueError("agent_id cannot include leading or trailing whitespace")
@@ -1733,7 +1736,14 @@ async def process_async_job(
             user_id=resolved_user_id,
         ),
     )
+    partition_binding = contextlib.ExitStack()
     try:
+        # Queued work runs as an internal principal with no request scope. Keep it in the
+        # durable partition of the conversation that queued it, as the originating chat was.
+        if conversation is None and isinstance(conversation_id, str) and conversation_id:
+            conversation = await ConversationService.get_conversation(conversation_id)
+        if conversation is not None:
+            partition_binding.enter_context(bound_scope_partition(conversation.scope_partition_key))
         if operation == "goal_check_now":
             expected_goal_version = request_payload.get("goal_version")
             if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
@@ -1971,6 +1981,7 @@ async def process_async_job(
 
         raise ValueError(f"Unsupported async operation '{operation}'")
     finally:
+        partition_binding.close()
         clear_context()
 
 

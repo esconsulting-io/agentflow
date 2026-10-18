@@ -22,6 +22,7 @@ async def test_same_id_skill_revision_preserves_local_edits_and_updates_support_
         description="Locally edited studio attendance description.",
         body="Use fictional attendance facts.",
         tags=["studio"],
+        required_tools=["read_settings"],
         files={"notes/template.md": "Fictional QA data\n", "refs/attendance.json": '{"attended": 81}'},
     ).model_dump()
     row = SimpleNamespace(

@@ -31,6 +31,45 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = pytest.mark.unit
 
 
+async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioning_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server(auth_type="none", allowed_credential_scopes=("tenant",))
+    sdk_session = AsyncMock()
+    sdk_session.__aenter__.return_value = sdk_session
+    sdk_session.initialize.return_value = SimpleNamespace(
+        serverInfo=SimpleNamespace(name="validation-server", version="1.0"), protocolVersion="2025-11-25"
+    )
+    sdk_session.list_tools.return_value = SimpleNamespace(
+        tools=[
+            SdkTool(name="valid", inputSchema={"type": "object"}),
+            SdkTool(name="bad_input", inputSchema={"type": "array"}),
+            SdkTool(name="bad_output", inputSchema={"type": "object"}, outputSchema={"type": "invalid"}),
+        ]
+    )
+
+    @asynccontextmanager
+    async def _transport(*_args: Any, **_kwargs: Any):
+        yield None, None, None
+
+    persist = AsyncMock(side_effect=AssertionError("invalid catalog must not be saved"))
+    provision = AsyncMock(side_effect=AssertionError("invalid catalog must not be imported or assigned"))
+    monkeypatch.setattr(mcp_client_module, "streamable_http_client", _transport)
+    monkeypatch.setattr(mcp_client_module, "ClientSession", lambda *_args: sdk_session)
+    monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", AsyncMock(return_value=server.endpoint_url))
+    monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
+    monkeypatch.setattr(McpService, "update_server_catalog", persist)
+    monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", provision)
+    async with _client(_principal()) as client:
+        response = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "bad_input" in detail and "inputSchema.type must be 'object'" in detail
+    assert "bad_output" in detail and "outputSchema is not a valid JSON schema" in detail
+    persist.assert_not_awaited()
+    provision.assert_not_awaited()
+
+
 def _principal(
     *,
     principal_type: str = "machine",
@@ -1175,9 +1214,11 @@ async def test_get_mcp_server_catalog_requires_admin(
 
 
 @pytest.mark.parametrize("route", ["discover", "test"])
+@pytest.mark.parametrize("new_tools", [True, False])
 async def test_discover_and_test_provision_missing_tools_to_main_agent(
     monkeypatch: pytest.MonkeyPatch,
     route: str,
+    new_tools: bool,
 ) -> None:
     server = _server()
     discovery = _discovery()
@@ -1197,7 +1238,7 @@ async def test_discover_and_test_provision_missing_tools_to_main_agent(
 
     async def _provision(**kwargs: Any) -> list[str]:
         provision_calls.append(kwargs)
-        return ["mcp_retail_demo_return_policy"]
+        return ["mcp_retail_demo_return_policy"] if new_tools else []
 
     async def _list_imported_tools(_server_id: str) -> list[Any]:
         return [

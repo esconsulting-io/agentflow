@@ -1,3 +1,7 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.schemas.knowledge_bases import (
@@ -7,6 +11,45 @@ from app.schemas.knowledge_bases import (
     resolve_agent_retrieval_options,
 )
 from framework.models.kb_retrieval_options import KBRetrievalOptions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query_count", [1, 5])
+@pytest.mark.parametrize("rewrite", [False, True])
+async def test_agent_query_budget_caps_overproduced_variants(monkeypatch, query_count, rewrite):
+    from framework.knowledge.search_orchestrator import QueryProcessor
+    from framework.services.service_registry import ServiceRegistry
+
+    llm = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps({"queries": [f"variant {i}" for i in range(10)]}))
+                    )
+                ]
+            )
+        )
+    )
+    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm)
+    rewriter = SimpleNamespace(rewrite=AsyncMock(return_value="rewritten"))
+    params = resolve_agent_retrieval_options(
+        KBRetrievalOptions(query_count=query_count, enable_query_rewrite=rewrite), None
+    ).to_search_params(
+        query="original",
+        default_top_k=10,
+        default_search_type="hybrid",
+        default_similarity_threshold=0.1,
+        fallback_enable_query_rewrite=False,
+    )
+
+    _, queries = await QueryProcessor(SimpleNamespace(query_rewriter=rewriter)).process_query(params)
+
+    primary = "rewritten" if rewrite else "original"
+    expected = (["original"] if rewrite else []) + [primary] + [f"variant {i}" for i in range(query_count - 1)]
+    assert queries == expected
+    assert llm.create_chat_completion.await_count == int(query_count > 1)
+    assert rewriter.rewrite.await_count == int(rewrite)
 
 
 def test_kb_search_request_alpha_vector_weight_mismatch_raises():

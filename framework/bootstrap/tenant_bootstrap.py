@@ -570,6 +570,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.database.connection import get_current_tenant
     from framework.extensions.contributions import extension_contribution_registry
+    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
     from framework.skills.defaults import load_skill_defaults
 
     skill_defaults = load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
@@ -666,6 +667,8 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
         skill_assignments=skill_grants,
         artifact_assignments=resolved_artifact_grants,
     )
+    await db.remove_main_agent_authoring_assignments()
+    invalidate_tenant_prompt_block_cache(get_current_tenant())
 
     # Convergence upserts ``artifacts`` rows and grants ``agent_artifacts`` rows,
     # so any entry this process already holds for the tenant is now stale. A

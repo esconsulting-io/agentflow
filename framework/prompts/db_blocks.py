@@ -21,6 +21,7 @@ from framework.prompts.block_registry import (
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
 from framework.prompts.runtime_blocks import configured_dynamic_block_names
+from framework.prompts.scope_policy import can_read_prompt_block
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
@@ -45,6 +46,7 @@ _PROMPT_BLOCK_ROW_REQUIRED_KEYS = {
     "ttl",
     "agents",
     "owner_agent_id",
+    "owner_scope",
     "enabled",
     "revision",
     "created_by",
@@ -86,6 +88,7 @@ def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = Tr
         "ttl": block.ttl,
         "agents": block.agents,
         "owner_agent_id": block.owner_agent_id,
+        "owner_scope": block.owner_scope,
         "enabled": block.enabled,
         "revision": block.revision,
         "created_by": block.created_by_user_id,
@@ -206,6 +209,8 @@ def filter_db_prompt_blocks_for_agent(
     """Apply the same agent/enablement filtering as ``load_db_prompt_blocks`` to preloaded rows."""
     filtered: list[dict[str, Any]] = []
     for block in blocks:
+        if not can_read_prompt_block(block):
+            continue
         if not include_disabled and block["enabled"] is False:
             continue
         if (

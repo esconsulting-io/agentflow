@@ -203,7 +203,9 @@ async def validate_guardrail_ids(
         row = catalog.get(slug)
         if row is None:
             raise ValueError(f"Guardrail '{slug}' not found")
-        if not bool(row["available_in_catalog"]) and (agent_id is None or slug not in assigned):
+        if not (bool(row["enabled"]) and bool(row["available_in_catalog"])) and (
+            agent_id is None or slug not in assigned
+        ):
             raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to this agent")
         resolved.append(str(row["id"]))
     return resolved

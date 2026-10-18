@@ -4,6 +4,9 @@ Agent settings include **Auto-recall KB documents**, stored as `automatic_kb_sea
 It defaults to **off** for existing and newly created agents. The setting controls
 pre-turn retrieval in direct agent chats, including direct sub-agent chats. It does
 not control the agent's KB assignments or ability to call retrieval tools.
+The resolved automatic-recall catalog belongs to the executing agent; it does
+not replace the run's KB selection. Delegated agents retain their own assignments
+when the caller omits a KB selection, while explicit lists and `[]` still apply.
 
 When enabled, chat preparation searches the agent's assigned, readable KBs before
 execution and adds bounded snippets to user-turn context. An explicit
@@ -16,11 +19,12 @@ The setting is a strict boolean on agent and sub-agent settings APIs. Omission o
 PATCH leaves it unchanged; explicit null, strings, and numbers are rejected.
 Changing only this setting does not replace KB or tool assignments.
 
-Apply migration `0255_automatic_kb_search` to every tenant before deploying the
-backend that reads this column, then deploy the frontend. The migration sets
-existing rows and the database insertion default to false. Downgrading removes
-the column and loses the saved setting; rolling back application code may restore
-its earlier automatic-search behavior.
+Apply migrations through `0261_merge_kb_retrieval_options` to every tenant before
+deploying these readers, then deploy the frontend. This includes the default-off
+switch (`0255_automatic_kb_search`) and saved search options (`0259_kb_retrieval_options`),
+and joins their history with current main. Downgrading the column migrations loses
+those saved preferences; the join itself changes no data. Rolling back application
+code may restore its earlier automatic-search behavior.
 
 Regression coverage protects:
 

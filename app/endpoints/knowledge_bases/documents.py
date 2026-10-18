@@ -90,7 +90,7 @@ async def upload_kb_documents(
     if current_user.runtime_budget_context is None:
         raise HTTPException(status_code=503, detail="Budget context is unavailable for document ingestion.")
 
-    if kb.source_type != "file" or kb.vector_db_type != "pgvector":
+    if kb.source_type not in {"file", "pdf", "docx", "powerpoint", "excel"} or kb.vector_db_type != "pgvector":
         raise HTTPException(status_code=400, detail="File updates require a file-backed PostgreSQL knowledge base.")
     target = None
     if replacement is not None:

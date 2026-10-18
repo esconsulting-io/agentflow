@@ -1871,7 +1871,6 @@ async def test_full_preview_renders_staged_resource_assignments(
     response = await _request("POST", path, json=payload)
 
     assert response.status_code == 200, response.text
-    assert saved_resource_reads == []
     body = response.json()
     assert body["unavailable_sections"] == []
     assert body["invocation_mode"] == invocation_mode
@@ -1925,6 +1924,33 @@ async def test_full_preview_renders_staged_resource_assignments(
         assert saved_resource_reads == []
         assert saved.config.model_dump() == saved_config
         assert saved.resolve_selected_tool_names(None) == set()
+        assert prompt_api_harness["prompt_config_service"].publish_calls == []
+
+        # A previously rendered snapshot must not leak saved resources into a cleared draft.
+        monkeypatch.setattr(
+            prompts_endpoints,
+            "build_registered_prompt_blocks",
+            AsyncMock(
+                return_value=(
+                    {
+                        "available_skills": "<available_skills>Stale saved skill</available_skills>",
+                        "available_artifacts": "<available_artifacts>Stale saved artifact</available_artifacts>",
+                        "available_knowledge_bases": (
+                            "<available_knowledge_bases>Stale saved KB</available_knowledge_bases>"
+                        ),
+                    },
+                    [],
+                )
+            ),
+        )
+        cleared_response = await _request("POST", path, json=cleared_payload)
+        assert cleared_response.status_code == 200, cleared_response.text
+        for name in ("available_skills", "available_artifacts", "available_knowledge_bases"):
+            assert f"<{name}>" not in cleared_response.json()["system_prompt"]
+        assert saved_resource_reads == []
+        assert saved.config.model_dump() == saved_config
+        assert saved.resolve_selected_tool_names(None) == set()
+        assert len(prompt_api_harness["captures"]["kb_calls"]) == int(automatic_kb_search)
         assert prompt_api_harness["prompt_config_service"].publish_calls == []
 
 

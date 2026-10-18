@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.access import agent_is_accessible, can_access_admin_agents
 from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     merge_runtime_effective_model_policy,
@@ -69,13 +70,16 @@ async def get_product_features(current_user: AuthenticatedPrincipal = Depends(ge
 @router.get(
     "/agents/stats",
     summary="Get Agent Registry Statistics",
-    dependencies=[Depends(get_current_user)],
 )
-async def get_agent_stats() -> dict:
+async def get_agent_stats(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
     registry = get_agent_registry()
-    agent_configs = await registry.list_active_agents()
+    agent_configs = [
+        config for config in await registry.list_active_agents() if agent_is_accessible(config.name, current_user)
+    ]
     return {
-        "total_agents": await registry.get_agent_count(),
+        "total_agents": (
+            await registry.get_agent_count() if can_access_admin_agents(current_user) else len(agent_configs)
+        ),
         "active_agents": len(agent_configs),
         "agent_names": [config.name for config in agent_configs],
         "cache_stats": registry.get_cache_stats(),
@@ -102,6 +106,8 @@ async def list_agents(
     registry = get_agent_registry()
     response_agents: list[dict] = []
     for agent, agent_dict in await list_agent_catalog(registry):
+        if not agent_is_accessible(agent.name, current_user):
+            continue
         if not include_scope_disabled and not executable_is_enabled_by_runtime_decisions(
             resource_decisions, executable=agent, resource_name=agent.name
         ):

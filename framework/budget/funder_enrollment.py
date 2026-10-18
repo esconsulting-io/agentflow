@@ -1,5 +1,7 @@
 """Initialize saved tenant funding in the existing financial reconciliation lane."""
 
+from datetime import date
+
 from config import settings as config
 from framework.budget.context import BudgetContext
 from framework.budget.deployment_activation import inspect_tenant_activation, retire_rejected_activation_deliveries
@@ -47,9 +49,21 @@ async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: F
         await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())
         await session.commit()
     context = await resolve_tenant_budget_context()
+    return await reconcile_missing_funder(sessions, authority, context=context)
+
+
+async def reconcile_missing_funder(
+    sessions: SessionFactory,
+    authority: FunderRedisAuthority,
+    *,
+    context: BudgetContext,
+    period_start: date | None = None,
+) -> str:
+    """Share tenant enrollment's evidence fences with a verified scoped context."""
+    require_tenant(get_current_tenant())
     await retire_rejected_activation_deliveries(sessions, context=context)
     fence, inventory = await inspect_tenant_activation(
-        sessions, environment=config.settings.ENVIRONMENT, context=context
+        sessions, environment=config.settings.ENVIRONMENT, context=context, period_start=period_start
     )
     if inventory["status"] != "not_enrolled":
         return "existing"
@@ -68,7 +82,11 @@ async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: F
             policy_template_id=context.policy_template_id,
             has_cap_override=context.allowance_override_usd is not None,
             cap_scope=context.allowance_override_scope
-            or (context.override_path[-1] if context.override_path else None),
+            or (
+                context.override_path[-1]
+                if context.override_path and context.funder_subject.subject_type != "tenant"
+                else None
+            ),
         )
     except RebuildPending:
         return "checkpointed"

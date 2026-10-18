@@ -18,6 +18,7 @@ from framework.knowledge.source_files import SourceGenerationConflict, SourceVer
 from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.plugins.contracts import PluginProviderUnavailableError
+from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
 from tests.api.test_kb_asgi_endpoints import (
     _set_dependency_override,
     auth_user as auth_user,
@@ -28,10 +29,13 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 
-async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects(owner, monkeypatch, tmp_path):
+@pytest.mark.parametrize("source_type", ["file", "pdf", "docx", "powerpoint", "excel"])
+async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects(
+    owner, monkeypatch, tmp_path, source_type
+):
     from framework.utils import file_utils
 
-    kb = SimpleNamespace(id=str(uuid4()), source_type="file", vector_db_type="pgvector")
+    kb = SimpleNamespace(id=str(uuid4()), source_type=source_type, vector_db_type="pgvector")
     original = tmp_path / "source.txt"
     original.write_bytes(b"New upload")
     monkeypatch.setattr(documents, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
@@ -130,6 +134,18 @@ async def test_retry_resolves_verified_selected_account_funding_before_queueing(
         side_effect=None if funding_available else PluginProviderUnavailableError("Funding provider unavailable"),
     )
     monkeypatch.setattr(budget_endpoints, "resolve_budget_context", resolve_funding)
+    policy = AsyncMock(
+        return_value=EffectiveScopedConfig(
+            provider="fake",
+            path=(kb.owner_scope,),
+            config={},
+            sources=(),
+            resource_bindings=(),
+            effective_resource_bindings=(),
+            resource_binding_sources=(),
+        )
+    )
+    monkeypatch.setattr(ScopedConfigEffectiveService, "get_effective_config", policy)
     submit = AsyncMock(
         return_value=SourceJobSubmission(
             job_id=str(uuid4()), versions=(SourceVersion(document_id="supplier-file", generation=uuid4()),)
@@ -151,12 +167,14 @@ async def test_retry_resolves_verified_selected_account_funding_before_queueing(
     assert resolve_funding.await_args.kwargs["tenant_name"] == owner.tenant_name
     if funding_available:
         assert response.status_code == 202, response.text
+        policy.assert_awaited_once_with(provider="fake", path=(kb.owner_scope,))
         assert submit.await_args.kwargs["budget_context"] == funded
         assert submit.await_args.kwargs["budget_context"] != owner.runtime_budget_context
     else:
         assert response.status_code == 503, response.text
         assert response.json()["detail"] == "Budget scope resolution is temporarily unavailable."
         submit.assert_not_awaited()
+        policy.assert_not_awaited()
 
 
 @pytest.mark.parametrize("rejection", ["public_non_owner", "budget_unavailable"])

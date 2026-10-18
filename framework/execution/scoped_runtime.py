@@ -410,6 +410,14 @@ def runtime_resource_is_enabled(
     explicit deny-all projection. Direct-ID consumers cannot rely only on
     sparse decisions because a valid empty projection has no per-resource row.
     """
+    from framework.agents.access import can_access_admin_agents
+    from framework.agents.resource_authoring import AUTHORING_ARTIFACT_TYPES, AUTHORING_SKILL_NAMES
+
+    if (
+        (resource_type == "skill" and resource_name in AUTHORING_SKILL_NAMES)
+        or (resource_type == "artifact_type" and resource_name in AUTHORING_ARTIFACT_TYPES)
+    ) and not can_access_admin_agents(principal):
+        return False
     decisions = runtime_resource_decisions(principal)
     normalized_type = _normalize_resource_type(resource_type)
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
@@ -519,6 +527,12 @@ def executable_is_enabled_by_runtime_decisions(
     """Check the executable plus its MCP server and integration dependencies."""
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
+    if role_value in {"agent", "sub_agent"}:
+        from framework.agents.access import agent_is_accessible
+        from framework.context.tool_context import get_auth_principal
+
+        if not agent_is_accessible(resource_name, get_auth_principal()):
+            return False
     resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,

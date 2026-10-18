@@ -1213,6 +1213,7 @@ async def _rebuild_chat_history_for_request(
             conversation_id,
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
+            require_settled=True,
         )
         if cancelled_root_call_ids:
             logger.info(
@@ -1785,7 +1786,10 @@ async def _prepare_agent_chat_run(
         session_context=request.session_context,
     )
     record_preparation_timing("build_request_context", step_start)
-    request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
+    # Automatic recall resolves this agent's assignments for enrichment only.
+    # Keep the run's explicit/signed ceiling separate so children use their own
+    # assignments when the caller omitted a KB selection.
+    request_context.knowledge_bases = list(request.knowledge_bases) if request.knowledge_bases is not None else None
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn

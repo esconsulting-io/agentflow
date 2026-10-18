@@ -3467,6 +3467,13 @@ async def test_chat_stream_emits_preparation_progress_before_run_started(monkeyp
     await scheduled[0][1]
     events = await _collect_until_event(captured["event_generator"], "stream_run_started")
 
+    [runtime_kwargs] = _patch_common_chat_dependencies.last_agent.run_kwargs
+    run_context = runtime_kwargs["request_context"]
+    # Root recall uses its assigned catalog; omitted run selection must let
+    # delegated agents retain their own KB assignments.
+    assert run_context.knowledge_bases is None
+    assert run_context.for_child_agent().knowledge_bases is None
+
     accepted_index = next(index for index, event in enumerate(events) if event["type"] == "stream_accepted")
     run_started_index = next(index for index, event in enumerate(events) if event["type"] == "stream_run_started")
     progress_events = [
@@ -3800,6 +3807,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert len(search_calls) == 1
+    assert fake_agent.run_kwargs[0]["request_context"].for_child_agent().knowledge_bases == ["allowed-kb"]
     search_call = search_calls[0]
     assert search_call["kb_ids"] == ["allowed-kb"]
     assert search_call["limit"] == 3
@@ -4002,6 +4010,7 @@ async def test_chat_overlaps_kb_scope_with_conversation_resolution(monkeypatch):
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert observed_steps == ["kb_scope_start", "resolve_conversation", "kb_scope_done"]
+    assert fake_agent.run_kwargs[0]["request_context"].for_child_agent().knowledge_bases == []
 
 
 @pytest.mark.asyncio

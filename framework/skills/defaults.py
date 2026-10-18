@@ -62,7 +62,6 @@ _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
 
 DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
-    "artifact-authoring",
     "brand",
     "goal-management",
     "html-canvas",
@@ -70,8 +69,6 @@ DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
     "motion-html-canvas",
     "podcast-production",
     "report-preparation",
-    "skill-authoring",
-    "tool-authoring",
 )
 
 

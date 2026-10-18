@@ -554,8 +554,8 @@ class _ContentCatalogMixin:
         column is retained for schema compatibility; runtime eligibility is
         resolved from the tenant model policy. Effective values, including
         cadence, follow new defaults only until a tenant customizes the
-        guardrail. Runtime participation belongs exclusively to the per-agent
-        assignment.
+        guardrail. Tenant enablement is preserved independently of configuration
+        customization and gates every existing agent assignment.
         """
         try:
             previous = await self.get_db_guardrail(id=id)

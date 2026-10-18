@@ -281,6 +281,7 @@ class _FakeResourceCatalogDb:
         self.artifact_assignments: list[tuple[str, str]] = []
         self.conflicting_skill_ids: set[str] = set()
         self.conflicting_artifact_ids: set[str] = set()
+        self.authoring_cleanup_calls = 0
 
     async def upsert_db_skill(self, **kwargs):
         if kwargs["id"] in self.conflicting_skill_ids:
@@ -291,6 +292,9 @@ class _FakeResourceCatalogDb:
         if kwargs["id"] in self.conflicting_artifact_ids:
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23505"))
         self.artifacts.append(kwargs)
+
+    async def remove_main_agent_authoring_assignments(self) -> None:
+        self.authoring_cleanup_calls += 1
 
     async def assign_default_resources_if_absent(
         self,
@@ -324,20 +328,14 @@ class _FakeRetireSystemSkillsSession:
 
 @pytest.mark.asyncio
 async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconciling(monkeypatch):
-    class _ConfiguredAgent:
-        _agent_config = _ModelDumpConfig(
-            id="agent-system-1",
-            description="System agent",
-            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0, "max_tokens": 20480},
-            label="Desired Label",
-        )
+    from agents.resource_author_agent import ResourceAuthorAgent
 
     fake_db = _FakeAgentUpsertDb(
         [
             SimpleNamespace(
                 is_system_agent=True,
                 metadata={"tenant_label": "preserved"},
-                llm_config={"model": "openai/gpt-5.5-mini", "temperature": 0.0, "max_tokens": 20480},
+                llm_config={"model": "openai/gpt-5.4", "temperature": 1.0, "max_tokens": 16384},
                 enable_reflection=True,
                 max_reflection_attempts=4,
                 reflection_model="openai/gpt-5.4",
@@ -348,24 +346,24 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     with monkeypatch.context() as patcher:
         patcher.setattr(
             "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
-            lambda: {"ToolAgent": _ConfiguredAgent},
+            lambda: {"ResourceAuthorAgent": ResourceAuthorAgent},
         )
         upserted = await _upsert_system_agents(fake_db)
 
     assert upserted == 1
-    assert fake_db.lookup_session.select_params == [{"name": "ToolAgent"}]
+    assert fake_db.lookup_session.select_params == [{"name": "ResourceAuthorAgent"}]
     assert len(fake_db.upserts) == 1
-    assert fake_db.upserts[0]["agent_id"] == "agent-system-1"
+    assert fake_db.upserts[0]["agent_id"] == "3795144a-9d91-47b2-a5f0-928f82a9fd21"
     assert fake_db.upserts[0]["llm_config"] == {
-        "model": "openai/gpt-5.4-mini",
-        "temperature": 0.0,
-        "max_tokens": 20480,
+        "model": "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        "temperature": 1.0,
+        "max_tokens": 16384,
     }
     assert fake_db.upserts[0]["enable_reflection"] is True
     assert fake_db.upserts[0]["max_reflection_attempts"] == 4
     assert fake_db.upserts[0]["reflection_model"] == "openai/gpt-5.4"
     assert fake_db.upserts[0]["reflection_criteria"] == "Always cite the source table."
-    assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Desired Label"}
+    assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Resource Author"}
     # Blocks-only agents carry no clearable free-text prompt fields.
     assert fake_db.clear_none_key_sets == [None]
 
@@ -986,6 +984,7 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
     }
     assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-1")]
     assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-1")]
+    assert fake_db.authoring_cleanup_calls == 1
 
 
 @pytest.mark.asyncio
