@@ -2709,7 +2709,12 @@ class PostgreSQLDatabase(
                 total = int(rows[0].total) if rows else 0
                 return [self._attachment_to_data(row.Attachment) for row in rows], total
         except SQLAlchemyError as e:
-            logger.error(f"Failed to search attachments: {e}")
+            logger.error(
+                "Attachment search failed",
+                event="attachments.search.failed",
+                data={"error_class": type(e).__name__},
+                exc_info=False,
+            )
             raise
 
     async def count_attachments(

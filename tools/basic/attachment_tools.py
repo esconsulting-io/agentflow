@@ -98,7 +98,7 @@ def _execution_error(tool_name: str, exc: Exception, *, message: str, retryable:
         "Attachment tool failed",
         event=f"tool.{tool_name}.failed",
         data={"error_class": type(exc).__name__},
-        exc_info=True,
+        exc_info=False,
     )
     return _error(tool_name, "EXECUTION_ERROR", message, retryable=retryable)
 

@@ -648,13 +648,16 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
     assert tool_registry.is_evictable("read_file") is True
 
 
-@pytest.mark.parametrize("operation", ["read", "edit", "lookup"])
-async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(world: World, operation: str) -> None:
+@pytest.mark.parametrize("operation", ["read", "edit", "lookup", "search"])
+async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
+    world: World, operation: str, caplog: pytest.LogCaptureFixture
+) -> None:
     """Metadata/access lookup failures must not expose SQL or read an unauthorized object's bytes."""
     tool, arguments = {
         "read": (read_attachment, {"file_id": world.notes_id}),
         "edit": (edit_file, {"file_id": world.notes_id, "old_text": "Heronfield", "new_text": "Changed"}),
         "lookup": (search_attachments, {"file_id": world.notes_id}),
+        "search": (search_attachments, {"query": "private-planning-notes"}),
     }[operation]
     reads = world.s3.reads()
     async with tenant_context(world.tenant):
@@ -669,9 +672,24 @@ async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(wor
                 await session.execute(sa.text("ALTER TABLE unavailable_attachments RENAME TO attachments"))
                 await session.commit()
     error = tool_error(events)
-    assert (error["error_type"], error["retryable"], error["error_message"]) == (
-        "STORAGE_UNAVAILABLE",
-        True,
-        "Attachment metadata is temporarily unavailable. Retry shortly.",
+    expected = (
+        (
+            "EXECUTION_ERROR",
+            True,
+            "Attachment search is temporarily unavailable. Retry once; if it fails again, tell the user.",
+        )
+        if operation == "search"
+        else ("STORAGE_UNAVAILABLE", True, "Attachment metadata is temporarily unavailable. Retry shortly.")
     )
+    assert (error["error_type"], error["retryable"], error["error_message"]) == expected
     assert "SELECT" not in str(error) and world.s3.reads() == reads
+    if operation == "search":
+        failures = [
+            record
+            for record in caplog.records
+            if getattr(record, "event", None) in {"tool.search_attachments.failed", "attachments.search.failed"}
+            or record.getMessage().startswith("Failed to search attachments:")
+        ]
+        assert len(failures) == 2
+        assert all(record.exc_info is None for record in failures)
+        assert all("private-planning-notes" not in str(record.__dict__) for record in failures)
