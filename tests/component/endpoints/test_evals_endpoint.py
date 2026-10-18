@@ -592,6 +592,8 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
         max_cost_usd=None,
         judge=_JUDGE,
         first_question="What changed?",
+        agent_ids=["agent-a"],
+        model_ids=["model-a", "model-b"],
         question_count=2,
         candidate_attempt_count=6,
         completed_candidate_attempt_count=4,
@@ -631,6 +633,8 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
     assert response.json()["runs"][0]["candidate_attempt_count"] == 6
     assert response.json()["runs"][0]["completed_candidate_attempt_count"] == 4
     assert response.json()["runs"][0]["first_question"] == "What changed?"
+    assert response.json()["runs"][0]["agent_ids"] == ["agent-a"]
+    assert response.json()["runs"][0]["model_ids"] == ["model-a", "model-b"]
     assert response.json()["runs"][0]["owner_user_id"] == principal.user_id
     list_mock.assert_awaited_once_with(limit=50, offset=0)
 
