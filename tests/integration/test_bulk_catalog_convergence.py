@@ -150,6 +150,11 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
     monkeypatch.setattr(
         "framework.tools.discovery.import_tool_modules", lambda *_args, **_kwargs: SimpleNamespace(failed_modules={})
     )
+    # Migrations can seed system tools. Retire those against the controlled
+    # empty catalog before measuring only this test's 300-tool bulk delta.
+    monkeypatch.setattr(tool_registry, "_code_tool_snapshot", lambda: {})
+    monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {})
+    await TenantToolState().sync_system_tools_to_db(db)
     monkeypatch.setattr(tool_registry, "_code_tool_snapshot", lambda: tools)
     monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {"MainAgent": frozenset(tools)})
     async with db.async_session_factory() as session:
