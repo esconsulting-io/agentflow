@@ -2272,46 +2272,49 @@ async def promote_agent_lab_response(
         llm_config.pop("reasoning_effort", None)
     enable_reflection = effective_runtime.get("enable_reflection", source_agent.enable_reflection)
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id=parent_agent_id,
-        user_id=current_user.user_id,
-        name=request.name,
-        description=request.description,
-        tool_ids=tool_ids,
-        kb_ids=list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id)),
-        skill_ids=skill_ids,
-        artifact_ids=artifact_ids,
-        guardrail_ids=await db.get_guardrails(candidate.agent_id),
-        llm_config=llm_config,
-        memory_policy=memory_policy,
-        **(
-            {
-                key: effective_runtime[key]
-                for key in ("max_turns", "voice", "style", "verbosity")
-                if key in effective_runtime
-            }
-            if evaluated_runtime is not None
-            else {}
-        ),
-        enable_reflection=enable_reflection,
-        max_reflection_attempts=source_agent.max_reflection_attempts,
-        reflection_model=source_agent.reflection_model,
-        reflection_criteria=source_agent.reflection_criteria,
-        parent_ids=[] if evaluated_runtime is not None else [parent_agent_id],
-        block_ids=block_ids,
-        block_mutations=block_mutations or None,
-        creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
-        **(
-            {
-                "clone_source_agent_id": candidate.agent_id,
-                "clone_source_config_fingerprint": _agent_lab_payload(conversation)["evaluation_source"][
-                    "source_config_fingerprint"
-                ],
-            }
-            if evaluated_runtime is not None
-            else {}
-        ),
-    )
+    try:
+        created = await SubAgentService.create_sub_agent(
+            parent_agent_id=parent_agent_id,
+            user_id=current_user.user_id,
+            name=request.name,
+            description=request.description,
+            tool_ids=tool_ids,
+            kb_ids=list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id)),
+            skill_ids=skill_ids,
+            artifact_ids=artifact_ids,
+            guardrail_ids=await db.get_guardrails(candidate.agent_id),
+            llm_config=llm_config,
+            memory_policy=memory_policy,
+            **(
+                {
+                    key: effective_runtime[key]
+                    for key in ("max_turns", "voice", "style", "verbosity")
+                    if key in effective_runtime
+                }
+                if evaluated_runtime is not None
+                else {}
+            ),
+            enable_reflection=enable_reflection,
+            max_reflection_attempts=source_agent.max_reflection_attempts,
+            reflection_model=source_agent.reflection_model,
+            reflection_criteria=source_agent.reflection_criteria,
+            parent_ids=[] if evaluated_runtime is not None else [parent_agent_id],
+            block_ids=block_ids,
+            block_mutations=block_mutations or None,
+            creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
+            **(
+                {
+                    "clone_source_agent_id": candidate.agent_id,
+                    "clone_source_config_fingerprint": _agent_lab_payload(conversation)["evaluation_source"][
+                        "source_config_fingerprint"
+                    ],
+                }
+                if evaluated_runtime is not None
+                else {}
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     logger.info(
         f"Promoted Agent Lab response: {session_id}/{candidate_id}",
         event="agent_lab_response_promoted",

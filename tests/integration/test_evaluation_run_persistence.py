@@ -1074,7 +1074,8 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
         }
         assert all(
             run.source_evaluation == {"session_id": "lab-list-proof", "scope": "question_set"}
-            for run in runs if run.id in run_ids
+            for run in runs
+            if run.id in run_ids
         )
         assert query_count == 3
     finally:

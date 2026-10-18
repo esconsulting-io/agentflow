@@ -434,7 +434,11 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     )
 
 
-async def test_promotion_creates_the_agent_with_validated_limits_not_changed_source_defaults(monkeypatch):
+@pytest.mark.parametrize(
+    "creation_error",
+    [None, ValueError("The agent or its assigned resources changed; start a new comparison before continuing")],
+)
+async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_conflict(monkeypatch, creation_error):
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     lab = improvements.lab
@@ -490,15 +494,24 @@ async def test_promotion_creates_the_agent_with_validated_limits_not_changed_sou
         ),
     )
     create = AsyncMock(return_value=SimpleNamespace(id="new-agent", name="Winner", description="Reviewed improvement"))
+    create.side_effect = creation_error
     monkeypatch.setattr(lab.SubAgentService, "create_sub_agent", create)
     principal = authenticated_principal_fixture(user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant")
-    result = await lab.promote_agent_lab_response(
+    operation = lab.promote_agent_lab_response(
         lab.AgentLabPromotionRequest(name="Winner"),
         session_id="lab-session",
         message_id="source-message",
         candidate_id="proposal",
         current_user=principal,
     )
+    if creation_error is not None:
+        with pytest.raises(HTTPException) as failure:
+            await operation
+        assert failure.value.status_code == 409
+        assert failure.value.detail == str(creation_error)
+        create.assert_awaited_once()
+        return
+    result = await operation
     assert result.agent_id == "new-agent"
     assert create.await_args.kwargs["creation_metadata"] == {
         "agent_lab_origin": {"session_id": "lab-session", "candidate_id": "proposal"}
