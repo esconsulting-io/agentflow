@@ -5,10 +5,12 @@ Perplexity key through ``TenantExternalApiKeyService`` and the second has none. 
 transport layer: an ``httpx.MockTransport`` backs the pooled Perplexity client and answers every search with one
 recorded body from ``tests/fixtures/perplexity``.
 
-Cases that reach the query-generation, gap-analysis, and synthesis LLM phases run twice through the ``llm`` fixture:
+Happy-path and search-failure cases run twice through the ``llm`` fixture:
 ``recorded`` points LiteLLM's OpenAI provider (``OPENAI_BASE_URL``) at a local OpenAI-compatible server that replays
 the responses recorded from a live run in ``tests/fixtures/openai``, so CI runs them; ``live`` calls the real LLM, is
-marked ``real_api``, and needs ``OPENAI_API_KEY``.
+marked ``real_api``, and needs ``OPENAI_API_KEY``. Invalid model-output cases use only the recorded server.
+Provider accounting uses real test-owned Redis admission state at ``PROVIDER_ACCOUNTING_TEST_REDIS_URL``
+(default ``redis://127.0.0.1:6379/15``); both Redis keys and disposable tenant databases are cleaned up.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -30,9 +34,16 @@ import pytest_asyncio
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.budget import funder_runtime
+from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
+from framework.budget.funder_rebuild import initialize_funder
+from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from framework.budget.providers import tenant_budget_context
+from framework.budget.user_redis import UserCounter
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.perplexity import PERPLEXITY_INTEGRATION_ID
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import Event, EventType
@@ -108,6 +119,8 @@ class RecordedOpenAI:
         self.phases: list[str] = []
         self.base_url = ""
         self._runner: web.AppRunner | None = None
+        self.query_content: str | None = None
+        self.summary: str | None = None
 
     async def start(self) -> None:
         app = web.Application()
@@ -127,11 +140,21 @@ class RecordedOpenAI:
         if body.get("stream"):
             self.phases.append("synthesis")
             chunks = json.loads((_LLM_FIXTURES / "deep_research_synthesis_chunks.json").read_text())
+            if self.summary is not None:
+                first_content = True
+                for chunk in chunks:
+                    for choice in chunk["choices"]:
+                        if "content" in choice["delta"]:
+                            choice["delta"]["content"] = self.summary if first_content else ""
+                            first_content = False
             stream = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
             return web.Response(text=stream, content_type="text/event-stream")
         phase = body["response_format"]["json_schema"]["name"]
         self.phases.append(phase)
-        return web.json_response(json.loads((_LLM_FIXTURES / _LLM_RECORDINGS[phase]).read_text()))
+        response = json.loads((_LLM_FIXTURES / _LLM_RECORDINGS[phase]).read_text())
+        if phase == "research_queries" and self.query_content is not None:
+            response["choices"][0]["message"]["content"] = self.query_content
+        return web.json_response(response)
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -179,9 +202,12 @@ def _no_platform_perplexity_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest_asyncio.fixture(loop_scope="module", params=["recorded", pytest.param("live", marks=pytest.mark.real_api)])
-async def llm(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RecordedOpenAI | None]:
+async def llm(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, research_funding: FunderRedisAuthority
+) -> AsyncIterator[RecordedOpenAI | None]:
     """Register the real LiteLLM service, backed by the recorded OpenAI server (``recorded``) or the live API."""
     recorded: RecordedOpenAI | None = None
+    monkeypatch.setattr(funder_runtime, "_authority", research_funding)
     if request.param == "recorded":
         recorded = RecordedOpenAI()
         await recorded.start()
@@ -216,6 +242,38 @@ async def keyed_tenant(tenants: tuple[str, str]) -> AsyncIterator[str]:
     await service.delete_integration(tenant_id=tenant, integration_id=PERPLEXITY_INTEGRATION_ID, user_id=_USER_ID)
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def research_funding(keyed_tenant: str) -> AsyncIterator[FunderRedisAuthority]:
+    """Own real provider admission for the recorded LLM, including its Redis lifecycle."""
+    from config import settings as config
+
+    context = tenant_budget_context(keyed_tenant)
+    fence = FunderFence(
+        TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=keyed_tenant),
+        canonical_budget_subject_key(context),
+        datetime.now(timezone.utc).date().replace(day=1),
+        uuid.uuid4(),
+        "a" * 64,
+        Decimal("1000"),
+    )
+    url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    async with FunderRedisAuthority.connect(url) as authority:
+        async with tenant_context(keyed_tenant):
+            database = await get_database()
+            await initialize_funder(
+                database.async_session_factory, authority, fence, actor="test", reason="recorded deep research"
+            )
+        try:
+            yield authority
+        finally:
+            user_prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
+            keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")] + [
+                key async for key in authority.redis.scan_iter(match=f"{user_prefix}:*")
+            ]
+            if keys:
+                await authority.redis.delete(*keys)
+
+
 @pytest_asyncio.fixture(loop_scope="module")
 async def perplexity() -> AsyncIterator[RecordedPerplexity]:
     recorded = RecordedPerplexity()
@@ -244,6 +302,7 @@ async def _run_deep_research(tenant: str, arguments: dict[str, Any]) -> list[Eve
             tenant_id=tenant,
             user_id=_USER_ID,
             agent_id="ResearchAgent",
+            request_context=RuntimeContext(budget_context=tenant_budget_context(tenant)),
         )
         return [event async for event in deep_research.get().run(arguments, runtime=runtime)]
 
@@ -325,6 +384,59 @@ async def test_deep_research_returns_a_report_whose_markers_index_its_sources(
     assert isinstance(_progress(events)[-1]["knowledge_gaps_identified"], list)
     if llm is not None:
         assert llm.phases == ["research_queries", "gap_analysis", "synthesis"]
+
+
+@pytest.mark.parametrize("llm", ["recorded"], indirect=True)
+@pytest.mark.parametrize(
+    "summary",
+    ["A claim [999].", "A claim [0].", "An uncited claim.", "   ", "Only `array[1]`, \\[1], [1](https://example.com)."],
+)
+async def test_deep_research_rejects_unresolvable_or_missing_report_citations(
+    keyed_tenant: str, llm: RecordedOpenAI, perplexity: RecordedPerplexity, summary: str
+) -> None:
+    llm.summary = summary
+    perplexity.always(200, _recorded("sonar_postgresql_release.json"))
+
+    events = await _run_deep_research(keyed_tenant, {"query": "PostgreSQL stable release", "max_iterations": 1})
+
+    error = _error(events)
+    assert (error["error_type"], error["retryable"]) == ("PROVIDER_ERROR", True)
+    assert not any(
+        event.type == EventType.DELTA
+        and isinstance(event.content, dict)
+        and event.content.get("type") == "deep_research_result"
+        for event in events
+    )
+    assert "complete" not in [update["phase"] for update in _progress(events)]
+
+
+@pytest.mark.parametrize("llm", ["recorded"], indirect=True)
+async def test_deep_research_preserves_numeric_code_escapes_and_markdown_links(
+    keyed_tenant: str, llm: RecordedOpenAI, perplexity: RecordedPerplexity
+) -> None:
+    llm.summary = "Release [1]. `array[999]` \\[888] [777](https://example.com)\n```\n[666]\n```"
+    perplexity.always(200, _recorded("sonar_postgresql_release.json"))
+
+    result = _final_result(
+        await _run_deep_research(keyed_tenant, {"query": "PostgreSQL stable release", "max_iterations": 1})
+    )
+
+    assert result["summary"] == llm.summary
+    assert result["sources"][0]["n"] == 1
+
+
+@pytest.mark.parametrize("llm", ["recorded"], indirect=True)
+@pytest.mark.parametrize("content", ["not JSON", "", "[]", "{}", '{"queries":[1]}'])
+async def test_deep_research_invalid_query_response_is_a_retryable_provider_failure(
+    keyed_tenant: str, llm: RecordedOpenAI, perplexity: RecordedPerplexity, content: str
+) -> None:
+    llm.query_content = content
+
+    error = _error(await _run_deep_research(keyed_tenant, {"query": "PostgreSQL stable release", "max_iterations": 1}))
+
+    assert (error["error_type"], error["retryable"]) == ("PROVIDER_ERROR", True)
+    assert perplexity.requests == []
+    assert llm.phases == ["research_queries"]
 
 
 async def test_deep_research_retries_then_surfaces_rate_limiting_when_every_search_is_throttled(

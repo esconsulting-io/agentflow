@@ -30,6 +30,7 @@ from framework.models.agent_models import DeepResearchCompletionReason, DeepRese
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.tools.progress import ToolProgress
+from framework.utils.markdown import numbered_citation_markers
 from tools.research.search_web import require_search_web_configured, search_web_text
 
 logger = get_logger()
@@ -113,7 +114,7 @@ async def run_deep_research(
         ToolError: ``CONFIGURATION_ERROR`` before any LLM call when the tenant has no Perplexity key, the first
             search failure (unchanged discriminator) when every query in a round failed, ``NO_RESULTS`` when the
             run gathered no citable source, or ``PROVIDER_ERROR`` when an LLM phase that cannot degrade (query
-            generation, synthesis) times out.
+            generation, synthesis) times out or returns invalid output.
     """
     await require_search_web_configured()
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
@@ -164,11 +165,20 @@ async def run_deep_research(
             search_queries=search_queries,
         )
         outcomes: dict[str, dict[str, Any] | ToolError] = {}
-        searches = [_run_search_query(search_query, sources_per_query) for search_query in search_queries]
-        for completed_count, completed_search in enumerate(asyncio.as_completed(searches), start=1):
-            search_query, outcome = await completed_search
-            outcomes[search_query] = outcome
-            yield _search_result_progress(state, search_query, outcome, completed_count, len(search_queries))
+        searches = [
+            asyncio.create_task(_run_search_query(search_query, sources_per_query)) for search_query in search_queries
+        ]
+        try:
+            for completed_count, completed_search in enumerate(asyncio.as_completed(searches), start=1):
+                search_query, outcome = await completed_search
+                outcomes[search_query] = outcome
+                yield _search_result_progress(state, search_query, outcome, completed_count, len(search_queries))
+        finally:
+            # Closing/cancelling the research stream must also stop its paid provider requests.
+            for search in searches:
+                if not search.done():
+                    search.cancel()
+            await asyncio.gather(*searches, return_exceptions=True)
 
         state.search_queries_tried.extend(search_queries)
         round_outcomes = [outcomes[search_query] for search_query in search_queries]
@@ -403,18 +413,31 @@ async def _llm_structured_json(
             is_retryable=True,
         ) from exc
     content = response.choices[0].message.content
-    if not content:
-        raise ValueError(f"Deep research {phase} returned an empty LLM response")
-    parsed = json.loads(content)
-    if not isinstance(parsed, dict):
-        raise ValueError(f"Deep research {phase} LLM response must be a JSON object")
+    try:
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("empty LLM response")
+        parsed = json.loads(content)
+        if not isinstance(parsed, dict):
+            raise ValueError("LLM response must be a JSON object")
+    except ValueError as exc:
+        raise ToolError(
+            f"Deep research {phase} returned an invalid structured response.",
+            tool_name=TOOL_NAME,
+            error_type="PROVIDER_ERROR",
+            is_retryable=True,
+        ) from exc
     return parsed
 
 
 def _require_query_list(payload: dict[str, Any]) -> list[str]:
-    queries = payload["queries"]
+    queries = payload.get("queries")
     if not isinstance(queries, list) or not all(isinstance(query, str) for query in queries):
-        raise ValueError("queries must be a list of strings")
+        raise ToolError(
+            "Deep research query generation must return a list of strings.",
+            tool_name=TOOL_NAME,
+            error_type="PROVIDER_ERROR",
+            is_retryable=True,
+        )
     return queries
 
 
@@ -532,7 +555,7 @@ async def _synthesize_report(
     state: ResearchState,
     sources: Sequence[DeepResearchSource],
 ) -> str:
-    """Stream the cited report; an empty or timed-out synthesis is a failure, never a canned summary."""
+    """Stream a report with resolvable prose citations; missing/invalid citations or a timeout fail loudly."""
     config = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG
     content_parts: list[str] = []
     try:
@@ -558,8 +581,15 @@ async def _synthesize_report(
             is_retryable=True,
         ) from exc
     summary = "".join(content_parts)
-    if not summary.strip():
-        raise ValueError("Deep research synthesis produced an empty response")
+    citations = numbered_citation_markers(summary)
+    source_numbers = {source.n for source in sources}
+    if not citations or any(int(marker.group(1)) not in source_numbers for marker in citations):
+        raise ToolError(
+            "Deep research synthesis must cite the numbered sources without inventing citation numbers.",
+            tool_name=TOOL_NAME,
+            error_type="PROVIDER_ERROR",
+            is_retryable=True,
+        )
     return summary
 
 

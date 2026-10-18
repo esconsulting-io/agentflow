@@ -1,6 +1,7 @@
 """``deep_research`` tool: a thin wrapper over ``framework.services.deep_research_service``."""
 
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -109,15 +110,14 @@ async def deep_research(
             other failure as a non-retryable ``RESEARCH_EXECUTION_ERROR`` with a redacted message.
     """
     try:
-        async for item in run_deep_research(
-            query,
-            max_iterations=max_iterations,
-            sources_per_query=sources_per_query,
-        ):
-            if isinstance(item, DeepResearchOutcome):
-                yield {"type": "deep_research_result", **item.model_dump(mode="json")}
-            else:
-                yield item
+        async with aclosing(
+            run_deep_research(query, max_iterations=max_iterations, sources_per_query=sources_per_query)
+        ) as research:
+            async for item in research:
+                if isinstance(item, DeepResearchOutcome):
+                    yield {"type": "deep_research_result", **item.model_dump(mode="json")}
+                else:
+                    yield item
     except ToolError as exc:
         logger.warning(
             f"Deep research failed: {exc.error_type}",
