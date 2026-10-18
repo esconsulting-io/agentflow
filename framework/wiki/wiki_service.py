@@ -26,6 +26,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.text_edits import replace_unique_text
 
 MAX_WIKI_PATH_CHARS = 500
 
@@ -876,13 +877,7 @@ async def edit_wiki_page(
     if current.updated_at != expected_updated_at:
         raise WikiPageConflict(f"wiki page {validated_path!r} was modified concurrently")
 
-    occurrences = current.content.count(old_text)
-    if occurrences == 0:
-        raise ValueError("old_text was not found in the page")
-    if occurrences > 1:
-        raise ValueError("old_text appears multiple times; provide a more specific edit")
-
-    updated_content = current.content.replace(old_text, new_text, 1)
+    updated_content = replace_unique_text(current.content, old_text, new_text)
     validate_wiki_page_content(updated_content)
     result = await db.upsert_wiki_page(
         user_id,

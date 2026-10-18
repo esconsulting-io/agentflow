@@ -145,3 +145,17 @@ async def test_page_that_exceeds_history_budget_is_rejected_instead_of_silently_
     page = await read_artifact(artifact.id, limit=128, runtime=_runtime())
     assert page["next_offset"] == 128
     assert json.loads(tool_result_to_json_string(page)) == page
+
+
+async def test_field_pages_use_the_whole_document_version(saved_artifact):
+    artifact, _ = saved_artifact
+    artifact.content = {"title": "Original", "html": "東京\n  Keep whitespace.\n" * 600}
+    page = await read_artifact(artifact.id, path="/html", limit=4096, runtime=_runtime())
+    assert page["path"] == "/html"
+    assert page["content_fragment"] == json.dumps(artifact.content["html"], ensure_ascii=False)[:4096]
+    artifact.content["title"] = "Concurrent change outside selected field"
+    with pytest.raises(ToolError) as error:
+        await read_artifact(
+            artifact.id, path="/html", offset=page["next_offset"], content_hash=page["content_hash"], runtime=_runtime()
+        )
+    assert error.value.error_type == "ArtifactContentChanged"
