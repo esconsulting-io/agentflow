@@ -141,7 +141,9 @@ class AgentConfig(BaseAgentInfo):
     @field_validator("llm_config", mode="before")
     @classmethod
     def validate_llm_config(cls, value: Any) -> dict[str, Any]:
-        validated = build_llm_config(value)
+        # Stored agents must remain readable after catalog capabilities change.
+        # Authoring and dispatch enforce model compatibility.
+        validated = build_llm_config(value, check_response_format_model=False)
         if validated.get("top_p") is not None and "model" not in validated:
             validate_top_p_capability(DEFAULT_AGENT_LLM_CONFIG.get("model"), field_name="llm_config")
         return validated

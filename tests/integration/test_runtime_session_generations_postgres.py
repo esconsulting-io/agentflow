@@ -208,7 +208,8 @@ async def test_rotation_atomically_invalidates_the_previous_snapshot() -> None:
         await engine.dispose()
 
 
-async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_transaction() -> None:
+@pytest.mark.parametrize("empty_index", [False, True])
+async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_transaction(empty_index: bool) -> None:
     engine = create_async_engine(
         _database_url(),
         pool_size=2,
@@ -244,15 +245,21 @@ async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_trans
                 sa.text(
                     """
                     INSERT INTO knowledge_bases (
-                        id, name, is_public, config, available, is_active,
+                        id, name, is_public, config, available, is_active, source_index_empty,
                         owner_provider, owner_scope_type, owner_scope_id
                     ) VALUES (
-                        :id, :name, false, CAST('{}' AS jsonb), true, true,
+                        :id, :name, false, CAST('{}' AS jsonb), true, :active, :empty,
                         'integration', 'account', :account_id
                     )
                     """
                 ),
-                {"id": kb_id, "name": f"availability-{kb_id}", "account_id": account_id},
+                {
+                    "id": kb_id,
+                    "name": f"availability-{kb_id}",
+                    "account_id": account_id,
+                    "active": not empty_index,
+                    "empty": empty_index,
+                },
             )
             snapshot = await issue_runtime_snapshot_in_session(
                 session,

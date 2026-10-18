@@ -123,6 +123,33 @@ async def test_get_batch_status_allows_owner():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["owner", "other-user", "other-tenant"])
+async def test_kb_upload_status_exposes_extraction_outcomes_only_to_owner(owner):
+    job = _job(canonical_test_user_id(f"auth0|{'owner' if owner == 'other-tenant' else owner}"))
+    job.update(total_items=3, processed_items=3)
+    if owner == "other-tenant":
+        job["metadata"]["tenant_id"] = "tenant-b"
+    job["metadata"]["operation"] = "kb_ingest"
+    count_items = AsyncMock(return_value={"indexed_items": 1, "empty_items": 1, "failed_items": 1})
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=job)),
+        patch.object(batches, "count_kb_ingest_outcomes", new=count_items),
+    ):
+        if owner != "owner":
+            with pytest.raises(HTTPException) as exc:
+                await batches.get_batch_status("batch-1", current_user=_user())
+            assert exc.value.status_code == 404
+            count_items.assert_not_awaited()
+        else:
+            response = await batches.get_batch_status("batch-1", current_user=_user())
+            assert response.status == "completed"
+            assert response.failed_items == 1
+            assert response.empty_items == 1
+            assert response.indexed_items == 1
+            count_items.assert_awaited_once_with("batch-1")
+
+
+@pytest.mark.asyncio
 async def test_get_batch_status_reconciles_completed_kb_refresh_marker():
     job = _job(canonical_test_user_id("auth0|owner"))
     job["metadata"] = {
@@ -256,6 +283,7 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
     job["metadata"] = {
         "tenant_id": "tenant-a",
         "operation": "label",
+        "budget_context": {"provider": "private-funder"},
         "config": {
             "webhook_url": "https://example.com/webhooks/agentflow/batches",
             "webhook_secret": "whsec_private",

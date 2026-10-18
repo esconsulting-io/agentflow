@@ -24,7 +24,7 @@ from framework.database.base import (
     WikiTreeEntryData,
 )
 from framework.database.connection import get_database
-from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
 
 MAX_WIKI_PATH_CHARS = 500
@@ -83,8 +83,8 @@ logger = get_logger()
 
 
 def active_wiki_scope_partition() -> str | None:
-    """Bind Personal Wiki to the partition frozen into the signed runtime session."""
-    return current_runtime_scope_partition()
+    """Bind Personal Wiki to the active signed-session, selected-scope, or background partition."""
+    return current_personal_scope_partition()
 
 
 def _scope_partition_kwargs(scope_partition_key: str | None) -> dict[str, str]:

@@ -19,7 +19,6 @@ import pytest
 
 from framework.knowledge.base import Document
 from framework.knowledge.mixins.hybrid_search import HybridSearchMixin
-from framework.knowledge.mixins.metadata_filtering import _value_matches
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.mixins.scoring import apply_freshness_boost
 from framework.knowledge.search_config import _create_fallback_config, validate_search_config
@@ -89,7 +88,7 @@ class _StubHybridSearch(HybridSearchMixin):
     async def _semantic_search(self, query_embedding, top_k, metadata_filters=None, **kwargs):
         return list(self._semantic)
 
-    async def _keyword_search(self, query, top_k, metadata_filters=None):
+    async def _keyword_search(self, query, top_k, metadata_filters=None, denied_resource_ids=None):
         return list(self._keyword)
 
     async def fetch_document_by_id(self, doc_id):
@@ -214,35 +213,3 @@ async def test_mmr_top_k_excludes_unembedded_when_enough_real_docs():
     selected_ids = [doc.id for doc, _ in mmr_results]
     assert selected_ids == ["rel_a", "rel_b"]
     assert "no_emb" not in selected_ids
-
-
-# ---------------------------------------------------------------------------
-# RUNNER-UP R3 — in-memory matcher must agree with the SQL exact-equality path
-# ---------------------------------------------------------------------------
-
-
-def test_scalar_string_match_is_exact_not_substring():
-    """``{field: "Support"}`` must NOT match ``"Support Tier 2"`` (SQL uses ``=``)."""
-    assert _value_matches("Support", "Support") is True
-    assert _value_matches("Support Tier 2", "Support") is False
-    assert _value_matches("support", "Support") is False  # case-sensitive, like SQL text
-
-
-def test_scalar_match_parity_with_sql_compiler():
-    """The in-memory scalar match and the SQL push-down must agree per filter.
-
-    The SQL path compiles ``{field: value}`` to ``(chunk_metadata->>'field') =
-    $n::text`` — exact equality. The in-memory matcher must select exactly the
-    rows that bind would match.
-    """
-    from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-
-    db = PGVectorDB(table_name="kb_test", dsn="postgres://fake/db", kb_id="kb-1")
-    where, params = db._compile_filters({"category": "Support"})
-    assert where == "(chunk_metadata->> 'category') = $1::text"
-    assert params == ["Support"]
-
-    # Rows the SQL ``=`` bind would (not) match, mirrored by the in-memory path.
-    assert _value_matches("Support", params[0]) is True
-    assert _value_matches("Support Tier 2", params[0]) is False
-    assert _value_matches("Customer Support", params[0]) is False

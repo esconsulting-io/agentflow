@@ -3,13 +3,14 @@
 ``resolve_guardrail_execution_plan`` runs on every user turn and again on
 every delegated sub-agent dispatch (``tool_executor`` does not forward the
 parent's plan), so a fan-out turn pays N+1 ``list_active_agent_guardrails``
-queries. Those rows change only when an admin edits an assignment, which is
+queries. Those rows include the tenant enablement gate and change when an admin edits
+an assignment or tenant enablement, which is
 orders of magnitude rarer than a turn.
 
 What is cached, and what deliberately is not
 --------------------------------------------
 
-Only the raw ``agent_guardrails`` rows are cached. The finished
+Only the raw agent instance rows with their tenant enablement are cached. The finished
 ``GuardrailExecutionPlan`` is NOT, because it is a function of two inputs
 this key cannot express:
 

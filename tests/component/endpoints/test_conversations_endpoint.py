@@ -1791,6 +1791,17 @@ def test_get_conversation_timeline_returns_correct_structure():
     mock_db.get_conversation_metrics = AsyncMock(return_value=[metric])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
     list_markers_mock = AsyncMock(return_value=markers)
+    # Identity must survive beyond the old 500-run guardrail display window.
+    runs = [
+        _make_run(run_id=f"run_recent_{index}", conversation_id="conv_t1", status="completed") for index in range(500)
+    ]
+    older_run = _make_run(run_id="run_old", conversation_id="conv_t1", status="completed")
+    older_run.root_call_id = "p2"
+    older_run.metadata = {"agent_id": "slack-agent"}
+    runs.append(older_run)
+
+    async def list_timeline_runs(_conversation_id, *, limit):
+        return runs if limit is None else runs[:limit]
 
     with (
         patch.object(
@@ -1823,7 +1834,7 @@ def test_get_conversation_timeline_returns_correct_structure():
             "get_attention_status",
             new=AsyncMock(side_effect=AssertionError("timeline status must derive from returned markers")),
         ),
-        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
+        patch.object(conversations.ConversationService, "list_runs", new=list_timeline_runs),
     ):
         response = client.get("/conversations/conv_t1/timeline")
 
@@ -1843,6 +1854,7 @@ def test_get_conversation_timeline_returns_correct_structure():
     )
     assert "messages" in body
     assistant_message = next(msg for msg in body["messages"] if msg["role"] == "assistant")
+    assert assistant_message["metadata"]["agent_id"] == "slack-agent"
     assert assistant_message["feedback"] == "thumbs_up"
     assert assistant_message["feedback_updated_at"] == feedback_updated_at.isoformat()
     context_usage = assistant_message["metadata"]["context_usage"]
@@ -2303,7 +2315,19 @@ async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
         status="waiting_for_user",
     )
     marker = _make_marker(marker_id="cm_probe", conversation_id="conv_stream_probe_reuse")
-    list_runs_mock = AsyncMock(side_effect=AssertionError("snapshot should reuse probe runs"))
+    # The bounded probe is lifecycle state, not a complete history identity source.
+    older_run = _make_run(run_id="run_old", conversation_id=conv.id, status="completed")
+    older_run.root_call_id = "old-root"
+    older_run.metadata = {"agent_id": "slack-agent"}
+    assistant_part = _make_part(
+        part_id="old-answer",
+        conversation_id=conv.id,
+        part_type="agent_text",
+        seq=1,
+        content="Old answer",
+        call_id="old-root",
+    )
+    list_runs_mock = AsyncMock(return_value=[completed_run, active_run, older_run])
     list_markers_mock = AsyncMock(side_effect=AssertionError("snapshot should reuse probe markers"))
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
@@ -2314,7 +2338,7 @@ async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
         patch.object(
             conversations.ConversationService,
             "get_conversation_parts",
-            new=AsyncMock(return_value=[user_part]),
+            new=AsyncMock(return_value=[user_part, assistant_part]),
         ),
         patch.object(conversations.ConversationService, "list_runs", new=list_runs_mock),
         patch.object(conversations.ConversationService, "list_markers", new=list_markers_mock),
@@ -2330,7 +2354,9 @@ async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
     assert snapshot["active_run_ids"] == ["run_active"]
     assert [run["id"] for run in snapshot["runs"]] == ["run_recent", "run_active"]
     assert [item["id"] for item in snapshot["markers"]] == ["cm_probe"]
-    list_runs_mock.assert_not_awaited()
+    assistant = next(message for message in snapshot["messages"] if message["role"] == "assistant")
+    assert assistant["metadata"]["agent_id"] == "slack-agent"
+    list_runs_mock.assert_awaited_once_with(conv.id, limit=None)
     list_markers_mock.assert_not_awaited()
 
 
@@ -3711,9 +3737,35 @@ def test_delete_conversation_messages_from_part_cascades_from_user_message():
         "conv_delete",
         tenant="tenant-a",
         user_id=canonical_test_user_id("auth0|user_test"),
+        require_settled=True,
     )
     mark_replaced_mock.assert_awaited_once_with("conv_delete", 2)
     invalidate_checkpoint_mock.assert_awaited_once_with("conv_delete")
+
+
+def test_delete_conversation_messages_preserves_parts_when_cancellation_is_unconfirmed():
+    client = TestClient(_build_test_app(_test_user))
+    part = _make_part(part_id="p_user", conversation_id="conv_delete", part_type="user", seq=0, content="Question")
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_delete")),
+        ),
+        patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[part])),
+        patch.object(
+            conversations,
+            "cancel_active_runs_for_conversation",
+            new=AsyncMock(
+                side_effect=HTTPException(status_code=409, detail="Previous turn cancellation is not confirmed."),
+            ),
+        ),
+        patch.object(conversations.ConversationService, "mark_parts_replaced_from_seq", new=AsyncMock()) as replace,
+    ):
+        response = client.delete("/conversations/conv_delete/parts/p_user")
+    assert response.status_code == 409
+    replace.assert_not_awaited()
 
 
 def test_delete_conversation_messages_from_part_rejects_non_user_part():

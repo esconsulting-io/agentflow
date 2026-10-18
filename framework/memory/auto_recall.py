@@ -68,9 +68,9 @@ async def auto_recall_archival_memory(
     if not message or not message.strip():
         return None
 
-    async def _recall() -> list[ArchivalRecallMatch] | None:
-        from framework.memory.memory_service import recall_archival_matches
+    from framework.memory.memory_service import recall_archival_matches
 
+    async def _recall() -> list[ArchivalRecallMatch] | None:
         recall = await recall_archival_matches(
             user_id,
             message,
@@ -107,25 +107,18 @@ async def auto_recall_conversations(
     if not query.strip():
         return None
 
-    async def _recall() -> list[ConversationRecallMatch] | None:
-        from framework.services.conversation_service import (
-            SYSTEM_CHAT_ORIGIN_TYPE,
-            ConversationService,
-        )
+    from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 
-        matches = await ConversationService.search_conversations_for_recall(
+    return await _run_optional_recall(
+        # Keyword ranks use the search service's default cutoff, not archival similarity.
+        ConversationService.search_conversations_for_recall(
             query,
             user_id=user_id,
             agent_id=agent_id,
             limit=memory_policy.conversation_limit + CONVERSATION_RECALL_OVERFETCH_BUFFER,
-            min_score=memory_policy.min_score,
             exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
             exclude_conversation_id=exclude_conversation_id,
-        )
-        return matches if matches else None
-
-    return await _run_optional_recall(
-        _recall(),
+        ),
         timeout_sec=timeout_sec,
         user_id=user_id,
         agent_id=agent_id,

@@ -81,7 +81,7 @@ class KnowledgeBaseTemplate:
         config = _build_config(self, concrete_source_path=source_path)
 
         tags = _string_list(self.defaults.get("tags"), field_name=f"{self.key}.defaults.tags")
-        icon = _optional_string(self.defaults.get("icon"), field_name=f"{self.key}.defaults.icon") or "circle_stack"
+        icon = _optional_string(self.defaults.get("icon"), field_name=f"{self.key}.defaults.icon") or "database"
         icon_color = (
             _optional_string(self.defaults.get("icon_color"), field_name=f"{self.key}.defaults.icon_color") or "blue"
         )

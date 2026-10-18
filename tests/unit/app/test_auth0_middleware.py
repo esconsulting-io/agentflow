@@ -1,5 +1,6 @@
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import uuid
 
 from fastapi import HTTPException
@@ -57,7 +58,18 @@ def _install_runtime_snapshot(
     payload: object,
     *,
     include_budget_context: bool = True,
+    scoped: bool = False,
 ) -> None:
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        payload["fallback"] = {"tenantLevel": not scoped}
+        if scoped:
+            # Identity/settings tests use the issued scoped-session shape. Scope
+            # hierarchy revalidation itself is covered in test_runtime_auth.
+            payload["scopePath"] = [{"provider": "runtime-provider", "scopeType": "account", "scopeId": "one"}]
+            payload["scopePartitionEnforced"] = True
+            payload["effectiveConfigDetail"] = {"resourceDecisions": []}
+            monkeypatch.setattr(auth0_middleware, "_validate_runtime_snapshot_scope", AsyncMock())
     if include_budget_context and isinstance(payload, dict):
         payload = dict(payload)
         payload.setdefault(
@@ -1986,6 +1998,7 @@ async def test_runtime_machine_session_uses_authenticated_service_subject(
     _install_runtime_snapshot(
         monkeypatch,
         {"provider": "runtime-provider", "scopePath": [], "effectiveConfig": {}},
+        scoped=True,
     )
 
     try:
@@ -2113,7 +2126,7 @@ async def test_runtime_session_rejects_missing_or_invalid_budget_context(
         **_runtime_snapshot_claims(provider="runtime-provider"),
     }
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
-    _install_runtime_snapshot(monkeypatch, payload, include_budget_context=False)
+    _install_runtime_snapshot(monkeypatch, payload, include_budget_context=False, scoped=True)
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
@@ -2149,6 +2162,7 @@ async def test_runtime_session_rejects_non_object_effective_config(
     _install_runtime_snapshot(
         monkeypatch,
         {"provider": "runtime-provider", "scopePath": [], "effectiveConfig": invalid_effective_config},
+        scoped=True,
     )
 
     with pytest.raises(HTTPException) as exc_info:

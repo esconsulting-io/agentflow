@@ -448,7 +448,13 @@ async def test_helper_assignment_write_persists_the_complete_map() -> None:
             "follow_up_suggestions",
             "openrouter/poolside/laguna-s-2.1",
             frozenset({"openrouter/poolside/laguna-s-2.1"}),
-            "does not support strict JSON-schema",
+            "does not support JSON object",
+        ),
+        (
+            "follow_up_suggestions",
+            "anthropic/claude-haiku-4-5-20251001",
+            frozenset({"anthropic/claude-haiku-4-5-20251001"}),
+            "does not support JSON object",
         ),
     ],
 )
@@ -538,6 +544,8 @@ async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
 
 @pytest.mark.asyncio
 async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id() -> None:
+    from framework.services.bedrock_llm import BedrockDiscoveryEvidence
+
     service = TenantLLMService()
     service.resolve_litellm_credentials = AsyncMock(
         return_value=ResolvedLiteLLMCredentials(
@@ -550,11 +558,11 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
             credential_version_id="credential-v1",
         )
     )
-    service._bedrock_discovery.discover_cached = AsyncMock(
-        return_value=[BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID)]
+    service._bedrock_discovery.discover_evidence = AsyncMock(
+        return_value=BedrockDiscoveryEvidence((BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID),), 100, 400)
     )
 
-    with patch("framework.llm.provider_model_access.remember_provider_model_access") as remember_access:
+    with patch("framework.llm.provider_model_access.remember_target_model_access") as remember_access:
         accessible = await service.get_bedrock_accessible_model_ids(
             "tenant-a",
             model_ids=[_BEDROCK_PROFILE_ID],
@@ -567,22 +575,27 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
         "bedrock/probe",
         credential_mode="platform",
     )
-    cache_owner, payload = service._bedrock_discovery.discover_cached.await_args.args
-    assert cache_owner == "platform:bedrock:shared"
+    cache_owner, payload = service._bedrock_discovery.discover_evidence.await_args.args
+    assert cache_owner == "platform:bedrock:shared:credential-v1"
     assert payload.aws_region == "us-west-2"
     assert payload.aws_access_key_id == "AKIATEST"
-    assert service._bedrock_discovery.discover_cached.await_args.kwargs == {"target_model_ids": [_BEDROCK_PROFILE_ID]}
+    assert service._bedrock_discovery.discover_evidence.await_args.kwargs == {"target_model_ids": [_BEDROCK_PROFILE_ID]}
     remember_access.assert_called_once_with(
         tenant_id="tenant-a",
         provider="bedrock",
         credential_version_id="credential-v1",
         credential_mode="platform",
-        model_ids={_BEDROCK_PROFILE_ID},
+        checked_model_ids={_BEDROCK_PROFILE_ID},
+        available_model_ids={_BEDROCK_PROFILE_ID},
+        observed_at=100,
+        expires_at=400,
     )
 
 
 @pytest.mark.asyncio
 async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm() -> None:
+    from framework.services.bedrock_llm import BedrockDiscoveryEvidence
+
     service = TenantLLMService()
     service.resolve_litellm_credentials = AsyncMock(
         return_value=ResolvedLiteLLMCredentials(
@@ -596,12 +609,12 @@ async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm(
     )
     finished = asyncio.Event()
 
-    async def delayed_discovery(*_args: object, **_kwargs: object) -> list[BedrockDiscoveredModel]:
+    async def delayed_discovery(*_args: object, **_kwargs: object) -> BedrockDiscoveryEvidence:
         await asyncio.sleep(0.02)
         finished.set()
-        return [BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID)]
+        return BedrockDiscoveryEvidence((BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID),), 100, 400)
 
-    service._bedrock_discovery.discover_cached = AsyncMock(side_effect=delayed_discovery)
+    service._bedrock_discovery.discover_evidence = AsyncMock(side_effect=delayed_discovery)
 
     with pytest.raises(BedrockModelDiscoveryError, match="timed out"):
         await service.get_bedrock_accessible_model_ids(

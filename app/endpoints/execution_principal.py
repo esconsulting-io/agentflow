@@ -1,12 +1,23 @@
 """Resolve the same verified admin funder for execution and budget management."""
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, SecurityScopes
 
 from app.endpoints.budget import _resolve_scoped_budget_principal
-from app.endpoints.scope_selection import resolve_scoped_personal_principal
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+from app.endpoints.scope_selection import (
+    principal_with_verified_scope,
+    resolve_admin_scope_selection,
+    resolve_scoped_personal_principal,
+)
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, security
 from app.scope_headers import selected_scope_headers_present
+from config import settings as config_settings
+from framework.database.connection import tenant_context
+from framework.execution.runtime_partition import bind_request_selected_scope
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.plugins.contracts import ScopeRef
+from framework.services.runtime_session_service import runtime_effective_config_payload
+from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 
 
 async def get_execution_principal(
@@ -21,7 +32,30 @@ async def get_execution_principal(
     if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
         raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
     assert request is not None
-    return await _resolve_scoped_budget_principal(request, current_user)
+    selected = await _resolve_scoped_budget_principal(request, current_user)
+    path = tuple(
+        ScopeRef(provider=scope["provider"], scope_type=scope["scopeType"], scope_id=scope["scopeId"])
+        for scope in selected.runtime_scope_path
+    )
+    try:
+        if selected.runtime_provider is None or not path:
+            raise ValueError("Selected runtime scope is missing")
+        async with tenant_context(selected.tenant_name):
+            effective = await ScopedConfigEffectiveService().get_effective_config(
+                provider=selected.runtime_provider,
+                path=path,
+            )
+        detail = runtime_effective_config_payload(effective)
+        if detail is None:
+            raise ValueError("Selected runtime policy is missing")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Selected runtime policy could not be resolved.") from exc
+    return selected.model_copy(
+        update={
+            "runtime_effective_config": detail["config"],
+            "runtime_context": {**selected.runtime_context, "effectiveConfigDetail": detail},
+        }
+    )
 
 
 async def get_scoped_personal_principal(
@@ -35,6 +69,40 @@ async def get_scoped_personal_principal(
         raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
     assert request is not None
     return await resolve_scoped_personal_principal(request, current_user)
+
+
+async def bind_selected_scope_partition(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> None:
+    """Partition conversation state by the admin's verified selection, as chat does.
+
+    Router-level dependency for conversation-state APIs (conversations,
+    artifacts, attachments, cancellation). Once partitioning is active, an admin
+    request carrying selected-scope headers must create, list, read, and mutate
+    only conversations in the same partition that ``POST /agent/{id}/chat``
+    resolves for that selection. Without activation or headers it does nothing
+    and adds no authentication round trip. Signed runtime sessions keep their
+    frozen partition; their endpoints ignore request scope headers as before.
+    """
+    if not config_settings.RUNTIME_SCOPE_PARTITIONING_ENABLED or not _has_scope_selection(request):
+        return
+    current_user = await get_current_principal(request, credentials, SecurityScopes())
+    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+        return
+    # The same admin-only verification chat applies through the budget resolver.
+    selection = await resolve_admin_scope_selection(
+        request,
+        current_user,
+        scope_label="Selected",
+        admin_detail="Tenant admin permission required for selected scope.",
+    )
+    if selection is None:
+        return
+    provider_id, scope_path = selection
+    bind_request_selected_scope(
+        principal_with_verified_scope(current_user, provider_id=provider_id, scope_path=scope_path)
+    )
 
 
 def _has_scope_selection(request: Request | None) -> bool:

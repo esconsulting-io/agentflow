@@ -91,7 +91,7 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
         email="principal@example.com",
         tenant_name="syncly",
     )
-    expected_agent = object()
+    expected_agent = SimpleNamespace(name="MainAgent", role="agent", _db_agent_id="main-agent-id")
 
     async def fake_load_user_settings(user_id: str):
         assert user_id == principal.user_id
@@ -176,7 +176,7 @@ async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: p
             },
         }
     )
-    agent = SimpleNamespace(name="MainAgent", _db_agent_id="agent-1")
+    agent = SimpleNamespace(name="MainAgent", role="agent", _db_agent_id="agent-1")
 
     async def fake_load_user_settings(_user_id: str):
         return {}
@@ -198,5 +198,5 @@ async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: p
             agent_id="agent-1",
         )
 
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Agent is not available in this execution scope"
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Agent with ID 'agent-1' not found"

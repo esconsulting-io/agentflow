@@ -29,21 +29,34 @@ class _FakeRedis:
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
+        self.expires_at: dict[str, float] = {}
+        self.now = 0.0
+        self.request_written = asyncio.Event()
 
     async def get(self, key: str) -> str | None:
+        if key in self.expires_at and self.expires_at[key] <= self.now:
+            await self.delete(key)
         return self.store.get(key)
 
-    async def setex(self, key: str, _ttl: int, value: str) -> None:
+    async def setex(self, key: str, ttl: int, value: str) -> None:
         self.store[key] = value
+        self.expires_at[key] = self.now + ttl
+        if key.startswith("agentflow:question:request:"):
+            self.request_written.set()
 
-    async def ttl(self, _key: str) -> int:
-        return 60
+    async def ttl(self, key: str) -> int:
+        if await self.get(key) is None:
+            return -2
+        if key not in self.expires_at:
+            return -1
+        return int(self.expires_at[key] - self.now)
 
     async def delete(self, *keys: str) -> int:
         removed = 0
         for key in keys:
             if key in self.store:
                 self.store.pop(key)
+                self.expires_at.pop(key, None)
                 removed += 1
         return removed
 
@@ -74,6 +87,71 @@ def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
 
     monkeypatch.setattr(question_manager_module, "get_shared_redis", _get_shared_redis)
     return redis
+
+
+@pytest.mark.parametrize("resolution", ["answered", "skipped", "cancelled"])
+async def test_default_wait_survives_old_deadline_and_cleans_up(
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    resolution: str,
+):
+    """After five minutes, another worker can still answer/skip; cancellation releases all state."""
+    real_sleep = asyncio.sleep
+    sleepers: list[tuple[float, asyncio.Future[None]]] = []
+
+    async def clock_sleep(delay: float) -> None:
+        waiter = asyncio.get_running_loop().create_future()
+        sleepers.append((fake_redis.now + delay, waiter))
+        await waiter
+
+    async def advance(seconds: float) -> None:
+        fake_redis.now += seconds
+        for deadline, waiter in sleepers:
+            if deadline <= fake_redis.now and not waiter.done():
+                waiter.set_result(None)
+        # Drain ready callbacks without waiting on real elapsed time.
+        for _ in range(10):
+            await real_sleep(0)
+
+    monkeypatch.setattr(question_manager_module.asyncio, "sleep", clock_sleep)
+    monkeypatch.setattr(question_manager_module, "monotonic", lambda: fake_redis.now)
+    owner = QuestionManager()
+    responder = QuestionManager()
+    request = _build_question_request()
+    future = owner.register_request(request)
+    poller = owner._pending_questions[request.id].redis_task
+    try:
+        await asyncio.wait_for(fake_redis.request_written.wait(), timeout=1)
+        await advance(301)
+        assert not future.done()
+        await advance(301)
+        assert not future.done()
+
+        if resolution == "cancelled":
+            assert await owner.cancel_request(request.id) is True
+            assert future.cancelled()
+        else:
+            skipped = resolution == "skipped"
+            answers = {} if skipped else {"q1": "b"}
+            assert (
+                await responder.respond_to_question(
+                    request_id=request.id,
+                    responder="owner_user",
+                    answers=answers,
+                    skipped=skipped,
+                )
+                is True
+            )
+            await advance(1)
+            response = await asyncio.wait_for(future, timeout=1)
+            assert response.answers == answers
+            assert response.skipped is skipped
+            assert response.timed_out is False
+        assert request.id not in owner._pending_questions
+        assert poller.done()
+        assert fake_redis.store == {}
+    finally:
+        await owner.cancel_request(request.id)
 
 
 async def test_timeout_prefers_redis_response_when_landing_at_deadline(

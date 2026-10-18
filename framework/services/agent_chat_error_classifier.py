@@ -104,6 +104,7 @@ _PROVIDER_AUTH_TYPES = {
 }
 _PROVIDER_REQUEST_TYPES = {
     "BadRequestError",
+    "NotFoundError",
     "ContextWindowExceededError",
     "provider_rejected_request",
 }
@@ -201,6 +202,7 @@ def _default_retryable(category: str) -> bool:
         "network",
         "stream_parse",
         "internal_error",
+        "response_format",
         "required_context",
     }
 
@@ -265,6 +267,8 @@ def _category_from_error(
         return "tool_approval"
     if error_type in {"VALIDATION_ERROR", "ToolValidationError"}:
         return "validation_error"
+    if error_type == "ResponseFormatValidationError":
+        return "response_format"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"

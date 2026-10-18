@@ -8,7 +8,9 @@ from urllib.parse import urljoin
 
 import aiohttp
 
+from framework.context.tool_context import get_auth_principal
 from framework.evals.context import guard_business_egress
+from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
 from framework.integrations.custom_api_models import custom_api_storage_integration_id, validate_custom_api_test_config
 from framework.knowledge.sources.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
@@ -18,6 +20,16 @@ if TYPE_CHECKING:
 
 
 async def resolve_custom_api_key(definition: CustomApiRuntimeDefinition, tenant_id: str) -> str | None:
+    # The definition has already resolved a source slug to its tenant's UUID.
+    # Enforce availability here before returning either a credential or a
+    # no-auth connection; do not depend on a model-facing slug-only filter.
+    if not resource_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(get_auth_principal()),
+        resource_type="integration",
+        resource_name=definition.id,
+        resource_id=definition.id,
+    ):
+        raise CustomApiScopeDeniedError("Custom API integration is not available in this execution scope.")
     if definition.auth_type == "none":
         return None
     key = await get_tenant_external_api_key_service().resolve_stored_credential(
@@ -28,6 +40,10 @@ async def resolve_custom_api_key(definition: CustomApiRuntimeDefinition, tenant_
     if not key:
         raise ValueError("Custom API credential is not configured")
     return key
+
+
+class CustomApiScopeDeniedError(ValueError):
+    """The canonical integration is disabled by the signed runtime policy."""
 
 
 def custom_api_auth(definition: CustomApiRuntimeDefinition, key: str | None) -> tuple[dict[str, str], dict[str, str]]:

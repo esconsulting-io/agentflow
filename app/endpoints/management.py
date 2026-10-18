@@ -838,6 +838,8 @@ async def _require_custom_tool_delete_permission(current_user: AuthenticatedPrin
 
 
 async def _require_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for agent control-plane changes.")
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent control-plane changes."
     )
@@ -947,7 +949,9 @@ def _runtime_tools_for_unloaded_assignments(
         persisted = assignment.persisted_tool
         if persisted is not None:
             try:
-                resolved[persisted.name] = tool_runtime_from_data(persisted)
+                runtime_tool = _runtime_tool_from_catalog_row(persisted)
+                if runtime_tool is not None:
+                    resolved[persisted.name] = runtime_tool
             except ValueError as exc:
                 logger.warning(
                     f"Skipping unloaded tool '{persisted.name}' with invalid persisted runtime config: {exc}"
@@ -958,6 +962,8 @@ def _runtime_tools_for_unloaded_assignments(
 
 def _runtime_tool_from_catalog_row(persisted_tool):
     """Resolve a persisted global catalog row to a live runtime tool."""
+    if not persisted_tool.runtime_available:
+        return None
     runtime_tool = tool_registry.get_tool(persisted_tool.name)
     if runtime_tool is not None:
         return runtime_tool
@@ -1903,6 +1909,19 @@ async def register_tool(
                 status_code=409,
                 detail=f"A tool named '{request.name}' already exists in this tenant",
             ) from exc
+
+    if not request.assign_to_agent:
+        tool = tool_runtime_from_data(tool_data)
+        await _invalidate_runtime_caches(tools=True)
+        return {
+            "message": f"Tool '{request.name}' created without agent assignment",
+            "tool_id": tool.id,
+            "persisted_tool_id": tool_data.id,
+            "persisted": True,
+            "tool": (await _build_tool_info(tool, None, None, persisted_tool=tool_data, assigned_agents=[])).model_dump(
+                mode="json"
+            ),
+        }
 
     # Persist the assignment and runtime registration after the tool row exists.
     # Roll back all partial state if assignment or runtime registration fails.

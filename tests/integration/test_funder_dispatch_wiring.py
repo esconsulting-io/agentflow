@@ -294,10 +294,11 @@ async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provide
 
 
 @pytest.mark.parametrize("token_result", [0, RuntimeError("local tokenizer failed")])
-async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, token_result):
+@pytest.mark.parametrize("enforce", [False, True])
+async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, token_result, enforce):
     from framework.budget import funder_runtime
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
@@ -308,7 +309,14 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
             return token_result
 
         monkeypatch.setattr(llm.litellm, "token_counter", count)
-        with pytest.raises(llm.BudgetEnforcementUnavailable, match="input token"):
+        with pytest.raises(
+            llm.BudgetEnforcementUnavailable,
+            match=(
+                "could not estimate request input tokens"
+                if isinstance(token_result, Exception)
+                else "positive input token estimate"
+            ),
+        ):
             await llm.arm_provider_dispatch_accounting(
                 tenant_id="es268-disposable",
                 model="openai/gpt-5.4-mini",

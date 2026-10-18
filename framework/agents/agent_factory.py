@@ -410,15 +410,22 @@ class AgentFactory:
                 )
 
     @staticmethod
-    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+    def metadata_requires_approval(agent_data: Any) -> bool | None:
         metadata = {} if agent_data.metadata is None else agent_data.metadata
         if not isinstance(metadata, dict):
             raise ValueError("agents.metadata must be an object or null")
         if "require_approval" not in metadata:
-            return
+            return None
         require_approval = metadata["require_approval"]
         if not isinstance(require_approval, bool):
             raise ValueError("agents.metadata.require_approval must be a boolean")
+        return require_approval
+
+    @staticmethod
+    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+        require_approval = AgentFactory.metadata_requires_approval(agent_data)
+        if require_approval is None:
+            return
         if not require_approval:
             agent.approval_config = None
             return
@@ -654,6 +661,12 @@ class AgentFactory:
         cls.ensure_implementations_registered()
         impl_class = cls._implementations.get(agent_name)
         return bool(getattr(impl_class, "_inherit_parent_tools", False))
+
+    @classmethod
+    def is_admin_only(cls, agent_name: str) -> bool:
+        """Read access restrictions from code, never mutable tenant metadata."""
+        cls.ensure_implementations_registered()
+        return getattr(cls._implementations.get(agent_name), "_admin_only", False) is True
 
     @classmethod
     def clear_registrations(cls) -> None:

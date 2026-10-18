@@ -13,8 +13,12 @@ class AgentFlowLLMHelper(StrEnum):
     WELCOME_INTRO = "welcome_intro"
 
     @property
-    def requires_structured_output(self) -> bool:
-        return self in {AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS, AgentFlowLLMHelper.CONVERSATION_TOPICS}
+    def requires_json_schema(self) -> bool:
+        return self == AgentFlowLLMHelper.CONVERSATION_TOPICS
+
+    @property
+    def requires_json_object(self) -> bool:
+        return self == AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS
 
 
 def default_agentflow_helper_models() -> dict[str, str]:

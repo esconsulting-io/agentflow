@@ -137,7 +137,7 @@ async def test_backfill_executes_real_sql_and_counts_only_committed_updates(
 
     first_embedding_call = True
 
-    async def embed(contents: list[str]) -> list[list[float]]:
+    async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         nonlocal first_embedding_call
         if first_embedding_call:
             first_embedding_call = False

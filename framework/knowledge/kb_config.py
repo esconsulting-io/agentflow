@@ -43,7 +43,7 @@ class KBConfig:
     # UI metadata
     tags: list[str] = field(default_factory=list)
     group: str = "Knowledge Bases"
-    icon: str = "circle_stack"
+    icon: str = "database"
     icon_variant: str = "outline"
     icon_color: str = "blue"
     animation_type: str = "none"
@@ -84,7 +84,7 @@ class KBConfig:
 
     # Source-specific config bag — keyed by source_type. Only ever populated
     # for sources that have their own knobs (e.g. ``"website": {max_depth, ...}``).
-    # File / pdf / docx / etc. ignore this entirely.
+    # File-backed KBs use the "file" entry for their pinned image transcription policy.
     source_config: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
