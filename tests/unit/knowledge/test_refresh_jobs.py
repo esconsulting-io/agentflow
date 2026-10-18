@@ -82,7 +82,9 @@ class _FakeWebsiteKB:
     async def initialize(self, *, load_source: bool = True) -> None:
         self._initialized = True
 
-    async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+    async def build_or_load(
+        self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False
+    ) -> set[str]:
         self.last_force_rebuild = force_rebuild
         if self.build_error is not None:
             raise self.build_error
@@ -350,6 +352,8 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
 
 @pytest.mark.asyncio
 async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(refresh, "get_current_tenant", lambda: "tenant-a")
+
     class _Result:
         def first(self) -> SimpleNamespace:
             return SimpleNamespace(id="existing-job", status="processing", operation="kb_refresh")
@@ -489,8 +493,8 @@ async def test_index_submit_without_funding_creates_no_job(monkeypatch, operatio
         )
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == {
-        "code": "budget_context_unavailable",
-        "message": "Trusted budget context is required for index updates",
+        "code": f"{operation}_budget_unavailable",
+        "message": f"Budget context is unavailable for knowledge-base {operation}.",
     }
     authorize.assert_awaited_once()
     assert authorize.await_args.kwargs["write"] is True

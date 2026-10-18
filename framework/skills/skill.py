@@ -19,8 +19,10 @@ from datetime import datetime
 from typing import Any
 import uuid
 
+from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 
+from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_tools
 
 
@@ -41,6 +43,7 @@ class Skill:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     revision: int = 1
+    frontmatter: dict[str, JsonValue] = field(default_factory=dict)
 
     @property
     def is_available(self) -> bool:
@@ -176,6 +179,9 @@ def _row_to_skill(row) -> Skill:
         created_at=_row_value(row, "created_at", 10),
         updated_at=_row_value(row, "updated_at", 11),
         revision=int(_row_value(row, "revision", 12, 1) or 1),
+        frontmatter=validate_skill_frontmatter(mapping["frontmatter"])
+        if mapping is not None and "frontmatter" in mapping
+        else {},
     )
 
 
@@ -184,14 +190,16 @@ def filter_skills_for_available_tools(skills: Sequence[Skill], available_tool_na
     return [skill for skill in skills if skill.is_available_for_tools(available_tool_names)]
 
 
-async def count_skills_by_agent_ids(db, agent_ids: Sequence[str]) -> dict[str, int]:
+async def count_skills_by_agent_ids(db, agent_ids: Sequence[str], *, session=None) -> dict[str, int]:
     """Return enabled, active skill counts for every requested agent."""
     counts = {str(agent_id): 0 for agent_id in agent_ids}
     if not counts:
         return counts
 
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
+    from framework.services.agent_tool_assignment_service import session_scope
+
+    async with session_scope(db, session) as scoped_session:
+        rows = await scoped_session.execute(
             sa_text(
                 "SELECT a.agent_id::text, COUNT(*) "
                 "FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
@@ -266,7 +274,7 @@ async def get_skill(db, id_or_name: str, *, include_disabled: bool = False) -> S
             "SELECT id, name, description, body, tags, required_tools, "
             "enabled AS is_available_in_catalog, "
             "NULL AS is_registered_to_agent, "
-            "created_by_user_id, is_system_skill, created_at, updated_at, revision FROM skills "
+            "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter FROM skills "
             "WHERE {predicate} AND is_active = true "
             f"{disabled_filter} "
             "LIMIT 1"

@@ -128,10 +128,9 @@ async def read_run_headroom(authority: FunderRedisAuthority, *, tenant_id: str, 
 async def claim_unenforced_attempt(sessions: SessionFactory, attempt: ProviderDispatchAttempt) -> None:
     """Claim once without budget permission; retain spend and request reconciliation.
 
-    Unbound attempts use the existing unbound-ledger snapshot/triggers. Enabling
-    that tracking before dispatch prevents a previously initialized authority
-    from silently excluding this attempt. Bound attempts retain their binding,
-    including when the Redis reserve response was lost.
+    Disabling cap enforcement does not waive durable enrollment. A bound
+    attempt retains its captured hold even when the Redis reserve response is
+    lost; an unbound timeout would instead block the entire funding pool.
     """
     require_tenant(attempt.tenant_id)
     async with bounded_session(sessions) as session:
@@ -139,8 +138,9 @@ async def claim_unenforced_attempt(sessions: SessionFactory, attempt: ProviderDi
             (
                 await session.execute(
                     sa.text("""
-            SELECT phase, budget_subject_key, budget_period_start FROM provider_attempt_evidence
-            WHERE attempt_id=:id AND tenant_name=:tenant AND usage_event_key=:key FOR UPDATE
+            SELECT p.phase, p.budget_subject_key, p.budget_period_start, b.attempt_id AS binding_id
+            FROM provider_attempt_evidence p LEFT JOIN funder_attempt_bindings b USING(attempt_id)
+            WHERE p.attempt_id=:id AND p.tenant_name=:tenant AND p.usage_event_key=:key FOR UPDATE OF p
         """),
                     {"id": uuid.UUID(attempt.attempt_id), "tenant": attempt.tenant_id, "key": attempt.usage_event_key},
                 )
@@ -150,20 +150,24 @@ async def claim_unenforced_attempt(sessions: SessionFactory, attempt: ProviderDi
         )
         if row["phase"] != "pre_dispatch":
             raise AuthorityConflict("Attempt dispatch permission was already consumed")
+        if row["binding_id"] is None:
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "admission_did_not_authorize_dispatch"},
+            )
+            await session.commit()
+            raise AuthorityUnavailable("Provider dispatch requires a durable funder binding even with caps disabled")
         await session.execute(
             sa.text("""
-            UPDATE funder_authorities AS a SET
-                reconciled_at=NULL,
-                track_legacy=CASE WHEN b.attempt_id IS NULL THEN true ELSE a.track_legacy END,
-                legacy_dirty=CASE WHEN b.attempt_id IS NULL THEN true ELSE a.legacy_dirty END,
-                status=CASE WHEN b.attempt_id IS NULL THEN 'rebuilding' ELSE a.status END
-            FROM (SELECT CAST(:id AS uuid) AS id) AS request
-            LEFT JOIN funder_attempt_bindings b ON b.attempt_id=request.id
+            UPDATE funder_authorities AS a SET reconciled_at=NULL
             WHERE a.tenant_name=:tenant AND a.subject_key=:subject AND a.period_start=:period
                 AND a.status<>'retired'
         """),
             {
-                "id": attempt.attempt_id,
                 "tenant": attempt.tenant_id,
                 "subject": row["budget_subject_key"],
                 "period": row["budget_period_start"],

@@ -38,11 +38,10 @@ def test_available_knowledge_bases_renders_one_wrapper() -> None:
 
     assert rendered.count("<available_knowledge_bases>") == 1
     assert rendered.count("</available_knowledge_bases>") == 1
+    assert "<knowledge_base_full_doc_access>" in rendered
     root = ElementTree.fromstring(rendered)
-    assert root.text == "\n\n  "
-    assert list(root)[-1].tail == "\n\n"
-    assert root.findtext("knowledge_base_full_doc_access").strip().startswith("Each chunk")
-    assert "kb://<kb_id>/<document_id>" in root.findtext("knowledge_base_full_doc_access")
+    assert root.find("instructions") is not None
+    assert root.find("chunk_citations") is not None
 
 
 def test_catalog_renders_each_canonical_id_name_and_description_once() -> None:
@@ -76,6 +75,7 @@ def test_doc_access_lines_omitted_when_tools_not_bound() -> None:
     assert "<id>kb_1</id>" in rendered
     assert "<knowledge_base_full_doc_access>" not in rendered
     assert "read_kb_document" not in rendered
+    assert "kb_document" not in rendered
 
 
 def test_doc_access_gate_reads_bound_tool_contextvar(_clean_context) -> None:
@@ -112,9 +112,22 @@ async def test_eval_environment_catalog_renders_environment_kbs_without_live_dat
     assert "<id>kb-product-001</id>" in rendered
     assert "<name>Product Documentation</name>" in rendered
     assert "Legal and Compliance" not in rendered
-    assert "kb://<kb_id>/<document_id>" in ElementTree.fromstring(
-        wrap_prompt_block("available_knowledge_bases", rendered)
-    ).findtext("knowledge_base_full_doc_access")
+    root = ElementTree.fromstring(wrap_prompt_block("available_knowledge_bases", rendered))
+    doc_access = root.findtext("knowledge_base_full_doc_access")
+    assert doc_access is not None
+    assert "read_kb_document" in doc_access
+
+
+@pytest.mark.asyncio
+async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_context) -> None:
+    set_tools(["retrieval", "read_kb_document"])
+    set_knowledge_bases([])
+
+    with eval_environment_prompt_catalog_scope("core"), pytest.raises(PromptBlockEmpty):
+        await render()
+
+    with pytest.raises(PromptBlockEmpty):
+        render_knowledge_base_catalog([], include_doc_access=True)
 
 
 @pytest.mark.asyncio

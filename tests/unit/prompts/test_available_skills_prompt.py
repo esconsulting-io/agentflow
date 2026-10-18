@@ -131,6 +131,31 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
     assert available_skills_prompt._skills_scope_key() != account_key
 
 
+async def test_admin_and_customer_authoring_catalogs_do_not_share_cache_entries() -> None:
+    from framework.context.tool_context import set_auth_principal
+
+    admin = authenticated_principal_fixture(
+        user_id="auth0|admin", tenant_name="t1", token_scopes=("agentflow:admin",), token_use="user_exchange"
+    )
+
+    async def _list_skills(**_kwargs):
+        return [
+            Skill(id="s-author", name="skill-authoring", description="Create a skill.", body=""),
+            Skill(id="s-brand", name="brand", description="Brand guidance.", body=""),
+        ]
+
+    with (
+        patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
+        patch.object(catalog_block, "get_database", return_value=object()),
+    ):
+        set_auth_principal(admin)
+        admin_key = available_skills_prompt._skills_scope_key()
+        assert "skill-authoring" in await available_skills_prompt.render()
+        set_auth_principal(admin.model_copy(update={"token_use": "runtime_session"}))
+        assert available_skills_prompt._skills_scope_key() != admin_key
+        assert "skill-authoring" not in await available_skills_prompt.render()
+
+
 @pytest.mark.asyncio
 async def test_skips_cache_when_load_skill_not_bound() -> None:
     set_tools([])

@@ -13,6 +13,7 @@ Exercises real PostgreSQL behaviour for three durability fixes:
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import os
 from uuid import uuid4
 
@@ -55,6 +56,7 @@ async def test_tool_completion_reserves_response_seq_after_intervening_commits()
     suffix = uuid4().hex
     conversation_id = f"test_dur_seq_{suffix}"
     request_part_id = f"call_{suffix}"
+    started_at = datetime(2026, 1, 1)
 
     async with database.async_session_factory() as session:
         session.add(
@@ -73,6 +75,7 @@ async def test_tool_completion_reserves_response_seq_after_intervening_commits()
                 seq=0,
                 tool_name="some_tool",
                 status="running",
+                started_at=started_at,
                 display_metadata={},
                 extra_metadata={},
             )
@@ -103,6 +106,7 @@ async def test_tool_completion_reserves_response_seq_after_intervening_commits()
         part_id=request_part_id,
         output_data={"ok": True},
         status="completed",
+        completed_at=started_at + timedelta(seconds=1),
     )
 
     assert response is not None

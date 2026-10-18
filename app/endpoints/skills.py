@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
@@ -36,6 +36,7 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.skills import Skill, default_skill_ids_for_new_agents, get_skill, list_skill_file_entries, list_skills
 from framework.skills.draft import SkillDraftContent, parse_skill_import
+from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import (
     MAX_DESCRIPTION_LENGTH,
     MAX_SKILL_BODY_LENGTH,
@@ -51,6 +52,10 @@ router = APIRouter(tags=["skills"])
 
 
 async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
+    from framework.agents.access import can_access_admin_agents
+
+    if not can_access_admin_agents(current_user):
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for skill changes.")
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for skill changes.")
 
 
@@ -113,6 +118,12 @@ class SkillUpdateRequest(BaseModel):
     files: dict[str, StrictStr] | None = None
     delete_files: list[StrictStr] | None = None
     expected_revision: int | None = Field(default=None, ge=1)
+    frontmatter: dict[str, JsonValue] | None = None
+
+    @field_validator("frontmatter", mode="before")
+    @classmethod
+    def _validate_frontmatter(cls, value: object) -> dict[str, JsonValue]:
+        return validate_skill_frontmatter(value)
 
     @field_validator("description")
     @classmethod
@@ -146,6 +157,7 @@ class SkillUpdateRequest(BaseModel):
             or self.body is not None
             or self.tags is not None
             or self.required_tools is not None
+            or self.frontmatter is not None
         )
         has_file_change = bool(self.files) or bool(self.delete_files)
         if not has_scalar_change and not has_file_change:
@@ -196,27 +208,14 @@ async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
 
 
 async def _require_skill_authoring(current_user: AuthenticatedPrincipal) -> None:
-    """Allow any authenticated user to create/import skills; M2M needs admin + write scope."""
-    if current_user.principal_type == "user":
-        return
-    await _require_skill_admin(current_user)
-    _require_skill_machine_write_scope(current_user)
+    """Skill definition creation/import belongs to the admin control plane."""
+    await _require_skill_write(current_user)
 
 
 async def _require_skill_mutation(skill: Skill, current_user: AuthenticatedPrincipal) -> bool:
-    """Allow a custom skill's creator or a tenant admin; return whether the caller is admin."""
-    _require_skill_machine_write_scope(current_user)
-    if skill.created_by_user_id is not None and skill.created_by_user_id == current_user.user_id:
-        return False
-    if await is_tenant_admin_principal(
-        current_user,
-        detail="Only a skill's creator or a tenant admin may change it.",
-    ):
-        return True
-    raise HTTPException(
-        status_code=403,
-        detail="Only a skill's creator or a tenant admin may change it.",
-    )
+    """Existing creator ownership cannot bypass admin-only definition changes."""
+    await _require_skill_write(current_user)
+    return True
 
 
 def _can_edit_skill(skill: Skill, *, current_user: AuthenticatedPrincipal, is_admin: bool) -> bool:
@@ -226,9 +225,9 @@ def _can_edit_skill(skill: Skill, *, current_user: AuthenticatedPrincipal, is_ad
         _require_skill_machine_write_scope(current_user)
     except HTTPException:
         return False
-    if is_admin:
-        return True
-    return skill.created_by_user_id is not None and skill.created_by_user_id == current_user.user_id
+    from framework.agents.access import can_access_admin_agents
+
+    return is_admin and can_access_admin_agents(current_user)
 
 
 def _skill_to_dict(
@@ -262,6 +261,7 @@ def _skill_to_dict(
     }
     if include_body:
         result["body"] = skill.body
+        result["frontmatter"] = skill.frontmatter
     return result
 
 
@@ -433,6 +433,7 @@ async def create_skill(request: SkillCreateRequest, current_user: AuthenticatedP
             body=request.body,
             tags=request.tags,
             required_tools=request.required_tools,
+            frontmatter=request.frontmatter,
             files=request.files,
             created_by_user_id=current_user.user_id,
         )
@@ -504,6 +505,7 @@ async def update_skill(
         body=request.body,
         tags=request.tags,
         required_tools=request.required_tools,
+        frontmatter=request.frontmatter,
         upsert_files=request.files,
         delete_file_paths=request.delete_files,
         expected_revision=request.expected_revision,

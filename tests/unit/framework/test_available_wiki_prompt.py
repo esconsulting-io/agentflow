@@ -285,3 +285,26 @@ async def test_available_wiki_root_pages_render_in_stable_sorted_order() -> None
     assert rendered == reversed_rendered
     assert rendered.index('path="alpha.md"') < rendered.index('path="mike.md"')
     assert rendered.index('path="mike.md"') < rendered.index('path="zulu.md"')
+
+
+async def test_available_wiki_is_omitted_when_activated_execution_has_no_partition(monkeypatch) -> None:
+    """Activated unscoped execution neither reads legacy pages nor shares the legacy cache key."""
+    from framework.execution import runtime_partition
+    from framework.prompts.block_registry import prompt_block_registry
+
+    reg = prompt_block_registry.get_block("available_wiki")
+    assert reg is not None
+    assert reg.scope_key is not None
+    legacy_key = reg.scope_key()
+    monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    list_pages = AsyncMock(return_value=[_summary("legacy.md")])
+
+    with (
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=list_pages),
+        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
+        pytest.raises(PromptBlockEmpty),
+    ):
+        await available_wiki_prompt.render()
+
+    assert reg.scope_key() != legacy_key
+    list_pages.assert_not_awaited()

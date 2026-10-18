@@ -59,14 +59,16 @@ _SYSTEM_TOOL_MERGED_CONFIGURATION_SQL = """
 """
 _SYSTEM_TOOL_IS_ACTIVE_SQL = """
     CASE
-        WHEN :runtime_visible_tool THEN true
+        WHEN EXCLUDED.configuration->>'runtime_visibility' IS DISTINCT FROM 'always' THEN true
         WHEN tools.configuration->>'disabled_reason' = 'removed_from_code' THEN true
         ELSE tools.is_active
     END
 """
 _SYSTEM_TOOL_UPSERT_SQL = f"""
     INSERT INTO tools (id, name, description, configuration, source, is_active)
-    VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), 'system', true)
+    SELECT gen_random_uuid(), spec.name, spec.description, spec.configuration, 'system', true
+    FROM jsonb_to_recordset(CAST(:specs AS jsonb))
+        AS spec(name text, description text, configuration jsonb)
     ON CONFLICT (name) DO UPDATE SET
         description = EXCLUDED.description,
         configuration = {_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL},
@@ -173,6 +175,8 @@ class TenantToolState:
                 if user_tools:
                     for tool_data in user_tools:
                         try:
+                            if not tool_data.runtime_available:
+                                continue
                             tool = tool_runtime_from_data(tool_data)
                             self._user_tools[tool.name] = tool
                         except UnencryptedToolCredentialsError as e:
@@ -268,9 +272,9 @@ class TenantToolState:
 
                 # --- Upsert tool metadata ---
                 tools_synced = 0
+                tool_specs = []
                 for tool_name, tool in all_tools.items():
                     runtime_visibility = _tool_runtime_visibility(tool)
-                    runtime_visible_tool = runtime_visibility != TOOL_RUNTIME_VISIBILITY_ALWAYS
                     approval_config = getattr(tool, "approval_config", None)
                     approval_payload = (
                         approval_config.model_dump()
@@ -307,15 +311,17 @@ class TenantToolState:
                         "approval_timeout": getattr(approval_config, "timeout_seconds", None),
                         "approval_config": approval_payload,
                     }
-                    config = json.dumps(config_payload, default=str)
-                    result = await session.execute(
-                        text(_SYSTEM_TOOL_UPSERT_SQL),
+                    tool_specs.append(
                         {
                             "name": tool_name,
                             "description": tool.description or f"Tool: {tool_name}",
-                            "config": config,
-                            "runtime_visible_tool": runtime_visible_tool,
-                        },
+                            "configuration": config_payload,
+                        }
+                    )
+                for offset in range(0, len(tool_specs), 256):
+                    result = await session.execute(
+                        text(_SYSTEM_TOOL_UPSERT_SQL),
+                        {"specs": json.dumps(tool_specs[offset : offset + 256], default=str)},
                     )
                     tools_synced += result.rowcount or 0
 
@@ -341,65 +347,60 @@ class TenantToolState:
                     if callable(binder):
                         binder(str(catalog_id))
 
-                # --- Upsert agent_tools assignments ---
+                # Preserve user decisions and KB-owned grants. Unchanged defaults
+                # keep their timestamps so a convergence does not invalidate runtimes.
+                desired_assignments = [
+                    {"agent_id": agent_name_to_id[agent_name], "tool_id": active_system_tools[tool_name]}
+                    for tool_name, agent_names in default_consumers_by_tool.items()
+                    if tool_name in active_system_tool_names
+                    for agent_name in sorted(agent_names)
+                ]
                 assignments_synced = 0
-                for tool_name, agent_names in default_consumers_by_tool.items():
-                    if tool_name not in active_system_tool_names:
-                        continue
-                    for agent_name in agent_names:
-                        agent_id = agent_name_to_id.get(agent_name)
-                        if not agent_id:
-                            continue
-                        result = await session.execute(
-                            text("""
-                                INSERT INTO agent_tools (
-                                    agent_id, tool_id, config, is_active, assignment_source
-                                )
-                                VALUES (
-                                    :agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, true, :assignment_source
-                                )
-                                ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                                    config = COALESCE(agent_tools.config, '{}'::jsonb)
-                                        - 'disabled_reason'
-                                        - '_managed_by_kb_capability',
-                                    is_active = true,
-                                    updated_at = CURRENT_TIMESTAMP
+                for offset in range(0, len(desired_assignments), 256):
+                    result = await session.execute(
+                        text("""
+                            INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                            SELECT desired.agent_id, desired.tool_id, '{}'::jsonb, true, :assignment_source
+                            FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
+                                AS desired(agent_id text, tool_id uuid)
+                            ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                                config = COALESCE(agent_tools.config, '{}'::jsonb)
+                                    - 'disabled_reason' - '_managed_by_kb_capability',
+                                is_active = true,
+                                updated_at = CURRENT_TIMESTAMP
                             WHERE agent_tools.assignment_source = :assignment_source
                               AND COALESCE(agent_tools.config, '{}'::jsonb)->>'_managed_by_kb_capability'
                                   IS DISTINCT FROM 'true'
-                            """),
-                            {
-                                "agent_id": agent_id,
-                                "tool_id": active_system_tools[tool_name],
-                                "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-                            },
-                        )
-                        assignments_synced += result.rowcount or 0
-
-                # --- Prune stale seed defaults for tools that moved between agents ---
-                # User-owned rows are the post-creation authority and are never
-                # changed by system convergence.
-                reassignments_pruned = 0
-                for tool_name in active_system_tool_names:
-                    agent_names = default_consumers_by_tool[tool_name]
-                    result = await session.execute(
-                        text("""
-                            DELETE FROM agent_tools at
-                            USING agents a, tools t
-                            WHERE at.agent_id = a.id
-                              AND at.tool_id = t.id
-                              AND t.name = :tool_name
-                              AND at.assignment_source = :assignment_source
-                              AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
-                              AND NOT (a.name = ANY(CAST(:valid_agent_names AS text[])))
+                              AND (agent_tools.is_active IS DISTINCT FROM true
+                                   OR agent_tools.config IS DISTINCT FROM (
+                                       COALESCE(agent_tools.config, '{}'::jsonb)
+                                       - 'disabled_reason' - '_managed_by_kb_capability'))
                         """),
                         {
-                            "tool_name": tool_name,
+                            "assignments": json.dumps(desired_assignments[offset : offset + 256]),
                             "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-                            "valid_agent_names": sorted(agent_names),
                         },
                     )
-                    reassignments_pruned += result.rowcount or 0
+                    assignments_synced += result.rowcount or 0
+
+                result = await session.execute(
+                    text("""
+                        DELETE FROM agent_tools at USING tools t
+                        WHERE at.tool_id = t.id AND t.source = 'system' AND t.name = ANY(:active_names)
+                          AND t.is_active = true AND at.assignment_source = :assignment_source
+                          AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
+                                  AS desired(agent_id text, tool_id uuid)
+                              WHERE desired.agent_id = at.agent_id AND desired.tool_id = at.tool_id)
+                    """),
+                    {
+                        "active_names": list(active_tool_names),
+                        "assignments": json.dumps(desired_assignments),
+                        "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+                    },
+                )
+                reassignments_pruned = result.rowcount or 0
 
                 # --- Prune system tools removed from code ---
                 tools_pruned = 0

@@ -7,16 +7,17 @@ modular prompt system.
 
 import asyncio
 import contextlib
-from typing import Any, Awaitable, cast
+from typing import Annotated, Any, Awaitable, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials
 import litellm
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.prompt_block_scope import bind_prompt_block_scope
 from app.endpoints.request_context import set_resolved_request_tool_context
 from app.endpoints.shared import (
     AgentPromptPreviewDefinition,
@@ -160,6 +161,13 @@ async def _require_prompt_admin(
 ) -> AuthenticatedPrincipal:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required")
     return current_user
+
+
+async def _require_scoped_prompt_admin(
+    request: Request,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_prompt_admin)],
+) -> AuthenticatedPrincipal:
+    return await bind_prompt_block_scope(request, current_user)
 
 
 def _prompt_config_revision_conflict_response(exc: PromptConfigRevisionConflict, config_key: str) -> HTTPException:
@@ -314,11 +322,28 @@ async def _build_prompt_preview(
     role: Any = None,
 ) -> dict[str, Any]:
     """Build the lightweight prompt-builder preview for root agents and sub-agents."""
-    db_prompt_blocks = await load_db_prompt_blocks(
-        agent_name,
-        owner_agent_id=agent_id,
-        include_disabled=True,
-    )
+    if request.block_mutations:
+        prompt_config_service = await get_prompt_config_service()
+        try:
+            _, db_prompt_blocks = await prompt_config_service.preview_tenant_prompt_state(
+                agent_id=agent_id,
+                agent_name=agent_name,
+                role=role,
+                block_ids=request.block_ids,
+                custom_instructions=None,
+                block_mutations=[mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations],
+            )
+        except (ValueError, PromptBlockContractError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"message": "Invalid prompt block mutation", "error": str(exc)},
+            ) from exc
+    else:
+        db_prompt_blocks = await load_db_prompt_blocks(
+            agent_name,
+            owner_agent_id=agent_id,
+            include_disabled=True,
+        )
     prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     catalog = build_prompt_block_catalog(
         agent_name=agent_name,
@@ -565,7 +590,7 @@ async def _save_and_persist(
 @router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse)
 async def get_prompt_blocks(
     id: str = Path(..., description="The agent ID"),
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get available prompt blocks for an agent."""
     agent = await get_agent_by_id(id)
@@ -576,7 +601,7 @@ async def get_prompt_blocks(
 
 @router.get("/prompts/block-defaults", response_model=PromptBlocksResponse)
 async def get_prompt_block_defaults(
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Default prompt blocks + composition for an agent that does not exist yet.
 
@@ -590,7 +615,7 @@ async def get_prompt_block_defaults(
 @router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def get_prompt_configuration(
     id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get current prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
@@ -602,7 +627,7 @@ async def get_prompt_configuration(
 async def save_prompt_configuration(
     id: str,
     request: PromptConfigurationRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Save prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
@@ -614,7 +639,7 @@ async def save_prompt_configuration(
 async def reset_prompt_configuration(
     id: str = Path(..., description="The agent ID"),
     expected_revision: int = Query(ge=1),
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(id)
@@ -647,7 +672,7 @@ async def reset_prompt_configuration(
 async def get_prompt_preview(
     id: str,
     request: PromptConfigurationDraft,
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Generate prompt preview."""
     agent = await get_agent_by_id(id)
@@ -663,7 +688,7 @@ async def get_prompt_preview(
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
     agent = await get_agent_by_id(id)
@@ -679,7 +704,7 @@ async def preview_system_prompt(
 @router.post("/prompts/prospective-full-preview", response_model=SystemPromptPreviewResponse)
 async def preview_prospective_system_prompt(
     request: ProspectiveSystemPromptPreviewRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
     """Preview a create draft without persisting or borrowing another agent."""
@@ -1265,7 +1290,7 @@ async def _preview_system_prompt_for_agent(
 async def validate_prompt_config(
     id: str,
     request: PromptConfigurationDraft,
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Validate prompt configuration."""
     agent = await get_agent_by_id(id)
@@ -1285,7 +1310,7 @@ async def validate_prompt_config(
 async def get_prompt_block_details(
     id: str,
     block_id: str,
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get detailed information about a specific prompt block."""
     agent = await get_agent_by_id(id)
@@ -1329,7 +1354,7 @@ async def _require_prompt_sub_agent(parent_id: str, subagent_id: str) -> Agent:
 async def get_subagent_prompt_blocks(
     id: str,
     subagent_id: str,
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get available prompt blocks for a sub-agent."""
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)
@@ -1343,7 +1368,7 @@ async def get_subagent_prompt_block_details(
     id: str,
     subagent_id: str,
     block_id: str,
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get detailed information about a specific prompt block for a sub-agent."""
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)
@@ -1365,7 +1390,7 @@ async def get_subagent_prompt_block_details(
 async def get_subagent_prompt_configuration(
     id: str,
     subagent_id: str,
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get current prompt configuration for a sub-agent."""
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)
@@ -1381,7 +1406,7 @@ async def save_subagent_prompt_configuration(
     id: str,
     subagent_id: str,
     request: PromptConfigurationRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Save prompt configuration for a sub-agent."""
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)
@@ -1397,7 +1422,7 @@ async def reset_subagent_prompt_configuration(
     id: str,
     subagent_id: str,
     expected_revision: int = Query(ge=1),
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Reset sub-agent prompt configuration to defaults."""
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)
@@ -1420,7 +1445,7 @@ async def get_subagent_prompt_preview(
     id: str,
     subagent_id: str,
     request: PromptConfigurationDraft,
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Generate prompt preview for a sub-agent."""
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)
@@ -1445,7 +1470,7 @@ async def preview_subagent_system_prompt(
     request: SystemPromptPreviewRequest,
     id: str,
     subagent_id: str,
-    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)

@@ -45,6 +45,7 @@ def _row(slug: str = "maximum_response_length", *, cadence: str = "every_turn") 
         "model": None,
         "config": {"max_characters": 100},
         "replacement_message": f"Blocked by {slug}.",
+        "tenant_enabled": True,
     }
 
 

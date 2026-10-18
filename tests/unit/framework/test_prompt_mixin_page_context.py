@@ -1036,24 +1036,26 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
 
 
 @pytest.mark.asyncio
-async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides(monkeypatch):
+@pytest.mark.parametrize("snapshot_loaded", [False, True])
+@pytest.mark.parametrize("invocation_mode", [AgentInvocationMode.DIRECT, AgentInvocationMode.DELEGATED])
+async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides(
+    monkeypatch, snapshot_loaded, invocation_mode
+):
     from framework.prompts.block_registry import prompt_block_registry, static_block
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
         prompt_block_registry._blocks = {}
         static_block("child_role", "Code child role.", agents=["PromptAgent"])
-        load_db_prompt_blocks = AsyncMock(
-            return_value=[
-                {
-                    "name": "child_role",
-                    "type": "static",
-                    "enabled": True,
-                    "agents": ["PromptAgent"],
-                    "body": "Tenant child role.",
-                }
-            ]
-        )
+        owned_row = {
+            "name": "child_role",
+            "type": "static",
+            "enabled": True,
+            "agents": [],
+            "owner_agent_id": "agent-db-id",
+            "body": "Tenant child role.",
+        }
+        load_db_prompt_blocks = AsyncMock(return_value=[owned_row])
         monkeypatch.setattr(
             "framework.agents._prompt_mixin.load_db_prompt_blocks",
             load_db_prompt_blocks,
@@ -1070,23 +1072,35 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
             verbosity=None,
             voice=None,
         )
-        prepared = await host._prepare_request_context(
-            RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
-            ExecutionContext(call_id="call-1"),
-        )
+        request_context = RuntimeContext(agent_invocation_mode=invocation_mode)
+        if snapshot_loaded:
+            request_context.set_db_prompt_block_rows(
+                [
+                    owned_row,
+                    {**owned_row, "owner_agent_id": "sibling-agent-id", "body": "Sibling child role."},
+                    {**owned_row, "owner_agent_id": None, "body": "Shared child role."},
+                ]
+            )
+            request_context.set_context_snapshots({"agent-db-id": {}})
+        prepared = await host._prepare_request_context(request_context, ExecutionContext(call_id="call-1"))
         messages = host._build_system_messages(request_context=prepared)
     finally:
         prompt_block_registry._blocks = snapshot
 
-    load_db_prompt_blocks.assert_awaited_once_with(
-        "PromptAgent",
-        owner_agent_id="agent-db-id",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
+    if snapshot_loaded:
+        load_db_prompt_blocks.assert_not_awaited()
+    else:
+        load_db_prompt_blocks.assert_awaited_once_with(
+            "PromptAgent",
+            owner_agent_id="agent-db-id",
+            include_disabled=True,
+            include_all_dynamic_overrides=False,
+        )
     assert prepared.prompt_block_overrides["child_role"]["content"] == "Tenant child role."
     assert "Tenant child role." in messages[0]["content"]
     assert "Code child role." not in messages[0]["content"]
+    assert "Sibling child role." not in messages[0]["content"]
+    assert "Shared child role." not in messages[0]["content"]
 
 
 @pytest.mark.asyncio

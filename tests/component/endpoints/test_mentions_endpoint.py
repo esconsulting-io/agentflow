@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -173,21 +174,33 @@ class _SearchDb:
             id=str(uuid4()), name="Mention Agent", metadata={"mention_type_keys": [self.rows[0]["key"]]}
         )
         self.availability = {}
+        self.session_leases = 0
+        self.unleased_reads = Counter()
 
-    async def get_agent(self, agent_id):
-        self.reads["agent"] += 1
+    @asynccontextmanager
+    async def async_session_factory(self):
+        self.session_leases += 1
+        yield object()
+
+    def _count(self, name, session):
+        self.reads[name] += 1
+        if session is None:
+            self.unleased_reads[name] += 1
+
+    async def get_agent(self, agent_id, *, session=None):
+        self._count("agent", session)
         return self.agent if self.agent is not None and self.agent.id == agent_id else None
 
     async def get_db_mention_type(self, *, id=None, key=None):
         self.reads["definition"] += 1
         return next((row for row in self.rows if row["id"] == id or row["key"] == key), None)
 
-    async def list_db_mention_types(self):
-        self.reads["catalog"] += 1
+    async def list_db_mention_types(self, *, session=None):
+        self._count("catalog", session)
         return self.rows
 
-    async def list_db_mention_type_availability(self):
-        self.reads["availability_list"] += 1
+    async def list_db_mention_type_availability(self, *, session=None):
+        self._count("availability_list", session)
         return self.availability
 
     async def get_db_mention_type_availability(self, mention_type_key):
@@ -226,6 +239,8 @@ def test_agent_mentions_load_without_unrelated_runtime_setup(catalog_size, endpo
         assert response.json()["agent_id"] == agent_id
         assert [item["key"] for item in response.json()["mention_types"]] == [definition["key"]]
         assert db.reads == {"agent": 1, "catalog": 1, "availability_list": 1}
+        assert db.session_leases == 1
+        assert db.unleased_reads == {}
 
 
 @pytest.mark.parametrize("endpoint", ["search", "manifest"])

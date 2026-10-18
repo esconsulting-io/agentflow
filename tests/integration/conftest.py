@@ -27,6 +27,27 @@ _MODEL_POLICY_COLUMNS = "llm_disabled_providers, llm_enabled_models, llm_disable
 
 
 @pytest_asyncio.fixture
+async def source_kb(processing_tenant):
+    """A real KB and vector store shared by custody and ingestion regression tests."""
+    from framework.database.connection import get_async_session
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    kb = KnowledgeBase(
+        name=f"source-custody-{uuid.uuid4()}", description="Owned custody fixture", tenant=processing_tenant
+    )
+    await kb.save_to_database()
+    database = kb.vector_db
+    await database._bootstrap()
+    try:
+        yield kb, database
+    finally:
+        async with get_async_session() as session:
+            await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id = :id"), {"id": uuid.UUID(kb.id)})
+            await session.commit()
+        await database.close()
+
+
+@pytest_asyncio.fixture
 async def funded_processing_tenant(processing_tenant, monkeypatch):
     """Real admission for provider tests; the owning processing DB is disposable."""
     from config import settings as config

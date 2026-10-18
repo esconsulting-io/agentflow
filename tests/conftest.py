@@ -221,6 +221,9 @@ async def _close_loop_bound_test_clients() -> None:
     """Close async clients on the event loop that used them."""
     await _redis_pool.close_shared_redis()
     await _shared_cache.close_shared_cache_clients()
+    vector_module = sys.modules.get("framework.knowledge.vectordb.pgvector_db")
+    if vector_module is not None:
+        await vector_module.close_shared_pools()
     litellm_service = sys.modules.get("framework.llm.litellm_service")
     if litellm_service is not None:
         close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)

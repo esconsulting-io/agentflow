@@ -2440,6 +2440,11 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     agent = await registry.get_agent_by_id(validated_agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_agent_id}' not found")
+    from framework.agents.access import agent_is_accessible
+    from framework.context.tool_context import get_auth_principal
+
+    if not agent_is_accessible(agent.name, get_auth_principal()):
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
     return agent
 
 

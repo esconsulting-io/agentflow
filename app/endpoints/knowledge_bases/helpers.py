@@ -117,11 +117,11 @@ async def knowledge_base_owner_scope_path(
     return selected_path
 
 
-async def selected_knowledge_base_creation_scope(
+async def selected_knowledge_base_operation_scope(
     request: Request,
     current_user: AuthenticatedPrincipal,
 ) -> tuple[tuple[ScopeRef, ...] | None, AuthenticatedPrincipal]:
-    """Verify creation ownership and bind matching budget/runtime context."""
+    """Verify the selected owner and resolve funding for paid KB operations."""
     if getattr(current_user, "token_use", None) == RUNTIME_SESSION_TOKEN_USE:
         return await knowledge_base_owner_scope_path(request, current_user), current_user
     resolved = await _selected_knowledge_base_scope(request, current_user)
@@ -149,7 +149,9 @@ async def selected_knowledge_base_creation_scope(
         provider_id=provider_id,
         scope_path=scope_path,
     ).model_copy(update={"runtime_budget_context": budget_context})
-    return tuple(segment.ref for segment in scope_path.segments), scoped_principal
+    selected_path = tuple(segment.ref for segment in scope_path.segments)
+    request.state._agentflow_kb_selected_scope_path = selected_path
+    return selected_path, scoped_principal
 
 
 async def prepare_knowledge_base_scope_access(
@@ -270,15 +272,20 @@ async def get_authorized_kb_from_database(
     write: bool = False,
     require_available: bool = False,
     metadata_only: bool = False,
+    management: bool = False,
 ) -> KnowledgeBase:
-    """Load a KB and enforce same-tenant owner/public/admin access."""
+    """Enforce same-tenant owner/public/admin access; management reads never initialize an index."""
     if request is _REQUEST_SCOPE_DECISION_REQUIRED:
         raise TypeError("request= must be provided explicitly for knowledge-base authorization")
     if request is not None and not isinstance(request, Request):
         raise TypeError("request= must be a Request or None")
     selected_scope_path = await knowledge_base_owner_scope_path(request, current_user)
     is_admin = await _is_tenant_admin(current_user)
-    if metadata_only:
+    if management:
+        kb = await load_knowledge_base_without_initialization(kb_id, include_unavailable=True, include_empty=True)
+        if kb is None:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    elif metadata_only:
         # Chat preflight authorizes persisted metadata; retrieval owns source resolution.
         kb = await load_knowledge_base_without_initialization(kb_id)
         if kb is None or (not kb.available and not (write or is_admin)):
@@ -309,6 +316,8 @@ async def get_authorized_kb_from_database(
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if require_available and not kb.available:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    if management and not kb.available and not (write or is_admin or kb.created_by_user_id == current_user.user_id):
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if write:
         allowed = (kb.created_by_user_id is not None and kb.created_by_user_id == current_user.user_id) or is_admin
     else:
@@ -334,7 +343,7 @@ async def get_authorized_kb_for_deletion(
     if request is not None and not isinstance(request, Request):
         raise TypeError("request= must be a Request or None")
     selected_scope_path = await knowledge_base_owner_scope_path(request, current_user)
-    kb = await load_knowledge_base_without_initialization(kb_id)
+    kb = await load_knowledge_base_without_initialization(kb_id, include_empty=True)
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     resolved_kb_id = str(getattr(kb, "id", None) or kb_id)

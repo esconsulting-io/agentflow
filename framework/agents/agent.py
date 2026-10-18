@@ -1058,6 +1058,10 @@ class Agent(PromptMixin, Executable):
         dispatch task's agent context. Bind at ``run`` entry so child tools resolve
         the child agent's resources, then restore the caller's context afterward.
         """
+        from framework.agents.access import can_access_admin_agents
+
+        if getattr(type(self), "_admin_only", False) and not can_access_admin_agents(get_auth_principal()):
+            raise PermissionError("Tenant admin permission required for this agent.")
         previous_agent_id = get_agent_id()
         previous_agent_name = get_agent_name()
         self._bind_agent_context()

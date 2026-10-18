@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -31,14 +32,33 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize("method,suffix,status", [("DELETE", "", 200), ("POST", "/override/revert", 409)])
+@pytest.mark.parametrize("revision", ["1", "0", "true", "1.5", "01"])
+async def test_prompt_block_revision_query_accepts_sdk_integer_text_and_rejects_malformed_values(
+    fake_db, monkeypatch, method, suffix, status, revision
+):
+    fake_db.rows["qa_unused"] = _make_prompt_block(name="qa_unused")
+    app = FastAPI()
+    app.include_router(prompt_blocks_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[prompt_blocks_endpoint._require_scoped_prompt_block_admin] = _user
+    monkeypatch.setattr(prompt_blocks_endpoint, "_invalidate_prompt_block_row_state", AsyncMock())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.request(method, f"/api/v1/prompt-blocks/qa_unused{suffix}?expected_revision={revision}")
+    assert response.status_code == (status if revision == "1" else 422), response.text
+    if revision != "1":
+        assert "qa_unused" in fake_db.rows
+
+
 class _FakePromptBlockDB:
     def __init__(self):
         self.rows: dict[str, PromptBlockData] = {}
         self.missing_agent_names: set[str] = set()
         self.integrity_error_names: set[str] = set()
 
-    async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
-        rows = list(self.rows.values())
+    async def list_prompt_blocks(
+        self, agent_name: str | None = None, *, include_body: bool = True
+    ) -> list[PromptBlockData]:
+        rows = [row if include_body else row.model_copy(update={"body": None}) for row in self.rows.values()]
         if agent_name is None:
             return rows
         return [row for row in rows if not row.agents or agent_name in row.agents]
@@ -69,6 +89,7 @@ class _FakePromptBlockDB:
             enabled=kwargs["enabled"],
             created_by_user_id=kwargs["created_by_user_id"],
         )
+        row = row.model_copy(update={"owner_scope": kwargs.get("owner_scope")})
         self.rows[row.name] = row
         return row
 
@@ -814,3 +835,47 @@ async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
 
     assert exc.value.status_code == 400
     assert "local code registration" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_scoped_library_denies_sibling_reads_and_inherited_writes(fake_db):
+    owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
+    row = _make_prompt_block(name="scoped_custom").model_copy(update={"owner_scope": owner})
+    fake_db.rows[row.name] = row
+    account = _user().model_copy(
+        update={
+            "runtime_scope_path": (
+                {"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},
+                {"provider": "test", "scopeType": "account", "scopeId": "account-a"},
+            )
+        }
+    )
+    sibling = _user().model_copy(
+        update={"runtime_scope_path": ({"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},)}
+    )
+    assert (await get_prompt_block(row.name, _current_user=account))["body"] == "body"
+    with pytest.raises(HTTPException) as hidden:
+        await get_prompt_block(row.name, _current_user=sibling)
+    assert hidden.value.status_code == 404
+    names = {block["name"] for block in (await list_prompt_blocks(_current_user=sibling))["blocks"]}
+    assert row.name not in names
+    with pytest.raises(HTTPException) as forbidden:
+        await update_prompt_block(
+            row.name, PromptBlockUpdateRequest(body="changed", expected_revision=1), current_user=account
+        )
+    assert forbidden.value.status_code == 403
+    with pytest.raises(HTTPException) as forbidden_delete:
+        await delete_prompt_block(row.name, expected_revision=1, current_user=account)
+    assert forbidden_delete.value.status_code == 403
+    assert fake_db.rows[row.name].body == "body"
+
+
+@pytest.mark.asyncio
+async def test_creation_uses_authenticated_selected_scope(fake_db):
+    owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
+    user = _user().model_copy(
+        update={"runtime_scope_path": ({"provider": "test", "scopeType": "hq", "scopeId": "hq-a"},)}
+    )
+    result = await create_prompt_block(PromptBlockCreateRequest(name="hq_custom", body="HQ rules"), current_user=user)
+    assert result["owner_scope"] == owner
+    assert fake_db.rows["hq_custom"].owner_scope == owner

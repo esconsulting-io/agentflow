@@ -426,6 +426,7 @@ class ResponseMetadata(TypedDict, total=False):
     _provider_cost_receipt: ProviderCostReceipt
     _provider_generation_id: str
     _provider_request_id: str
+    _provider_response_metadata: dict[str, str]
     _provider_credential_reference: str
     _provider_credential_version_id: str
     _responses_terminal: dict[str, Any]
@@ -1096,6 +1097,16 @@ def _json_safe_provider_usage(value: Any) -> Any | None:
 def _provider_usage_metadata(value: Any) -> dict[str, Any]:
     usage = _json_safe_provider_usage(value)
     return {"provider_usage": usage} if usage is not None else {}
+
+
+def _provider_response_metadata(response: Any) -> dict[str, str]:
+    """Keep observed response identity separate from canonical billing model names."""
+    metadata: dict[str, str] = {}
+    for response_field in ("model", "id"):
+        value = usage_field(response, response_field)
+        if isinstance(value, str) and value:
+            metadata[f"provider_response_{response_field}"] = value
+    return metadata
 
 
 # Large enough that no real provider request is truncated, while still bounding
@@ -4409,7 +4420,6 @@ async def arm_provider_dispatch_accounting(
         event="chat_budget_admission_started",
         data=budget_log_data,
     )
-    from framework.budget.funder_admission import log_unenforced_budget
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_first_use import ensure_runtime_fence
     from framework.budget.funder_runtime import recover_runtime_authority, runtime_authority
@@ -4424,14 +4434,15 @@ async def arm_provider_dispatch_accounting(
                 get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
             )
     except AuthorityUnavailable as exc:
-        if enforce_budget:
-            logger.warning(
-                "Provider budget admission blocked",
-                event="chat_budget_admission_blocked",
-                data={**budget_log_data, "reason": str(exc)},
-            )
-            raise BudgetEnforcementUnavailable(str(exc)) from exc
-        log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
+        # The rollout switch controls caps, not durable accounting. Without
+        # enrollment an uncertain provider outcome cannot retain a hold and
+        # would hard-stop recovery of every paid operation in this pool.
+        logger.warning(
+            "Provider budget admission blocked",
+            event="chat_budget_admission_blocked",
+            data={**budget_log_data, "reason": str(exc)},
+        )
+        raise BudgetEnforcementUnavailable(str(exc)) from exc
     reservations = _budget_reservation_identities(budget_reservations)
     if charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
@@ -4514,60 +4525,53 @@ async def arm_provider_dispatch_accounting(
     ):
         raise LLMUsageAccountingError("Attempt price snapshot identity does not match provider dispatch")
     reservation_estimate = None
-    if admission_fence is not None:
-        from framework.billing.request_price_ceiling import price_request_reservation, request_output_limit
-        from framework.budget.funder_authority import AuthorityUnavailable
+    if price_snapshot is None:
+        raise LLMUsageAccountingError("Provider dispatch requires captured reservation prices")
+    from framework.billing.request_price_ceiling import price_request_reservation, request_output_limit
+    from framework.budget.funder_authority import AuthorityUnavailable
 
-        try:
-            if price_snapshot is None:
-                raise AuthorityUnavailable("Redis admission requires captured request prices")
-            params = request_params if request_params is not None else {}
-            input_tokens = None
-            if price_snapshot.operation == "chat_completion":
-                messages = params.get("messages")
-                if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
-                    raise AuthorityUnavailable("Chat admission requires the assembled request messages")
-                try:
-                    # Count after request assembly/compaction, off the event loop.
-                    # Image estimates must never fetch user URLs during admission.
-                    input_tokens = await asyncio.to_thread(
-                        _litellm_any.token_counter,
-                        model=canonical_model,
-                        messages=messages,
-                        tools=params.get("tools"),
-                        tool_choice=params.get("tool_choice"),
-                        use_default_image_token_count=True,
-                    )
-                except Exception as exc:
-                    raise AuthorityUnavailable("Chat admission could not estimate request input tokens") from exc
-                reservation_estimate = {
-                    "input_tokens": input_tokens,
-                    "output_tokens": request_output_limit(params),
-                }
-            # Always reprice the actual request; an earlier snapshot/hold is not
-            # permission to reuse a different request's estimate.
-            price_snapshot = price_request_reservation(
-                price_snapshot,
-                context_window=get_model_context_window(canonical_model),
-                request_params=params,
-                input_tokens=input_tokens,
-            )
-            reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
-        except AuthorityUnavailable as exc:
-            if enforce_budget:
-                logger.warning(
-                    "Provider budget admission blocked",
-                    event="chat_budget_admission_blocked",
-                    data={**budget_log_data, "reason": str(exc)},
+    try:
+        params = request_params if request_params is not None else {}
+        input_tokens = None
+        if price_snapshot.operation == "chat_completion":
+            messages = params.get("messages")
+            if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
+                raise AuthorityUnavailable("Chat admission requires the assembled request messages")
+            try:
+                # Count after request assembly/compaction, off the event loop.
+                # Image estimates must never fetch user URLs during admission.
+                input_tokens = await asyncio.to_thread(
+                    _litellm_any.token_counter,
+                    model=canonical_model,
+                    messages=messages,
+                    tools=params.get("tools"),
+                    tool_choice=params.get("tool_choice"),
+                    use_default_image_token_count=True,
                 )
-                raise BudgetEnforcementUnavailable(str(exc)) from exc
-            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc), accounting_available=price_snapshot is not None)
-            # An unestimated chat still binds to the healthy authority, holding
-            # only its captured ceiling, so settlement reaches the funder without
-            # the unbound claim that closes the authority for enforced dispatch.
-            reservation_estimate = None
-            if price_snapshot is None:
-                admission_fence = None
+            except Exception as exc:
+                raise AuthorityUnavailable("Chat admission could not estimate request input tokens") from exc
+            reservation_estimate = {
+                "input_tokens": input_tokens,
+                "output_tokens": request_output_limit(params),
+            }
+        # Always reprice the actual request; an earlier snapshot/hold is not
+        # permission to reuse a different request's estimate.
+        price_snapshot = price_request_reservation(
+            price_snapshot,
+            context_window=get_model_context_window(canonical_model),
+            request_params=params,
+            input_tokens=input_tokens,
+        )
+        reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
+    except AuthorityUnavailable as exc:
+        if admission_fence is not None:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "reason": str(exc)},
+            )
+            raise BudgetEnforcementUnavailable(str(exc)) from exc
+        raise LLMUsageAccountingError("Provider dispatch could not capture a spending estimate") from exc
     release_payload = (
         {
             "usage_event_key": usage_event_key,
@@ -4642,13 +4646,6 @@ async def arm_provider_dispatch_accounting(
                 data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
             )
             raise BudgetEnforcementUnavailable(str(exc)) from exc
-    elif not enforce_budget:
-        from framework.budget.funder_admission import claim_unenforced_attempt
-
-        if attempt is None:
-            raise LLMUsageAccountingError("Provider attempt was not durably prepared")
-        async with tenant_context(tenant_id):
-            await claim_unenforced_attempt(get_async_session, attempt)
     logger.info(
         "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
         event="chat_budget_dispatch_permitted",
@@ -5114,7 +5111,7 @@ async def record_raw_chat_completion_usage(
         duration_ms=duration_ms,
         success=success,
         error_type=error_type,
-        metadata={"operation": operation, "stream": False},
+        metadata={"operation": operation, "stream": False, **_provider_response_metadata(response)},
         provider_budget_attempt=provider_budget_attempt,
         budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
@@ -5159,7 +5156,12 @@ async def record_raw_embedding_usage(
     if tenant_id is not None and charge_plan is None:
         raise LLMUsageAccountingError("Successful raw embedding usage requires a captured provider charge plan")
     usage = getattr(response, "usage", None)
-    event_metadata = {"operation": "embedding", **(metadata or {}), **_provider_usage_metadata(usage)}
+    event_metadata = {
+        "operation": "embedding",
+        **(metadata or {}),
+        **_provider_usage_metadata(usage),
+        **_provider_response_metadata(response),
+    }
     usage_fields = ("prompt_tokens", "input_tokens", "total_tokens")
     input_tokens = usage_int(usage, *usage_fields)
     requested_model = requested_model_name or model
@@ -6755,6 +6757,7 @@ class LiteLLMService:
                         "stream": True,
                         **reasoning_fields,
                         **_provider_usage_metadata(provider_usage),
+                        **response_metadata["_provider_response_metadata"],
                     },
                     budget_reservations=budget_reservations if charge_recorded else None,
                     provider_budget_attempt=provider_budget_attempt if charge_recorded else None,
@@ -7048,6 +7051,7 @@ class LiteLLMService:
         """
         if response_metadata is None:
             response_metadata = {}
+        provider_response_metadata = response_metadata.setdefault("_provider_response_metadata", {})
         first_token_time = None
         stream_start = request_start or time.perf_counter()
         stream_iteration_start = time.perf_counter()
@@ -7123,6 +7127,7 @@ class LiteLLMService:
         def _capture_billing_evidence(chunk: Any) -> None:
             nonlocal last_chunk_usage, observed_model, observed_service_tier
             nonlocal provider_reported_service_tier, provider_charge_final
+            provider_response_metadata.update(_provider_response_metadata(chunk))
             usage = usage_field(chunk, "usage")
             if usage:
                 last_chunk_usage = usage
@@ -8846,6 +8851,7 @@ class LiteLLMService:
                                     "stream": False,
                                     **reasoning_fields,
                                     **_provider_usage_metadata(usage),
+                                    **_provider_response_metadata(result),
                                 },
                                 budget_reservations=budget_reservations,
                                 provider_budget_attempt=provider_budget_attempt,
@@ -9544,6 +9550,7 @@ class LiteLLMService:
         model: str,
     ) -> None:
         response_metadata["response_id"] = usage_field(response, "id")
+        response_metadata.setdefault("_provider_response_metadata", {}).update(_provider_response_metadata(response))
         generation_id = _openrouter_generation_id(response)
         if generation_id is not None:
             response_metadata["_provider_generation_id"] = generation_id
@@ -9673,6 +9680,11 @@ class LiteLLMService:
 
         async for event in stream:
             et = _event_type_value(event)
+            response = usage_field(event, "response")
+            if response is not None:
+                response_metadata.setdefault("_provider_response_metadata", {}).update(
+                    _provider_response_metadata(response)
+                )
             if responses_event_heartbeat is not None:
                 responses_event_heartbeat.mark_event_seen(et)
 
@@ -10718,6 +10730,7 @@ class LiteLLMService:
                                     "stream": False,
                                     **reasoning_fields,
                                     **_provider_usage_metadata(usage),
+                                    **_provider_response_metadata(result),
                                 },
                                 budget_reservations=budget_reservations,
                                 provider_budget_attempt=provider_budget_attempt,

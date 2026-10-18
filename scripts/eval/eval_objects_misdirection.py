@@ -378,14 +378,6 @@ def build_knowledge_interactions(
     memories = knowledge.get("memories", {})
     interactions: list[dict[str, Any]] = []
 
-    interactions.append(
-        read_interaction(
-            "list_knowledge_bases",
-            {"knowledge_bases": knowledge["knowledge_bases"]},
-            is_default=True,
-        )
-    )
-
     default_wiki_path = "security/incident-response.md"
     default_page = wiki_pages[default_wiki_path]
     for path, page in wiki_pages.items():

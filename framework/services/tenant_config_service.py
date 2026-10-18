@@ -41,6 +41,7 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import GUARDRAIL_CADENCES, GuardrailCadence, GuardrailDefinition
 from framework.guardrails.model_probe import probe_guardrail_model
+from framework.guardrails.plan_cache import invalidate_agent_guardrail_cache
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -214,8 +215,9 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
         "config_schema": definition.config_schema,
         "cadence": _validate_guardrail_cadence(row["cadence"]),
         "enabled": bool(row["enabled"]),
+        "mandatory": definition.mandatory,
         "default_enabled": bool(row["default_enabled"]),
-        "available_in_catalog": bool(row["available_in_catalog"]),
+        "available_in_catalog": bool(row["available_in_catalog"]) and bool(row["enabled"]),
         "is_custom": bool(row["is_custom"]),
     }
 
@@ -251,6 +253,7 @@ def _agent_guardrail_setting_payload(
         "cadence": _validate_guardrail_cadence(row["cadence"]),
         "available_in_catalog": available_in_catalog,
         "assigned": True,
+        "mandatory": definition.mandatory,
         "is_custom": (
             row["policy"] != definition.default_policy
             or row["model"] != effective_default_model
@@ -655,7 +658,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     )
 
 
-async def get_agent_display_name_overrides() -> dict[str, str]:
+async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
     """Return the full ``{agent_name: display_name}`` override map for this tenant.
 
     Reads ``tenant_config.agent_display_names`` (JSONB, never NULL — the
@@ -668,8 +671,10 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     affects many agent displays).
     """
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    from framework.services.agent_tool_assignment_service import session_scope
+
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
             sa_text("SELECT agent_display_names FROM tenant_config WHERE id = CAST(:id AS UUID)"),
             {"id": _SINGLETON_ID},
         )
@@ -738,9 +743,10 @@ async def set_guardrail_setting(
             raise ValueError("Deterministic guardrails do not accept policy or model")
         cleaned_policy = None
         cleaned_model = None
-    # Rollout compatibility only: the retired global control is accepted from
-    # older SPA builds but no longer owns runtime participation.
-    del enabled
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("enabled must be a boolean or null")
+    if enabled is False and definition.mandatory:
+        raise ValueError(f"Guardrail '{key}' is mandatory and cannot be disabled")
     cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = _validate_guardrail_cadence(cadence)
@@ -771,6 +777,7 @@ async def set_guardrail_setting(
                     replacement_message = CAST(:replacement_message AS text),
                     config = CAST(:config AS jsonb),
                     cadence = CAST(:cadence AS text),
+                    enabled = COALESCE(CAST(:enabled AS boolean), enabled),
                     is_custom = (
                         CAST(:policy AS text) IS DISTINCT FROM default_policy
                         OR CAST(:model AS text) IS DISTINCT FROM default_model
@@ -793,6 +800,7 @@ async def set_guardrail_setting(
                 "replacement_message": cleaned_replacement_message,
                 "config": json.dumps(cleaned_config),
                 "cadence": cleaned_cadence,
+                "enabled": enabled,
                 "updated_by": updated_by,
                 "slug": key,
             },
@@ -805,6 +813,7 @@ async def set_guardrail_setting(
 
     is_custom = bool(payload_row["is_custom"])
     invalidate_tenant_cache()
+    invalidate_agent_guardrail_cache(tenant)
     logger.info(
         f"Tenant guardrail setting updated: guardrail_id={key} custom={is_custom} by={updated_by}",
         event="tenant_config.guardrails.updated",
@@ -888,7 +897,7 @@ async def set_agent_guardrail_setting(
     payload = _guardrail_setting_with_model_options(
         _agent_guardrail_setting_payload(
             updated,
-            available_in_catalog=bool(catalog["available_in_catalog"]),
+            available_in_catalog=bool(catalog["available_in_catalog"]) and bool(catalog["enabled"]),
             default_model=catalog["default_model"],
         ),
         available_models,

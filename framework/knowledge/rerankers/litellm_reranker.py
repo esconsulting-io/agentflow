@@ -1,16 +1,5 @@
 # pyright: reportOptionalIterable=false
-"""
-LiteLLM Reranker - Multi-provider reranking via LiteLLM
-
-Supports multiple reranking providers:
-- Cohere: cohere/rerank-english-v3.0
-- Together AI: together_ai/rerank models
-- Azure AI: azure_ai rerank models
-- NVIDIA: hosted via infinity
-- LiteLLM Proxy: Custom deployments
-
-Replaces the no-op reranker with actual learned reranking.
-"""
+"""Learned reranking through the tenant's exact eligible model and captured prices."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -48,6 +37,7 @@ from framework.llm.litellm_service import (
     record_provider_attempt_failure,
     require_provider_execution_accounting,
 )
+from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL
 from framework.llm.usage_helpers import rerank_input_pricing, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
@@ -61,7 +51,7 @@ class LiteLLMReranker:
     Reranker using LiteLLM's multi-provider rerank API.
 
     Usage:
-        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
+        reranker = LiteLLMReranker(model="cohere/rerank-v4.0-fast")
 
         reranked = await reranker.rerank(
             query="machine learning",
@@ -72,7 +62,7 @@ class LiteLLMReranker:
 
     def __init__(
         self,
-        model: str = "cohere/rerank-english-v3.0",
+        model: str = DEFAULT_RERANKER_MODEL,
         top_n: int = 10,
         return_documents: bool = True,
     ):
@@ -87,15 +77,6 @@ class LiteLLMReranker:
         self.model = model
         self.top_n = top_n
         self.return_documents = return_documents
-
-        # Extract provider for custom_llm_provider parameter
-        self.provider = None
-        if "cohere" in model:
-            self.provider = "cohere"
-        elif "together" in model:
-            self.provider = "together_ai"
-        elif "azure" in model:
-            self.provider = "azure_ai"
 
         logger.debug(f"LiteLLMReranker initialized with model: {model}")
 
@@ -134,7 +115,10 @@ class LiteLLMReranker:
             if charge_plan is not None and charge_plan.rate_card is not None
             else served_model
         )
-        usage = getattr(response, "usage", None) if response is not None else None
+        # LiteLLM preserves Cohere's native meta.billed_units receipt rather
+        # than creating a chat-style usage object.
+        meta = usage_field(response, "meta") if response is not None else None
+        usage = usage_field(meta, "billed_units") if meta is not None else usage_field(response, "usage")
         input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
         search_units = usage_int(usage, "search_units", "search_unit", "num_queries") if usage else 0
         pricing = rerank_input_pricing(accounting_model)
@@ -161,6 +145,16 @@ class LiteLLMReranker:
                 operation="rerank",
             )
         pricing_basis = pricing["basis"] if pricing else "missing"
+        query_priced = pricing_basis == "query" or (
+            charge_plan is not None
+            and charge_plan.rate_card is not None
+            and any(
+                entry.meter == "search_queries"
+                for entry in charge_plan.rate_card.entries_for_model_operation(accounting_model, charge_plan.operation)
+            )
+        )
+        if success and query_priced and search_units <= 0:
+            raise LLMUsageAccountingError("Successful rerank response omitted billable search units")
         if (
             success
             and pricing_basis == "token"
@@ -174,7 +168,7 @@ class LiteLLMReranker:
             cost = Decimal(input_tokens) * pricing["rate"] if input_tokens > 0 else Decimal(0)
         elif pricing and pricing["basis"] == "query":
             # Cohere-style rerank pricing is per query/search unit, not per input token.
-            billable_search_units = search_units or (1 if success else 0)
+            billable_search_units = search_units
             billable_units = billable_search_units
             cost = Decimal(billable_search_units) * pricing["rate"]
         else:
@@ -196,7 +190,7 @@ class LiteLLMReranker:
                 billable_units = input_tokens
             elif "search_queries" in available_meters:
                 card_meter = "search_queries"
-                billable_units = search_units or 1
+                billable_units = search_units
             if card_meter is None:
                 # The captured card prices the requested model but carries no
                 # meter for the one the provider served. The provider was still
@@ -409,7 +403,7 @@ class LiteLLMReranker:
         # LiteLLM rerank accepts either strings or dicts with "text" key
         doc_texts = [doc.content for doc in documents]
 
-        resolved_model = await resolve_tenant_model(tenant_id, self.model)
+        resolved_model = await resolve_tenant_model(tenant_id, self.model, allow_fallback=False)
         resolved_model_name = resolved_model.model
 
         # Keep every post-reservation await inside this block so API-key
@@ -425,6 +419,7 @@ class LiteLLMReranker:
                 "top_n": top_n,
                 "custom_llm_provider": resolved_model_name.split("/", 1)[0],
                 "return_documents": self.return_documents,
+                "num_retries": 0,
             }
 
             try:

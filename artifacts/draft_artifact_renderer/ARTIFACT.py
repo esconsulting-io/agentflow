@@ -28,8 +28,7 @@ from framework.artifacts.custom_renderer import (
     auto_open="on_output",
     display_mode="panel",
     server_managed_state_keys=("saved", "saved_at", "saved_artifact_id"),
-    new_agent_order=20,
-    agent=["ArtifactAuthorAgent"],
+    agent=["ArtifactAuthorAgent", "ResourceAuthorAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:

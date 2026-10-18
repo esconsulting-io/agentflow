@@ -249,7 +249,9 @@ async def _load_knowledge_base(
     )
 
 
-async def load_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBase | None:
+async def load_knowledge_base_without_initialization(
+    kb_id: str, *, include_unavailable: bool = True, include_empty: bool = False
+) -> KnowledgeBase | None:
     """Load persisted KB metadata without registering or initializing its source."""
     import uuid as _uuid
 
@@ -258,12 +260,14 @@ async def load_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBas
     except ValueError:
         return await KnowledgeBase.load_from_database_by_name(
             kb_id,
-            include_unavailable=True,
+            include_unavailable=include_unavailable,
+            include_empty=include_empty,
             metadata_only=True,
         )
     return await KnowledgeBase.load_from_database(
         kb_id,
-        include_unavailable=True,
+        include_unavailable=include_unavailable,
+        include_empty=include_empty,
         metadata_only=True,
     )
 

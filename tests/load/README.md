@@ -97,8 +97,9 @@ tests/load/run_local.sh --enforce-budget
 ```
 
 starts a disposable PostgreSQL and Redis in Docker, the stand-in provider and AgentFlow, seeds the tenant, runs all
-three profiles, and removes what it started. It needs Docker, uv and k6. Extra arguments go to every `run.py run`
-call, and `PROFILES="read_path"` limits which profiles run.
+three profiles, and removes what it started. It initializes reporting coverage and runs the reporting-only worker
+so usage reads remain available across UTC hour boundaries. It needs Docker, uv and k6. Extra arguments go to
+every `run.py run` call, and `PROFILES="read_path"` limits which profiles run.
 
 Isolation does not rest on `DATABASE_URL`: tenant connections, migrations and provisioning each prefer `AURORA_*`
 or `POSTGRES_*` when those are set, and a shell or `.env` may carry them. The wrapper pins all of them, blanks
@@ -106,8 +107,8 @@ cloud credentials and every provider key but the stand-in's, and then runs `dest
 database the same ways the application does and refuses to continue unless each one reaches the container this
 run started.
 
-On exit, including after a failure or Ctrl-C, the containers and their volumes, the stand-in and the server are
-removed. Result files, the dataset manifest and the run's logs (`tests/results/load/logs/<run id>/`) are kept.
+On exit, including after a failure or Ctrl-C, the containers and their volumes, the stand-in, reporting worker and
+server are removed. Result files, the dataset manifest and the run's logs (`tests/results/load/logs/<run id>/`) are kept.
 
 `LOAD_SELF_CHECK=1` also runs `self_check.py`, which proves the harness fails when it should: cancelled and
 wrongly answered chat turns, k6 failures, broken limits, a database destination that is not the disposable one,
@@ -230,6 +231,13 @@ the checkout the runner is started from, so start it from the checkout whose ser
 - `chat_rejected_rate`: turns answered with 503 because streaming or database admission was full.
 - `chat_cancelled_rate`, `chat_wrong_answer_rate`: turns that ended for those reasons.
 
+The load phase defaults to 2 turns/s for 60 seconds. `run_local.sh` takes `LOAD_CHAT_RATE` and
+`LOAD_CHAT_DURATION` to size it to the host: one server process next to PostgreSQL, Redis, the stand-in and k6
+needs the cores for it, and once turns arrive faster than they finish, in-flight turns pile up, preparation and
+first-token times climb from tens of milliseconds to seconds, and some turns end with a database capacity error.
+That is a result about the host, not the commit. The per-turn counts come from the serial phase and are the same
+at any rate.
+
 On a dev-bypass server turns are spread over `--chat-users` identities because streams are capped per user. The
 per-turn counts include about a second of end-of-turn work after the stream closes. OpenRouter models cannot be
 used for this profile: a streamed turn ends in a missing-cost-receipt error.
@@ -287,12 +295,26 @@ import it from the Datadog dashboard list (New Dashboard, Import dashboard JSON)
 `.github/workflows/load-profiles.yml` runs `LOAD_SELF_CHECK=1 run_local.sh --enforce-budget` on pull requests and
 on pushes to the default branch that touch application code, writes a digest to the job summary, and uploads the
 results, dataset manifest and logs as an artifact for every run, including pull requests. It needs no secrets.
+The chat profile runs at 1 turn/s for 120 seconds there (`LOAD_CHAT_RATE`, `LOAD_CHAT_DURATION`): the default
+2-vCPU runner intermittently overloads at 2 turns/s, and the longer phase keeps the same 120 turns.
 Optional repository settings:
 
 | Setting | Purpose |
 | --- | --- |
 | `vars.LOAD_PROFILES_RUNNER` | Runner label, when the default is not available |
+| `vars.LOAD_PROFILES_CHAT_RATE` | Chat turns per second (default `1`); raise it with a larger runner |
 | `vars.LOAD_PROFILES_OVERLAY` | Repo-relative overlay directory, as above |
 | `vars.LOAD_PROFILES_ENVIRONMENT` | `env` tag on Datadog metrics (default `ci`) |
 | `vars.DD_SITE` | Datadog site (default `datadoghq.com`) |
 | `secrets.LOAD_PROFILES_DD_API_KEY` | When set, default-branch runs are sent to Datadog |
+
+The disposable seed includes a database-only retained-source inventory fixture. It exercises
+`GET /api/v1/knowledge-bases/{id}/sources` without embeddings or object-storage calls.
+The fixture is explicitly recorded in the dataset manifest; it does not prove original-file storage.
+Original downloads are provider-bound and validated separately by the original-file API/integration
+suite, rather than treated as an unconfigured route in this database load profile.
+
+The seeded KB catalog and source inventory each have a two-checkout budget: catalog data plus
+one batched agent-assignment lookup, and authorized KB lookup plus one source-inventory query,
+respectively. Both are independent of returned row count. The first local fixture run measured
+two checkouts and two queries for both routes, with all 30 load requests per route successful.

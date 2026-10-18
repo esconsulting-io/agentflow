@@ -36,6 +36,7 @@ class _PrefixHost(PromptMixin):
         self.name = "PrewarmAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
+        self._configured_prompt_cache = {}
         self.config = SimpleNamespace(
             voice="default",
             style="default",
@@ -80,6 +81,49 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     assert '<agent_invocation mode="direct">' in warm_system
     assert real_system.startswith(warm_system)
     assert len(real_system) > len(warm_system)
+
+
+@pytest.mark.asyncio
+async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeypatch) -> None:
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
+
+    host = _PrefixHost()
+    owned = {
+        "name": "role",
+        "type": "static",
+        "enabled": True,
+        "agents": [],
+        "owner_agent_id": host._db_agent_id,
+        "body": "Selected agent role.",
+    }
+    rows = [
+        owned,
+        {**owned, "owner_agent_id": "sibling-id", "body": "Sibling role."},
+        {**owned, "owner_agent_id": None, "body": "Shared role."},
+    ]
+
+    async def load_rows(agent_name, **kwargs):
+        return filter_db_prompt_blocks_for_agent(rows, agent_name, **kwargs)
+
+    async def load_configs(_user_id):
+        return {host._db_agent_id: {"block_ids": ["role"]}}
+
+    monkeypatch.setattr(execution, "load_db_prompt_blocks", load_rows)
+    monkeypatch.setattr(execution, "_load_prompt_configs", load_configs)
+    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
+    static_block("role", "Framework role.", agents=[host.name])
+    context = await execution._build_prewarm_request_context(
+        user_id="user-1",
+        agent_name=host.name,
+        owner_agent_id=host._db_agent_id,
+        budget_context=tenant_budget_context("tenant-x"),
+    )
+    prompt = host._build_system_messages(request_context=context)[0]["content"]
+    assert "Selected agent role." in prompt
+    assert "Sibling role." not in prompt
+    assert "Shared role." not in prompt
+    assert "Framework role." not in prompt
 
 
 class _CaptureLLMService:

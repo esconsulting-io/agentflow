@@ -30,6 +30,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
+from framework.budget.context import BudgetContext
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -542,6 +543,7 @@ async def _schedule_agent_lab_title_generation(
     seed_message: str,
     *,
     user_id: str,
+    budget_context: BudgetContext | None,
 ) -> None:
     if not _agent_lab_should_auto_title(conversation):
         return
@@ -559,7 +561,7 @@ async def _schedule_agent_lab_title_generation(
             return
 
     fire_and_forget(
-        generate_title_background(conversation.id, seed_message),
+        generate_title_background(conversation.id, seed_message, budget_context=budget_context),
         description="generate conversation title",
         on_error=on_error,
     )
@@ -2749,7 +2751,9 @@ async def create_agent_lab_message(
         prompt=request.message,
         stored_responses=stored_response_messages,
     )
-    await _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
+    await _schedule_agent_lab_title_generation(
+        conversation, request.message, user_id=current_user.user_id, budget_context=current_user.runtime_budget_context
+    )
     logger.info(
         f"Created Agent Lab message: {message_id}",
         event="agent_lab_message_created",

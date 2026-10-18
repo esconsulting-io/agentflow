@@ -98,10 +98,10 @@ async def test_search_fails_closed_after_the_selected_embedding_model_changes() 
     kb._indexed_embedding_model = kb._prepared_embedding_model
     selected_model[0] = "openai/text-embedding-3-large"
 
-    with pytest.raises(SearchError, match="out of date for the selected model"):
+    with pytest.raises(SearchError, match="index is out of date or incomplete"):
         await kb.search("what changed?")
 
-    with pytest.raises(SearchError, match="out of date for the selected model"):
+    with pytest.raises(SearchError, match="index is out of date or incomplete"):
         await kb.search("what changed again?")
 
     kb._search_impl = AsyncMock(return_value=[])

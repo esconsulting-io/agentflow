@@ -152,10 +152,7 @@ async def test_custom_artifact_catalog_reads_do_not_repeat_startup_discovery(mon
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
     expected_names = (
-        "draft_artifact_renderer",
         "draft_plan",
-        "draft_skill",
-        "draft_tool",
         "html_canvas",
         "magazine",
         "model_council",

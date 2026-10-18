@@ -16,13 +16,15 @@ import logging
 from time import monotonic
 from typing import Any
 
-from sqlalchemy.exc import SQLAlchemyError
-
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.agents.identity import is_main_agent
-from framework.agents.registry_errors import AgentRegistryUnavailable, TenantRegistryUnavailable
+from framework.agents.registry_errors import (
+    DATABASE_UNAVAILABLE_ERRORS,
+    AgentRegistryUnavailable,
+    TenantRegistryUnavailable,
+)
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
@@ -40,7 +42,7 @@ from framework.services.agent_tool_assignment_service import (
 
 logger = logging.getLogger(__name__)
 
-_DATABASE_UNAVAILABLE_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
+_DATABASE_UNAVAILABLE_ERRORS = DATABASE_UNAVAILABLE_ERRORS
 
 
 @dataclass(frozen=True)
@@ -198,6 +200,11 @@ class DatabaseBackedRegistry:
         """Get the current tenant key for cache scoping."""
         return get_current_tenant() or "_default"
 
+    def cached_performance_stats(self, agent_id: str) -> dict[str, Any] | None:
+        """Inspect process-local statistics without loading or validating a runtime."""
+        agent = self._cache.get(self._tenant_key(), {}).get(agent_id)
+        return agent.get_performance_stats() if agent is not None else None
+
     def _cache_agent_name(self, tenant_key: str, agent: Any) -> None:
         name = getattr(agent, "name", None)
         agent_id = getattr(agent, "id", None)
@@ -330,6 +337,14 @@ class DatabaseBackedRegistry:
                     tenant_key=tenant_key,
                     operation="load_agent_names",
                 ) from exc
+
+    async def ensure_tenant_ready(self) -> None:
+        """Run first-request tenant bootstrap and honor its deferred-retry backoff.
+
+        Metadata reads that bypass the registry call this before opening their
+        own lease. Once the tenant is initialized it is an in-memory check.
+        """
+        await self._ensure_tenant_initialized()
 
     async def initialize(self) -> None:
         """

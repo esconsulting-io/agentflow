@@ -396,6 +396,7 @@ def test_prospective_agent_defaults_are_neutral_composition_plus_global_blocks(r
         "available_artifacts",
         "available_skills",
         "available_wiki",
+        "available_knowledge_bases",
     ]
 
 

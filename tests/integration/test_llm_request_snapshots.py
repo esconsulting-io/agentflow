@@ -19,6 +19,8 @@ fixture, then clears only this module's tables before/after each test.
 from __future__ import annotations
 
 import asyncio
+import base64
+import gzip
 import os
 from types import SimpleNamespace
 
@@ -171,10 +173,35 @@ async def _count_blobs() -> int:
 
 class TestRecordLlmRequestSnapshotHandler:
     @pytest.mark.asyncio
-    async def test_direct_handler_writes_snapshot_and_blobs(self):
+    @pytest.mark.parametrize("with_tools", [False, True])
+    async def test_direct_handler_writes_snapshot_and_blobs(self, with_tools):
         messages = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "Hi"}]
         tools = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
-        await _record_llm_request_snapshot(_payload(messages=messages, tools=tools, capture_reason="verified"))
+        payload = _payload(messages=messages, tools=tools if with_tools else None, capture_reason="verified")
+        db = await get_database()
+        blob_inserts = []
+
+        def capture(_connection, _cursor, statement, _parameters, _context, _executemany):
+            if statement.startswith("INSERT INTO llm_request_blobs"):
+                blob_inserts.append(statement)
+
+        sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            await _record_llm_request_snapshot(payload)
+        finally:
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+        assert len(blob_inserts) == 1
+        async with db.async_session_factory() as session:
+            stored = (await session.execute(sa.text("SELECT hash, content, byte_size FROM llm_request_blobs"))).all()
+        expected = {
+            bytes.fromhex(payload[f"{kind}_hash"]): (
+                base64.b64decode(payload[f"{kind}_blob_b64"]),
+                payload[f"{kind}_byte_size"],
+            )
+            for kind in (["system", "messages", "tools"] if with_tools else ["system", "messages"])
+        }
+        assert {row.hash: (row.content, row.byte_size) for row in stored} == expected
+        assert all(len(gzip.decompress(row.content)) == row.byte_size for row in stored)
 
         rows = await _fetch_snapshots()
         assert len(rows) == 1
@@ -182,12 +209,12 @@ class TestRecordLlmRequestSnapshotHandler:
         assert row["usage_event_key"] == "usage_snap_1"
         assert row["call_id"] == "call_snap_1"
         assert row["system_hash"] is not None
-        assert row["tools_hash"] is not None
+        assert row["tools_hash"] == (bytes.fromhex(payload["tools_hash"]) if with_tools else None)
         assert row["params"] == {"model": "openai/gpt-5.4", "temperature": 1.0}
         assert row["capture_reason"] == "verified"
         assert row["history_scope"] == "conversation"
         # Prefix, exact messages, and tools blobs all landed.
-        assert await _count_blobs() == 3
+        assert await _count_blobs() == (3 if with_tools else 2)
 
     @pytest.mark.asyncio
     async def test_no_tools_leaves_tools_hash_null_and_one_blob(self):

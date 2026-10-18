@@ -1210,6 +1210,7 @@ async def _rebuild_chat_history_for_request(
             conversation_id,
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
+            require_settled=True,
         )
         if cancelled_root_call_ids:
             logger.info(

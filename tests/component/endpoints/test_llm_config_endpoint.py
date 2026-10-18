@@ -26,7 +26,11 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
 )
 from framework.llm.provider_model_access import is_provider_model_access_probe_supported
-from framework.services.bedrock_llm import BEDROCK_DISCOVERED_MODEL_IDS_KEY, BedrockDiscoveredModel
+from framework.services.bedrock_llm import (
+    BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+    BedrockDiscoveredModel,
+    BedrockModelDiscoveryError,
+)
 from framework.services.tenant_llm_service import ResolvedModelPricing
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -50,7 +54,7 @@ def _stub_provider_model_access(monkeypatch):
             for model_id in model_ids
         }
 
-    monkeypatch.setattr(llm, "resolve_provider_model_access", resolve_access)
+    monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", resolve_access)
 
 
 def _build_test_app() -> FastAPI:
@@ -377,8 +381,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -438,8 +441,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 candidate: llm.ProviderModelAccess(
@@ -541,8 +543,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -1476,9 +1477,13 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     )
     assert (unpriced_byo_model["available"], unpriced_byo_model["pricing_mode"]) == (False, "unavailable")
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
-    assert set(actual_agentflow_ids) == expected_model_access_ids | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    assert set(actual_agentflow_ids) == (
+        expected_model_access_ids | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+    )
     assert actual_agentflow_ids == list(
-        dict.fromkeys([*expected_model_access_order, *llm.SUPPORTED_EMBEDDING_MODEL_IDS])
+        dict.fromkeys(
+            [*expected_model_access_order, *llm.SUPPORTED_EMBEDDING_MODEL_IDS, *sorted(llm.SUPPORTED_RERANK_MODEL_IDS)]
+        )
     )
     no_tools_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/example/no-tools"
@@ -1600,7 +1605,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
 
     async def bedrock_access(_tenant_id, *, credential_mode, **_kwargs):
         if titan_access is None:
-            raise llm.BedrockModelDiscoveryError("Provider unavailable")
+            raise BedrockModelDiscoveryError("Provider unavailable")
         return frozenset({titan}) if credential_mode == "platform" and titan_access else frozenset()
 
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(side_effect=bedrock_access)
@@ -1619,7 +1624,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
         }
 
     access_probe = AsyncMock(side_effect=access)
-    monkeypatch.setattr(llm, "resolve_provider_model_access", access_probe)
+    monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", access_probe)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(llm, "get_model_access_catalog_ids", lambda: model_ids)
     monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: (*model_ids, titan))
@@ -1647,7 +1652,10 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     body = response.json()
     platform = {model["id"]: model for model in body["agentflow_catalog_models"]}
     byo = {model["id"]: model for model in body["byo_credential_models"]}
-    assert set(platform) == set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    expected_platform_ids = (
+        set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+    )
+    assert set(platform) == expected_platform_ids
     assert set(byo) == set(model_ids) | {titan}
     assert platform["bedrock/amazon.titan-embed-text-v2:0"]["category"] == "embedding"
     assert platform[titan]["available"] is (titan_access is True)
@@ -1664,7 +1672,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     assert access_probe.await_count == 2
     assert {call.kwargs["credential_mode"] for call in access_probe.await_args_list} == {"platform", "byo"}
     assert {call.kwargs["credential_mode"]: set(call.kwargs["model_ids"]) for call in access_probe.await_args_list} == {
-        "platform": set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+        "platform": expected_platform_ids,
         "byo": set(model_ids) | {titan},
     }
 

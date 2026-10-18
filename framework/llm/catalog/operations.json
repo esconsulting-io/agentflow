@@ -1,7 +1,15 @@
 {
   "schema": "agentflow.operation-prices.v1",
-  "effective_from": "2026-09-22T00:00:00+00:00",
+  "effective_from": "2026-10-10T00:00:00+00:00",
   "models": {
+    "cohere/rerank-v4.0-fast": {
+      "operation": "rerank",
+      "meter": "search_queries",
+      "unit": "query",
+      "unit_size": "1000",
+      "unit_price": "2.00",
+      "source": "https://cohere.com/pricing"
+    },
     "bedrock/amazon.titan-embed-text-v2:0": {
       "operation": "embedding",
       "meter": "input_tokens",

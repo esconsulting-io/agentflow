@@ -37,7 +37,6 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "get_current_conversation_link",
         "get_sub_agent_progress",
         *GOAL_STATE_TOOL_NAMES,
-        "list_knowledge_bases",
         "load_artifact_spec",
         "load_skill",
         "load_wiki",

@@ -87,6 +87,8 @@ _DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents(
 
 
 async def _require_artifact_type_admin(current_user: AuthenticatedPrincipal) -> None:
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for artifact type changes.")
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for artifact type changes."
     )

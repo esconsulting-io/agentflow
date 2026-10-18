@@ -54,6 +54,7 @@ from framework.batch.job_store import (
     refresh_processing_lease,
     release_provider_poll_lease,
     retry_processing_job,
+    run_with_processing_lease,
     run_with_provider_poll_lease,
     save_results,
     verify_provider_poll_ownership,
@@ -83,6 +84,7 @@ from framework.billing.provider_receipts import (
     ProviderCostReceipt,
     xai_batch_cost_receipt,
 )
+from framework.budget.context import BudgetContext, budget_context_scope
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import (
     build_internal_proxy_principal,
@@ -93,6 +95,7 @@ from framework.context.tool_context import (
     set_full_context,
     set_tenant_context,
 )
+from framework.database.base import ConversationData
 from framework.database.connection import (
     get_current_tenant,
     get_database,
@@ -102,6 +105,7 @@ from framework.database.connection import (
 from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_partition import bound_scope_partition
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -1704,6 +1708,7 @@ async def process_async_job(
     conversation_id = request_payload.get("conversation_id")
     agent_id = request_payload.get("agent_id")
     resolved_agent_id: str | None = None
+    conversation: ConversationData | None = None
     if isinstance(agent_id, str) and agent_id:
         if agent_id != agent_id.strip():
             raise ValueError("agent_id cannot include leading or trailing whitespace")
@@ -1732,7 +1737,14 @@ async def process_async_job(
             user_id=resolved_user_id,
         ),
     )
+    partition_binding = contextlib.ExitStack()
     try:
+        # Queued work runs as an internal principal with no request scope. Keep it in the
+        # durable partition of the conversation that queued it, as the originating chat was.
+        if conversation is None and isinstance(conversation_id, str) and conversation_id:
+            conversation = await ConversationService.get_conversation(conversation_id)
+        if conversation is not None:
+            partition_binding.enter_context(bound_scope_partition(conversation.scope_partition_key))
         if operation == "goal_check_now":
             expected_goal_version = request_payload.get("goal_version")
             if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
@@ -1970,6 +1982,7 @@ async def process_async_job(
 
         raise ValueError(f"Unsupported async operation '{operation}'")
     finally:
+        partition_binding.close()
         clear_context()
 
 
@@ -4075,6 +4088,26 @@ async def _finalize_kb_ingest_job(ownership: BatchJobOwnership) -> tuple[int, in
     return completed, errors
 
 
+async def _kb_job_budget_context(
+    *, job_id: str, tenant_id: str, operation: str, request_payload: dict[str, Any]
+) -> BudgetContext:
+    """Restore the verified submission snapshot, never the worker's ambient context."""
+    job = await get_status(job_id)
+    if job is None:
+        raise ValueError("KB job is missing")
+    metadata = job["metadata"]
+    if (
+        metadata["tenant_id"] != tenant_id
+        or metadata["operation"] != operation
+        or metadata["config"]["kb_id"] != request_payload.get("kb_id")
+    ):
+        raise ValueError("KB job metadata does not match the requested operation")
+    try:
+        return BudgetContext.model_validate(metadata.get("budget_context"))
+    except ValidationError as exc:
+        raise ValueError("KB job has no valid trusted funding context") from exc
+
+
 async def process_kb_ingest_job(
     job_id: str,
     request_payload: dict[str, Any],
@@ -4085,7 +4118,15 @@ async def process_kb_ingest_job(
     Each batch_job_item contains an s3_key to ingest into a KB.
     Downloads from S3, chunks, embeds, and stores in pgvector.
     """
+    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
     from framework.knowledge.knowledge_base import KnowledgeBase
+    from framework.knowledge.source_files import (
+        SourceGenerationConflict,
+        SourceIngestItem,
+        SourceProcessingFailure,
+        begin_source_processing,
+        fail_source_processing,
+    )
 
     set_current_tenant(tenant_id)
     set_tenant_context(tenant_id)
@@ -4100,59 +4141,126 @@ async def process_kb_ingest_job(
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role="kb_ingest", stop_event=heartbeat_stop)
 
     try:
-        kb_id = request_payload.get("kb_id")
-        if not kb_id:
-            await mark_failed(ownership, "Missing kb_id in job payload")
-            return
-
-        kb = await KnowledgeBase.load_from_database(kb_id)
-        if not kb:
-            await mark_failed(ownership, f"Knowledge base '{kb_id}' not found")
-            return
-
-        if not kb._initialized:
-            await kb.initialize()
-
-        processed_any = False
-        while True:
-            pending_items = await get_pending_items(job_id, limit=KB_INGEST_FETCH_LIMIT)
-            if not pending_items:
-                if processed_any:
-                    break
-                status_counts = await count_item_statuses(job_id)
-                if status_counts:
-                    completed, errors = await _finalize_kb_ingest_job(ownership)
-                    logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
-                    return
-                await mark_failed(ownership, "KB ingest job has no item checkpoints to process")
+        context = await _kb_job_budget_context(
+            job_id=job_id, tenant_id=tenant_id, operation="kb_ingest", request_payload=request_payload
+        )
+        with budget_context_scope(context):
+            kb_id = request_payload.get("kb_id")
+            if not kb_id:
+                await mark_failed(ownership, "Missing kb_id in job payload")
                 return
-            else:
-                pending_sources = [(item.index, item.data.get("s3_key")) for item in pending_items]
 
-            page_results: list[dict[str, Any]] = []
-            for idx, s3_key in pending_sources:
-                try:
-                    if not isinstance(s3_key, str) or not s3_key.strip():
-                        raise ValueError("Missing s3_key for KB ingest item")
-                    result = await kb.add_content(s3_key=s3_key.strip(), force_reprocess=True)
-                    record = {"index": idx, "success": True, "result": result, "error": None}
-                except Exception as e:
-                    logger.error(f"KB ingest failed for {s3_key}: {e}", exc_info=True)
-                    record = {"index": idx, "success": False, "result": None, "error": str(e)}
-                page_results.append(record)
-                processed_any = True
-                refreshed = await refresh_processing_lease(ownership)
-                if refreshed is None:
-                    logger.info(
-                        "Stopping KB ingest job because the processing lease is no longer active",
-                        extra={"job_id": job_id, "tenant_id": tenant_id},
-                    )
+            kb = await KnowledgeBase.load_from_database(kb_id, include_unavailable=True, include_empty=True)
+            if not kb:
+                await mark_failed(ownership, f"Knowledge base '{kb_id}' not found")
+                return
+
+            if not kb._initialized:
+                await kb.initialize(load_source=False)
+
+            processed_any = False
+            while True:
+                pending_items = await get_pending_items(job_id, limit=KB_INGEST_FETCH_LIMIT)
+                if not pending_items:
+                    if processed_any:
+                        break
+                    status_counts = await count_item_statuses(job_id)
+                    if status_counts:
+                        completed, errors = await _finalize_kb_ingest_job(ownership)
+                        logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
+                        return
+                    await mark_failed(ownership, "KB ingest job has no item checkpoints to process")
                     return
-                ownership = refreshed
-            await save_results(ownership, page_results)
+                source_records = {}
+                if any("source_version" in item.data for item in pending_items):
+                    admitted_items = [
+                        SourceIngestItem.model_validate_json(json.dumps(item.data)) for item in pending_items
+                    ]
+                    versions = [item.source_version for item in admitted_items]
+                    try:
+                        records = await begin_source_processing(
+                            kb_id=uuid.UUID(kb.id),
+                            versions=versions,
+                            processing_fingerprint=build_kb_cache_fingerprint(kb),
+                            job_ownership=ownership,
+                        )
+                    except SourceGenerationConflict as exc:
+                        await fail_source_processing(
+                            kb_id=uuid.UUID(kb.id),
+                            job_ownership=ownership,
+                            failures=[
+                                SourceProcessingFailure(
+                                    document_id=version.document_id,
+                                    generation=version.generation,
+                                    error_message=f"File processing could not start: {redact_text(str(exc))}"[:1000],
+                                )
+                                for version in versions
+                            ],
+                        )
+                        raise
+                    source_records = {item.index: record for item, record in zip(pending_items, records, strict=True)}
+                pending_sources = [
+                    (
+                        item.index,
+                        source_records[item.index].object_key
+                        if item.index in source_records
+                        else item.data.get("s3_key"),
+                    )
+                    for item in pending_items
+                ]
 
-        completed, errors = await _finalize_kb_ingest_job(ownership)
-        logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
+                page_results: list[dict[str, Any]] = []
+                source_failures: list[SourceProcessingFailure] = []
+                for idx, s3_key in pending_sources:
+                    try:
+                        if not isinstance(s3_key, str) or not s3_key.strip():
+                            raise ValueError("Missing s3_key for KB ingest item")
+                        if idx in source_records:
+                            result = await run_with_processing_lease(
+                                kb.process_file_incrementally(
+                                    s3_key=s3_key,
+                                    force_reprocess=True,
+                                    source_record=source_records[idx],
+                                    job_ownership=ownership,
+                                ),
+                                ownership,
+                            )
+                        else:
+                            result = await kb.add_content(s3_key=s3_key, force_reprocess=True)
+                        record = {"index": idx, "success": True, "result": result, "error": None}
+                    except BatchJobClaimLost:
+                        raise
+                    except Exception as e:
+                        safe_error = f"File processing failed: {redact_text(str(e))}"[:1000]
+                        logger.error(f"KB ingest failed for {s3_key}: {safe_error}", exc_info=True)
+                        record = {"index": idx, "success": False, "result": None, "error": safe_error}
+                        if idx in source_records:
+                            source = source_records[idx]
+                            source_failures.append(
+                                SourceProcessingFailure(
+                                    document_id=source.document_id,
+                                    generation=source.generation,
+                                    error_message=safe_error,
+                                )
+                            )
+                    page_results.append(record)
+                    processed_any = True
+                    refreshed = await refresh_processing_lease(ownership)
+                    if refreshed is None:
+                        logger.info(
+                            "Stopping KB ingest job because the processing lease is no longer active",
+                            extra={"job_id": job_id, "tenant_id": tenant_id},
+                        )
+                        return
+                    ownership = refreshed
+                if source_failures:
+                    await fail_source_processing(
+                        kb_id=uuid.UUID(kb.id), failures=source_failures, job_ownership=ownership
+                    )
+                await save_results(ownership, page_results)
+
+            completed, errors = await _finalize_kb_ingest_job(ownership)
+            logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
     except BatchJobClaimLost:
         return
     except Exception as exc:
@@ -4178,6 +4286,8 @@ async def process_kb_index_job(
         "kb_refresh": refresh.process_kb_refresh_job,
         "kb_reindex": refresh.process_kb_reindex_job,
     }[operation]
+    set_current_tenant(tenant_id)
+    set_tenant_context(tenant_id)
     ownership = await mark_processing(job_id)
     if ownership is None:
         logger.info(f"Skipping {operation} job because it is no longer queued", data={"job_id": job_id})
@@ -4185,7 +4295,11 @@ async def process_kb_index_job(
     heartbeat_stop = asyncio.Event()
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=operation, stop_event=heartbeat_stop)
     try:
-        await runner(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
+        context = await _kb_job_budget_context(
+            job_id=job_id, tenant_id=tenant_id, operation=operation, request_payload=request_payload
+        )
+        with budget_context_scope(context):
+            await runner(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
     except BatchJobClaimLost:
         return
     except Exception as exc:

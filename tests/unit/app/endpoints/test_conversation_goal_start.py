@@ -77,7 +77,8 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
         scheduled.append(description)
         tasks.append(asyncio.create_task(coro))
 
-    async def _generate_title_background(conversation_id: str, seed_message: str) -> None:
+    async def _generate_title_background(conversation_id: str, seed_message: str, *, budget_context) -> None:
+        _ = budget_context
         title_requests.append((conversation_id, seed_message))
 
     async def _create_and_enqueue_goal_start_follow_up(*, snapshot: GoalSnapshot, **kwargs: object) -> None:
@@ -230,7 +231,7 @@ async def test_generate_title_background_logs_success(monkeypatch: pytest.Monkey
     monkeypatch.setattr(conversations.title_service, "generate_title", generate_title)
     monkeypatch.setattr(conversations.logger, "info", _info)
 
-    await conversations._generate_title_background("conv_1", "Book a meeting with Contact A")
+    await conversations._generate_title_background("conv_1", "Book a meeting with Contact A", budget_context=None)
 
     generate_title.assert_awaited_once_with("Book a meeting with Contact A", "conv_1", max_length=60)
     assert infos == [

@@ -684,7 +684,8 @@ async def test_partial_stream_records_a_flagged_ceiling_for_the_tokens_produced(
 
     async def _fake_stream():
         yield SimpleNamespace(
-            model="openai/gpt-5.4",
+            model="gpt-5.4-2026-03-05",
+            id="chatcmpl-partial-evidence",
             usage=SimpleNamespace(prompt_tokens=40, completion_tokens=12),
             choices=[SimpleNamespace(delta=SimpleNamespace(content="par"))],
         )
@@ -718,6 +719,8 @@ async def test_partial_stream_records_a_flagged_ceiling_for_the_tokens_produced(
     assert charge.source == "estimated_ceiling"
     assert charge.total > 0
     assert recorded["total_cost_usd"] == charge.total
+    assert recorded["metadata"]["provider_response_model"] == "gpt-5.4-2026-03-05"
+    assert recorded["metadata"]["provider_response_id"] == "chatcmpl-partial-evidence"
 
 
 @pytest.mark.asyncio
@@ -726,7 +729,7 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
 
     async def _fake_stream():
         yield SimpleNamespace(
-            model="openai/gpt-5.4-nano",
+            model="gpt-5.4-nano-2026-03-17",
             choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))],
             _hidden_params={"additional_headers": {"llm_provider-x-litellm-response-cost": "0.0007000000000000000001"}},
         )
@@ -735,6 +738,7 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     service._capture_responses_terminal_metadata(
         SimpleNamespace(
             id="resp-123",
+            model="gpt-5.4-nano-2026-03-17",
             usage=SimpleNamespace(
                 input_tokens=100,
                 output_tokens=20,
@@ -770,6 +774,8 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     assert payload["pricing_basis"]["cost_source"] == "provider_reported_total"
     assert payload["pricing_basis"]["provider_reported_cost_source"] == "response_header"
     assert payload["reasoning_tokens"] == 4
+    assert payload["metadata"]["provider_response_model"] == "gpt-5.4-nano-2026-03-17"
+    assert payload["metadata"]["provider_response_id"] == "resp-123"
     component_total = sum(
         (
             Decimal(str(payload[field]))
@@ -2674,11 +2680,14 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
 
 
 @pytest.mark.asyncio
-async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_canonical_model(service):
+@pytest.mark.parametrize("response_model", ["gpt-5.4-mini-2026-03-17", None])
+async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_canonical_model(service, response_model):
     """Provider-style dated OpenAI model IDs should pass pricing preflight and group usage canonically."""
     from framework.utils.async_tasks import drain_background_tasks
 
     fake_response = SimpleNamespace(
+        model=response_model,
+        id="chatcmpl-snapshot-evidence",
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=1000),
     )
@@ -2735,6 +2744,11 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
     assert payload["provider"] == "openai"
     assert Decimal(payload["total_cost_usd"]) == Decimal("0.005250")
     assert payload["pricing_basis"]["model_name"] == "openai/gpt-5.4-mini"
+    assert payload["metadata"]["provider_response_id"] == "chatcmpl-snapshot-evidence"
+    if response_model is None:
+        assert "provider_response_model" not in payload["metadata"]
+    else:
+        assert payload["metadata"]["provider_response_model"] == response_model
 
 
 @pytest.mark.asyncio

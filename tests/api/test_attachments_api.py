@@ -497,7 +497,9 @@ async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, att
 
 
 async def test_inline_content_disposition_sanitizes_uploaded_filename():
-    header = attachments_endpoints._content_disposition('bad"\r\nX-Evil: 1/../résumé.txt', disposition="inline")
+    from app.endpoints.download_headers import content_disposition
+
+    header = content_disposition('bad"\r\nX-Evil: 1/../résumé.txt', disposition="inline")
 
     assert "\r" not in header
     assert "\n" not in header

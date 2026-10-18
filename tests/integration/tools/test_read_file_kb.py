@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import sys
@@ -100,7 +101,7 @@ async def seeded_kb_with_fake_s3(monkeypatch):
     document_id = f"doc-{uuid.uuid4().hex[:8]}"
     chunk_id = f"chunk-{uuid.uuid4().hex[:8]}"
     agent_id = f"agent-{uuid.uuid4().hex[:8]}"
-    source_file = "uploads/example.md"
+    source_file = "uploads/storage-prefix-example.md"
     s3_key = f"knowledge_bases/{kb_uuid}/example.md"
     body_text = "# Example\nhello from kb"
     body_bytes = body_text.encode("utf-8")
@@ -137,7 +138,7 @@ async def seeded_kb_with_fake_s3(monkeypatch):
                 document_id=document_id,
                 chunk_index=0,
                 content="seeded content",
-                chunk_metadata={"source_file": source_file},
+                chunk_metadata={"source_file": source_file, "file_name": "example.md"},
                 source_file=source_file,
                 s3_key=s3_key,
             )
@@ -195,6 +196,15 @@ async def test_read_file_kb_uri_round_trip(seeded_kb_with_fake_s3):
     assert fixture["kb_id"] in result
     assert fixture["document_id"] in result
     assert fixture["fake_s3"].downloads == [fixture["s3_key"]]
+    citation = json.loads(result.split("**Citation:** ", 1)[1].splitlines()[0])
+    assert citation == {
+        "type": "kb_document",
+        "url": f"kb://{fixture['kb_id']}/{fixture['document_id']}",
+        "file": "example.md",
+        "kb_name": f"test_read_file_kb_{fixture['kb_id'].replace('-', '')[:8]}",
+        "start_line": "1",
+        "end_line": "2",
+    }
 
 
 def _structured_source_bytes(source_name: str) -> tuple[bytes, str]:
@@ -287,6 +297,12 @@ async def test_read_file_kb_uri_pages_without_skipping_content_above_character_c
     assert lines[next_start_line - 1] in second_page
     assert lines[-1] in second_page
     assert "more content available" not in second_page
+    first_citation = json.loads(first_page.split("**Citation:** ", 1)[1].splitlines()[0])
+    second_citation = json.loads(second_page.split("**Citation:** ", 1)[1].splitlines()[0])
+    assert first_citation["start_line"] == "1"
+    assert int(first_citation["end_line"]) == next_start_line - 1
+    assert int(second_citation["start_line"]) == next_start_line
+    assert int(second_citation["end_line"]) == len(lines)
 
 
 async def test_mixed_file_creation_persists_every_uploaded_source(

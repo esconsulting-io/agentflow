@@ -10,12 +10,14 @@ import pytest
 
 from app.endpoints import llm, meta
 from config import settings as config_settings
+from framework.llm import provider_model_access
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
     get_model_access_catalog_ids,
     get_supported_embedding_model_ids,
 )
+from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.services.tenant_llm_service import ResolvedModelPricing, TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -37,7 +39,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", control_url)
     expected_invocable_ids = set(get_agentflow_model_catalog_ids())
     embedding_ids = set(get_supported_embedding_model_ids())
-    expected_visible_ids = set(get_model_access_catalog_ids()) | embedding_ids
+    expected_visible_ids = set(get_model_access_catalog_ids()) | embedding_ids | set(SUPPORTED_RERANK_MODEL_IDS)
     assert expected_invocable_ids
     assert expected_invocable_ids <= expected_visible_ids
 
@@ -62,8 +64,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         }
     )
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -121,7 +122,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         return_value=(tenant_policy, default_agentflow_helper_models())
     )
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(meta, "resolve_provider_model_access", llm.resolve_provider_model_access)
+    monkeypatch.setattr(meta, "resolve_provider_model_access", provider_model_access.resolve_provider_model_access)
     tenant_response = client.get("/api/v1/models")
     assert tenant_response.status_code == 200
     assert current_release_ids.isdisjoint(item["id"] for item in tenant_response.json())
@@ -139,5 +140,8 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     assert {
         item["id"] for item in options_response.json()["agentflow_catalog_models"] if item["category"] == "embedding"
     } == embedding_ids
+    assert {
+        item["id"] for item in options_response.json()["agentflow_catalog_models"] if item["category"] == "rerank"
+    } == set(SUPPORTED_RERANK_MODEL_IDS)
     assert models_ids == expected_invocable_ids
     assert models_ids <= options_ids

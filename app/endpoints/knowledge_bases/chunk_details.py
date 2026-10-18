@@ -21,20 +21,22 @@ async def get_chunk_details(
         if doc is None:
             chunk_details = {
                 "chunk_id": chunk_id,
-                "kb_name": id,
+                "kb_id": kb.id,
+                "kb_name": kb.name,
                 "status": "not_found",
                 "message": f"Chunk with ID '{chunk_id}' not found in knowledge base '{id}'",
             }
         else:
             chunk_details = document_to_chunk(
                 doc,
-                kb_id=str(getattr(kb, "id", id)),
+                kb_id=kb.id,
                 default_source_type=getattr(kb, "source_type", None),
             )
             chunk_details.update(
                 {
                     "chunk_id": chunk_id,
-                    "kb_name": id,
+                    "kb_id": kb.id,
+                    "kb_name": kb.name,
                     "status": "found",
                 }
             )
@@ -42,7 +44,8 @@ async def get_chunk_details(
         logger.warning(f"Error retrieving chunk '{chunk_id}': {e}")
         chunk_details = {
             "chunk_id": chunk_id,
-            "kb_name": id,
+            "kb_id": kb.id,
+            "kb_name": kb.name,
             "status": "error",
             "message": "Error retrieving chunk details",
         }

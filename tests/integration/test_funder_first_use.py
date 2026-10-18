@@ -207,7 +207,7 @@ async def dispatch(context):
 
 
 @pytest.mark.parametrize("enforce", [False, True])
-async def test_redis_initialization_failure_does_not_block_unenforced_chat(monkeypatch, enforce):
+async def test_redis_initialization_failure_blocks_unbound_chat_regardless_of_caps(monkeypatch, enforce):
     from redis.exceptions import ConnectionError
 
     from framework.budget import funder_first_use
@@ -226,18 +226,12 @@ async def test_redis_initialization_failure_does_not_block_unenforced_chat(monke
 
         monkeypatch.setattr(authority.redis, "eval", fail_open)
         context = scope(uuid.uuid4().hex, independent=True)
-        if enforce:
-            with pytest.raises(llm.BudgetEnforcementUnavailable):
-                await dispatch(context)
-        else:
-            attempt = await dispatch(context)
-            await record(attempt)
+        with pytest.raises(llm.BudgetEnforcementUnavailable, match="First-use budget initialization unavailable"):
+            await dispatch(context)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_attempt_bindings")) == 0
-            assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == (
-                0 if enforce else 1
-            )
-            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == (0 if enforce else 1)
+            assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
 
 
 @pytest.mark.parametrize("enforce", [False, True])
@@ -332,12 +326,11 @@ async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch, enfor
             Decimal("1000"),
         )
         await historical_event(sessions, historical, Decimal("0.25"))
-        if enforce:
-            with pytest.raises(llm.BudgetEnforcementUnavailable):
-                await dispatch(context)
-        else:
-            assert await dispatch(context) is not None
+        with pytest.raises(llm.BudgetEnforcementUnavailable, match="Existing accounting requires recovery"):
+            await dispatch(context)
         async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_attempt_bindings")) == 0
             assert (
                 await session.scalar(
                     sa.text("SELECT count(*) FROM funder_authorities WHERE subject_key=:subject"),

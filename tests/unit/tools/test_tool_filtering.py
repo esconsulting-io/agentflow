@@ -23,6 +23,7 @@ from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.tools.tool import Tool
@@ -57,6 +58,7 @@ class TestToolManagerFiltering:
             mock_tool.icon_color = None
             mock_tool.animation_type = None
             mock_tool.runtime_visibility = "always"
+            mock_tool.approval_config = None
             tool_definition = {
                 "type": "function",
                 "function": {
@@ -140,6 +142,30 @@ class TestToolManagerFiltering:
         """Test that unsupported format raises ValueError."""
         with pytest.raises(ValueError, match="Unsupported format"):
             self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="unsupported_format")
+
+    @pytest.mark.parametrize(
+        ("default_enabled", "override_enabled", "expected"),
+        [(False, None, False), (True, None, True), (False, True, True), (True, False, False)],
+    )
+    def test_api_tool_listing_matches_execution_approval_without_changing_shared_default(
+        self, default_enabled: bool, override_enabled: bool | None, expected: bool
+    ):
+        tool = self.mock_tools[0]
+        tool.approval_config = ApprovalConfig(enabled=default_enabled)
+        other_manager = ToolManager("OtherAgent")
+        other_manager.register_tool(tool)
+        if override_enabled is not None:
+            self.tool_manager.set_approval_override(
+                tool.name, ApprovalConfig(enabled=True) if override_enabled else None
+            )
+
+        listed = self.tool_manager.list_tools(format="api")
+        filtered = self.tool_manager.get_filtered_tools(tool_filter=[tool.id], format="api")
+
+        assert listed[0]["requires_approval"] is expected
+        assert filtered[0]["requires_approval"] is expected
+        assert other_manager.list_tools(format="api")[0]["requires_approval"] is default_enabled
+        assert tool.approval_config.enabled is default_enabled
 
 
 @pytest.mark.unit

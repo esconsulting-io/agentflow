@@ -22,7 +22,7 @@ class DraftSkillState(BaseModel):
 
 
 def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) -> str | None:
-    fields = ("name", "description", "tags", "body", "files")
+    fields = ("name", "description", "tags", "required_tools", "frontmatter", "body", "files")
     changed = [field for field in fields if previous.get(field) != updated.get(field)]
     if not changed:
         return None
@@ -49,8 +49,7 @@ def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) 
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
-    new_agent_order=40,
-    agent=["MainAgent"],
+    agent=["ResourceAuthorAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:

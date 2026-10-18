@@ -1044,16 +1044,11 @@ class TestScopedHistoryCaching:
             agent_name=master.name,
         )
 
-        def _scoped_history() -> list[dict[str, object]]:
-            return build_sub_agent_scoped_history(
-                [
-                    _make_part("user", "First question", seq=10, parent_call_id="inv1"),
-                    _make_part("agent_text", "First answer", seq=12, parent_call_id="inv1", call_id="inv1"),
-                ]
-            )
-
-        snapshot = _scoped_history()
-        get_history = AsyncMock(side_effect=lambda **_kwargs: list(snapshot))
+        snapshot_parts = [
+            _make_part("user", "First question", seq=10, parent_call_id="inv1"),
+            _make_part("agent_text", "First answer", seq=12, parent_call_id="inv1", call_id="inv1"),
+        ]
+        get_history = AsyncMock(side_effect=lambda **_kwargs: build_sub_agent_scoped_history(snapshot_parts))
 
         def _fresh_context(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(

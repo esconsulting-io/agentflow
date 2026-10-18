@@ -727,3 +727,21 @@ make doctor
 
 `scripts/migrate_all_databases.sh` remains only as a wrapper around
 `scripts/migrate_tenants.py`.
+
+
+### Measuring pool reuse before changing retention
+
+`agentflow.database.pool.checkout`, `pool.checkin` and `pool.connection_hold_seconds` are emitted by the common
+SQLAlchemy engine layer with either `DB_TENANT_REGISTRY_ENABLED` value. Counts include readiness/background pools;
+checkouts mean leases, whereas `database.connection.opened` means successful physical socket creation. Managed
+admission gauges remain owned by the optional registry. Set `DD_TRACE_ENABLED=true` and a reachable
+DogStatsD agent to collect metrics. Enabling the managed registry is not required for checkout/hold observations.
+
+Compare opens and closes with checkouts, plus hold-time tails under representative mixed traffic. Retaining more
+slots within the same total capacity avoids overflow close/reopen churn, but increases the idle floor across every
+cached tenant engine. Before setting `DB_POOL_SIZE=15, DB_MAX_OVERFLOW=0` instead of `5/10`, verify all replicas and
+processes, warm/cached tenant counts, background/readiness pools, migration/other clients and actual server
+`max_connections` with headroom. A local same-capacity benchmark alone does not justify that fleet setting.
+The benchmark's fleet calculation includes one readiness slot per declared process, in addition to tenant and
+vector pools. Account for migrations and other services through `--other-connections`; these cannot be inferred
+from an application-only benchmark.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 
@@ -89,6 +90,27 @@ async def test_lookup_returns_seeded_reference(seeded_kb_document):
         "source_file": seeded_kb_document["source_file"],
         "s3_key": seeded_kb_document["s3_key"],
     }
+    # Exercise website metadata through actual aggregation rather than a fake
+    # result row that only checked the SQL's spelling.
+    from framework.database.connection import get_async_session
+
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE kb_documents SET chunk_metadata=CAST(:metadata AS jsonb) "
+                "WHERE kb_id=:kb_id AND document_id=:document_id"
+            ),
+            {
+                "kb_id": seeded_kb_document["kb_id"],
+                "document_id": seeded_kb_document["document_id"],
+                "metadata": '{"source_type":"website","file_name":"Original Report.md"}',
+            },
+        )
+        await session.commit()
+    website_reference = await lookup_kb_document_reference(
+        kb_id=seeded_kb_document["kb_id"], document_id=seeded_kb_document["document_id"], file_path=None
+    )
+    assert website_reference == reference | {"source_type": "website", "file_name": "Original Report.md"}
 
 
 async def test_lookup_returns_none_for_unknown_document(seeded_kb_document):
@@ -98,6 +120,51 @@ async def test_lookup_returns_none_for_unknown_document(seeded_kb_document):
         file_path=None,
     )
     assert reference is None
+
+
+@pytest.mark.parametrize("names", [("first.md", "second.md"), (42, 42)])
+async def test_invalid_source_names_do_not_select_an_arbitrary_citation_file(seeded_kb_document, names):
+    from framework.database.connection import get_async_session
+    from framework.database.migration_models import KBDocumentModel
+    from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
+
+    fixture = seeded_kb_document
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE kb_documents SET chunk_metadata=CAST(:metadata AS jsonb) "
+                "WHERE kb_id=:kb_id AND document_id=:document_id"
+            ),
+            {
+                "kb_id": fixture["kb_id"],
+                "document_id": fixture["document_id"],
+                "metadata": json.dumps({"file_name": names[0]}),
+            },
+        )
+        session.add(
+            KBDocumentModel(
+                id=uuid.uuid4().hex,
+                kb_id=uuid.UUID(fixture["kb_id"]),
+                document_id=fixture["document_id"],
+                chunk_index=1,
+                content="Second chunk",
+                source_file=fixture["source_file"],
+                s3_key=fixture["s3_key"],
+                chunk_metadata={"file_name": names[1]},
+            )
+        )
+        await session.commit()
+    with pytest.raises(KBSourceObjectIntegrityError):
+        await lookup_kb_document_reference(kb_id=fixture["kb_id"], document_id=fixture["document_id"], file_path=None)
+    assert (
+        await lookup_kb_document_reference(
+            kb_id=fixture["kb_id"],
+            document_id=fixture["document_id"],
+            file_path=None,
+            source_is_readable=lambda _id, _file: False,
+        )
+        is None
+    )
 
 
 async def test_lookup_returns_none_when_document_id_missing(seeded_kb_document):

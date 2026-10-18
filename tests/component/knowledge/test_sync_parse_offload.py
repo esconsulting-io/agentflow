@@ -29,6 +29,29 @@ from framework.knowledge.sources.xlsx import read_excel
 pytestmark = [pytest.mark.component]
 
 
+@pytest.mark.asyncio
+async def test_html_source_parses_the_complete_document_off_loop(tmp_path, monkeypatch):
+    from framework.knowledge.sources import html_text
+
+    path = tmp_path / "allocation.html"
+    path.write_text(
+        "<body><article><p>First allocation.</p></article><article><p>Final allocation.</p></article></body>"
+    )
+    parse = html_text.extract_html_text
+    parser_threads = []
+
+    def track_parser(*args, **kwargs):
+        parser_threads.append(threading.get_ident())
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(html_text, "extract_html_text", track_parser)
+    content, _ = await html_text.read_html(str(path))
+
+    assert content == "First allocation.\n\nFinal allocation."
+    assert len(parser_threads) == 1
+    assert parser_threads[0] != threading.get_ident()
+
+
 def _make_pdf(path: str) -> None:
     # ``tests/conftest.py`` installs a global PyMuPDF (``fitz``) stub, so the
     # parser under test reads a fixed 1-page "sample text" document regardless

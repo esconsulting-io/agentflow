@@ -38,7 +38,7 @@ async def test_delete_failed_website_kb_does_not_initialize_its_source(monkeypat
     )
 
     assert response.message == f"Knowledge base '{kb.id}' deleted successfully"
-    metadata_loader.assert_awaited_once_with(kb.id, include_unavailable=True, metadata_only=True)
+    metadata_loader.assert_awaited_once_with(kb.id, include_unavailable=True, include_empty=True, metadata_only=True)
     kb.initialize.assert_not_awaited()
     delete_resources.assert_awaited_once_with(kb)
     invalidate_caches.assert_awaited_once_with(tools=False, operation="knowledge base deletion")

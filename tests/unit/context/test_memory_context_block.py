@@ -332,3 +332,19 @@ async def test_memory_content_escapes_wrapper_breakout():
     assert result.count("<agent_core_memory>") == 1
     assert "<\\/user_memory>" in result
     assert "<\\/agent_core_memory>" in result
+
+
+async def test_activated_unscoped_execution_omits_core_memory_without_reading_legacy_rows(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from framework.execution import runtime_partition
+    from framework.prompts.block_registry import PromptBlockEmpty
+
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
+    monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+
+    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        raise AssertionError("activated unscoped execution must not read legacy core memory")
+
+    with patch("framework.memory.memory_service.list_core_memories", new=fake_list), pytest.raises(PromptBlockEmpty):
+        await user_memory_mod.render()

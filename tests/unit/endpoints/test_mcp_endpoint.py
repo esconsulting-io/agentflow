@@ -31,6 +31,45 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = pytest.mark.unit
 
 
+async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioning_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server(auth_type="none", allowed_credential_scopes=("tenant",))
+    sdk_session = AsyncMock()
+    sdk_session.__aenter__.return_value = sdk_session
+    sdk_session.initialize.return_value = SimpleNamespace(
+        serverInfo=SimpleNamespace(name="validation-server", version="1.0"), protocolVersion="2025-11-25"
+    )
+    sdk_session.list_tools.return_value = SimpleNamespace(
+        tools=[
+            SdkTool(name="valid", inputSchema={"type": "object"}),
+            SdkTool(name="bad_input", inputSchema={"type": "array"}),
+            SdkTool(name="bad_output", inputSchema={"type": "object"}, outputSchema={"type": "invalid"}),
+        ]
+    )
+
+    @asynccontextmanager
+    async def _transport(*_args: Any, **_kwargs: Any):
+        yield None, None, None
+
+    persist = AsyncMock(side_effect=AssertionError("invalid catalog must not be saved"))
+    provision = AsyncMock(side_effect=AssertionError("invalid catalog must not be imported or assigned"))
+    monkeypatch.setattr(mcp_client_module, "streamable_http_client", _transport)
+    monkeypatch.setattr(mcp_client_module, "ClientSession", lambda *_args: sdk_session)
+    monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", AsyncMock(return_value=server.endpoint_url))
+    monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
+    monkeypatch.setattr(McpService, "update_server_catalog", persist)
+    monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", provision)
+    async with _client(_principal()) as client:
+        response = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "bad_input" in detail and "inputSchema.type must be 'object'" in detail
+    assert "bad_output" in detail and "outputSchema is not a valid JSON schema" in detail
+    persist.assert_not_awaited()
+    provision.assert_not_awaited()
+
+
 def _principal(
     *,
     principal_type: str = "machine",
@@ -1017,10 +1056,16 @@ async def test_user_mcp_credential_requires_user_principal() -> None:
         (None, None, None),
     ],
 )
+@pytest.mark.parametrize(("operation", "tenant_header"), [("discover", None), ("test", "X-Tenant-Id")])
 async def test_discover_mcp_server_returns_catalog_contract(
-    monkeypatch: pytest.MonkeyPatch, title: str | None, annotation_title: str | None, expected_title: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    title: str | None,
+    annotation_title: str | None,
+    expected_title: str | None,
+    operation: str,
+    tenant_header: str | None,
 ) -> None:
-    server = _server()
+    server = _server(auth_type="none", allowed_credential_scopes=("tenant",), tenant_context_header=tenant_header)
     remote_tool = SdkTool(
         name="insights_sales",
         title=title,
@@ -1036,6 +1081,10 @@ async def test_discover_mcp_server_returns_catalog_contract(
 
     @asynccontextmanager
     async def _transport(*_args: Any, **_kwargs: Any):
+        headers = _kwargs["http_client"].headers
+        assert "Authorization" not in headers
+        if tenant_header:
+            assert headers[tenant_header] == "agentflow"
         yield None, None, None
 
     monkeypatch.setattr(mcp_client_module, "streamable_http_client", _transport)
@@ -1047,7 +1096,7 @@ async def test_discover_mcp_server_returns_catalog_contract(
         return server
 
     async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
-        return _none_credential(server.id)
+        raise AssertionError("No-auth discovery must not look up a credential")
 
     async def _update_catalog(_server_id: str, *, discovery: McpDiscoveryResult, session=None) -> None:
         saved_catalogs.append(discovery.catalog_payload())
@@ -1065,7 +1114,7 @@ async def test_discover_mcp_server_returns_catalog_contract(
     monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
 
     async with _client(_principal()) as client:
-        response = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
+        response = await client.post(f"/api/v1/mcp/servers/{server.id}/{operation}", json={})
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -1076,10 +1125,36 @@ async def test_discover_mcp_server_returns_catalog_contract(
     assert saved_catalogs[0]["tools"][0]["title"] == expected_title
     remote_tool.title = "Refreshed upstream title"
     async with _client(_principal()) as client:
-        refreshed = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
+        refreshed = await client.post(f"/api/v1/mcp/servers/{server.id}/{operation}", json={})
     assert refreshed.status_code == 200, refreshed.text
     assert refreshed.json()["tools"][0]["title"] == "Refreshed upstream title"
     assert refreshed.json()["tools"][0]["tool_digest"] == body["tools"][0]["tool_digest"]
+
+
+@pytest.mark.parametrize("operation", ["discover", "test"])
+async def test_static_header_discovery_still_requires_configured_credentials(
+    monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    server = _server(auth_type="static_headers", allowed_credential_scopes=("tenant",))
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _get_runtime_credential(**_kwargs: Any) -> None:
+        return None
+
+    async def _forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("Authenticated discovery must not contact the server without credentials")
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+    monkeypatch.setattr(McpService, "discover_server", _forbidden)
+
+    async with _client(_principal()) as client:
+        response = await client.post(f"/api/v1/mcp/servers/{server.id}/{operation}", json={})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "MCP tenant credential is not configured for server 'retail_demo'"
 
 
 async def test_get_mcp_server_catalog_returns_persisted_discovery(
@@ -1139,9 +1214,11 @@ async def test_get_mcp_server_catalog_requires_admin(
 
 
 @pytest.mark.parametrize("route", ["discover", "test"])
+@pytest.mark.parametrize("new_tools", [True, False])
 async def test_discover_and_test_provision_missing_tools_to_main_agent(
     monkeypatch: pytest.MonkeyPatch,
     route: str,
+    new_tools: bool,
 ) -> None:
     server = _server()
     discovery = _discovery()
@@ -1161,7 +1238,7 @@ async def test_discover_and_test_provision_missing_tools_to_main_agent(
 
     async def _provision(**kwargs: Any) -> list[str]:
         provision_calls.append(kwargs)
-        return ["mcp_retail_demo_return_policy"]
+        return ["mcp_retail_demo_return_policy"] if new_tools else []
 
     async def _list_imported_tools(_server_id: str) -> list[Any]:
         return [

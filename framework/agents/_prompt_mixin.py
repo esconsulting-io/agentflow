@@ -627,7 +627,7 @@ class PromptMixin:
             agent_prompt_block_overrides = prompt_block_overrides
             # Class role owns target-specific prompt storage/loading. Invocation
             # mode only owns the runtime guidance overlay assembled later.
-            if snapshot is _SNAPSHOT_MISSING and self.role == ExecutionType.SUB_AGENT:
+            if self.role == ExecutionType.SUB_AGENT and (ctx.db_prompt_block_rows or snapshot is _SNAPSHOT_MISSING):
                 if ctx.db_prompt_block_rows:
                     db_prompt_blocks = agent_db_prompt_blocks
                 else:

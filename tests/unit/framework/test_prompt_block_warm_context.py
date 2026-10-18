@@ -278,7 +278,7 @@ async def test_load_db_prompt_blocks_loads_canonical_rows_and_filters_locally(mo
 
     class _FakeDB:
         async def list_prompt_blocks(
-            self, agent_name: str | None = None, *, include_all_owned: bool = False
+            self, agent_name: str | None = None, *, include_all_owned: bool = False, include_previous: bool = True
         ) -> list[PromptBlockData]:
             assert include_all_owned is True
             queried_agent_names.append(agent_name)
@@ -308,7 +308,7 @@ async def test_load_db_prompt_blocks_queries_globally_and_filters_unregistered_r
 
     class _FakeDB:
         async def list_prompt_blocks(
-            self, agent_name: str | None = None, *, include_all_owned: bool = False
+            self, agent_name: str | None = None, *, include_all_owned: bool = False, include_previous: bool = True
         ) -> list[PromptBlockData]:
             assert include_all_owned is True
             queried_agent_names.append(agent_name)
@@ -332,7 +332,7 @@ async def test_prompt_row_edits_reach_the_next_request_without_worker_invalidati
 
     class _FakeDB:
         async def list_prompt_blocks(
-            self, agent_name: str | None = None, *, include_all_owned: bool = False
+            self, agent_name: str | None = None, *, include_all_owned: bool = False, include_previous: bool = True
         ) -> list[PromptBlockData]:
             assert include_all_owned is True
             queried_agent_names.append(agent_name)
@@ -385,7 +385,7 @@ async def test_load_db_prompt_blocks_rejects_malformed_db_rows(
 ) -> None:
     class _FakeDB:
         async def list_prompt_blocks(
-            self, agent_name: str | None = None, *, include_all_owned: bool = False
+            self, agent_name: str | None = None, *, include_all_owned: bool = False, include_previous: bool = True
         ) -> list[PromptBlockData]:
             assert include_all_owned is True
             return [malformed_row]

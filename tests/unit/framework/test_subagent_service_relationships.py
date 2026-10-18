@@ -540,7 +540,7 @@ class _FakeDB:
     async def assign_guardrails_if_absent_in_session(
         self,
         session,
-        agent_id: str,
+        agent_ids: list[str],
         guardrail_ids: list[str],
         *,
         is_active: bool = True,
@@ -549,7 +549,9 @@ class _FakeDB:
         if getattr(self, "fail_guardrail_seed", False):
             raise RuntimeError("simulated guardrail seeding failure")
         if is_active:
-            self.seeded_guardrails.extend((agent_id, guardrail_id) for guardrail_id in guardrail_ids)
+            self.seeded_guardrails.extend(
+                (agent_id, guardrail_id) for agent_id in agent_ids for guardrail_id in guardrail_ids
+            )
 
     async def validate_guardrail_assignments_in_session(
         self,
@@ -1057,8 +1059,8 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
 async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "pii_detection", "id": "uuid-pii", "available_in_catalog": True},
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "pii_detection", "id": "uuid-pii", "enabled": True, "available_in_catalog": True},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = ["roost_open_safety"]
 
@@ -1077,7 +1079,7 @@ async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_h
 async def test_validate_guardrail_ids_rejects_new_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = []
 

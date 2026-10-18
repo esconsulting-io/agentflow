@@ -233,7 +233,6 @@ def cancellation_harness(monkeypatch):
     monkeypatch.setattr(cancellation_endpoints, "get_active_calls", _get_active_calls)
     monkeypatch.setattr(cancellation_endpoints, "cancel_call", _cancel_call)
     monkeypatch.setattr(cancellation_endpoints, "queue_call_cancellation", _queue_call_cancellation)
-    monkeypatch.setattr(cancellation_endpoints, "is_call_active", _is_call_active)
     monkeypatch.setattr(cancellation_endpoints, "wait_for_call_inactive", _wait_for_call_inactive)
     monkeypatch.setattr(cancellation_endpoints, "get_status", _get_status)
     monkeypatch.setattr(cancellation_endpoints, "validate_async_job_access", _validate_async_job_access)

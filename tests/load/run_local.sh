@@ -19,6 +19,8 @@
 #   PROFILES             space-separated profiles to run (default: chat read_path write_path)
 #   LOAD_PG_PORT, LOAD_REDIS_PORT, LOAD_API_PORT, LOAD_STUB_PORT, LOAD_STATSD_PORT
 #   LOAD_TENANT          tenant and database name (default: loadtest)
+#   LOAD_CHAT_RATE       chat turns per second under load (default: run.py's, 2)
+#   LOAD_CHAT_DURATION   length of the chat load phase (default: run.py's, 60s)
 #   LOAD_SELF_CHECK      set to 1 to also run tests/load/self_check.py against the running stack
 #   AGENTFLOW_LOAD_OVERLAY   directory with a fork's own routes, cycles, limits and budgets
 set -euo pipefail
@@ -59,6 +61,7 @@ stop_tree() {
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
+  stop_tree "${REPORTING_PID:-}"
   stop_tree "${API_PID:-}"
   stop_tree "${STUB_PID:-}"
   # -v removes the anonymous data volumes with the containers.
@@ -124,10 +127,28 @@ uv run python tests/load/seed.py --base-url "$BASE_URL" --manifest "$DATASET" >"
   { tail -40 "$LOG_DIR/seed.log"; exit 1; }
 tail -1 "$LOG_DIR/seed.log"
 
+# Reporting reads require published closed-hour coverage. Initialize it before sampling,
+# then keep the reporting-only worker running when a profile crosses a UTC hour boundary.
+uv run python scripts/backfill_usage_summary.py --tenant "$TENANT_NAME" >"$LOG_DIR/reporting-backfill.log" 2>&1 ||
+  { tail -40 "$LOG_DIR/reporting-backfill.log"; exit 1; }
+# Only the API emits the per-request checkout metrics sampled by run.py.
+env -u DD_API_KEY -u DD_APP_KEY DD_TRACE_ENABLED=false \
+  uv run python scripts/run_reporting_worker.py --tenant "$TENANT_NAME" \
+  >"$LOG_DIR/reporting-worker.log" 2>&1 &
+REPORTING_PID=$!
+
 status=0
 for profile in $PROFILES; do
+  kill -0 "$REPORTING_PID" 2>/dev/null || { tail -40 "$LOG_DIR/reporting-worker.log"; exit 1; }
+  # Sizes the chat load phase to the host. The per-turn counts come from the serial phase and do
+  # not depend on it. Given before "$@", so an explicit --rate or --duration still wins.
+  sizing=()
+  if [[ "$profile" == chat ]]; then
+    [[ -z "${LOAD_CHAT_RATE:-}" ]] || sizing+=(--rate "$LOAD_CHAT_RATE")
+    [[ -z "${LOAD_CHAT_DURATION:-}" ]] || sizing+=(--duration "$LOAD_CHAT_DURATION")
+  fi
   uv run python tests/load/run.py run --profile "$profile" --base-url "$BASE_URL" \
-    --statsd-port "$STATSD_PORT" --run-id "$RUN_ID" --dataset "$DATASET" "$@" || status=$?
+    --statsd-port "$STATSD_PORT" --run-id "$RUN_ID" --dataset "$DATASET" ${sizing[@]+"${sizing[@]}"} "$@" || status=$?
 done
 
 if [[ "${LOAD_SELF_CHECK:-}" == "1" ]]; then
