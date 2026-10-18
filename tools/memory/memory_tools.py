@@ -120,7 +120,14 @@ def _validate_memory_id(raw_memory_id: object, *, tool_name: str, source: str) -
 
 
 async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
-    settings = await SettingsService().get_settings(user_id)
+    try:
+        settings = await SettingsService().get_settings(user_id)
+    except SQLAlchemyError:
+        _raise_memory_error(
+            tool_name,
+            "STORAGE_UNAVAILABLE",
+            "Memory settings could not be loaded because of a database error; do not retry in this turn.",
+        )
     if not settings["capabilities"]["memoryEnabled"]:
         _raise_memory_error(tool_name, "MEMORY_DISABLED", "Memory is turned off in the user's settings.")
 

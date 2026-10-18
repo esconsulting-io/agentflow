@@ -118,10 +118,11 @@ def _raise_wiki_error(
 
 
 def _raise_storage_unavailable(tool_name: str, action: str, inputs: dict[str, object]) -> NoReturn:
+    subject = "The wiki pages" if action in {"listed", "searched"} else "The wiki page"
     _raise_wiki_error(
         tool_name,
         "STORAGE_UNAVAILABLE",
-        f"The wiki page could not be {action} because of a database error; do not retry in this turn.",
+        f"{subject} could not be {action} because of a database error; do not retry in this turn.",
         inputs,
     )
 
@@ -274,7 +275,8 @@ async def load_wiki(
     except ValueError as e:
         _raise_wiki_error("load_wiki", "VALIDATION_ERROR", str(e), inputs)
     except SQLAlchemyError:
-        _raise_storage_unavailable("load_wiki", "read", inputs)
+        verb = {"read": "read", "list": "listed", "search": "searched"}[action]
+        _raise_storage_unavailable("load_wiki", verb, inputs)
 
 
 @tool(

@@ -423,6 +423,8 @@ async def test_wiki_storage_failure_and_missing_identity_are_typed(tenant: Tenan
     await tenant.seed_page("home.md", "# Home")
     await tenant.sql("ALTER TABLE wiki_pages RENAME TO wiki_pages_unavailable")
     read = tool_error(await tenant.run(load_wiki, {}))
+    listed = tool_error(await tenant.run(load_wiki, {"action": "list"}))
+    searched = tool_error(await tenant.run(load_wiki, {"action": "search", "query": "Home"}))
     write = tool_error(await tenant.run(write_wiki, {"path": "notes/a.md", "content": "# A"}))
     await tenant.sql("ALTER TABLE wiki_pages_unavailable RENAME TO wiki_pages")
 
@@ -436,7 +438,13 @@ async def test_wiki_storage_failure_and_missing_identity_are_typed(tenant: Tenan
         "The wiki page could not be saved because of a database error; do not retry in this turn.",
         False,
     )
-    assert "SELECT" not in json.dumps(read) + json.dumps(write)
+    for error, verb in ((listed, "listed"), (searched, "searched")):
+        assert error_summary(error) == (
+            "STORAGE_UNAVAILABLE",
+            f"The wiki pages could not be {verb} because of a database error; do not retry in this turn.",
+            False,
+        )
+    assert "SELECT" not in json.dumps([read, write, listed, searched])
 
     clear_context()
     async with tenant_context(tenant.name):
