@@ -135,10 +135,11 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
         scope_partition_key="external:account:sparta",
     )
 
-    matches = await memory_service.recall_archival_matches(
+    recall = await memory_service.recall_archival_matches(
         user_id, "semanticneedle", min_score=0.9, limit=10, partition=partition
     )
-    assert [match.id for match in matches] == [created.id]
+    assert recall.search == "hybrid"
+    assert [match.id for match in recall.matches] == [created.id]
     assert model_policy.await_count == 3  # One policy read per write, batch, or recall, never per row.
     async with database.async_session_factory() as session:
         persisted = (
