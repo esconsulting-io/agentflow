@@ -16,13 +16,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 import json
 from typing import Any
+from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.database.connection import get_database
+from framework.database.connection import _tenant_database_registry, get_database
+from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.prompt_config_service import get_prompt_config_service
@@ -38,6 +41,23 @@ AGENT_ROLE_BLOCKS = {
     "ModelCouncilAgent": "model_council_role",
 }
 GLOBAL_DIRECT_ONLY_BLOCKS = ("soul", "role", "constitution", "action_guidance", "ui_core")
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def disposable_processing_tenant():
+    """Bootstrap system agents only in this module's disposable tenant."""
+    tenant = f"role-prompts-{uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    assert await provisioner.create_database(tenant)
+    try:
+        await provisioner.run_migrations(tenant)
+        yield tenant
+    finally:
+        entry = _tenant_database_registry.detach_for_testing(tenant)
+        if entry is not None:
+            await entry.close()
+        result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+        assert result.database_dropped
 
 
 async def _bootstrap() -> None:

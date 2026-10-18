@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from uuid import uuid4
@@ -11,6 +12,8 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
+
+from framework.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -22,7 +25,7 @@ _ENROLLMENT_HEAD = "0258_funder_enrollment_requests"
 def test_upgrade_head_preserves_skill_metadata_and_pending_enrollment(installed: tuple[str, ...]) -> None:
     admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
     name = f"skill_merge_{uuid4().hex}"
-    admin = sa.create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    provisioner = TenantProvisioner()
     engine = sa.create_engine(admin_url.set(database=name))
     config = Config("alembic.ini")
     config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
@@ -30,8 +33,7 @@ def test_upgrade_head_preserves_skill_metadata_and_pending_enrollment(installed:
     frontmatter = {"license": "MIT", "allowed-tools": ["Read"], "vendor": {"nested": [True, None, 2]}}
     enrollment = {"provider": "default", "subject": "pending-preview-enrollment"}
     try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
+        assert asyncio.run(provisioner.create_database(name)) is True
         for revision in installed:
             command.upgrade(config, revision)
         if installed:
@@ -88,6 +90,5 @@ def test_upgrade_head_preserves_skill_metadata_and_pending_enrollment(installed:
                 )
     finally:
         engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.dispose()
+        result = asyncio.run(provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False))
+        assert result.database_dropped is True

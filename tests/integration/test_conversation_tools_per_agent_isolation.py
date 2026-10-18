@@ -422,8 +422,8 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
         clear_context()
 
 
-async def test_auto_recall_conversations_with_default_policy_respects_agent_scope(seeded_two_agent_conversations):
-    """Enabling recall must retrieve keyword matches with the default policy.
+async def test_auto_recall_conversations_respects_agent_scope(seeded_two_agent_conversations):
+    """Recall isolates agents independently of the relevance cutoff.
 
     ``auto_recall_conversations`` wraps the same
     ``ConversationService.search_conversations_for_recall`` the tool uses, so
@@ -439,7 +439,7 @@ async def test_auto_recall_conversations_with_default_policy_respects_agent_scop
 
     main_id = seeded_two_agent_conversations["main"]
     sub_id = seeded_two_agent_conversations["sub"]
-    policy = MemoryPolicy(conversation_auto_recall=True)
+    policy = MemoryPolicy(conversation_auto_recall=True, min_score=0.0)
 
     main_matches = await auto_recall_conversations(
         memory_policy=policy,

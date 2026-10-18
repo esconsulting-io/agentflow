@@ -146,14 +146,15 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
 
     db = await get_database()
     agent_id = str(uuid4())
+    agent_name = f"BulkDefaults-{agent_id}"
     tools = {f"bulk-tool-{i}": Tool(name=f"bulk-tool-{i}", description="Bulk", func=lambda: None) for i in range(300)}
     monkeypatch.setattr(
         "framework.tools.discovery.import_tool_modules", lambda *_args, **_kwargs: SimpleNamespace(failed_modules={})
     )
     monkeypatch.setattr(tool_registry, "_code_tool_snapshot", lambda: tools)
-    monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {"MainAgent": frozenset(tools)})
+    monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {agent_name: frozenset(tools)})
     async with db.async_session_factory() as session:
-        session.add(Agent(id=agent_id, name="MainAgent", is_system_agent=True))
+        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=True))
         await session.commit()
     statements = []
 

@@ -6,14 +6,13 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import current_auth_principal
+from framework.context.tool_context import current_auth_principal, current_request_cache
 from framework.database.base import PromptBlockReferenced
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
-from framework.utils.shared_cache import SharedCache
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -26,7 +25,7 @@ async def test_scope_survives_database_and_cached_reads_and_delete_rechecks_refe
     global_name = f"global_{suffix}"
     block_name, agent_id = f"scope_{suffix}", f"scope_agent_{suffix}"
     owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
-    cache = SharedCache(cache_name=block_name, ttl_sec=60)
+    cache_token = current_request_cache.set({})
     token = current_auth_principal.set(None)
     statements = []
 
@@ -38,7 +37,6 @@ async def test_scope_survives_database_and_cached_reads_and_delete_rechecks_refe
 
     monkeypatch.setattr(db_blocks, "get_database", get_database)
     monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: block_name)
-    monkeypatch.setattr(db_blocks, "_db_prompt_block_rows_cache", cache)
     try:
         await database.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
         row = await database.create_prompt_block(
@@ -94,13 +92,7 @@ async def test_scope_survives_database_and_cached_reads_and_delete_rechecks_refe
         visible = await db_blocks.load_db_prompt_blocks()
         assert block_name not in {block["name"] for block in visible}
         assert next(block for block in visible if block["name"] == global_name)["body"] == "Tenant-wide instructions"
-        # An older worker can populate the shared cache without ownership fields.
-        # Such rows must be treated as stale, never as tenant-wide grants.
-        cached = await cache.get(f"{block_name}:active")
-        await cache.set(
-            f"{block_name}:active",
-            [{key: value for key, value in block.items() if key != "owner_scope"} for block in cached],
-        )
+        current_request_cache.set({})
         fresh_names = {block["name"] for block in await db_blocks.load_db_prompt_blocks()}
         assert block_name not in fresh_names
         assert global_name in fresh_names
@@ -159,7 +151,7 @@ async def test_scope_survives_database_and_cached_reads_and_delete_rechecks_refe
         current_auth_principal.reset(token)
         if sa.event.contains(database.engine.sync_engine, "before_cursor_execute", capture):
             sa.event.remove(database.engine.sync_engine, "before_cursor_execute", capture)
-        await cache.delete(f"{block_name}:active")
+        current_request_cache.reset(cache_token)
         async with database.async_session_factory() as session:
             await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
             await session.execute(sa.delete(PromptBlock).where(PromptBlock.name.in_([block_name, global_name])))

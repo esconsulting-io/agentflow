@@ -89,6 +89,7 @@ async def test_unenforced_budget_failure_rebuild_retains_outcome_and_allows_embe
                     stream=False,
                     reasoning_effort=None,
                     provider_started=True,
+                    no_spend_proven=False,
                     provider_request_id=None,
                     budget_reservations=None,
                     provider_dispatch_attempt=attempt,
@@ -445,10 +446,8 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
             )
 
 
-async def test_unestimated_chat_keeps_enforced_dispatch_flowing_for_the_tenant(monkeypatch):
-    """Audit D1: with enforcement off, a chat admission cannot estimate (here a provider-native tool)
-    dispatched unbound and moved the tenant's funder authority to rebuilding, refusing every enforced
-    dispatch until recovery rebuilt it. It must bind to the healthy authority and settle through it."""
+async def test_unestimated_chat_rejection_keeps_enforced_dispatch_flowing_for_the_tenant(monkeypatch):
+    """Reject an unsupported billable tool before dispatch without poisoning healthy tenant funding."""
     from config import settings as config
     from framework.budget import funder_runtime
     from framework.llm import litellm_service as llm
@@ -491,7 +490,8 @@ async def test_unestimated_chat_keeps_enforced_dispatch_flowing_for_the_tenant(m
                 )
 
         baseline = await authority_row()
-        unestimated = await dispatch(False, tools=[{"type": "web_search"}])
+        with pytest.raises(llm.BudgetEnforcementUnavailable, match="Provider-native billable tools"):
+            await dispatch(False, tools=[{"type": "web_search"}])
         assert await authority_row() == baseline
         enforced = await dispatch(True)
         async with sessions() as session:
@@ -499,14 +499,12 @@ async def test_unestimated_chat_keeps_enforced_dispatch_flowing_for_the_tenant(m
                 (await session.execute(sa.text("SELECT attempt_id, ceiling_usd FROM funder_attempt_bindings"))).all()
             )
         state = await authority.read(fence)
-        # The unestimated chat holds no invented estimate; the enforced chat is admitted on its own estimate.
-        assert holds[uuid.UUID(unestimated.attempt_id)] == 0
-        assert (state.reserved_usd, state.active_attempts) == (holds[uuid.UUID(enforced.attempt_id)], 2)
+        assert list(holds) == [uuid.UUID(enforced.attempt_id)]
+        assert (state.reserved_usd, state.active_attempts) == (holds[uuid.UUID(enforced.attempt_id)], 1)
         assert state.reserved_usd > 0
-        await record(unestimated)
         await record(enforced)
-        # Settlement applied both charges itself; the delivery lane has nothing left.
+        # Settlement applied the accepted charge; the delivery lane has nothing left.
         state = await authority.read(fence)
-        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.50"), 0, 0)
-        assert await deliver_funder_events(sessions, authority, tenant_id=unestimated.tenant_id) == 0
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 0, 0)
+        assert await deliver_funder_events(sessions, authority, tenant_id=enforced.tenant_id) == 0
         assert await authority_row() == baseline

@@ -10,7 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 import app.endpoints.prompt_blocks as endpoints
-from framework.context.tool_context import current_auth_principal
+from framework.context.tool_context import current_auth_principal, current_request_cache
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
@@ -18,7 +18,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
 from framework.prompts.user_templates import render_runtime_prompt_block_bodies
-from framework.utils.shared_cache import SharedCache
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -42,7 +41,7 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
         tenant_name=tenant,
         token_scopes=["agentflow:admin"],
     ).model_copy(update={"runtime_scope_path": tuple(path)})
-    cache = SharedCache(cache_name=tenant, ttl_sec=60)
+    cache_token = current_request_cache.set({})
     token = current_auth_principal.set(principal)
 
     async def get_database():
@@ -63,7 +62,6 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
     monkeypatch.setattr(endpoints, "record_audit_event", AsyncMock())
     monkeypatch.setattr(db_blocks, "get_database", get_database)
     monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: tenant)
-    monkeypatch.setattr(db_blocks, "_db_prompt_block_rows_cache", cache)
     app = FastAPI()
     app.include_router(endpoints.router, prefix="/api/v1")
     app.dependency_overrides[endpoints._require_scoped_prompt_block_admin] = lambda: principal
@@ -123,7 +121,7 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
                 assert (await client.get(f"/api/v1/prompt-blocks/{name}")).status_code == 404
     finally:
         current_auth_principal.reset(token)
-        await cache.delete(f"{tenant}:active")
+        current_request_cache.reset(cache_token)
         async with database.async_session_factory() as session:
             await session.execute(sa.delete(Agent).where(Agent.id.in_(agent_ids)))
             await session.execute(sa.delete(PromptBlock).where(PromptBlock.name.in_([name, f"bad_{suffix}"])))

@@ -153,6 +153,9 @@ async def test_existing_agent_catalogs_follow_committed_edits_on_warm_workers(ca
     for registry in (local, replica):
         for name in names:
             registry._register(block_registry.prompt_block_registry.get_block(name))
+    from scripts.sync_system_catalog import register_runtime_catalog_modules
+
+    register_runtime_catalog_modules()
     monkeypatch.setattr(block_registry, "prompt_block_registry", local)
     noop_registry = SimpleNamespace(invalidate_cache=AsyncMock())
     noop_tools = SimpleNamespace(invalidate_tenant_state=lambda: None)
