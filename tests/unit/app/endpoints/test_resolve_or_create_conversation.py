@@ -171,12 +171,14 @@ async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_experiment_conversation_rejects_continuation_as_read_only(monkeypatch):
+@pytest.mark.parametrize("experiment_id", [None, "different_eval"])
+async def test_experiment_conversation_rejects_continuation_as_read_only(monkeypatch, experiment_id):
     existing = _conversation(
         id="conv_eval123",
         user_id=canonical_test_user_id("auth0|alice"),
         agent_id="EvaluationJudgeAgent",
         origin_type="experiment",
+        origin_id="eval_current",
     )
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -189,7 +191,8 @@ async def test_experiment_conversation_rejects_continuation_as_read_only(monkeyp
             requested_conversation_id="conv_eval123",
             current_user=_user(),
             agent_id="EvaluationJudgeAgent",
-            origin_type="user_chat",
+            origin_type="experiment",
+            experiment_id=experiment_id,
         )
 
     assert exc.value.status_code == 409

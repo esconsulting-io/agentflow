@@ -817,10 +817,12 @@ async def _resolve_or_create_conversation(
     context_refs: list[dict[str, Any]] | None = None,
     managed_access_grant_sources: frozenset[str] | None = None,
     allow_root_agent_switch: bool = False,
+    experiment_id: str | None = None,
 ) -> ConversationResolveResult:
     """Resolve a conversation handle for a request, creating it when absent.
 
     Continuations require editor access because this path appends a new turn.
+    Only the internal runner may continue an experiment belonging to its trusted experiment_id.
     """
     if requested_conversation_id is not None:
         existing = await ConversationService.get_conversation(
@@ -837,7 +839,9 @@ async def _resolve_or_create_conversation(
             allow_root_agent_switch=allow_root_agent_switch,
         ):
             require_conversation_agent_scope(existing, agent_id)
-        if getattr(existing, "origin_type", None) == EXPERIMENT_ORIGIN_TYPE:
+        if getattr(existing, "origin_type", None) == EXPERIMENT_ORIGIN_TYPE and (
+            experiment_id is None or existing.origin_id != experiment_id
+        ):
             raise conflict_error(
                 error_code=ERROR_CODE_READ_ONLY_CONVERSATION,
                 message=f"Conversation {requested_conversation_id} is read-only.",
@@ -1986,6 +1990,7 @@ async def _resolve_chat_conversation(
     context_refs: Any,
     allow_root_agent_switch: bool,
     tool_preflight: Any,
+    experiment_id: str | None = None,
 ) -> tuple[Any, bool]:
     """Resolve (or create) the turn's conversation, honouring the origin path.
 
@@ -2033,6 +2038,7 @@ async def _resolve_chat_conversation(
         context_refs=context_refs,
         managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         allow_root_agent_switch=allow_root_agent_switch,
+        experiment_id=experiment_id,
     )
     return resolve_result, False
 
@@ -2939,6 +2945,7 @@ async def _chat_with_agent_impl(
             context_refs=context_refs,
             allow_root_agent_switch=allow_root_agent_switch,
             tool_preflight=tool_preflight,
+            experiment_id=experiment_id,
         )
         stamp_preflight("resolve_conversation", step_at)
         is_new_conversation = resolve_result.was_created
