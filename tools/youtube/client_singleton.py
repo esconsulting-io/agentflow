@@ -72,17 +72,23 @@ class YouTubeClient:
 
     async def search_videos(self, *, tool_name: str, query: str, limit: int, order: str) -> list[dict[str, Any]]:
         """Serve a tenant's repeated or concurrent identical search once per TTL_REALTIME (each costs 101 units)."""
+        # A cached public result still requires the workspace's current integration configuration.
+        api_key = await _resolve_api_key(tool_name)
         tenant_id = get_tenant_id() or get_current_tenant()
         if tenant_id is None:
-            return await self._search_videos(tool_name=tool_name, query=query, limit=limit, order=order)
+            return await self._search_videos(
+                tool_name=tool_name, query=query, limit=limit, order=order, api_key=api_key
+            )
         cache_key: SearchCacheKey = (tenant_id, " ".join(query.split()).casefold(), limit, order)
         rows = await _search_results.get_or_load(
-            cache_key, lambda: self._search_videos(tool_name=tool_name, query=query, limit=limit, order=order)
+            cache_key,
+            lambda: self._search_videos(tool_name=tool_name, query=query, limit=limit, order=order, api_key=api_key),
         )
         return [dict(row) for row in rows]
 
-    async def _search_videos(self, *, tool_name: str, query: str, limit: int, order: str) -> list[dict[str, Any]]:
-        api_key = await _resolve_api_key(tool_name)
+    async def _search_videos(
+        self, *, tool_name: str, query: str, limit: int, order: str, api_key: str
+    ) -> list[dict[str, Any]]:
         params = {
             "part": "snippet",
             "q": query,

@@ -595,6 +595,21 @@ async def test_search_youtube_videos_dedupes_identical_searches_within_one_tenan
     assert search_keys == sorted([tenant_key, tenant_b_key])
 
 
+async def test_cached_youtube_search_still_requires_the_current_workspace_key(
+    tenants: tuple[str, str], tenant_key: str, youtube: RecordedYouTube
+) -> None:
+    youtube.reply(200, _recorded("search_pgvector_hnsw_index_date_5.json"))
+    youtube.reply(200, _recorded("videos_pgvector_search_details.json"))
+    arguments = {"query": _unique_query("revoked workspace credential")}
+    assert _final_result(await _run(search_youtube_videos, tenants[0], arguments))["results"]
+    await _delete_key(tenants[0])
+
+    rejected = _error(await _run(search_youtube_videos, tenants[0], arguments))
+
+    assert (rejected["error_type"], rejected["retryable"]) == ("CONFIGURATION_ERROR", False)
+    assert len(youtube.requests) == 2
+
+
 @pytest.mark.real_api
 async def test_list_youtube_videos_live_reads_a_known_video(tenants: tuple[str, str]) -> None:
     """Fails when the live videos.list response no longer projects into the row contract."""

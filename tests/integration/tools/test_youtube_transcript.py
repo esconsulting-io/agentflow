@@ -212,6 +212,30 @@ async def test_get_youtube_transcript_pages_with_the_cursor_without_gaps_or_repe
     assert pages[1]["transcript"].startswith(f"[{pages[0]['next_start_seconds'] // 60:02d}:")
 
 
+@pytest.mark.parametrize("caption_chars", [1500, MAX_YOUTUBE_TRANSCRIPT_CHARS + 1])
+async def test_transcript_never_silently_discards_an_oversized_paragraph(
+    tenant: str, youtube_web: RecordedYouTubeWeb, caption_chars: int
+) -> None:
+    caption = "x" * caption_chars + " END_OF_CAPTION"
+    youtube_web.overrides["timedtext"] = (
+        200,
+        f'<transcript><text start="1.38" dur="16">{caption}</text></transcript>',
+    )
+
+    rejected = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw", "max_chars": 1000}))
+
+    required_chars = len("[00:01] " + caption)
+    if required_chars <= MAX_YOUTUBE_TRANSCRIPT_CHARS:
+        assert rejected["error_type"] == "VALIDATION_ERROR"
+        assert f"max_chars={required_chars}" in rejected["error_message"]
+        page = _final_result(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw", "max_chars": required_chars}))
+        assert page["transcript"] == "[00:01] " + caption
+        assert page["truncated"] is False
+    else:
+        assert rejected["error_type"] == "PROVIDER_ERROR"
+        assert rejected["retryable"] is False
+
+
 async def test_get_youtube_transcript_largest_page_is_cached_and_readable_through_get_cached_result(
     tenant: str,
     youtube_web: RecordedYouTubeWeb,

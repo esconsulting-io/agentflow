@@ -36,6 +36,7 @@ class SingleFlightTtlCache(Generic[K, V]):
         self._name = name
         self._cache: TtlLruCache[K, V] = TtlLruCache(max_entries=max_entries, ttl_seconds=ttl_seconds)
         self._inflight: dict[K, asyncio.Task[V]] = {}
+        self._waiters: dict[asyncio.Task[V], int] = {}
         self._should_cache = should_cache
 
     async def get_or_load(self, key: K, load: Callable[[], Awaitable[V]]) -> V:
@@ -51,7 +52,21 @@ class SingleFlightTtlCache(Generic[K, V]):
             task.add_done_callback(lambda done, key=key: self._finish(key, done))
         else:
             logger.debug(f"{self._name} joined an in-flight load", event=f"{self._name}.inflight_join")
-        return await asyncio.shield(task)
+        self._waiters[task] = self._waiters.get(task, 0) + 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            remaining = self._waiters[task] - 1
+            if remaining:
+                self._waiters[task] = remaining
+            else:
+                del self._waiters[task]
+                if not task.done():
+                    # Keep a shared read alive for other callers, but own and drain work nobody needs.
+                    if self._inflight.get(key) is task:
+                        del self._inflight[key]
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def _load_and_store(self, key: K, load: Callable[[], Awaitable[V]]) -> V:
         value = await load()
