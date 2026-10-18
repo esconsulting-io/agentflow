@@ -55,6 +55,10 @@ class ExtensionRegistry:
             if loaded.descriptor.content_root is not None
         )
 
+    def uses_tenant_chat_settings(self) -> bool:
+        """An installation opts into shared settings when any loaded extension requests it."""
+        return any(loaded.descriptor.tenant_chat_settings for loaded in self.list())
+
     def snapshot(self) -> Mapping[str, LoadedExtension]:
         with self._lock:
             return dict(self._extensions)

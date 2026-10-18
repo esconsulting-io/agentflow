@@ -18,6 +18,21 @@ Catalog icons are provider favicon HTTPS URLs, not generic symbolic icons.
 The public API exposes `catalog_id` as the install slug. It matches the provider slug today, but it remains a catalog
 identifier so future provider variants can be added without overloading installed server IDs.
 
+## Remote schemas and refresh
+
+MCP input fields keep their exact remote JSON names, including leading underscores. Arguments are validated against
+the server's JSON Schema without conversion to Python model fields, type coercion, or injection of optional defaults.
+Discovery rejects an invalid catalog before importing or assigning tools and reports all invalid tools together.
+
+Discovery refresh updates imported input/output schemas and their digests in place. It preserves tool IDs, user labels,
+approval settings, enablement, credential policy, and agent assignments. A server-wide discovery marks missing tools
+unavailable and excludes them from the runtime and Tools catalog; it retains their records so rediscovery can restore
+the same IDs. OAuth discovery merges observed definitions and replaces only the current user's access projection:
+absence from one user's results does not remove another user's tools.
+
+Regression coverage protects underscore fields through execution and approval edits, durable schema reconciliation,
+removed-tool filtering, repeat refresh, concurrent user edits, rollback, and delete/re-add without duplicate tools.
+
 ## Candidate Validation
 
 | Vendor | Official source URLs | Endpoint URL | Transport | Auth type | Fits current models | Secretless smoke test | Risk / read-write notes | Status |

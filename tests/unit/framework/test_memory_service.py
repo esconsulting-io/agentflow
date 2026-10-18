@@ -93,7 +93,7 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "current_runtime_scope_partition", return_value="external:account:athens"),
+        patch.object(memory_service, "current_personal_scope_partition", return_value="external:account:athens"),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
         await memory_service.create_memory("u1", "scoped", "core")
@@ -142,7 +142,7 @@ async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition()
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "current_runtime_scope_partition", return_value="external:account:athens"),
+        patch.object(memory_service, "current_personal_scope_partition", return_value="external:account:athens"),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
         await memory_service.list_memories("u1", partition=partition)
@@ -446,26 +446,38 @@ async def test_apply_memory_operations_add_update_delete():
     mock_inv.assert_called_once_with(user_id="u1")
 
 
-async def test_apply_memory_operations_stamps_conversation_source_and_expiry():
+@pytest.mark.parametrize("count", [1, memory_service.MAX_MEMORY_OPERATIONS])
+async def test_apply_memory_operations_stamps_conversation_source_expiry_and_one_model_per_batch(count):
     mock_db = AsyncMock()
     mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory("launch", kind="archival")])
     valid_until = datetime(2026, 8, 1, tzinfo=timezone.utc)
+    model = "bedrock/amazon.titan-embed-text-v2:0"
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
+        patch.object(
+            memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]] * count)
+        ) as embed,
+        patch.object(memory_service, "resolve_memory_embedding_model", new=AsyncMock(return_value=model)) as resolve,
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
         await memory_service.apply_memory_operations(
             "u1",
-            [MemoryOperation(action="add", kind="archival", content="launch", valid_until=valid_until)],
+            [
+                MemoryOperation(action="add", kind="archival", content=f"launch {i}", valid_until=valid_until)
+                for i in range(count)
+            ],
             source_conversation_id="conv-source",
         )
 
-    mutation = mock_db.apply_memory_operations.await_args.args[1][0]
-    assert mutation.source_conversation_id == "conv-source"
-    assert mutation.valid_until == datetime(2026, 8, 1)
-    assert mutation.content_embedding_model == MEMORY_EMBEDDING_MODEL
+    resolve.assert_awaited_once_with()
+    embed.assert_awaited_once_with([f"launch {i}" for i in range(count)], model=model)
+    mutations = mock_db.apply_memory_operations.await_args.args[1]
+    assert len(mutations) == count
+    for mutation in mutations:
+        assert mutation.source_conversation_id == "conv-source"
+        assert mutation.valid_until == datetime(2026, 8, 1)
+        assert mutation.content_embedding_model == model
 
 
 async def test_apply_memory_operations_rejects_batches_above_safe_cap_before_database_access():
@@ -575,18 +587,20 @@ async def test_apply_memory_operations_rejects_scope_mismatch_before_write():
     mock_db.apply_memory_operations.assert_not_called()
 
 
-async def test_select_archival_candidates_threads_the_pinned_embedding_model():
+async def test_select_archival_candidates_threads_the_captured_embedding_model():
     mock_db = AsyncMock()
     mock_db.select_archival_candidates = AsyncMock(return_value=[])
     with patch.object(memory_service, "get_database", return_value=mock_db):
-        await memory_service.select_archival_candidates("u1", [0.1, 0.2], scope="user", limit=5)
+        await memory_service.select_archival_candidates(
+            "u1", [0.1, 0.2], query_embedding_model="bedrock/amazon.titan-embed-text-v2:0", scope="user", limit=5
+        )
 
     mock_db.select_archival_candidates.assert_awaited_once_with(
         "u1",
         scope="user",
         agent_id=None,
         query_embedding=[0.1, 0.2],
-        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+        query_embedding_model="bedrock/amazon.titan-embed-text-v2:0",
         limit=5,
     )
 
@@ -600,7 +614,7 @@ async def test_recall_archival_threads_embedding_and_min_score_to_db_layer():
     ):
         await memory_service.recall_archival("u1", "acme", agent_id="agent-x", limit=5, min_score=0.1)
 
-    mock_embed.assert_awaited_once_with("acme")
+    mock_embed.assert_awaited_once_with("acme", model=MEMORY_EMBEDDING_MODEL)
     mock_db.recall_archival_memories.assert_awaited_once_with(
         "u1",
         "acme",

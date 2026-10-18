@@ -56,11 +56,13 @@ from framework.llm.model_registry import (
     model_display_sort_key,
     normalize_supported_model_id,
     sort_model_ids_for_display,
+    supports_json_object_response_format,
     supports_json_schema_response_format,
     supports_tools,
     supports_vision,
     validate_json_schema_model_id,
 )
+from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
@@ -118,7 +120,7 @@ _REQUIRED_RATE_CARD_METERS_BY_OPERATION = {
 }
 LLM_KEY_MODES = {"platform", "byo"}
 SUPPORTED_PROVIDER_IDS = frozenset(
-    {"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
+    {"openai", "anthropic", "google", "xai", "cohere", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
 )
 SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 
@@ -161,6 +163,7 @@ def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
 
 
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
+    "cohere": SUPPORTED_RERANK_MODEL_IDS,
     "openai": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openai/")),
     "bedrock": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("bedrock/")),
     "openrouter": frozenset(
@@ -169,7 +172,7 @@ EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
 }
 _PLATFORM_NON_CHAT_MODEL_IDS = frozenset(
     model
-    for model in [*get_supported_model_ids(), DEFAULT_EMBEDDING_MODEL]
+    for model in [*get_supported_model_ids(), *SUPPORTED_RERANK_MODEL_IDS, DEFAULT_EMBEDDING_MODEL]
     if model and get_model_category(model) != "chat"
 )
 __all__ = [
@@ -316,9 +319,20 @@ def resolve_model_access_availability(
     provider_access: "ProviderModelAccess | None" = None,
     require_provider_access: bool = False,
 ) -> ModelAccessAvailability:
-    """Check agent capability and credential access, never price readiness."""
+    """Check capability, credential access, and reviewed non-chat rates without billing I/O."""
     if get_model_category(model_id) == "chat" and not supports_tools(model_id):
         return ModelAccessAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
+    category = get_model_category(model_id)
+    if category in {"embedding", "rerank"} and not requires_exact_provider_cost_receipt(model_id):
+        from framework.billing.code_pricing import code_catalog_rate_card
+        from framework.billing.provider_rate_cards import ProviderRateCardPricingError
+
+        try:
+            code_catalog_rate_card(model=model_id, provider=get_model_provider(model_id), operation=category)
+        except (KeyError, ProviderRateCardPricingError):
+            return ModelAccessAvailability(
+                False, f"No reviewed {category} price is available for this model.", "unavailable"
+            )
     if provider_access is not None and provider_access.accessible is False:
         return ModelAccessAvailability(
             False, provider_access.reason or provider_entitlement_reason(model_id), "unavailable"
@@ -426,7 +440,10 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     model_ids = {
         model
         for model in model_ids
-        if model in SUPPORTED_EMBEDDING_MODEL_IDS or is_model_catalog_candidate(model) or is_catalog_model(model)
+        if model in SUPPORTED_EMBEDDING_MODEL_IDS
+        or model in SUPPORTED_RERANK_MODEL_IDS
+        or is_model_catalog_candidate(model)
+        or is_catalog_model(model)
     }
     return sort_model_ids_for_display(model_ids)
 
@@ -1303,6 +1320,24 @@ class TenantLLMService:
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
+            from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
+
+            model_id = enabled_model_ids[0]
+            if get_model_provider(model_id) == BEDROCK_PROVIDER_ID:
+                accessible_ids = await self.get_bedrock_accessible_model_ids(
+                    tenant_id, model_ids=[model_id], credential_mode=policy_state.mode
+                )
+                access = ProviderModelAccess(accessible=model_id in accessible_ids)
+            else:
+                access_by_model = await resolve_provider_model_access(
+                    tenant_id=tenant_id, model_ids=[model_id], credential_mode=policy_state.mode
+                )
+                access = access_by_model.get(model_id)
+            availability = resolve_model_access_availability(
+                model_id, provider_access=access, require_provider_access=True
+            )
+            if not availability.available:
+                raise ValueError(availability.reason)
             if policy_state.mode == "byo":
                 await self._validate_byo_policy_ready_in_session(
                     session,
@@ -1540,7 +1575,9 @@ class TenantLLMService:
                     continue
                 if not policy.is_model_enabled(model):
                     raise ValueError(f"Model {model!r} is not available for {helper.value!r}.")
-                if helper.requires_structured_output and not supports_json_schema_response_format(model):
+                if helper.requires_json_object and not supports_json_object_response_format(model):
+                    raise ValueError(f"Model {model!r} does not support JSON object responses.")
+                if helper.requires_json_schema and not supports_json_schema_response_format(model):
                     raise ValueError(f"Model {model!r} does not support strict JSON-schema responses.")
 
             await session.execute(
@@ -1626,6 +1663,7 @@ class TenantLLMService:
         allow_fallback: bool = True,
         require_vision: bool = False,
         require_tools: bool = False,
+        require_json_object: bool = False,
         require_json_schema: bool = False,
         effective_policy: TenantModelPolicy | None = None,
     ) -> ResolvedTenantModel:
@@ -1636,6 +1674,7 @@ class TenantLLMService:
             allow_fallback=allow_fallback,
             require_vision=require_vision,
             require_tools=require_tools,
+            require_json_object=require_json_object,
             require_json_schema=require_json_schema,
             effective_policy=effective_policy,
         )
@@ -1691,6 +1730,7 @@ class TenantLLMService:
         allow_fallback: bool = True,
         require_vision: bool = False,
         require_tools: bool = False,
+        require_json_object: bool = False,
         require_json_schema: bool = False,
         effective_policy: TenantModelPolicy | None = None,
     ) -> ResolvedTenantModel:
@@ -1703,6 +1743,8 @@ class TenantLLMService:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
             if require_tools and not supports_tools(requested):
                 raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
+            if require_json_object and not supports_json_object_response_format(requested):
+                raise TenantModelPolicyError(f"Model '{requested}' does not support JSON object responses.")
             if require_json_schema and not supports_json_schema_response_format(requested):
                 raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
             return ResolvedTenantModel(model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset()))
@@ -1729,12 +1771,14 @@ class TenantLLMService:
         )
         requested_supports_vision = not require_vision or self._model_supports_policy_vision(requested)
         requested_supports_tools = not require_tools or supports_tools(requested)
+        requested_supports_json_object = not require_json_object or supports_json_object_response_format(requested)
         requested_supports_json_schema = not require_json_schema or supports_json_schema_response_format(requested)
         if (
             not policy.uses_byo
             and requested_enabled
             and requested_supports_vision
             and requested_supports_tools
+            and requested_supports_json_object
             and requested_supports_json_schema
         ):
             return ResolvedTenantModel(model=requested, policy=policy)
@@ -1745,6 +1789,7 @@ class TenantLLMService:
             and requested_allowed
             and requested_supports_vision
             and requested_supports_tools
+            and requested_supports_json_object
             and requested_supports_json_schema
         ):
             return ResolvedTenantModel(model=requested, policy=policy)
@@ -1758,6 +1803,8 @@ class TenantLLMService:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
             if not requested_supports_tools:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
+            if not requested_supports_json_object:
+                raise TenantModelPolicyError(f"Model '{requested}' does not support JSON object responses.")
             if not requested_supports_json_schema:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
             raise TenantModelPolicyError(
@@ -1788,6 +1835,7 @@ class TenantLLMService:
                 policy.is_model_enabled(candidate)
                 and (not require_vision or self._model_supports_policy_vision(candidate))
                 and (not require_tools or supports_tools(candidate))
+                and (not require_json_object or supports_json_object_response_format(candidate))
                 and (not require_json_schema or supports_json_schema_response_format(candidate))
             ):
                 logger.info(
@@ -1801,6 +1849,7 @@ class TenantLLMService:
             for required, capability in (
                 (require_vision, "vision"),
                 (require_tools, "tool calling"),
+                (require_json_object, "JSON object responses"),
                 (require_json_schema, "strict JSON-schema responses"),
             )
             if required
@@ -1840,7 +1889,8 @@ class TenantLLMService:
         if (
             model is None
             or not policy.is_model_enabled(model)
-            or (helper.requires_structured_output and not supports_json_schema_response_format(model))
+            or (helper.requires_json_object and not supports_json_object_response_format(model))
+            or (helper.requires_json_schema and not supports_json_schema_response_format(model))
         ):
             return None
         return ResolvedTenantModel(model=model, policy=policy)
@@ -2039,23 +2089,26 @@ class TenantLLMService:
                 params.get("aws_session_token") if isinstance(params.get("aws_session_token"), str) else None
             ),
         )
-        cache_owner = resolved.billing_scope_id or tenant_id
-        discovered = await self._bedrock_discovery.discover_cached(
+        cache_owner = f"{resolved.billing_scope_id or tenant_id}:{resolved.credential_version_id}"
+        evidence = await self._bedrock_discovery.discover_evidence(
             cache_owner,
             payload,
             target_model_ids=model_ids,
         )
-        accessible_ids = bedrock_discovered_model_id_set(discovered)
+        accessible_ids = bedrock_discovered_model_id_set(list(evidence.models))
         credential_version_id = resolved.credential_version_id
         if isinstance(credential_version_id, str) and credential_version_id.strip():
-            from framework.llm.provider_model_access import remember_provider_model_access
+            from framework.llm.provider_model_access import remember_target_model_access
 
-            remember_provider_model_access(
+            remember_target_model_access(
                 tenant_id=tenant_id,
                 provider=BEDROCK_PROVIDER_ID,
                 credential_version_id=credential_version_id,
                 credential_mode=credential_mode,
-                model_ids=accessible_ids,
+                checked_model_ids=set(model_ids),
+                available_model_ids=accessible_ids,
+                observed_at=evidence.observed_at,
+                expires_at=evidence.expires_at,
             )
         return frozenset(accessible_ids)
 
@@ -2842,6 +2895,7 @@ async def resolve_tenant_model(
     allow_fallback: bool = True,
     require_vision: bool = False,
     require_tools: bool = False,
+    require_json_object: bool = False,
     require_json_schema: bool = False,
     effective_policy: TenantModelPolicy | None = None,
 ) -> ResolvedTenantModel:
@@ -2852,6 +2906,7 @@ async def resolve_tenant_model(
         allow_fallback=allow_fallback,
         require_vision=require_vision,
         require_tools=require_tools,
+        require_json_object=require_json_object,
         require_json_schema=require_json_schema,
         effective_policy=effective_policy,
     )

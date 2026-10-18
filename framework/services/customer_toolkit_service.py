@@ -7,6 +7,7 @@ import hashlib
 from typing import Any, Literal
 
 import sqlalchemy as sa
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
@@ -31,7 +32,6 @@ from framework.tools.jsdoc_tool_parser import (
 logger = get_logger()
 
 CUSTOMER_TOOLKIT_MODULE_MAX_BYTES = 500_000
-CUSTOMER_TOOLKIT_LIST_PAGE_SIZE = 1000
 CUSTOMER_TOOLKIT_EMPTY_FUNCTION_CODE = ""
 
 
@@ -86,6 +86,7 @@ async def import_customer_toolkit(
     tenant_id: str,
     user_id: str,
     agent_id: str,
+    assign_to_agent: bool = True,
     source: str,
     module_name: str,
     filename: str = "module.ts",
@@ -177,7 +178,8 @@ async def import_customer_toolkit(
                 )
                 status = "created"
             try:
-                await db.assign_tool_to_agent(agent_id, tool_data.id, session=session)
+                if assign_to_agent:
+                    await db.assign_tool_to_agent(agent_id, tool_data.id, session=session)
             except ValueError as exc:
                 raise CustomerToolkitError(str(exc)) from exc
             dependency_updates[tool_spec.name] = configuration["integration_dependencies"]
@@ -204,45 +206,43 @@ async def import_customer_toolkit(
 
 async def list_customer_toolkits() -> list[dict[str, Any]]:
     """List active customer toolkit modules inferred from tool metadata."""
-    rows: list[ToolData] = []
-    offset = 0
-    while True:
-        page = await ToolService.list_tools(include_system=False, limit=CUSTOMER_TOOLKIT_LIST_PAGE_SIZE, offset=offset)
-        rows.extend(page)
-        if len(page) < CUSTOMER_TOOLKIT_LIST_PAGE_SIZE:
-            break
-        offset += CUSTOMER_TOOLKIT_LIST_PAGE_SIZE
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                "SELECT id::text AS id, name, extra_metadata AS metadata FROM tools "
+                "WHERE source = :source AND is_active = true ORDER BY created_at DESC"
+            ),
+            {"source": TOOLKIT_TOOL_SOURCE},
+        )
+        rows = result.mappings().all()
 
-    module_rows: dict[str, list[ToolData]] = {}
+    module_rows: dict[str, list[RowMapping]] = {}
     for tool in rows:
-        if tool.source != TOOLKIT_TOOL_SOURCE:
-            continue
-        metadata = tool.metadata or {}
+        metadata = tool["metadata"] or {}
         module_name = metadata.get("module_name")
         if not isinstance(module_name, str) or not module_name:
-            raise CustomerToolkitError(f"Toolkit tool '{tool.name}' is missing canonical module_name metadata")
+            raise CustomerToolkitError(f"Toolkit tool '{tool['name']}' is missing canonical module_name metadata")
         module_rows.setdefault(module_name, []).append(tool)
 
     modules: dict[str, dict[str, Any]] = {}
     for module_name, tools in module_rows.items():
-        if any(not is_tool_exposed_in_catalog(tool.name) for tool in tools):
+        if any(not is_tool_exposed_in_catalog(tool["name"]) for tool in tools):
             continue
-        first_metadata = tools[0].metadata or {}
-        entry = modules.setdefault(
-            module_name,
-            {
-                "module_name": module_name,
-                "sha256": first_metadata.get("module_sha256"),
-                "s3_key": first_metadata.get("module_s3_key"),
-                "tools": [],
-            },
-        )
+        first_metadata = tools[0]["metadata"] or {}
+        entry = {
+            "module_name": module_name,
+            "sha256": first_metadata.get("module_sha256"),
+            "s3_key": first_metadata.get("module_s3_key"),
+            "tools": [],
+        }
+        modules[module_name] = entry
         for tool in tools:
-            metadata = tool.metadata or {}
+            metadata = tool["metadata"] or {}
             entry["tools"].append(
                 {
-                    "name": tool.name,
-                    "id": tool.id,
+                    "name": tool["name"],
+                    "id": tool["id"],
                     "export_name": metadata.get("export_name"),
                     "revision": int(metadata.get("version") or 1),
                 }

@@ -25,7 +25,8 @@ from framework.llm.provider_model_access import (
     ProviderModelAccess,
     _provider_model_access_cache,
     _provider_model_access_inflight,
-    remember_provider_model_access,
+    _target_model_access_cache,
+    remember_target_model_access,
     resolve_provider_model_access,
 )
 from framework.services.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
@@ -55,9 +56,11 @@ def _credentials(version: str = "credential-v1") -> ResolvedLiteLLMCredentials:
 @pytest.fixture(autouse=True)
 def _clear_provider_model_access_state() -> None:
     _provider_model_access_cache.clear()
+    _target_model_access_cache.clear()
     _provider_model_access_inflight.clear()
     yield
     _provider_model_access_cache.clear()
+    _target_model_access_cache.clear()
     _provider_model_access_inflight.clear()
 
 
@@ -146,12 +149,15 @@ async def test_dispatch_is_refused_before_the_provider_call_when_the_probe_exclu
 @pytest.mark.asyncio
 async def test_exact_bedrock_profile_inventory_feeds_the_cache_only_dispatch_gate() -> None:
     service = TenantLLMService()
-    remember_provider_model_access(
+    remember_target_model_access(
         tenant_id="tenant-a",
         provider="bedrock",
         credential_version_id="credential-v1",
         credential_mode="platform",
-        model_ids={"bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"},
+        checked_model_ids={_BEDROCK_PROFILE},
+        available_model_ids=set(),
+        observed_at=time.monotonic(),
+        expires_at=time.monotonic() + 30,
     )
 
     with (

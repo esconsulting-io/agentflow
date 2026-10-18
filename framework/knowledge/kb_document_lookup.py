@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
+from framework.knowledge.source_text import validate_source_text
 
 
 async def lookup_kb_document_reference(
@@ -12,6 +16,7 @@ async def lookup_kb_document_reference(
     kb_id: str,
     document_id: str | None,
     file_path: str | None,
+    source_is_readable: Callable[[str, str], bool] | None = None,
 ) -> dict[str, str] | None:
     """Resolve a KB document reference from indexed document metadata."""
     if not document_id:
@@ -32,7 +37,19 @@ async def lookup_kb_document_reference(
                        END AS s3_key,
                        MAX(NULLIF(chunk_metadata->>'source_type', '')) AS source_type,
                        MAX(NULLIF(chunk_metadata->>'media_type', '')) AS media_type,
-                       MAX(NULLIF(chunk_metadata->>'content_type', '')) AS content_type
+                       MAX(NULLIF(chunk_metadata->>'content_type', '')) AS content_type,
+                       MIN(NULLIF(chunk_metadata->>'file_name', '')) AS file_name,
+                       COUNT(DISTINCT NULLIF(chunk_metadata->>'file_name', '')) AS file_name_variants,
+                       BOOL_OR(chunk_metadata ? 'file_name'
+                         AND jsonb_typeof(chunk_metadata->'file_name') NOT IN ('string', 'null')) AS invalid_file_name,
+                       MAX((chunk_metadata->'kb_source_text')::text) AS source_text,
+                       COUNT(DISTINCT chunk_metadata->'kb_source_text')
+                         + CASE WHEN BOOL_OR(chunk_metadata->'kb_source_text' IS NULL) THEN 1 ELSE 0 END
+                         AS source_text_variants,
+                       BOOL_OR(chunk_metadata ? 'image_text') AS has_image_text,
+                       COUNT(DISTINCT (s3_key, file_hash, chunk_metadata->>'kb_cache_fingerprint')) AS originals,
+                       MIN(file_hash) AS original_sha256,
+                       MIN(chunk_metadata->>'kb_cache_fingerprint') AS processing_fingerprint
                 FROM kb_documents
                 WHERE kb_id = :kb_id AND document_id = :document_id
                 GROUP BY document_id
@@ -56,6 +73,24 @@ async def lookup_kb_document_reference(
         "source_file": source_file,
         "s3_key": s3_key,
     }
+    if source_is_readable is not None and not source_is_readable(reference["document_id"], source_file):
+        return None
+    if mapping["invalid_file_name"] or mapping["file_name_variants"] > 1:
+        raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="invalid_metadata")
+    if mapping["file_name"] is not None:
+        reference["file_name"] = mapping["file_name"]
+    if mapping.get("source_text") is not None or mapping.get("has_image_text"):
+        if mapping["source_text"] is None or mapping["source_text_variants"] != 1 or mapping["originals"] != 1:
+            raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="invalid_metadata")
+        source_text = validate_source_text(
+            mapping["source_text"],
+            kb_id=kb_id,
+            document_id=document_id,
+            original_key=s3_key,
+            original_sha256=mapping["original_sha256"],
+            processing_fingerprint=mapping["processing_fingerprint"],
+        )
+        reference["source_text"] = source_text.model_dump_json()
     source_type = str(mapping.get("source_type") or "")
     if source_type:
         reference["source_type"] = source_type

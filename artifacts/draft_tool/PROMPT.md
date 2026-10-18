@@ -14,6 +14,18 @@ schema in `args_schema`; do not duplicate the argument contract in JSDoc or expo
 or other variables from `function_code`. Do not use permission labels such as
 `read_only` or `workspace_write`.
 
+## Runtime dependencies
+
+Drafts run in a restricted Deno sandbox. External bare-package, `npm:`, `jsr:`, `node:`, `http:`, and `https:` imports
+are prohibited, including dynamic imports. The only bundled SDK is `@agentflow/sandbox`, exporting `integration`
+for saved API integrations. A chat draft has no supporting files, so do not use relative imports or invent SDK
+exports/subpaths. Keep other helpers inline and unexported; do not assume Node, browser DOM/Canvas, or image packages
+are available. Do not install packages or fetch/evaluate dependency code to bypass these limits.
+
+Before emitting, check that the requested behavior can be implemented with these capabilities. If it cannot,
+explain the missing capability and ask for an acceptable alternative or a supported saved API integration instead
+of emitting an unusable draft. Preserve the requested output format unless the user agrees to change it.
+
 Emit one draft only. Revise the same artifact id when the user asks for changes. Never claim the tool has been saved;
 registration happens only when the user explicitly selects Save tool.
 

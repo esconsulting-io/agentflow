@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -84,6 +85,70 @@ async def _seed(
     operations: list[MemoryMutationData],
 ) -> list[MemoryData]:
     return await database.apply_memory_operations(user_id, operations)
+
+
+async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partition(
+    memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native Titan vectors persist and search without mixing OpenAI or sibling rows."""
+    from framework.memory import embedding
+    from framework.memory.memory_service import MemoryScopePartition
+
+    database, user_id = memory_case.database, memory_case.user_id
+    titan = "bedrock/amazon.titan-embed-text-v2:0"
+    model_policy = AsyncMock(return_value=SimpleNamespace(model=titan))
+    monkeypatch.setattr(embedding, "resolve_tenant_model", model_policy)
+    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+
+    async def documents(_self, contents):
+        return [[1.0, 0.0] + [0.0] * 1022 for _ in contents]
+
+    monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", documents)
+    monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_query", AsyncMock(return_value=[1.0] + [0.0] * 1023))
+    partition = MemoryScopePartition("external:account:athens")
+    created = await memory_service.create_memory(user_id, "initial fact", "archival", partition=partition)
+    await memory_service.apply_memory_operations(
+        user_id,
+        [MemoryOperation(action="update", id=created.id, scope="user", content="updated fact")],
+        partition=partition,
+    )
+    await database.create_memory(
+        user_id,
+        "user",
+        None,
+        "archival",
+        "other embedding space",
+        content_embedding=_vector(0),
+        content_embedding_model=MEMORY_EMBEDDING_MODEL,
+        scope_partition_key=partition.scope_partition_key,
+    )
+    await database.create_memory(
+        user_id,
+        "user",
+        None,
+        "archival",
+        "sibling secret",
+        content_embedding=_vector(0),
+        content_embedding_model=titan,
+        scope_partition_key="external:account:sparta",
+    )
+
+    matches = await memory_service.recall_archival_matches(
+        user_id, "semanticneedle", min_score=0.9, limit=10, partition=partition
+    )
+    assert [match.id for match in matches] == [created.id]
+    assert model_policy.await_count == 3  # One policy read per write, batch, or recall, never per row.
+    async with database.async_session_factory() as session:
+        persisted = (
+            await session.execute(
+                text(
+                    "SELECT content, vector_dims(content_embedding), content_embedding_model "
+                    "FROM memories WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": created.id},
+            )
+        ).one()
+    assert tuple(persisted) == ("updated fact", 1536, titan)
 
 
 async def _insert_unlabelled_archival(
@@ -429,7 +494,7 @@ async def test_concurrent_archival_creates_coalesce_in_one_row(
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id
 
-    async def embed(contents: list[str]) -> list[list[float]]:
+    async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
@@ -546,7 +611,7 @@ async def test_concurrent_archival_batches_coalesce_in_one_row(
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id
 
-    async def embed(contents: list[str]) -> list[list[float]]:
+    async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
@@ -589,7 +654,7 @@ async def test_archival_batch_redirect_clears_existing_expiry(
         ],
     )
 
-    async def embed(contents: list[str]) -> list[list[float]]:
+    async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))

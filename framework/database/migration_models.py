@@ -926,6 +926,28 @@ class SlackThreadBinding(Base):
     )
 
 
+class ConversationRootTurnLease(Base):
+    """Tenant-local authority for protected root-turn transactions."""
+
+    __tablename__ = "conversation_root_turn_leases"
+
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    generation = Column(BigInteger, nullable=False, server_default="0")
+    owner_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    attempt_id = Column(String(255), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("generation >= 0", name="check_root_turn_generation_nonnegative"),
+        CheckConstraint(
+            "(owner_id IS NULL AND attempt_id IS NULL AND expires_at IS NULL) OR "
+            "(owner_id IS NOT NULL AND attempt_id IS NOT NULL AND expires_at IS NOT NULL AND generation >= 1)",
+            name="check_root_turn_owner_complete",
+        ),
+        CheckConstraint("attempt_id IS NULL OR btrim(attempt_id) <> ''", name="check_root_turn_attempt_nonempty"),
+    )
+
+
 class ConversationRun(Base):
     """Root execution lifecycle for a conversation turn."""
 
@@ -936,6 +958,8 @@ class ConversationRun(Base):
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
     message_id = Column(String(255), nullable=True)
     root_call_id = Column(String(255), nullable=True)
+    root_turn_generation = Column(BigInteger, nullable=True)
+    admission_expires_at = Column(DateTime(timezone=True), nullable=True)
     user_id = Column(String(255), nullable=True)
     status = Column(String(50), default="running", nullable=False)
     started_at = Column(DateTime, default=func.now(), nullable=False)
@@ -947,6 +971,10 @@ class ConversationRun(Base):
     conversation = orm_relationship("Conversation", back_populates="conversation_runs")
 
     __table_args__ = (
+        CheckConstraint(
+            "root_turn_generation IS NULL OR root_turn_generation >= 1",
+            name="check_conversation_run_root_turn_generation",
+        ),
         CheckConstraint(
             "jsonb_typeof(extra_metadata) = 'object'",
             name="check_conversation_runs_extra_metadata_object",
@@ -1334,6 +1362,7 @@ class SkillModel(Base):
     body = Column(Text, nullable=False, server_default="")
     tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1343,6 +1372,7 @@ class SkillModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
+        sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
         Index("idx_skills_tags", "tags", postgresql_using="gin"),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
@@ -1614,6 +1644,7 @@ class KnowledgeBaseModel(Base):
     enrichment_completed_at = Column(DateTime(timezone=True), nullable=True)
     available = Column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
+    source_index_empty = Column(Boolean, nullable=False, server_default=sa.text("false"))
     extra_metadata = Column(postgresql.JSONB)
     owner_provider = Column(String(64), nullable=True)
     owner_scope_type = Column(String(64), nullable=True)
@@ -1626,6 +1657,7 @@ class KnowledgeBaseModel(Base):
 
     # Indexes
     __table_args__ = (
+        CheckConstraint("NOT (source_index_empty AND is_active)", name="ck_knowledge_bases_empty_index_inactive"),
         Index("idx_knowledge_bases_is_active", "is_active"),
         Index("idx_knowledge_bases_available_active", "available", "is_active"),
         Index("idx_knowledge_bases_created_at", "created_at"),
@@ -1899,6 +1931,50 @@ class KBCreationResourceLedgerModel(Base):
     )
 
 
+class KBSourceFileModel(Base):
+    """Durable source custody and publication fence, independent of extracted chunks."""
+
+    __tablename__ = "kb_source_files"
+
+    kb_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id = Column(String(255), primary_key=True)
+    object_key = Column(String(1000), nullable=False)
+    source_file = Column(String(500), nullable=False)
+    original_filename = Column(String(255), nullable=True)
+    media_type = Column(String(255), nullable=True)
+    size_bytes = Column(BigInteger, nullable=True)
+    checksum_sha256 = Column(String(64), nullable=True)
+    state = Column(String(32), nullable=False)
+    generation = Column(postgresql.UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
+    processing_fingerprint = Column(String(64), nullable=False)
+    published_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    error_message = Column(String(1000), nullable=True)
+    replaces_document_id = Column(String(255), nullable=True)
+    replaces_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("kb_id", "object_key", name="uq_kb_source_files_object_key"),
+        CheckConstraint(
+            "state IN ('uploaded', 'queued', 'processing', 'indexed', 'empty', 'failed', 'removed')",
+            name="ck_kb_source_files_state",
+        ),
+        CheckConstraint("size_bytes IS NULL OR size_bytes >= 0", name="ck_kb_source_files_size"),
+        CheckConstraint(
+            "checksum_sha256 IS NULL OR checksum_sha256 ~ '^[0-9a-f]{64}$'", name="ck_kb_source_files_checksum"
+        ),
+        CheckConstraint("processing_fingerprint ~ '^[0-9a-f]{64}$'", name="ck_kb_source_files_processing_fingerprint"),
+        CheckConstraint(
+            "(replaces_document_id IS NULL) = (replaces_generation IS NULL) "
+            "AND (replaces_document_id IS NULL OR replaces_document_id <> document_id)",
+            name="ck_kb_source_files_replacement",
+        ),
+    )
+
+
 class KBDocumentModel(Base):
     """Knowledge base document chunks with vector embeddings."""
 
@@ -2012,6 +2088,7 @@ class TenantConfigModel(Base):
     logo_url = Column(String(2048), nullable=True)
     icon_url = Column(String(2048), nullable=True)
     agent_display_names = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    chat_settings = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     updated_by_user_id = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -2075,6 +2152,7 @@ class PromptBlock(Base):
     ttl = Column(Integer, nullable=True)
     agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     owner_agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True)
+    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     body = Column(Text, nullable=True)
     previous = Column(postgresql.JSONB, nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))

@@ -2688,6 +2688,7 @@ class TestCreateResponse:
         service = LiteLLMService()
         fake_result = SimpleNamespace(
             id="resp_xai",
+            model="grok-4",
             output=[],
             usage=SimpleNamespace(
                 input_tokens=10,
@@ -2750,6 +2751,8 @@ class TestCreateResponse:
         assert pricing_basis["service_tier_source"] == "provider"
         usage_payload = usage_event.await_args.kwargs
         assert usage_payload["cached_tokens"] == 6
+        assert usage_payload["metadata"]["provider_response_model"] == "grok-4"
+        assert usage_payload["metadata"]["provider_response_id"] == "resp_xai"
         assert "provider_usage" in usage_payload["metadata"]
         provider_usage = usage_payload["metadata"]["provider_usage"]
         assert provider_usage["input_tokens_details"]["cached_tokens"] == 6

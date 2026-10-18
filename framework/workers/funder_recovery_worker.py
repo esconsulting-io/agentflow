@@ -3,17 +3,23 @@
 import asyncio
 from collections.abc import Callable, Collection
 from contextvars import ContextVar
+from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_delivery import deliver_funder_events, recover_funder_reservations
-from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+from framework.budget.funder_enrollment import reconcile_missing_tenant_budget, resolve_tenant_budget_context
+from framework.budget.funder_enrollment_requests import reconcile_requested_funders
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
 from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
+from framework.budget.initialization_status import inspect_budget_initialization
+from framework.budget.policy_initialization import BudgetPolicyInitializationConflict
 from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.security.redaction import redact_text
 from framework.workers.scheduled_job_worker import poll_tenant, register_job_handler
 
 logger = get_logger()
@@ -104,18 +110,64 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
     try:
         async with asyncio.timeout(10):
             enrollment = await reconcile_missing_tenant_budget(get_async_session, _authority.get())
-    except Exception:
+    except (AuthorityUnavailable, BudgetPolicyInitializationConflict, PermissionError) as exc:
+        logger.warning(
+            "Initial budget reconciliation blocked",
+            event="budget_initialization_blocked",
+            data={"tenant": _tenant_id, "error": redact_text(str(exc))},
+        )
+        enrollment = "unavailable"
+    except Exception as exc:  # noqa: BLE001 - isolate enrollment from independent financial recovery
         # Unresolved legacy accounting or unavailable configuration must not
         # prevent recovery of already-enrolled HQ/location budgets.
-        logger.error("Initial budget reconciliation unavailable", data={"tenant": _tenant_id}, exc_info=True)
+        logger.error(
+            "Initial budget reconciliation unavailable",
+            event="budget_initialization_failed",
+            data={"tenant": _tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+        )
         enrollment = "unavailable"
     safe_increment("budget.enrollment", tags=[f"tenant:{_tenant_id}", f"outcome:{enrollment}"])
+    # Existing authorities receive recovery before new scoped enrollment, so a
+    # slow scope resolver cannot consume the tenant poll budget ahead of them.
     rollover = await roll_over_due_funders(get_async_session, _authority.get())
+    reconciliation = await reconcile_due_funders(get_async_session, _authority.get())
+    try:
+        scoped_enrollment = await reconcile_requested_funders(get_async_session, _authority.get())
+    except Exception as exc:  # noqa: BLE001 - preserve independent recovery on infrastructure failure
+        logger.error(
+            "Scoped budget enrollment unavailable",
+            event="budget.scoped_enrollment.failed",
+            data={"tenant": _tenant_id, "error": redact_text(str(exc))},
+        )
+        scoped_enrollment = {"unavailable": 1}
+    try:
+        from config import settings as config
+
+        async with asyncio.timeout(10):
+            context = await resolve_tenant_budget_context()
+            status = await inspect_budget_initialization(
+                get_async_session,
+                context=context,
+                environment=config.settings.ENVIRONMENT,
+                period_start=datetime.now(timezone.utc).date().replace(day=1),
+                live_reader=_authority.get().read,
+            )
+        initialization = {**asdict(status), "period_start": status.period_start.isoformat(), "ready": status.ready}
+        logger.info("Budget initialization inspected", event="budget_initialization_outcome", data=initialization)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not undo completed recovery
+        initialization = {"ready": False, "reason": "inspection_unavailable"}
+        logger.error(
+            "Budget initialization inspection unavailable",
+            event="budget_initialization_inspection_failed",
+            data={"tenant": _tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+        )
     return {
         "enrollment": enrollment,
+        "scoped_enrollment": scoped_enrollment,
+        "initialization": initialization,
         "users": users,
         "rollover": rollover,
-        "reconciliation": await reconcile_due_funders(get_async_session, _authority.get()),
+        "reconciliation": reconciliation,
     }
 
 

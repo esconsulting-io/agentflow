@@ -8,7 +8,13 @@ import pytest
 import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
-from framework.llm.model_registry import ModelSpec, ReasoningConfig, ReasoningNotSupportedError, resolve_reasoning
+from framework.llm.model_registry import (
+    ModelSpec,
+    ReasoningCapabilities,
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    resolve_reasoning,
+)
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -123,17 +129,33 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
         TenantLLMService._validate_helper_models(drifted)
 
 
-def test_follow_up_suggestions_are_off_when_the_assignment_cannot_return_strict_json() -> None:
+@pytest.mark.parametrize(
+    ("helper", "model", "available"),
+    [
+        (AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS, "openai/gpt-5.4-mini", True),
+        (AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS, "anthropic/claude-haiku-4-5-20251001", False),
+        (AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS, "openrouter/poolside/laguna-s-2.1", False),
+        (AgentFlowLLMHelper.CONVERSATION_TOPICS, "anthropic/claude-haiku-4-5-20251001", True),
+        (AgentFlowLLMHelper.CONVERSATION_TOPICS, "openrouter/poolside/laguna-s-2.1", False),
+    ],
+)
+def test_helper_assignment_requires_the_format_its_provider_request_uses(
+    helper: AgentFlowLLMHelper, model: str, available: bool
+) -> None:
     helper_models = default_agentflow_helper_models()
-    helper_models[AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS] = "openrouter/poolside/laguna-s-2.1"
+    helper_models[helper] = model
 
     resolved = TenantLLMService.helper_model_for_policy(
-        _policy("openrouter/poolside/laguna-s-2.1"),
+        _policy(model),
         helper_models,
-        AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+        helper,
     )
 
-    assert resolved is None
+    if available:
+        assert resolved is not None
+        assert resolved.model == model
+    else:
+        assert resolved is None
 
 
 @pytest.mark.parametrize(
@@ -293,6 +315,42 @@ async def test_title_sends_no_reasoning_control_to_a_helper_without_reasoning(
     resolve_reasoning(reasoning, _BEDROCK_HAIKU_SPEC)
     with pytest.raises(ReasoningNotSupportedError):
         resolve_reasoning(ReasoningConfig(mode="effort", effort="low"), _BEDROCK_HAIKU_SPEC)
+
+
+# The same profile once its policy declares extended thinking: effort buckets
+# map to a thinking budget that has to fit under the title's max_tokens.
+_BEDROCK_HAIKU_BUDGET_THINKING_SPEC = ModelSpec(
+    "Bedrock Claude Haiku 4.5",
+    200_000,
+    "bedrock",
+    "Haiku via a Bedrock inference profile",
+    reasoning=ReasoningCapabilities(
+        state="supported",
+        effort_support="allowlist",
+        supported_efforts=("none", "low", "medium", "high"),
+        default_effort="low",
+        supports_enabled=True,
+        supports_disabled=True,
+        supports_max_tokens=True,
+    ),
+    thinking_mechanism="budget",
+    released_at="2025-10-15",
+)
+
+
+async def test_title_turns_thinking_off_for_a_budget_thinking_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "framework.llm.model_registry.get_model_spec",
+        lambda model: _BEDROCK_HAIKU_BUDGET_THINKING_SPEC if model == _BEDROCK_HAIKU else None,
+    )
+
+    title, reasoning = await _generate_title_with_helper(monkeypatch, _BEDROCK_HAIKU)
+
+    assert title == "Spring yoga promotion ideas"
+    # "low" is a 1024-token thinking budget; the title's max_tokens is 100, so
+    # dispatch rejects a low-effort pin before any provider request is made.
+    assert reasoning.mode == "disabled"
+    assert resolve_reasoning(reasoning, _BEDROCK_HAIKU_BUDGET_THINKING_SPEC).effective_effort is None
 
 
 async def test_title_keeps_low_reasoning_for_a_reasoning_helper(monkeypatch: pytest.MonkeyPatch) -> None:

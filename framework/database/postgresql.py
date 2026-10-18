@@ -23,6 +23,7 @@ from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.artifacts.json_contract import json_values_equal
@@ -202,7 +203,18 @@ class PostgreSQLDatabase(
             self.engine = engine
             self._async_session_factory = session_factory
 
-            install_connection_metrics(engine.sync_engine)
+            pool_id = install_connection_metrics(
+                engine.sync_engine,
+                pool_settings={
+                    "retained_size": self.config.pool_size,
+                    "max_overflow": self.config.max_overflow,
+                    "timeout_seconds": self.config.pool_timeout,
+                    "recycle_seconds": self.config.pool_recycle,
+                    "pre_ping": self.config.pool_pre_ping,
+                    "lifo": self.config.pool_use_lifo,
+                    "pgbouncer_mode": self.config.pgbouncer_mode,
+                },
+            )
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
@@ -212,7 +224,9 @@ class PostgreSQLDatabase(
                 f"(pool_size={self.config.pool_size}, max_overflow={self.config.max_overflow}, "
                 f"pool_timeout={self.config.pool_timeout}, pool_recycle={self.config.pool_recycle}, "
                 f"pool_pre_ping={self.config.pool_pre_ping}, pool_use_lifo={self.config.pool_use_lifo}, "
-                f"pgbouncer_mode={self.config.pgbouncer_mode})"
+                f"pgbouncer_mode={self.config.pgbouncer_mode})",
+                event="database.pool.initialized",
+                data={"pool_id": pool_id},
             )
 
         except Exception as e:
@@ -1843,7 +1857,7 @@ class PostgreSQLDatabase(
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
@@ -2775,10 +2789,15 @@ class PostgreSQLDatabase(
     async def _lock_artifact_review_marker_projection(
         session: AsyncSession,
         projection: ArtifactPersistenceProjection,
+        *,
+        include_archived: bool = False,
     ) -> ArtifactReviewMarkerProjector | None:
         result = await session.execute(
-            text("SELECT updated_at FROM artifacts WHERE name = :artifact_type AND is_active = true FOR SHARE"),
-            {"artifact_type": projection.artifact_type},
+            text(
+                "SELECT updated_at FROM artifacts WHERE name = :artifact_type "
+                "AND (is_active = true OR :include_archived) FOR SHARE"
+            ),
+            {"artifact_type": projection.artifact_type, "include_archived": include_archived},
         )
         catalog_updated_at = result.scalar_one_or_none()
         if catalog_updated_at != projection.catalog_updated_at:
@@ -2791,7 +2810,10 @@ class PostgreSQLDatabase(
         artifact_id: str,
         projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactInstance | None, ArtifactReviewMarkerProjector | None]:
-        projector = await self._lock_artifact_review_marker_projection(session, projection)
+        # Archival gates creation, while existing instances remain readable and
+        # retain their interaction state (including viewed). Keep the same
+        # locked catalog-version check for these updates.
+        projector = await self._lock_artifact_review_marker_projection(session, projection, include_archived=True)
         result = await session.execute(
             select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
         )
@@ -4096,6 +4118,7 @@ class PostgreSQLDatabase(
                     id=uuid.uuid4(),
                     name=block_id,
                     owner_agent_id=agent_id,
+                    owner_scope=block.get("owner_scope"),
                     description=block["description"],
                     message=block["message"],
                     block_type=block["type"],
@@ -4205,6 +4228,7 @@ class PostgreSQLDatabase(
                             id=uuid.uuid4(),
                             name=block_id,
                             owner_agent_id=agent_id,
+                            owner_scope=mutation.get("owner_scope"),
                             description=mutation["description"],
                             message=mutation["message"],
                             block_type=mutation["type"],
@@ -4311,6 +4335,50 @@ class PostgreSQLDatabase(
             raise
 
     # Prompt block operations
+    async def read_prompt_block_impact(
+        self,
+        name: str,
+        *,
+        owner_agent_id: str | None = None,
+        authorize: Callable[[PromptBlockData | None], None],
+    ) -> tuple[PromptBlockData | None, list[dict[str, Any]]]:
+        """Authorize the definition, then enumerate references with one checkout."""
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(PromptBlock).where(
+                    PromptBlock.name == name,
+                    PromptBlock.is_active.is_(True),
+                    PromptBlock.owner_agent_id == owner_agent_id,
+                )
+            )
+            db_block = result.scalar_one_or_none()
+            block = self._prompt_block_to_data(db_block) if db_block is not None else None
+            authorize(block)
+            return block, await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
+
+    async def get_prompt_block_usage(self, name: str, *, owner_agent_id: str | None = None) -> list[dict[str, Any]]:
+        """Read every saved reference and shadow in one query, without per-agent I/O."""
+        async with self.async_session_factory() as session:
+            return await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
+
+    async def _prompt_block_usage_rows(
+        self, session: AsyncSession, name: str, *, owner_agent_id: str | None
+    ) -> list[dict[str, Any]]:
+        shadow = exists().where(
+            PromptBlock.name == name,
+            PromptBlock.owner_agent_id == PromptConfig.agent_id,
+            PromptBlock.is_active.is_(True),
+        )
+        result = await session.execute(
+            select(Agent.id, Agent.name, shadow.label("has_override"))
+            .join(PromptConfig, PromptConfig.agent_id == Agent.id)
+            .where(PromptConfig.block_ids.contains([name]))
+            .where(PromptConfig.agent_id == owner_agent_id if owner_agent_id is not None else true())
+            .distinct()
+            .order_by(Agent.name, Agent.id)
+        )
+        return [{"id": row.id, "name": row.name, "has_override": row.has_override} for row in result.all()]
+
     async def create_prompt_block(
         self,
         *,
@@ -4325,6 +4393,7 @@ class PostgreSQLDatabase(
         ttl: int | None,
         agents: list[str],
         owner_agent_id: str | None = None,
+        owner_scope: dict[str, str] | None = None,
         body: str | None,
         enabled: bool,
         created_by_user_id: str | None,
@@ -4345,6 +4414,7 @@ class PostgreSQLDatabase(
                     ttl=ttl,
                     agents=agents,
                     owner_agent_id=owner_agent_id,
+                    owner_scope=owner_scope,
                     body=body,
                     previous=None,
                     enabled=enabled,
@@ -4382,6 +4452,8 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         include_all_owned: bool = False,
+        include_body: bool = True,
+        include_previous: bool = True,
     ) -> list[PromptBlockData]:
         try:
             async with self.async_session_factory() as session:
@@ -4390,6 +4462,10 @@ class PostgreSQLDatabase(
                     .where(PromptBlock.is_active.is_(True))
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
+                if not include_body:
+                    stmt = stmt.options(defer(PromptBlock.body, raiseload=True))
+                if not include_previous:
+                    stmt = stmt.options(defer(PromptBlock.previous, raiseload=True))
                 if include_all_owned and (agent_name is not None or owner_agent_id is not None):
                     raise ValueError("include_all_owned cannot be combined with agent filters")
                 if not include_all_owned:
@@ -4409,7 +4485,10 @@ class PostgreSQLDatabase(
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
                 result = await session.execute(stmt)
-                return [self._prompt_block_to_data(row) for row in result.scalars().all()]
+                return [
+                    self._prompt_block_to_data(row, include_body=include_body, include_previous=include_previous)
+                    for row in result.scalars().all()
+                ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise
@@ -4511,7 +4590,10 @@ class PostgreSQLDatabase(
                         updated_by=db_block.created_by_user_id,
                     )
                 references_result = await session.execute(
-                    select(PromptConfig.agent_id).distinct().where(PromptConfig.block_ids.contains([name]))
+                    select(PromptConfig.agent_id)
+                    .distinct()
+                    .where(PromptConfig.block_ids.contains([name]))
+                    .where(PromptConfig.agent_id == owner_agent_id if owner_agent_id is not None else true())
                 )
                 references = sorted(references_result.scalars().all())
                 if references:
@@ -4673,7 +4755,9 @@ class PostgreSQLDatabase(
             updated_at=db_config.updated_at,
         )
 
-    def _prompt_block_to_data(self, db_block: PromptBlock) -> PromptBlockData:
+    def _prompt_block_to_data(
+        self, db_block: PromptBlock, *, include_body: bool = True, include_previous: bool = True
+    ) -> PromptBlockData:
         return PromptBlockData(
             id=str(db_block.id),
             name=db_block.name,
@@ -4687,8 +4771,9 @@ class PostgreSQLDatabase(
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
             owner_agent_id=db_block.owner_agent_id,
-            body=db_block.body,
-            previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
+            owner_scope=db_block.owner_scope,
+            body=db_block.body if include_body else None,
+            previous=dict(db_block.previous) if include_previous and isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
             revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,

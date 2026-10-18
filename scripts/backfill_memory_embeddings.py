@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import service_principal_context
 from framework.database.connection import get_database, tenant_context
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL, embed_memory_contents
+from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
 from framework.memory.recall import vector_literal
 
 # Each batch is embedded in one request. Archival content is capped at 8000
@@ -65,7 +65,7 @@ def _pause_seconds(value: str) -> float:
     return parsed
 
 
-async def _count_pending(db: Any, owner_user_id: str | None) -> int:
+async def _count_pending(db: Any, owner_user_id: str | None, embedding_model: str) -> int:
     async with db.async_session_factory() as session:
         return int(
             (
@@ -83,7 +83,7 @@ async def _count_pending(db: Any, owner_user_id: str | None) -> int:
                           )
                         """
                     ),
-                    {"embedding_model": MEMORY_EMBEDDING_MODEL, "owner_user_id": owner_user_id},
+                    {"embedding_model": embedding_model, "owner_user_id": owner_user_id},
                 )
             ).scalar_one()
         )
@@ -101,9 +101,10 @@ async def run(
     if not isfinite(pause_seconds) or pause_seconds < 0:
         raise ValueError("pause_seconds must be finite and non-negative")
     db = await get_database()
+    embedding_model = await resolve_memory_embedding_model()
 
     if not apply:
-        pending_total = await _count_pending(db, owner_user_id)
+        pending_total = await _count_pending(db, owner_user_id, embedding_model)
         print(f"archival_rows_requiring_embedding={pending_total}")
         print("dry_run=true (pass --apply to persist embeddings)")
         return 1 if pending_total else 0
@@ -138,7 +139,7 @@ async def run(
                                 """
                             ),
                             {
-                                "embedding_model": MEMORY_EMBEDDING_MODEL,
+                                "embedding_model": embedding_model,
                                 "owner_user_id": owner_user_id,
                                 "last_id": last_id,
                                 "limit": batch_size,
@@ -154,13 +155,13 @@ async def run(
 
             # Do provider I/O after the read transaction is released. The write
             # predicate below rejects any row changed while embeddings were built.
-            vectors = await embed_memory_contents([row["content"] for row in rows])
+            vectors = await embed_memory_contents([row["content"] for row in rows], model=embedding_model)
             payload = [
                 {
                     "memory_id": row["id"],
                     "content": row["content"],
                     "embedding": vector_literal(vector),
-                    "embedding_model": MEMORY_EMBEDDING_MODEL,
+                    "embedding_model": embedding_model,
                 }
                 for row, vector in zip(rows, vectors, strict=True)
             ]
@@ -205,7 +206,7 @@ async def run(
                 # Do not occupy a database connection while pacing provider work.
                 await asyncio.sleep(pause_seconds)
 
-        pending_total = await _count_pending(db, owner_user_id)
+        pending_total = await _count_pending(db, owner_user_id, embedding_model)
         print(f"stabilization_pass={pass_number} archival_rows_requiring_embedding={pending_total}")
         if pending_total == 0:
             print(f"embedded_total={embedded_total}")

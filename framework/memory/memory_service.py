@@ -13,9 +13,9 @@ from framework.database.base import (
     memory_prompt_line_length,
 )
 from framework.database.connection import get_database
-from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL, embed_memory_contents, embed_memory_query
+from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
 from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.datetime_utils import as_utc_naive
@@ -47,7 +47,7 @@ ARCHIVAL_DEDUP_COSINE_THRESHOLD = 0.92
 
 
 def _runtime_partition_kwargs() -> dict[str, str | None]:
-    partition = current_runtime_scope_partition()
+    partition = current_personal_scope_partition()
     return {"scope_partition_key": partition} if partition is not None else {}
 
 
@@ -161,15 +161,16 @@ def _invalidate_memory_prompt_cache(user_id: str) -> None:
     invalidate_user_prompt_block_cache(user_id=user_id)
 
 
-async def _embed_archival_content(content: str, kind: MemoryKind) -> list[float] | None:
+async def _embed_archival_content(content: str, kind: MemoryKind) -> tuple[list[float] | None, str | None]:
     """Embed archival content synchronously; ``core`` rows are never searched.
 
     Raises if embedding fails so the write fails loudly rather than persisting an
     archival row with a NULL vector that hybrid recall would silently miss.
     """
     if kind != "archival":
-        return None
-    return (await embed_memory_contents([content]))[0]
+        return None, None
+    model = await resolve_memory_embedding_model()
+    return (await embed_memory_contents([content], model=model))[0], model
 
 
 async def create_memory(
@@ -191,7 +192,7 @@ async def create_memory(
     if checked_kind == "core" and stored_valid_until is not None:
         raise ValueError("valid_until is only supported for archival memory")
     db = await get_database()
-    content_embedding = await _embed_archival_content(content, checked_kind)
+    content_embedding, embedding_model = await _embed_archival_content(content, checked_kind)
     result = await db.create_memory(
         user_id,
         checked_scope,
@@ -199,7 +200,7 @@ async def create_memory(
         checked_kind,
         content,
         content_embedding=content_embedding,
-        content_embedding_model=MEMORY_EMBEDDING_MODEL if content_embedding is not None else None,
+        content_embedding_model=embedding_model,
         source_conversation_id=source_conversation_id,
         valid_until=stored_valid_until,
         archival_dedup_threshold=(ARCHIVAL_DEDUP_COSINE_THRESHOLD if checked_kind == "archival" else None),
@@ -247,10 +248,10 @@ async def update_memory(
     if final_kind == "core":
         stored_valid_until = None
         set_valid_until = True
-    content_embedding = (
+    content_embedding, embedding_model = (
         await _embed_archival_content(final_content, final_kind)
         if content is not None or checked_kind is not None
-        else None
+        else (None, None)
     )
     result = await db.update_memory(
         user_id,
@@ -258,7 +259,7 @@ async def update_memory(
         content=content,
         kind=checked_kind,
         content_embedding=content_embedding,
-        content_embedding_model=MEMORY_EMBEDDING_MODEL if content_embedding is not None else None,
+        content_embedding_model=embedding_model,
         valid_until=stored_valid_until,
         set_valid_until=set_valid_until,
         **partition_kwargs,
@@ -376,6 +377,7 @@ async def select_archival_candidates(
     user_id: str,
     query_embedding: list[float],
     *,
+    query_embedding_model: str,
     scope: Scope = "user",
     agent_id: str | None = None,
     limit: int,
@@ -394,7 +396,7 @@ async def select_archival_candidates(
         scope=checked_scope,
         agent_id=agent_id,
         query_embedding=query_embedding,
-        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+        query_embedding_model=query_embedding_model,
         limit=limit,
         **_resolved_partition_kwargs(partition),
     )
@@ -511,8 +513,10 @@ async def apply_memory_operations(
             archival_contents.append(final_content)
 
     embeddings_by_index: dict[int, list[float]] = {}
+    embedding_model: str | None = None
     if archival_contents:
-        vectors = await embed_memory_contents(archival_contents)
+        embedding_model = await resolve_memory_embedding_model()
+        vectors = await embed_memory_contents(archival_contents, model=embedding_model)
         embeddings_by_index = dict(zip(archival_indices, vectors, strict=True))
 
     mutations: list[MemoryMutationData] = []
@@ -529,7 +533,7 @@ async def apply_memory_operations(
                 valid_until=operation.valid_until,
                 set_valid_until=operation.set_valid_until,
                 content_embedding=embeddings_by_index.get(index),
-                content_embedding_model=(MEMORY_EMBEDDING_MODEL if index in embeddings_by_index else None),
+                content_embedding_model=(embedding_model if index in embeddings_by_index else None),
             )
         )
     operation_results = await db.apply_memory_operations(
@@ -596,9 +600,11 @@ async def recall_archival_matches(
     # Writes still fail loudly — they must never persist a NULL archival vector.
     search_text = query.strip()
     query_embedding: list[float] | None = None
+    embedding_model: str | None = None
     if search_text:
         try:
-            query_embedding = await embed_memory_query(search_text)
+            embedding_model = await resolve_memory_embedding_model()
+            query_embedding = await embed_memory_query(search_text, model=embedding_model)
         except Exception as exc:  # noqa: BLE001 — degrade to keyword-only when the embedder is unavailable
             logger.warning(
                 "archival recall query embedding failed; falling back to keyword-only",
@@ -615,6 +621,6 @@ async def recall_archival_matches(
         limit=limit,
         min_score=min_score,
         query_embedding=query_embedding,
-        query_embedding_model=MEMORY_EMBEDDING_MODEL if query_embedding is not None else None,
+        query_embedding_model=embedding_model if query_embedding is not None else None,
         **_resolved_partition_kwargs(partition),
     )

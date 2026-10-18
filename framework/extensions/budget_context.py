@@ -348,6 +348,20 @@ def attach_budget_actor(*, principal: AuthPrincipal, context: BudgetContext) -> 
     return context.model_copy(update={"actor_subject": actor})
 
 
+def snapshot_budget_policy_defaults() -> tuple[tuple[str, BudgetPolicyDocument], ...]:
+    """Validated, detached defaults for this composition, in template order."""
+    from framework.budget.policy_store import registered_budget_policy_default
+
+    with _policy_template_defaults_lock:
+        defaults = dict(_policy_template_defaults)
+    if budget_primary_context_provider_registry.get() is None and "default" not in defaults:
+        defaults["default"] = registered_budget_policy_default("default")
+    return tuple(
+        (template_id, BudgetPolicyDocument.model_validate(document.model_dump()))
+        for template_id, document in sorted(defaults.items())
+    )
+
+
 def get_budget_policy_template_default(template_id: str) -> BudgetPolicyDocument | None:
     with _policy_template_defaults_lock:
         return _policy_template_defaults.get(template_id)
@@ -506,4 +520,5 @@ __all__ = [
     "resolve_budget_reporting_subject_labels",
     "restore_budget_contributions",
     "snapshot_budget_contributions",
+    "snapshot_budget_policy_defaults",
 ]

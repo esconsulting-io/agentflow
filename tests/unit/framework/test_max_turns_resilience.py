@@ -55,8 +55,8 @@ from framework.guardrails.execution import (
 )
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.response_formats import strict_json_schema
-from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
+from framework.models.executable import Event, EventType, Executable, ExecutionContext
 
 
 def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
@@ -200,10 +200,32 @@ INVALID_EMAIL_HTML = """<!doctype html>
 
 
 @pytest.mark.parametrize(
-    ("content", "visible_content", "persisted_content", "error_type"),
+    ("response_format", "content", "visible_content", "persisted_content", "error_type"),
     [
-        ('{"answer":"done"}', ['{"answer":"done"}'], [("final", '{"answer":"done"}')], None),
-        ('{"answer":3}', [], [], "ResponseFormatValidationError"),
+        (
+            strict_json_schema("workflow_response", properties={"answer": {"type": "string"}}),
+            '{"answer":"done"}',
+            ['{"answer":"done"}'],
+            [("final", '{"answer":"done"}')],
+            None,
+        ),
+        (
+            strict_json_schema("workflow_response", properties={"answer": {"type": "string"}}),
+            '{"answer":3}',
+            [],
+            [],
+            "ResponseFormatValidationError",
+        ),
+        (
+            {"type": "json_object"},
+            '{"letters":["A","B"]}',
+            ['{"letters":["A","B"]}'],
+            [("final", '{"letters":["A","B"]}')],
+            None,
+        ),
+        ({"type": "json_object"}, '["A","B"]', [], [], "ResponseFormatValidationError"),
+        ({"type": "json_object"}, "Here is your answer.", [], [], "ResponseFormatValidationError"),
+        ({"type": "json_object"}, '```json\n{"answer":"done"}\n```', [], [], "ResponseFormatValidationError"),
     ],
 )
 @pytest.mark.parametrize("stream", [True, False], ids=["streaming", "non_streaming"])
@@ -211,13 +233,13 @@ INVALID_EMAIL_HTML = """<!doctype html>
 async def test_structured_final_response_is_validated_before_publish(
     monkeypatch,
     captured_persist,
+    response_format,
     content,
     visible_content,
     persisted_content,
     error_type,
     stream,
 ):
-    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
     agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
     context = _context()
     context.stream = stream
@@ -496,41 +518,6 @@ async def test_cancelling_reflection_also_cancels_parallel_response_guardrail(mo
         await run
 
     assert guardrail_cancelled.is_set()
-
-
-@pytest.mark.asyncio
-async def test_response_guardrail_exhaustion_fails_without_publishing(monkeypatch, captured_persist):
-    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
-    context = _context()
-    run_state = _run_state(max_turns=1)
-    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
-        response_blocking=(_maximum_response_length_guardrail(5),)
-    )
-    durable_stream_values: list[bool] = []
-
-    async def _candidate_turn(self, context, *, durable_stream=True, **_kwargs):  # noqa: ANN001, ARG001
-        durable_stream_values.append(durable_stream)
-        yield (
-            Event.delta(
-                call_id=context.call_id,
-                content="too long",
-                root_call_id=context.root_call_id,
-                seq=context.next_seq(),
-            ),
-            None,
-        )
-        yield None, _chat_turn_result(context, "too long")
-
-    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
-
-    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
-
-    assert not any(event.type == EventType.DELTA for event in events)
-    assert captured_persist == []
-    assert durable_stream_values == [False, False, False]
-    assert [event.content["error_type"] for event in events if event.type == EventType.ERROR] == [
-        "ResponseGuardrailValidationError"
-    ]
 
 
 @pytest.mark.parametrize("forced_final", [False, True], ids=["normal_final", "forced_final"])
@@ -1037,7 +1024,7 @@ async def test_do_emits_pre_turn_trace_events(monkeypatch):
 @pytest.mark.parametrize(
     ("evaluation_outcome", "error_type", "metric_status"),
     [
-        ("blocked", "PromptGuardrailBlockedError", "blocked"),
+        ("blocked", None, "blocked"),
         ("error", "PromptGuardrailEvaluationError", "failed_closed"),
     ],
 )
@@ -1106,7 +1093,14 @@ async def test_blocking_prompt_guardrail_stops_before_agent_run_preparation(
     ]
 
     errors = [event for event in events if event.type == EventType.ERROR]
-    assert [event.content["error_type"] for event in errors] == [error_type]
+    assert [event.content["error_type"] for event in errors] == ([error_type] if error_type else [])
+    replies = [event for event in events if event.type == EventType.DELTA]
+    if evaluation_outcome == "blocked":
+        assert [event.content for event in replies] == [prompt_guardrail.replacement_message]
+        assert replies[0].metadata.additional_data["terminal_outcome"] == "blocked"
+        assert replies[0].metadata.additional_data["guardrail_triggered_ids"] == [prompt_guardrail.slug]
+    else:
+        assert replies == []
     assert context.custom_metrics["prompt_blocking_guardrails"]["status"] == metric_status
 
 
@@ -1913,7 +1907,10 @@ async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
     # Simulate prior productive work: the agent already streamed this answer
     # to the user during an earlier tool-calling turn.
     run_state.turn_state.last_assistant_content = "I analyzed the Q3 pipeline and found three at-risk deals."
+    run_state.turn_state.last_assistant_part_id = "prior_answer_part"
     run_state.turn_state.last_assistant_finish_reason = "length"
+    supersede = AsyncMock()
+    monkeypatch.setattr(agent_module.ExecutionService, "supersede_assistant_message_state", supersede)
     if maximum_response_length is not None:
         run_state.guardrail_execution_plan = GuardrailExecutionPlan(
             response_blocking=(_maximum_response_length_guardrail(maximum_response_length),)
@@ -1963,6 +1960,7 @@ async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
         and event.content.get("status") == "response_length_limit_reached"
     ]
     if fallback_allowed:
+        supersede.assert_not_awaited()
         assert error_events == [], "a valid prior answer must remain usable"
         assert len(status_events) == 1
         assert captured_persist == [("final_no_tools", "I analyzed the Q3 pipeline and found three at-risk deals.")]
@@ -1970,10 +1968,32 @@ async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
         assert context.get_custom_metrics()["final_response_truncated"] is True
         assert run_state.turn_state.completed is True
     else:
-        assert [event.content["error_type"] for event in error_events] == ["ResponseGuardrailValidationError"]
+        supersede.assert_awaited_once_with("prior_answer_part", reflection_rejection=None)
+        assert error_events == []
+        blocks = [event for event in events if event.type == EventType.DELTA]
+        assert [event.content for event in blocks] == ["The response exceeded the configured character limit."]
+        assert blocks[0].metadata.additional_data["terminal_outcome"] == "blocked"
         assert status_events == []
         assert captured_persist == []
         assert run_state.turn_state.completed is False
+
+        class FallbackExecutable(Executable):
+            _role = ExecutionType.AGENT
+
+            async def _do(self, _input, context, **_kwargs):  # noqa: ANN001
+                yield Event.delta(call_id=context.call_id, content=run_state.turn_state.last_assistant_content)
+                for event in events:
+                    yield event
+
+        public_events = [
+            event
+            async for event in FallbackExecutable(name="FallbackAgent").run(
+                input="Confirm the order", call_id=context.call_id, stream=False
+            )
+        ]
+        end = next(event for event in public_events if event.type == EventType.END and event.call_id == context.call_id)
+        assert end.content["result"] == "The response exceeded the configured character limit."
+        assert end.metadata.additional_data["terminal_outcome"] == "blocked"
 
 
 @pytest.mark.asyncio

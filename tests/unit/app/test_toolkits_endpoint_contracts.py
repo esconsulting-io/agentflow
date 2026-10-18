@@ -111,11 +111,13 @@ async def test_validate_toolkit_maps_source_errors_to_422(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("assign_to_agent", [True, False])
+async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPatch, assign_to_agent: bool) -> None:
     async def fake_require_toolkit_admin(_current_user):
         return None
 
     async def fake_import(**_kwargs):
+        assert _kwargs["assign_to_agent"] is assign_to_agent
         return CustomerToolkitImportResult(
             module_name="acme-tools",
             sha256="abc123",
@@ -149,7 +151,9 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(shared_module, "get_agent_registry", lambda: FakeRegistry())
 
     response = await module.import_toolkit(
-        ToolkitImportRequest(source=_SAMPLE_SOURCE, module_name="acme-tools", agent_id="agent-main"),
+        ToolkitImportRequest(
+            source=_SAMPLE_SOURCE, module_name="acme-tools", agent_id="agent-main", assign_to_agent=assign_to_agent
+        ),
         current_user=SimpleNamespace(tenant_name="tenant-a", user_id="user-1"),
     )
 

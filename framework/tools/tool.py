@@ -1778,14 +1778,7 @@ class Tool(Executable):
             return
 
         def _validate_modified_arguments(modified_arguments: dict[str, Any]) -> dict[str, Any]:
-            updated_args = dict(modified_arguments)
-            for param_name in self._reserved_param_names:
-                updated_args.pop(param_name, None)
-            if self._has_public_params:
-                return self.validate_parameters(updated_args)
-            if self.func and self._has_params:
-                return {}
-            return updated_args
+            return self._parse_and_validate_input(modified_arguments)
 
         async for event in handle_executable_approval_workflow(
             tool_id=self.id,

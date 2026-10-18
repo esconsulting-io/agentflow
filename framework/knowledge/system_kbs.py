@@ -19,7 +19,7 @@ Usage:
         description="Internal operations guidance",
         agents=["MainAgent"],
         tags=["operations", "handbook"],
-        icon="book",
+        icon="database",
         icon_color="green",
     )
 """
@@ -100,7 +100,7 @@ def system_kb(
     is_public: bool = True,
     source_path: str | None = None,
     tags: list[str] | None = None,
-    icon: str = "circle_stack",
+    icon: str = "database",
     icon_color: str = "blue",
     **config_overrides: Any,
 ) -> None:
@@ -296,7 +296,7 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
                     ON CONFLICT (id) DO UPDATE SET
                         name = EXCLUDED.name, description = EXCLUDED.description,
                         is_public = EXCLUDED.is_public, config = EXCLUDED.config,
-                        is_active = true,
+                        is_active = NOT knowledge_bases.source_index_empty,
                         extra_metadata = COALESCE(knowledge_bases.extra_metadata, '{}'::jsonb)
                             || EXCLUDED.extra_metadata,
                         updated_at = NOW()
@@ -369,8 +369,8 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
             result = await session.execute(
                 text("""
                     UPDATE knowledge_bases
-                    SET is_active = false, updated_at = NOW()
-                    WHERE is_active = true
+                    SET is_active = false, source_index_empty = false, updated_at = NOW()
+                    WHERE (is_active = true OR source_index_empty = true)
                       AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
                       AND NOT (id = ANY(CAST(:active_spec_ids AS uuid[])))
                 """),
@@ -380,8 +380,8 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
             result = await session.execute(
                 text("""
                     UPDATE knowledge_bases
-                    SET is_active = false, updated_at = NOW()
-                    WHERE is_active = true
+                    SET is_active = false, source_index_empty = false, updated_at = NOW()
+                    WHERE (is_active = true OR source_index_empty = true)
                       AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
                 """)
             )
@@ -467,7 +467,7 @@ async def reindex_system_kb_sources(
                 continue
 
             try:
-                kb = await KnowledgeBase.load_from_database(spec.id)
+                kb = await KnowledgeBase.load_from_database(spec.id, include_unavailable=True, include_empty=True)
                 if not kb:
                     stats["source_kbs_missing"] += 1
                     logger.warning(f"System KB '{spec.name}' is missing from the catalog; run catalog sync first")

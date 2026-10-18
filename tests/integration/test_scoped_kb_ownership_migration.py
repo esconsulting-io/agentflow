@@ -400,6 +400,8 @@ async def test_reviewed_manifest_assigns_or_quarantines_every_unknown_without_in
         assert after["unclassified_kb_ids"] == []
         assert after["ok_for_strict_read"] is True
 
+        # Historical ownership migration checks above precede current catalog behavior.
+        await _alembic(database_url, "upgrade", "head")
         async_engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"), poolclass=sa.pool.NullPool)
 
         class AsyncDatabase(_ContentCatalogMixin):
