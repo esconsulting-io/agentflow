@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from framework.database.base import (
+    MemoryContentConflict,
     MemoryData,
     MemoryMutationData,
     memory_prompt_line,
@@ -218,6 +219,9 @@ async def update_memory(
     valid_until: datetime | None = None,
     set_valid_until: bool = False,
     partition: MemoryScopePartition | None = None,
+    expected_updated_at: datetime | None = None,
+    requesting_agent_id: str | None = None,
+    enforce_agent_scope: bool = False,
 ) -> MemoryData | None:
     """Update one active memory row."""
     checked_memory_id = _validate_memory_id(memory_id)
@@ -226,11 +230,18 @@ async def update_memory(
         raise ValueError("at least one of content, kind, or valid_until is required")
     stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
     db = await get_database()
-    needs_existing = content is None or checked_kind is None
+    if expected_updated_at is not None and expected_updated_at.tzinfo is not None:
+        raise ValueError("expected_updated_at must be the exact timezone-naive saved version")
+    needs_existing = content is None or checked_kind is None or expected_updated_at is not None or enforce_agent_scope
     partition_kwargs = _resolved_partition_kwargs(partition)
     existing = await db.get_memory(user_id, checked_memory_id, **partition_kwargs) if needs_existing else None
     if needs_existing and existing is None:
         return None
+    if existing is not None:
+        if enforce_agent_scope and existing.scope == "agent" and existing.agent_id != requesting_agent_id:
+            return None
+        if expected_updated_at is not None and existing.updated_at != expected_updated_at:
+            raise MemoryContentConflict("Memory changed. Recall it again before retrying.")
     if content is not None:
         content_kind = checked_kind
         if content_kind is None:
@@ -261,6 +272,9 @@ async def update_memory(
         content_embedding_model=embedding_model,
         valid_until=stored_valid_until,
         set_valid_until=set_valid_until,
+        expected_updated_at=expected_updated_at,
+        requesting_agent_id=requesting_agent_id,
+        enforce_agent_scope=enforce_agent_scope,
         **partition_kwargs,
     )
     if result is not None:

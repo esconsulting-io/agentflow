@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 from typing import Annotated, Literal
 from uuid import UUID
@@ -7,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
 from framework.context.tool_context import get_agent_id, get_conversation_id, get_user_id
+from framework.database.base import MemoryContentConflict
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.memory.memory_service import (
@@ -17,6 +19,7 @@ from framework.memory.memory_service import (
     delete_memory,
     list_core_memories,
     recall_archival_matches,
+    update_memory,
 )
 from framework.memory.sleep_time import suppress_memory_creation
 from framework.services.settings_service import SettingsService
@@ -81,12 +84,16 @@ def _recall_match_item(index: int, match: object) -> dict[str, object]:
         raise ValueError("agent-scope memory match requires agent_id")
     if scope == "user" and agent_id is not None:
         raise ValueError("user-scope memory match must not include agent_id")
+    updated_at = getattr(match, "updated_at", None)
+    if not isinstance(updated_at, datetime):
+        raise ValueError("memory match requires its exact saved version")
     item: dict[str, object] = {
         "number": index,
         "id": memory_id,
         "content": content,
         "kind": kind,
         "scope": scope,
+        "updated_at": updated_at.isoformat(),
     }
     if scope == "agent":
         item["agent_id"] = agent_id
@@ -126,7 +133,9 @@ async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
         "facts only relevant to the agent you are currently running as (e.g. agent-specific "
         "behavior preferences). Agent scope is per-(user, agent); only this agent will see it."
         " Use explicit memory writes sparingly; prefer them for direct 'remember this' requests "
-        "and corrections."
+        "and corrections. To correct a recalled memory in place, pass memory_id and its exact updated_at as "
+        "expected_updated_at; omit kind/scope to preserve its identity, provenance and expiry. "
+        "If the version changed, recall it again before reconsidering the correction."
     ),
     tags=["memory", "internal"],
     group="Memory",
@@ -134,8 +143,11 @@ async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
 )
 async def save_memory(
     content: MemoryContent,
-    kind: MemoryKind = "core",
-    scope: MemoryScope = "user",
+    kind: MemoryKind | None = None,
+    scope: MemoryScope | None = None,
+    memory_id: MemoryId | None = None,
+    expected_updated_at: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$")]
+    | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
@@ -144,31 +156,55 @@ async def save_memory(
         content: One memory to save.
         kind: Either 'core' (durable, eligible for automatic context within the memory budget) or
             'archival' (specific, searchable).
-        scope: Either 'user' (cross-agent, default) or 'agent' (per-(user, agent), only this agent).
+        scope: Create only: user (default) or agent. Omit on correction.
+        memory_id: Correct this exact recalled memory instead of creating another one.
+        expected_updated_at: Exact recalled version, required with memory_id.
     """
     user_id = get_user_id()
     if not user_id:
         raise ToolError("save_memory requires user_id context", tool_name="save_memory")
-    agent_id = get_agent_id() if scope == "agent" else None
-    if scope == "agent" and not agent_id:
-        raise ToolError("save_memory with scope='agent' requires agent_id context", tool_name="save_memory")
+    if memory_id is None and expected_updated_at is not None:
+        raise ToolError("expected_updated_at requires memory_id.", tool_name="save_memory")
+    if memory_id is not None and (expected_updated_at is None or kind is not None or scope is not None):
+        raise ToolError("Corrections require expected_updated_at; omit kind and scope.", tool_name="save_memory")
     await _require_memory_enabled(user_id, tool_name="save_memory")
     try:
-        operation = MemoryOperation(action="add", content=content, kind=kind, scope=scope, agent_id=agent_id)
-        if operation.content is None or operation.kind is None:
-            raise ValueError("add memory operation requires content and kind")
-        memory = await create_memory(
-            user_id,
-            operation.content,
-            operation.kind,
-            scope=operation.scope,
-            agent_id=operation.agent_id,
-            source_conversation_id=runtime.conversation.conversation_id,
-        )
+        if memory_id is not None:
+            checked_id = _validate_memory_id(memory_id, tool_name="save_memory", source="save_memory received")
+            assert expected_updated_at is not None
+            memory = await update_memory(
+                user_id,
+                checked_id,
+                content=content,
+                expected_updated_at=datetime.fromisoformat(expected_updated_at),
+                requesting_agent_id=get_agent_id(),
+                enforce_agent_scope=True,
+            )
+            if memory is None:
+                raise ToolError("Memory not found in this user's active agent scope.", tool_name="save_memory")
+        else:
+            operation = MemoryOperation(
+                action="add",
+                content=content,
+                kind=kind if kind is not None else "core",
+                scope=scope if scope is not None else "user",
+                agent_id=get_agent_id() if scope == "agent" else None,
+            )
+            assert operation.content is not None and operation.kind is not None
+            memory = await create_memory(
+                user_id,
+                operation.content,
+                operation.kind,
+                scope=operation.scope,
+                agent_id=operation.agent_id,
+                source_conversation_id=runtime.conversation.conversation_id,
+            )
+    except MemoryContentConflict as e:
+        raise ToolError(str(e), tool_name="save_memory", error_type="MemoryContentChanged") from e
     except ValueError as e:
         raise ToolError(f"Memory rejected: {e}.", tool_name="save_memory") from e
     except SQLAlchemyError as e:
-        raise ToolError(f"Memory operation failed: {e}", tool_name="save_memory") from e
+        raise ToolError("Memory operation failed.", tool_name="save_memory") from e
     conversation_id = runtime.conversation.conversation_id
     if conversation_id:
         suppress_memory_creation(conversation_id)

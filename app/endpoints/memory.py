@@ -1,13 +1,14 @@
 """Memory API endpoints for viewing and managing user memories."""
 
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NaiveDatetime, field_validator, model_validator
 
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
-from framework.database.base import MemoryData
+from framework.database.base import MemoryContentConflict, MemoryData
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MAX_MEMORY_QUERY_CHARS,
@@ -67,6 +68,15 @@ class MemoryCreateRequest(BaseModel):
 
 class MemoryUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    expected_updated_at: NaiveDatetime
+
+    @field_validator("expected_updated_at", mode="before")
+    @classmethod
+    def _exact_read_version(cls, value: object) -> datetime:
+        if not isinstance(value, str) or "T" not in value:
+            raise ValueError("expected_updated_at must be the timestamp string returned by the memory read")
+        return datetime.fromisoformat(value)
 
     kind: MemoryKind | None = None
     content: str | None = Field(default=None, min_length=1, max_length=MAX_MEMORY_CONTENT_CHARS)
@@ -206,12 +216,15 @@ async def update_memory_endpoint(
         memory = await update_memory(
             context.principal.user_id,
             str(memory_id),
+            expected_updated_at=request.expected_updated_at,
             content=request.content,
             kind=request.kind,
             valid_until=request.valid_until,
             set_valid_until="valid_until" in request.model_fields_set,
             partition=MemoryScopePartition(context.scope_partition_key),
         )
+    except MemoryContentConflict as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     if memory is None:

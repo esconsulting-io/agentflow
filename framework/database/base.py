@@ -809,6 +809,10 @@ class PromptBlockReferenced(RuntimeError):
         self.agent_ids = agent_ids
 
 
+class MemoryContentConflict(ValueError):
+    """A conditional memory update was based on an obsolete saved version."""
+
+
 class MemoryData(BaseModel):
     """Data structure for a user-owned memory row."""
 

@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
@@ -350,6 +351,7 @@ async def test_recall_memory_passes_user_and_agent_id_through():
         captured["agent_id"] = agent_id
         return [
             SimpleNamespace(
+                updated_at=datetime(2026, 1, 1),
                 number=1,
                 id=TEST_MEMORY_ID,
                 content="match line",
@@ -390,8 +392,12 @@ async def test_recall_memory_returns_no_matches_when_recall_returns_empty():
 
 async def test_recall_memory_returns_numbered_items_with_ids():
     matches = [
-        SimpleNamespace(id="id-a", content="a", kind="archival", scope="user", agent_id=None),
-        SimpleNamespace(id="id-b", content="b", kind="archival", scope="agent", agent_id="agent-x"),
+        SimpleNamespace(
+            id="id-a", content="a", kind="archival", scope="user", agent_id=None, updated_at=datetime(2026, 1, 1)
+        ),
+        SimpleNamespace(
+            id="id-b", content="b", kind="archival", scope="agent", agent_id="agent-x", updated_at=datetime(2026, 1, 1)
+        ),
     ]
     with patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=matches)):
         result = await memory_tools.recall_memory("any")
@@ -442,7 +448,14 @@ async def test_save_then_forget_leaves_no_recalled_memory_rows():
         agent_id=None,
         source_conversation_id=None,
     ):
-        row = SimpleNamespace(id=TEST_MEMORY_ID, content=content, kind=kind, scope=scope, agent_id=agent_id)
+        row = SimpleNamespace(
+            id=TEST_MEMORY_ID,
+            content=content,
+            kind=kind,
+            scope=scope,
+            agent_id=agent_id,
+            updated_at=datetime(2026, 1, 1),
+        )
         store[row.id] = row
         return row
 
@@ -474,6 +487,7 @@ async def test_save_then_forget_leaves_no_recalled_memory_rows():
 
 async def test_recall_memory_returns_core_rows_for_progressive_disclosure():
     core_row = SimpleNamespace(
+        updated_at=datetime(2026, 1, 1),
         id=TEST_MEMORY_ID,
         content="User likes concise replies.",
         kind="core",
@@ -494,12 +508,23 @@ async def test_recall_memory_returns_core_rows_for_progressive_disclosure():
 async def test_recall_memory_appends_user_and_active_agent_core_rows():
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     archival_row = SimpleNamespace(
-        id="id-archival", content="Acme renewal", kind="archival", scope="user", agent_id=None
+        updated_at=datetime(2026, 1, 1),
+        id="id-archival",
+        content="Acme renewal",
+        kind="archival",
+        scope="user",
+        agent_id=None,
     )
     user_core_row = SimpleNamespace(
-        id="id-user-core", content="User likes concise replies.", kind="core", scope="user", agent_id=None
+        updated_at=datetime(2026, 1, 1),
+        id="id-user-core",
+        content="User likes concise replies.",
+        kind="core",
+        scope="user",
+        agent_id=None,
     )
     agent_core_row = SimpleNamespace(
+        updated_at=datetime(2026, 1, 1),
         id="id-agent-core",
         content="This agent uses short sign-offs.",
         kind="core",
@@ -538,3 +563,26 @@ async def test_recall_memory_is_blocked_when_memory_is_disabled(monkeypatch):
         await memory_tools.recall_memory("Acme")
 
     mock.assert_not_awaited()
+
+
+async def test_save_memory_correction_uses_existing_owner_and_version_without_recreating():
+    from framework.database.base import MemoryContentConflict
+
+    with (
+        patch.object(
+            memory_tools, "update_memory", new=AsyncMock(side_effect=MemoryContentConflict("Memory changed."))
+        ) as update,
+        patch.object(memory_tools, "create_memory", new=AsyncMock()) as create,
+    ):
+        with pytest.raises(ToolError) as error:
+            await _save_memory("Corrected fact", memory_id=TEST_MEMORY_ID, expected_updated_at="2026-01-01T00:00:00")
+        assert error.value.error_type == "MemoryContentChanged"
+        update.assert_awaited_once_with(
+            canonical_test_user_id("u1"),
+            TEST_MEMORY_ID,
+            content="Corrected fact",
+            expected_updated_at=datetime(2026, 1, 1),
+            requesting_agent_id=None,
+            enforce_agent_scope=True,
+        )
+        create.assert_not_awaited()
