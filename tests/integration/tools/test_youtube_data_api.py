@@ -595,6 +595,32 @@ async def test_search_youtube_videos_dedupes_identical_searches_within_one_tenan
     assert search_keys == sorted([tenant_key, tenant_b_key])
 
 
+@pytest.mark.parametrize("source", ["list", "search", "details"])
+async def test_youtube_rejects_malformed_provider_video_ids(
+    tenants: tuple[str, str], tenant_key: str, youtube: RecordedYouTube, source: str
+) -> None:
+    malformed = "not-a-youtube-id"
+    if source == "list":
+        body = _recorded("videos_jNQXAC9IVRw_AAAAAAAAAAA.json")
+        body["items"][0]["id"] = malformed
+        youtube.reply(200, body)
+        tool, arguments = list_youtube_videos, {"video_ids": ["jNQXAC9IVRw"]}
+    else:
+        search = _recorded("search_pgvector_hnsw_index_date_5.json")
+        details = _recorded("videos_pgvector_search_details.json")
+        if source == "search":
+            search["items"][0]["id"]["videoId"] = malformed
+        details["items"][0]["id"] = malformed
+        youtube.reply(200, search)
+        youtube.reply(200, details)
+        tool, arguments = search_youtube_videos, {"query": _unique_query("bad provider id")}
+
+    rejected = _error(await _run(tool, tenants[0], arguments))
+
+    assert (rejected["error_type"], rejected["retryable"]) == ("PROVIDER_ERROR", True)
+    assert len(youtube.requests) == (2 if source == "details" else 1)
+
+
 async def test_cached_youtube_search_still_requires_the_current_workspace_key(
     tenants: tuple[str, str], tenant_key: str, youtube: RecordedYouTube
 ) -> None:

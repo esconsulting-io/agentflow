@@ -266,13 +266,17 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
     undecodable_url = _url("www.postgresql.org", "/latin/")
     metadata_url = "http://169.254.169.254/latest/meta-data/"
     localhost_url = "http://localhost:8000/health"
+    malformed_url = "http://[broken/"
 
     with caplog.at_level(logging.WARNING):
         result = _final_result(
-            await _run(tenants[0], {"urls": [ok_url, missing_url, metadata_url, undecodable_url, localhost_url]})
+            await _run(
+                tenants[0],
+                {"urls": [ok_url, missing_url, metadata_url, undecodable_url, localhost_url, malformed_url]},
+            )
         )
 
-    ok, missing, metadata, undecodable, localhost = result["pages"]
+    ok, missing, metadata, undecodable, localhost, malformed = result["pages"]
     assert ok == {
         "url": ok_url,
         "status": "ok",
@@ -299,11 +303,18 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
         "is_retryable": False,
     }
     assert (localhost["error_type"], localhost["is_retryable"]) == ("URL_REFUSED", False)
+    assert malformed == {
+        "url": malformed_url,
+        "status": "error",
+        "error_type": "URL_REFUSED",
+        "error_message": "Refused: URL is malformed",
+        "is_retryable": False,
+    }
     assert (undecodable["error_type"], undecodable["is_retryable"]) == ("FETCH_FAILED", False)
     assert sorted(site.requests) == sorted(["example.com/", "www.postgresql.org/missing/", "www.postgresql.org/latin/"])
 
     refusals = [record for record in caplog.records if getattr(record, "event", None) == "get_url_context.url_refused"]
-    assert sorted(record.data["host"] for record in refusals) == ["169.254.169.254", "localhost"]
+    assert {record.data["host"] for record in refusals} == {"169.254.169.254", "localhost", None}
     assert all(set(record.data) == {"tool_name", "host", "error_type"} for record in refusals)
 
 

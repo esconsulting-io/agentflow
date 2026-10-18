@@ -34,6 +34,7 @@ from framework.tools.result_serialization import HISTORY_RESULT_PREVIEW_CHARS
 from tools.youtube.client_singleton import (
     MAX_YOUTUBE_SEARCH_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
+    YOUTUBE_VIDEO_ID_RE,
     YOUTUBE_WATCH_URL,
     get_youtube_client,
 )
@@ -51,7 +52,6 @@ MAX_YOUTUBE_LANGUAGE_CODES = 5
 YOUTUBE_TRANSCRIPT_TIMEOUT_SECONDS = 20
 YOUTUBE_TRANSCRIPT_HTTP_TIMEOUT_SECONDS = 5
 TRANSCRIPT_PARAGRAPH_SECONDS = 30
-YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 YOUTUBE_LANGUAGE_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$")
 DEFAULT_YOUTUBE_LANGUAGES = ("en",)
 

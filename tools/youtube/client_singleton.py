@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 from typing import Any, NoReturn
 
 import httpx
@@ -25,6 +26,7 @@ MAX_YOUTUBE_ERROR_CHARS = 300
 YOUTUBE_INTEGRATION_ID = "youtube"
 YOUTUBE_DISPLAY_NAME = "YouTube Data API"
 YOUTUBE_WATCH_URL = "https://www.youtube.com/watch?v="
+YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 YOUTUBE_STATISTICS_KEYS = ("viewCount", "likeCount", "commentCount")
 YOUTUBE_HTTP_TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 YOUTUBE_RETRY_STATUS_CODES = frozenset({502, 503, 504})
@@ -101,10 +103,11 @@ class YouTubeClient:
         rows: list[dict[str, Any]] = []
         for index, item in enumerate(items):
             item_id = item.get("id")
-            if not isinstance(item_id, dict) or not isinstance(item_id.get("videoId"), str):
-                _raise_unexpected_shape(tool_name, f"items[{index}].id.videoId is not a string")
+            if not isinstance(item_id, dict):
+                _raise_unexpected_shape(tool_name, f"items[{index}].id is not an object")
+            video_id = _required_video_id(item_id.get("videoId"), tool_name=tool_name, index=index)
             snippet = _required_dict(item, "snippet", tool_name=tool_name, index=index)
-            rows.append(_video_row(item_id["videoId"], snippet, tool_name=tool_name, index=index))
+            rows.append(_video_row(video_id, snippet, tool_name=tool_name, index=index))
         if not rows:
             return rows
         return await self._with_duration_and_views(rows, api_key=api_key, tool_name=tool_name)
@@ -125,9 +128,7 @@ class YouTubeClient:
         items = await self._get_items("/videos", params=params, tool_name=tool_name)
         details_by_id: dict[str, tuple[str, dict[str, int]]] = {}
         for index, item in enumerate(items):
-            video_id = item.get("id")
-            if not isinstance(video_id, str):
-                _raise_unexpected_shape(tool_name, f"items[{index}].id is not a string")
+            video_id = _required_video_id(item.get("id"), tool_name=tool_name, index=index)
             details = _required_dict(item, "contentDetails", tool_name=tool_name, index=index)
             statistics = _required_dict(item, "statistics", tool_name=tool_name, index=index)
             details_by_id[video_id] = (
@@ -160,9 +161,7 @@ class YouTubeClient:
         items = await self._get_items("/videos", params=params, tool_name=tool_name)
         videos: list[dict[str, Any]] = []
         for index, item in enumerate(items):
-            video_id = item.get("id")
-            if not isinstance(video_id, str):
-                _raise_unexpected_shape(tool_name, f"items[{index}].id is not a string")
+            video_id = _required_video_id(item.get("id"), tool_name=tool_name, index=index)
             snippet = _required_dict(item, "snippet", tool_name=tool_name, index=index)
             details = _required_dict(item, "contentDetails", tool_name=tool_name, index=index)
             statistics = _required_dict(item, "statistics", tool_name=tool_name, index=index)
@@ -363,6 +362,12 @@ def _required_str(part: dict[str, Any], key: str, *, tool_name: str, index: int)
     value = part.get(key)
     if not isinstance(value, str):
         _raise_unexpected_shape(tool_name, f"items[{index}] {key} is not a string")
+    return value
+
+
+def _required_video_id(value: Any, *, tool_name: str, index: int) -> str:
+    if not isinstance(value, str) or not YOUTUBE_VIDEO_ID_RE.fullmatch(value):
+        _raise_unexpected_shape(tool_name, f"items[{index}] has an invalid video ID")
     return value
 
 

@@ -157,12 +157,20 @@ def _ok_page(url: str, *, final_url: str, title: str | None, extracted: str) -> 
     return page
 
 
+def _host_for_log(url: str) -> str | None:
+    """A rejected malformed URL can have no hostname; diagnostics must not replace its typed failure."""
+    try:
+        return urlparse(url).hostname
+    except ValueError:
+        return None
+
+
 def _error_page(url: str, *, error_type: str, error_message: str, is_retryable: bool) -> dict[str, Any]:
     event = "get_url_context.url_refused" if error_type == "URL_REFUSED" else "get_url_context.url_failed"
     logger.warning(
         f"get_url_context could not read a page: {error_type}",
         event=event,
-        data={"tool_name": TOOL_NAME, "host": urlparse(url).hostname, "error_type": error_type},
+        data={"tool_name": TOOL_NAME, "host": _host_for_log(url), "error_type": error_type},
     )
     return {
         "url": url,
@@ -187,7 +195,7 @@ async def _fetch_with_one_retry(url: str, *, session: aiohttp.ClientSession) -> 
     logger.info(
         f"Retrying a page fetch after a transient failure: {retry_reason}",
         event="get_url_context.fetch_retry",
-        data={"tool_name": TOOL_NAME, "host": urlparse(url).hostname, "reason": retry_reason},
+        data={"tool_name": TOOL_NAME, "host": _host_for_log(url), "reason": retry_reason},
     )
     await asyncio.sleep(backoff_seconds)
     return await fetch_text_with_safe_redirects(session, url, timeout=DEFAULT_TIMEOUT, headers=_DEFAULT_HEADERS)
