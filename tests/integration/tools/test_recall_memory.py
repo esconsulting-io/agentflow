@@ -170,7 +170,7 @@ async def test_rejections_are_typed(tenant: Tenant) -> None:
     await tenant.sql("ALTER TABLE memories_unavailable RENAME TO memories")
 
     async with tenant_context(tenant.name):
-        await SettingsService().update_user_settings(
+        await SettingsService().update_settings(
             tenant.user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
         )
     disabled = tool_error(await tenant.run(recall_memory, {"query": "Acme"}))
