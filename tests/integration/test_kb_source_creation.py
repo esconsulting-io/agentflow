@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 from httpx import ASGITransport, AsyncClient
 import pymupdf
 import pytest
+import pytest_asyncio
 import sqlalchemy as sa
 
 from app.asgi import app
@@ -30,8 +31,9 @@ from app.endpoints import document_viewer
 from app.middleware.auth0_middleware import get_current_user
 from framework.batch.job_store import get_status, mark_cancelled, mark_processing
 from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import _tenant_database_registry, get_async_session, get_database
 from framework.database.migration_models import Agent
+from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge import creation, creation_ownership as ownership_module, kb_registry
 from framework.knowledge.creation_ownership import (
     CreationConflictError,
@@ -58,6 +60,23 @@ from framework.services.s3_service import S3Service, build_s3_key
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def disposable_processing_tenant():
+    """Keep creation's canonical MainAgent independent from other modules' bootstraps."""
+    tenant = f"source-creation-{uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    assert await provisioner.create_database(tenant)
+    try:
+        await provisioner.run_migrations(tenant)
+        yield tenant
+    finally:
+        entry = _tenant_database_registry.detach_for_testing(tenant)
+        if entry is not None:
+            await entry.close()
+        result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+        assert result.database_dropped
 
 
 def _stage(kb, tmp_path, inputs):

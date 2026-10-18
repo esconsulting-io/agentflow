@@ -502,6 +502,11 @@ def pytest_configure(config):
     install_connection_guard()
     provision_session_database(config)
 
+    from agents import register_agent_implementations
+
+    # Import-owned prompt registrations must precede tests that replace their registry.
+    register_agent_implementations()
+
     from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
     load_artifact_defaults()
