@@ -154,6 +154,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         context_refs=None,
         managed_access_grant_sources=None,
         allow_root_agent_switch=False,
+        experiment_id=None,
     ):
         from types import SimpleNamespace
 
@@ -169,6 +170,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
             access_grants,
             context_refs,
             managed_access_grant_sources,
+            experiment_id,
             allow_root_agent_switch,
         )
         return exec_mod.ConversationResolveResult(
