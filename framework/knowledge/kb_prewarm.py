@@ -53,29 +53,29 @@ async def _prewarm_knowledge_base_search() -> None:
     started = time.monotonic()
     limit = int(get_performance_constant("kb_prewarm_limit", 20))
     timeout = get_performance_constant("kb_prewarm_timeout", 10.0)
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(KnowledgeBaseModel)
-            .where(
-                KnowledgeBaseModel.is_active.is_(True),
-                KnowledgeBaseModel.available.is_(True),
-                sa.exists().where(
-                    AgentKnowledgeBases.knowledge_base_id == KnowledgeBaseModel.id,
-                    AgentKnowledgeBases.is_active.is_(True),
-                    Agent.id == AgentKnowledgeBases.agent_id,
-                    Agent.is_active.is_(True),
-                ),
-            )
-            .order_by(KnowledgeBaseModel.updated_at.desc(), KnowledgeBaseModel.id)
-            .limit(limit)
-        )
-        records = list(result.scalars().all())
-    if not records:
-        return
-
+    records: list[KnowledgeBaseModel] = []
     try:
         async with asyncio.timeout(timeout):
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                result = await session.execute(
+                    sa.select(KnowledgeBaseModel)
+                    .where(
+                        KnowledgeBaseModel.is_active.is_(True),
+                        KnowledgeBaseModel.available.is_(True),
+                        sa.exists().where(
+                            AgentKnowledgeBases.knowledge_base_id == KnowledgeBaseModel.id,
+                            AgentKnowledgeBases.is_active.is_(True),
+                            Agent.id == AgentKnowledgeBases.agent_id,
+                            Agent.is_active.is_(True),
+                        ),
+                    )
+                    .order_by(KnowledgeBaseModel.updated_at.desc(), KnowledgeBaseModel.id)
+                    .limit(limit)
+                )
+                records = list(result.scalars().all())
+            if not records:
+                return
             await asyncio.to_thread(importlib.import_module, "openai.resources")
             knowledge_bases, failures = await resolve_knowledge_base_records(records)
             tenant = get_current_tenant()
