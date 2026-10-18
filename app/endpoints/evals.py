@@ -247,6 +247,7 @@ class EvaluationCandidateCreateRequest(BaseModel):
 
     model_id: SupportedModelId
     reasoning: ReasoningConfig
+    source_candidate_position: int | None = Field(default=None, strict=True, ge=0)
 
     @model_validator(mode="after")
     def validate_reasoning(self) -> Self:
@@ -283,8 +284,9 @@ class EvaluationRunCreateRequest(BaseModel):
         default=None,
         min_length=1,
         pattern=r"^\S+$",
-        description="Reuse this run's frozen questions and tool behavior. Question set IDs must match the source.",
+        description="Reuse source settings and questions; use_current_question_sets selects current questions.",
     )
+    use_current_question_sets: bool = Field(default=False, strict=True)
     question_set_ids: list[StrictStr] = Field(..., min_length=1)
     agent_id: StrictStr
     candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
@@ -638,6 +640,8 @@ class EvaluationAttemptMetricsResponse(BaseModel):
 
 
 class EvaluationRunListItemResponse(BaseModel):
+    agent_ids: list[str] = Field(default_factory=list)
+    model_ids: list[str] = Field(default_factory=list)
     id: str
     owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
     status: EvaluationRunStatus
@@ -822,6 +826,8 @@ def _evaluation_run_list_item_response(
         max_cost_usd=run.max_cost_usd,
         judge=_evaluation_judge_response(run.judge),
         first_question=run.first_question,
+        agent_ids=run.agent_ids,
+        model_ids=run.model_ids,
         question_count=run.question_count,
         candidate_attempt_count=run.candidate_attempt_count,
         completed_candidate_attempt_count=run.completed_candidate_attempt_count,
@@ -2027,6 +2033,8 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
     source = await EvaluationRunService.get_run(run_id=request.source_run_id)
     if source is None:
         raise HTTPException(404, "Original evaluation run was not found")
+    if request.use_current_question_sets:
+        return None
     if request.question_set_ids != source.question_set_ids:
         raise HTTPException(422, "Choose the original question sets or omit source_run_id to use different sets")
     return [
@@ -2035,6 +2043,39 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
         )
         for q in source.questions
     ]
+
+
+async def _run_again_configurations(
+    request: EvaluationRunCreateRequest,
+) -> tuple[list[EvaluationModelConfig], dict[str, Any] | None]:
+    source = await EvaluationRunService.get_run(run_id=request.source_run_id) if request.source_run_id else None
+    if request.source_run_id and source is None:
+        raise HTTPException(404, "Original evaluation run was not found")
+    originals = (
+        {
+            attempt.candidate_position: attempt
+            for question in source.questions
+            for attempt in question.candidate_attempts
+        }
+        if source is not None
+        else {}
+    )
+    configurations = []
+    for candidate in request.candidates:
+        original = originals.get(candidate.source_candidate_position)
+        if candidate.source_candidate_position is not None and (
+            original is None or original.agent_id != request.agent_id
+        ):
+            raise HTTPException(422, "The source configuration must belong to this run and agent")
+        configurations.append(
+            EvaluationModelConfig(
+                model_id=candidate.model_id,
+                reasoning=candidate.reasoning,
+                request_overrides=original.request_overrides if original is not None else None,
+            )
+        )
+    judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=source.id) if source else None
+    return configurations, judge_overrides
 
 
 @router.post("/runs", response_model=EvaluationRunResponse, status_code=202)
@@ -2052,6 +2093,7 @@ async def create_evaluation_run(
     current_user = await get_execution_principal(http_request, current_user)
     await _validate_run_agent(request.agent_id)
     snapshot_questions = await _run_again_questions(request)
+    configurations, judge_overrides = await _run_again_configurations(request)
     judge_agent_id, judge = await _evaluation_judge_config(request.judge)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
@@ -2063,12 +2105,11 @@ async def create_evaluation_run(
             question_set_ids=request.question_set_ids,
             snapshot_questions=snapshot_questions,
             agent_id=request.agent_id,
-            candidates=[
-                EvaluationModelConfig(model_id=candidate.model_id, reasoning=candidate.reasoning)
-                for candidate in request.candidates
-            ],
+            candidates=configurations,
             judge_agent_id=judge_agent_id,
-            judge=judge,
+            judge=EvaluationModelConfig(
+                model_id=judge.model_id, reasoning=judge.reasoning, request_overrides=judge_overrides
+            ),
             max_cost_usd=Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
@@ -2104,6 +2145,7 @@ async def preflight_evaluation_run(
     )
     try:
         snapshot_questions = await _run_again_questions(request)
+        await _run_again_configurations(request)
         question_count = (
             len(snapshot_questions)
             if snapshot_questions is not None

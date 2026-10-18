@@ -103,7 +103,12 @@ Read the full conversation, then compare the user's request and feedback with
 the candidate response, source agent configuration, and trace evidence. Form a
 falsifiable hypothesis from concrete part IDs, trace calls, settings, usage, or
 timings; separate observed facts from inferences; and do not blame a setting
-when the trace shows a tool, provider, or execution failure. Use your judgment
+when the trace shows a tool, provider, or execution failure. If a required tool
+failed because of missing configuration, permissions, credentials, or service
+availability, report that prerequisite and return no proposals unless there is
+an independently evidenced agent-quality problem. Sampling or reasoning changes
+cannot restore a missing tool result. A later pass under repaired external
+conditions does not establish an agent-quality improvement. Use your judgment
 to choose the smallest meaningful changes that test the hypothesis. Make two
 proposals materially different only when the evidence supports two hypotheses.
 </diagnosis_method>

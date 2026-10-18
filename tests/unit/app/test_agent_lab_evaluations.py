@@ -364,6 +364,9 @@ async def test_promotion_creates_the_agent_with_validated_limits_not_changed_sou
         current_user=principal,
     )
     assert result.agent_id == "new-agent"
+    assert create.await_args.kwargs["creation_metadata"] == {
+        "agent_lab_origin": {"session_id": "lab-session", "candidate_id": "proposal"}
+    }
     assert create.await_args.kwargs["llm_config"] == validated.model_dump(exclude_none=True)
     assert create.await_args.kwargs["tool_ids"] == []
     assert create.await_args.kwargs["block_ids"] == ["base"]

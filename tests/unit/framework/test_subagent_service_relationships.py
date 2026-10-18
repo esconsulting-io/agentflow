@@ -1244,8 +1244,13 @@ async def test_create_sub_agent_with_explicit_empty_resources_writes_exact_empty
         skill_ids=[],
         artifact_ids=[],
         guardrail_ids=[],
+        creation_metadata={"agent_lab_origin": {"session_id": "lab-1", "candidate_id": "proposal-a"}},
     )
 
+    assert fake_database.agents[created.id].metadata["agent_lab_origin"] == {
+        "session_id": "lab-1",
+        "candidate_id": "proposal-a",
+    }
     assert "tool_assignments" not in created.metadata
     assert "skill_ids" not in created.metadata
     assert "artifact_ids" not in created.metadata

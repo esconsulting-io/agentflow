@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -225,6 +225,8 @@ class EvaluationRunListItem:
     completed_candidate_attempt_count: int
     total_cost: EvaluationReportMetric
     total_execution_time: EvaluationReportMetric
+    agent_ids: list[str] = field(default_factory=list)
+    model_ids: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -2681,6 +2683,8 @@ class EvaluationRunService:
                 select(
                     EvaluationQuestion.run_id,
                     EvaluationCandidateAttempt.status,
+                    EvaluationCandidateAttempt.agent_id,
+                    EvaluationCandidateAttempt.model_id,
                     func.row_number()
                     .over(
                         partition_by=(EvaluationQuestion.id, EvaluationCandidateAttempt.candidate_position),
@@ -2696,6 +2700,8 @@ class EvaluationRunService:
                 select(
                     current_attempts.c.run_id,
                     func.count().label("candidate_attempt_count"),
+                    func.array_agg(func.distinct(current_attempts.c.agent_id)).label("agent_ids"),
+                    func.array_agg(func.distinct(current_attempts.c.model_id)).label("model_ids"),
                     func.count()
                     .filter(current_attempts.c.status == "completed")
                     .label("completed_candidate_attempt_count"),
@@ -2717,6 +2723,8 @@ class EvaluationRunService:
                     run_page.c.judge_reasoning,
                     func.coalesce(question_summary.c.question_count, 0).label("question_count"),
                     question_summary.c.first_question,
+                    attempt_summary.c.agent_ids,
+                    attempt_summary.c.model_ids,
                     func.coalesce(attempt_summary.c.candidate_attempt_count, 0).label("candidate_attempt_count"),
                     func.coalesce(attempt_summary.c.completed_candidate_attempt_count, 0).label(
                         "completed_candidate_attempt_count"
@@ -2740,6 +2748,8 @@ class EvaluationRunService:
                 max_cost_usd=row.max_cost_usd,
                 judge=run_judge(row),
                 first_question=row.first_question,
+                agent_ids=list(row.agent_ids or []),
+                model_ids=[model for model in row.model_ids or [] if model is not None],
                 question_count=int(row.question_count),
                 candidate_attempt_count=int(row.candidate_attempt_count),
                 completed_candidate_attempt_count=int(row.completed_candidate_attempt_count),

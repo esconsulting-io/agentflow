@@ -1598,6 +1598,7 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
     references = [
         EvaluationLabRunReference(run_id="eval-validation", scope="question_set", candidate_ids=["agent-main"])
     ]
+    monkeypatch.setattr("app.endpoints.agent_lab._created_agents_for_session", AsyncMock(return_value=[]))
     saved_runs = AsyncMock(return_value=references)
     monkeypatch.setattr(
         "framework.services.evaluation_run_service.EvaluationRunService.list_lab_evaluations", saved_runs

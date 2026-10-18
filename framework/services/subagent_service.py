@@ -417,6 +417,7 @@ class SubAgentService:
         block_ids: list[str] | None = None,
         block_mutations: list[dict[str, Any]] | None = None,
         enabled: bool = True,
+        creation_metadata: dict[str, Any] | None = None,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
@@ -458,6 +459,7 @@ class SubAgentService:
             raise ValueError("parent_ids must include the parent agent from the request path")
 
         metadata = {
+            **(creation_metadata if creation_metadata is not None else {}),
             "require_approval": require_approval,
             "ui_created": True,
             "created_via": "api",

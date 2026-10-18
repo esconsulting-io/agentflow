@@ -9,7 +9,7 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import delete, update
 
-from app.endpoints.evals import EvaluationRunCreateRequest, _run_again_questions
+from app.endpoints.evals import EvaluationRunCreateRequest, _run_again_configurations, _run_again_questions
 from framework.database.connection import get_async_session
 from framework.database.migration_models import (
     BatchJob,
@@ -36,7 +36,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_waits(requires_database):
     principal = authenticated_principal_fixture(user_id=f"run-again-{uuid4().hex}", tenant_name=os.environ["TENANT"])
     config = EvaluationModelConfig(
-        model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig(mode="effort", effort="low")
+        model_id="openai/gpt-5.4-mini",
+        reasoning=ReasoningConfig(mode="effort", effort="low"),
+        request_overrides={"temperature": 0, "max_tokens": 2048, "enable_reflection": False},
     )
     question = EvaluationQuestionInput(
         turns=[QuestionTurn(question="Read the ticket", expected_answer="Must mention the open issue")],
@@ -69,19 +71,37 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
             source_run_id=source_id,
             question_set_ids=[set_id],
             agent_id="test-agent",
-            candidates=[{"model_id": config.model_id, "reasoning": {"mode": "effort", "effort": "high"}}],
+            candidates=[
+                {
+                    "model_id": config.model_id,
+                    "reasoning": {"mode": "effort", "effort": "high"},
+                    "source_candidate_position": 0,
+                }
+            ],
             max_cost_usd="1.50",
         )
         frozen = await _run_again_questions(request)
         assert frozen == [question]
+        configurations, judge_overrides = await _run_again_configurations(request)
+        assert configurations[0].request_overrides == config.request_overrides
+        assert configurations[0].reasoning.effort == "high"
+        assert judge_overrides == config.request_overrides
+        assert await _run_again_questions(request.model_copy(update={"use_current_question_sets": True})) is None
+        with pytest.raises(HTTPException, match="source configuration"):
+            await _run_again_configurations(request.model_copy(update={"agent_id": "another-agent"}))
+
         new_id = await EvaluationRunService.create_run(
-            **args, snapshot_questions=frozen, max_cost_usd=Decimal(request.max_cost_usd), idempotency_key=uuid4().hex
+            **{**args, "candidates": configurations},
+            snapshot_questions=frozen,
+            max_cost_usd=Decimal(request.max_cost_usd),
+            idempotency_key=uuid4().hex,
         )
         run_ids.append(new_id)
         copied = await EvaluationRunService.get_run(run_id=new_id)
         assert new_id != source_id and copied.max_cost_usd == Decimal("1.50")
         assert copied.questions[0].tool_mocks == source.questions[0].tool_mocks
         assert copied.questions[0].turns == source.questions[0].turns
+        assert copied.questions[0].candidate_attempts[0].request_overrides == config.request_overrides
         unchanged = await EvaluationRunService.get_run(run_id=source_id)
         assert unchanged.max_cost_usd is None and unchanged.status == "queued"
         with pytest.raises(HTTPException, match="Choose the original"):
@@ -193,3 +213,36 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
             await session.execute(delete(BatchJob).where(BatchJob.created_by_user_id == principal.user_id))
             await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
         await EvaluationRunService.delete_question_set(question_set_id=set_id)
+
+
+async def test_created_agent_handoff_is_read_back_by_origin_without_crossing_experiments(requires_database):
+    from app.endpoints.agent_lab import _created_agents_for_session
+    from framework.database.migration_models import Agent
+
+    agent_id, experiment_id = str(uuid4()), f"lab-{uuid4().hex}"
+    try:
+        async with get_async_session() as session, session.begin():
+            session.add(
+                Agent(
+                    id=agent_id,
+                    name="Durable handoff",
+                    description="Preserved result",
+                    is_active=True,
+                    extra_metadata={
+                        "agent_lab_origin": {"session_id": experiment_id, "candidate_id": "recommendation-1"}
+                    },
+                )
+            )
+        created = await _created_agents_for_session(experiment_id)
+        assert [item.model_dump() for item in created] == [
+            {
+                "agent_id": agent_id,
+                "name": "Durable handoff",
+                "description": "Preserved result",
+                "candidate_id": "recommendation-1",
+            }
+        ]
+        assert await _created_agents_for_session(experiment_id + "-other") == []
+    finally:
+        async with get_async_session() as session, session.begin():
+            await session.execute(delete(Agent).where(Agent.id == agent_id))

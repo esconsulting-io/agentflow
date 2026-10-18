@@ -217,6 +217,8 @@ class AgentLabSession(BaseModel):
     source_seed: AgentLabSeedAudit | None = None
     evaluation_source: EvaluationLabSource | None = None
     evaluation_runs: list[EvaluationLabRunReference] = Field(default_factory=list)
+    created_agents: list[AgentLabCreatedAgent] = Field(default_factory=list)
+    execution_issues: list[str] = Field(default_factory=list)
     messages: list[AgentLabMessage] = Field(default_factory=list)
     messages_has_more: bool = False
     auto: AgentLabAutoState = Field(default_factory=AgentLabAutoState)
@@ -379,6 +381,10 @@ class AgentLabPromotedAgent(BaseModel):
     agent_id: str
     name: str
     description: str
+
+
+class AgentLabCreatedAgent(AgentLabPromotedAgent):
+    candidate_id: str
 
 
 class AgentLabUpdateCandidateOverridesRequest(BaseModel):
@@ -1201,7 +1207,54 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
         from framework.services.evaluation_run_service import EvaluationRunService
 
         result.evaluation_runs = await EvaluationRunService.list_lab_evaluations(session_id=conversation.id)
+        if result.source_conversation_id:
+            from framework.security.redaction import redact_text, redact_value
+
+            parts = await ConversationService.get_conversation_parts(result.source_conversation_id, limit=None)
+            for part in parts:
+                if part.part_type != "tool_response":
+                    continue
+                error = part.error_info or (
+                    part.output_data.get("error") if isinstance(part.output_data, dict) else None
+                )
+                if error:
+                    result.execution_issues.append(
+                        redact_text(f"{part.tool_name}: {redact_value(error)}", max_chars=500)
+                    )
+        result.created_agents = await _created_agents_for_session(conversation.id)
     return result
+
+
+async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAgent]:
+    from sqlalchemy import select
+
+    from framework.database.connection import get_async_session
+    from framework.database.migration_models import Agent as AgentRow
+
+    async with get_async_session() as session:
+        agents = (
+            (
+                await session.execute(
+                    select(AgentRow)
+                    .where(
+                        AgentRow.extra_metadata["agent_lab_origin"]["session_id"].as_string() == session_id,
+                        AgentRow.is_active.is_(True),
+                    )
+                    .order_by(AgentRow.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return [
+        AgentLabCreatedAgent(
+            agent_id=agent.id,
+            name=agent.name,
+            description=agent.description,
+            candidate_id=agent.extra_metadata["agent_lab_origin"]["candidate_id"],
+        )
+        for agent in agents
+    ]
 
 
 async def _persist_agent_lab_message(
@@ -2138,6 +2191,7 @@ async def promote_agent_lab_response(
         parent_ids=[parent_agent_id],
         block_ids=block_ids,
         block_mutations=block_mutations or None,
+        creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
     )
     logger.info(
         f"Promoted Agent Lab response: {session_id}/{candidate_id}",
