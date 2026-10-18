@@ -34,7 +34,7 @@ from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import iso_or_none, utc_now_naive
 from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
@@ -765,7 +765,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "content_type": attachment.content_type,
             "conversation_id": attachment.conversation_id,
             "metadata": attachment.metadata or {},
-            "uploaded_at": attachment.uploaded_at.isoformat() if attachment.uploaded_at else None,
+            "uploaded_at": iso_or_none(attachment.uploaded_at, assume_utc=True),
             "file_path": attachment.file_path,
             "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
             "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
@@ -986,7 +986,7 @@ async def search_attachment_files(
                     "file_type": att.file_type,
                     "file_size": att.file_size,
                     "conversation_id": att.conversation_id,
-                    "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
+                    "uploaded_at": iso_or_none(att.uploaded_at, assume_utc=True),
                     "file_path": att.file_path,
                     "agent_id": att.metadata.get("agent_id") if att.metadata else None,
                     "uploaded_by_user_id": att.metadata.get("uploaded_by_user_id") if att.metadata else None,

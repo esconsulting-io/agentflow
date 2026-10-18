@@ -19,6 +19,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentV
 from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
+from framework.attachments.parsers import MAX_TEXT_LENGTH
 from framework.attachments.policy import AttachmentProcessingStatus
 from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
 from framework.knowledge.kb_original_lookup import KBOriginalReference, lookup_kb_original_reference
@@ -324,14 +325,27 @@ async def get_attachment_document_view(
     if agent_scope_id and metadata.get("agent_id") != agent_scope_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-    file_content = await get_attachment_content(
-        normalized_file_id,
-        tenant=current_user.tenant_name,
-        metadata=metadata,
-    )
-    if not file_content:
-        raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")
-    content = file_content["content"]
+    if metadata["file_type"] in {".json", ".html", ".htm"} and metadata.get("processing_status", "ready") == "ready":
+        # Code previews show source, not the lossy text prepared for agent context.
+        s3_key = metadata.get("s3_key")
+        if not s3_key:
+            raise HTTPException(status_code=404, detail=f"Attachment {normalized_file_id} has no S3 key")
+        original = await get_s3_service(current_user.tenant_name).download_file(s3_key, return_content=True)
+        source = _decode_utf8(original)
+        content = {
+            "text": source[:MAX_TEXT_LENGTH],
+            "summary": metadata.get("summary"),
+            "content_preview_truncated": len(source) > MAX_TEXT_LENGTH,
+        }
+    else:
+        file_content = await get_attachment_content(
+            normalized_file_id,
+            tenant=current_user.tenant_name,
+            metadata=metadata,
+        )
+        if not file_content:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")
+        content = file_content["content"]
 
     return _document_payload(
         filename=metadata["original_name"],
@@ -345,7 +359,9 @@ async def get_attachment_document_view(
         processing_status=metadata.get("processing_status", "ready"),
         processing_error_code=metadata.get("processing_error_code"),
         processing_error=metadata.get("processing_error"),
-        content_preview_truncated=bool(metadata.get("content_preview_truncated", False)),
+        content_preview_truncated=bool(
+            content.get("content_preview_truncated", metadata.get("content_preview_truncated", False))
+        ),
     )
 
 

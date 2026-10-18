@@ -280,3 +280,48 @@ async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(m
         "processing_status": "ready",
         "content_preview_truncated": False,
     }
+
+
+@pytest.mark.parametrize(
+    ("extension", "source"),
+    [
+        ("json", '{"title":"Café, Québec & 東京", "ratio":0.75}\n'),
+        ("html", "<h1>Québec &amp; 東京</h1><p><strong>Ready</strong></p>\n"),
+        ("html", "<p>" + "é" * 100_001 + "</p>"),
+    ],
+    ids=["json-source", "html-source", "bounded-html"],
+)
+async def test_attachment_code_preview_preserves_bounded_original_source(monkeypatch, tmp_path, extension, source):
+    from framework.attachments import ingestion
+    from framework.attachments.parsers import MAX_TEXT_LENGTH
+
+    file_id = "2f8802d5-20a4-462e-b65f-63c906b04a3c"
+    metadata = {
+        "file_id": file_id,
+        "original_name": f"Evidence.{extension}",
+        "file_type": f".{extension}",
+        "file_size": len(source.encode()),
+        "uploaded_at": "2026-10-18T00:23:00+00:00",
+        "s3_key": f"attachments/{file_id}.{extension}",
+        "summary": "Supplied evidence",
+    }
+    reads = []
+
+    class Store:
+        async def download_file(self, key, *, return_content=False):
+            reads.append(key)
+            if return_content:
+                return source.encode()
+            path = tmp_path / f"internal-parser-name.{extension}"
+            path.write_text(source)
+            return str(path)
+
+    _patch_attachment_metadata(monkeypatch, metadata)
+    monkeypatch.setattr(document_viewer, "get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr(ingestion, "get_s3_service", lambda _tenant: Store())
+    payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id=file_id)
+
+    assert payload["content"] == source[:MAX_TEXT_LENGTH]
+    assert payload.get("content_preview_truncated", False) is (len(source) > MAX_TEXT_LENGTH)
+    assert payload["filename"] == f"Evidence.{extension}"
+    assert reads == [metadata["s3_key"]]

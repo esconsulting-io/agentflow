@@ -24,7 +24,7 @@ component ids and flat data bindings. It does not execute authored JavaScript, a
 | Layout | Column, Row, Card, Grid, Divider | Vertical/horizontal layout, cards, and responsive equal-width grids. No arbitrary positioning or authored styling. |
 | Content | Text, Markdown, Image, List | Semantic h1/h2/h3 headings, sanitized Markdown using the shared math/footnote/definition-list renderer, images, and scalar lists. Image defaults to contain; explicit cover provides intentional cropping. Both use a bounded height. |
 | Media | Audio, Video | Authenticated native controls, persisted attachment references, contained sizing, and supplied WebVTT captions for Video. No autoplay or invented transcription. Shared metadata validation and live create/edit recovery are verified below. |
-| Documents and files | Document, File | Native authored file rows reuse shared download controls. Document opens the shared viewer for PDF/DOCX/XLSX/CSV/TXT/MD/JSON/HTML; File downloads all supported attachment extensions. Metadata loads on action, and the owning artifact scopes access. Incremental live verification is in progress; see the Document/File section below. |
+| Documents and files | Document, File | Native authored file rows reuse shared download controls. Document opens the shared viewer for PDF/DOCX/XLSX/CSV/TXT/MD/JSON/HTML; File downloads all supported attachment extensions. Metadata loads on action, and the owning artifact scopes access. The eight supported preview formats and original downloads passed live acceptance; see the final Document/File acceptance checkpoint below. |
 | Values | Metric | Formatted scalar tiles, including ratios as percentages and explicit currency codes; optional count/sum/average/min/max over supplied rows. |
 | Feedback | Status, Progress | Explicit semantic tones and case-preserving status labels. Progress accepts a finite numeric ratio from 0 to 1, exposes native progress semantics, and does not infer status from completion. |
 | Events | Timeline | A named ordered list using the shared timeline shell. Up to 100 uniquely identified events with supplied titles, display dates, descriptions, and status/tone. Preserves source order and wording without sorting or inferring completion. |
@@ -2198,3 +2198,50 @@ and formatting passed on all 96 staged Python files; focused staged-production P
 warnings. SPA source lint, test policy and UI governance passed. SPA TypeScript passed against its existing baseline,
 with 1,186 known errors (four fewer across two files). The dependency lock is consistent and Alembic has one head,
 0258_funder_enrollment_requests. The final SPA production build passed after running serially to avoid machine memory pressure. Full hosted CI, review, merge, and deployment are separate from this stopping checkpoint.
+
+
+## Document/File live acceptance completion (2026-10-17)
+
+The remaining Document/File acceptance checks passed in the authenticated local SPA using the complete reviewed
+backend stack. The matching SPA source was `a454b75be5a82a65f2b49e3ff7745483e4715e16`, served on localhost:8087;
+the backend ran on localhost:8002 against the restored task-only PostgreSQL, Redis and object store. The restored
+QA database received the existing migrations through `0260_prompt_block_owner_scope`. Other tasks' listeners and
+databases were left alone. No merge or deployment was performed.
+
+The dedicated Settings authoring flow generated and saved Regional file review,
+`custom_artifact_84342fa312c5464d8512671b113801b6`, with native Document and File leaves. The already-mounted
+ordinary chat discovered that saved type and created `art_618dd9ca8ba1` in `conv_d5422fa918a7`. A later agent edit
+changed only its title to “Café, Québec & 東京 — final format acceptance”. The existing Document review
+`art_099914a7bbe9` was also edited in place to “Café, Québec & 東京 — document review — final acceptance”.
+Both edits survived a clean reload with the same artifact IDs and exact original file objects. Ordinary chat
+has no artifact-authoring assignment in this fixture; reusable definition creation was tested through Settings.
+
+PDF, DOCX, quoted CSV and Markdown previews were rechecked. Fresh XLSX, TXT, JSON and HTML fixtures completed
+the eight-format preview matrix. XLSX retained percentage formatting and Unicode, and its search filtered to the
+supplied Tokyo row. Text retained Unicode and line breaks; Markdown retained headings, lists and tables. JSON
+copying returned valid original JSON. HTML is a syntax-highlighted source preview, not an executable page.
+All eight original downloads matched their local synthetic fixture bytes; filenames were retained (the browser
+appends collision suffixes when the same file is downloaded again).
+
+Live inspection found two preview-source defects: JSON included an internal temporary filename header and HTML
+lost its tags through ingestion extraction. The canonical attachment viewer now reads bounded original UTF-8
+source for JSON/HTML instead of reusing lossy agent-context text. The existing 100,000-character preview cap and
+truncation indicator remain; no additional metadata lookup or per-row I/O is introduced. Agent ingestion is
+unchanged. An additional date defect came from serializing the database's UTC-naive upload timestamps without
+an offset. Both attachment metadata serializers now reuse `iso_or_none(..., assume_utc=True)`. New uploads at
+00:23 UTC correctly display the previous evening's local date, 10/17/2026, instead of 10/18/2026.
+
+The original file-row download showed “File unavailable” while the restored QA object store lacked the file,
+then recovered after the exact fixture was restored. A separate shared viewer-header test temporarily withheld
+only the new synthetic JSON object while retaining a backup. The loaded JSON stayed visible, one header Download
+remained available, and the viewer showed “Download unavailable / Couldn't download this file. Try again.”.
+Restoring the same object and retrying downloaded the exact original and cleared the alert. No fault injection
+or viewport override remains active. At an observed 390px viewport, the page width and scroll width were both
+390px and every artifact action stayed within the 325px panel. The normal viewport was restored afterward.
+
+Three original-source regression cases and the strengthened UTC-metadata case failed before the fixes and pass
+afterward. The focused viewer/ingestion suite passes 44 cases. The combined changed-area sweep passes 1,792
+cases; Ruff, repository formatting, dependency-lock verification, one Alembic head and Pyright (zero errors) pass.
+Hosted CI is tracked separately on the follow-up PR. This completes the previously listed Document/File live
+acceptance gaps; it does not claim exhaustive acceptance of every artifact family or completion of the broader
+artifact-quality goal. Evidence is `live-acceptance-*` under the existing task QA directory.
