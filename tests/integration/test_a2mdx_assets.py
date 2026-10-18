@@ -279,3 +279,37 @@ async def test_reusable_examples_allow_other_chats_but_recheck_deleted_files_at_
     saved = await db.get_artifact(draft.id)
     assert saved.state["saved"] is True
     assert saved.state["saved_artifact_id"] == str(catalog_id)
+
+
+async def test_map_detail_images_cannot_bypass_chat_access_on_creation_or_revision(asset_world):
+    db, conversation_id, _authoring, _owner, type_name, files, _source, _content = asset_world
+    source = (
+        '@surface places catalog=basic\n@root\n<Map id="map" markers="{{/places}}">'
+        '<Image id="photo" file="{{/point.photo}}" alt="Supplied photo" /></Map>'
+    )
+    point = {"lat": 45.5, "lng": -73.6, "details": {"photo": {"file_id": files["image"]}}}
+    content = {"places": [point]}
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(ArtifactModel)
+            .where(ArtifactModel.name == type_name)
+            .values(mdx_source=source, example_data=content)
+        )
+        await session.commit()
+    saved = await ArtifactService.create_artifact_with_context(conversation_id, type_name, content, "part_map")
+    invalid = {"places": [point, {**point, "details": {"photo": {"file_id": files["foreign"]}}}]}
+    for write in ("create", "revise"):
+        with pytest.raises(ArtifactContentValidationError) as error:
+            if write == "create":
+                await ArtifactService.create_artifact_with_context(conversation_id, type_name, invalid, "part_denied")
+            else:
+                await ArtifactService.update_artifact_content(saved.id, invalid, "part_denied")
+        assert error.value.errors == [
+            {
+                "loc": ("content", "places", 1, "details", "photo", "file_id"),
+                "msg": "Attachment is unavailable in this chat. Use a file uploaded or generated in this chat.",
+                "type": "value_error.artifact_attachment_unavailable",
+            }
+        ]
+    assert (await db.get_artifact(saved.id)).content == content
+    assert [artifact.id for artifact in await db.get_artifacts_by_conversation(conversation_id)] == [saved.id]

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 import json
 import math
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.attachments.policy import validate_attachment_file_id
 
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
 _ATTRIBUTES = {
     "Audio": {"id", "label", "file"},
@@ -47,7 +49,7 @@ _ATTRIBUTES = {
     "Kanban": {"id", "label", "columns", "rows"},
     "Calendar": {"id", "label", "rows", "view", "date"},
     "Diagram": {"id", "label", "graph", "direction"},
-    "Map": {"id", "title", "markers", "basemap"},
+    "Map": {"id", "title", "markers", "basemap", "color_by", "size_by", "regions", "region_label"},
 }
 
 
@@ -324,6 +326,30 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
         raise ValueError("Map.basemap must be overview, light, or streets")
     if "title" in attributes:
         _string(_resolve(attributes["title"], data), "Map.title")
+    if "region_label" in attributes:
+        if "regions" not in attributes:
+            raise ValueError("Map.region_label requires regions")
+        _string(_resolve(attributes["region_label"], data), "Map.region_label")
+    if "regions" in attributes:
+        regions = _array(
+            _resolve(attributes["regions"], data),
+            "Map.regions",
+            data_binding=_BINDING.fullmatch(attributes["regions"]) is not None,
+        )
+        if len(regions) > len(MAP_COUNTRY_IDS):
+            raise ValueError("Map.regions exceeds supported country coverage")
+        countries: set[str] = set()
+        for region in regions:
+            if not isinstance(region, dict) or region.keys() != {"country", "value"}:
+                raise ValueError("Map regions require exactly country and value")
+            country = _string(region["country"], "Map region country")
+            if country not in MAP_COUNTRY_IDS:
+                raise ValueError(f"Map region country is not supported by the bundled outlines: {country}")
+            if country in countries:
+                raise ValueError("Map region country IDs must be unique")
+            countries.add(country)
+            if region["value"] is not None:
+                _number(region["value"], "Map region value")
     markers = _array(
         _resolve(attributes["markers"], data),
         "Map.markers",
@@ -331,12 +357,31 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
     )
     if len(markers) > 200:
         raise ValueError("Map.markers cannot contain more than 200 locations")
+    if "color_by" in attributes and attributes["color_by"] != "category":
+        raise ValueError("Map.color_by must be category")
+    if "size_by" in attributes and attributes["size_by"] != "value":
+        raise ValueError("Map.size_by must be value")
+    if "color_by" in attributes and "size_by" in attributes:
+        raise ValueError("Map supports category color or numeric size, not both")
     identities: set[str] = set()
+    categories: set[str] = set()
     for marker in markers:
         if not isinstance(marker, dict) or not {"lat", "lng"} <= marker.keys():
             raise ValueError("Map markers require lat and lng")
-        if marker.keys() - {"lat", "lng", "label", "id"}:
+        if marker.keys() - {"lat", "lng", "label", "id", "details", "category", "value"}:
             raise ValueError("Map marker contains unsupported fields")
+        if "category" in marker or "color_by" in attributes:
+            categories.add(_string(marker.get("category"), "Map marker category"))
+            if len(categories) > 8:
+                raise ValueError("Map supports at most 8 categories")
+        if ("value" in marker or "size_by" in attributes) and _number(marker.get("value"), "Map marker value") < 0:
+            raise ValueError("Map marker value must be nonnegative")
+        if "details" in marker:
+            details = marker["details"]
+            if not isinstance(details, dict) or len(details) > 32:
+                raise ValueError("Map marker details must be an object with at most 32 fields")
+            if any(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", key) is None for key in details):
+                raise ValueError("Map marker detail keys must be simple field names")
         latitude = _number(marker["lat"], "Map marker lat")
         longitude = _number(marker["lng"], "Map marker lng")
         if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:

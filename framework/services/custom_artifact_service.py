@@ -8,6 +8,7 @@ import uuid
 from pydantic import ValidationError
 from sqlalchemy import select, update
 
+from framework.artifacts.a2mdx_components import MAP_COUNTRY_IDS
 from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.custom_renderer import (
@@ -96,10 +97,24 @@ cards; no other fields. Preserve supplied order and wording; do not infer priori
         row_contract += f"""
 Map marker contract overrides the representative row shape for root data keys: {json.dumps(sorted(map_keys))}.
 Each marker requires finite numeric lat (-90..90) and lng (-180..180). Optional nonempty string label and id;
-provided ids must be unique. Maximum 200 locations. Optional fields may differ across markers. No other fields.
+provided ids must be unique. Maximum 200 locations. Optional category is a nonempty string (at most 8 categories);
+optional value is finite numeric and nonnegative. color_by="category" requires category on every marker;
+size_by="value" requires value on every marker. Use one encoding only. Optional details is an object with at most
+32 simple field names. When Map has child detail components, every marker must supply all details fields used
+by the saved layout. Preserve those exact fields, attachment references and types. Other fields are unsupported.
+Selection, grouping overlapping points, the location list, PNG and GeoJSON downloads are native; do not simulate them.
 Map supports literal basemap="overview"|"light"|"streets" (default overview). Overview is bundled locally;
 Light/Streets use free OpenFreeMap for detailed zoomable maps. No geocoding, routing, API key or paid fallback.
 Polar coordinates remain exact and require World overview; detailed maps need network/WebGL.
+"""
+    if region_keys := contracts.get("Map.regions"):
+        row_contract += f"""
+Map country-data contract overrides representative row shapes for root keys: {json.dumps(sorted(region_keys))}.
+Each row has exactly country and value. Country IDs are unique, uppercase and must use these supported bundled
+outline IDs: {json.dumps(sorted(MAP_COUNTRY_IDS))}.
+Value is a finite number or null. Numeric zero is real data; null and unsupplied countries mean No data.
+The native map owns shading, legend, hover details and exact-data downloads. Preserve supplied values;
+do not geocode names, invent measurements, substitute zero for missing data, or add fields.
 """
     if diagram_keys := contracts.get("Diagram"):
         row_contract += f"""
