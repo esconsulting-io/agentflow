@@ -2224,10 +2224,11 @@ All eight original downloads matched their local synthetic fixture bytes; filena
 appends collision suffixes when the same file is downloaded again).
 
 Live inspection found two preview-source defects: JSON included an internal temporary filename header and HTML
-lost its tags through ingestion extraction. The canonical attachment viewer now reads bounded original UTF-8
-source for JSON/HTML instead of reusing lossy agent-context text. The existing 100,000-character preview cap and
-truncation indicator remain; no additional metadata lookup or per-row I/O is introduced. Agent ingestion is
-unchanged. An additional date defect came from serializing the database's UTC-naive upload timestamps without
+lost its tags through ingestion extraction. The canonical attachment viewer now requests original UTF-8 source through the existing bounded text parser
+and streaming temporary-file lifecycle for JSON/HTML, instead of lossy agent-context extraction. The existing
+100,000-character preview cap, truncation marker and indicator remain; no additional metadata lookup or per-row
+I/O is introduced. Agent-context ingestion is unchanged. Automated review caught a whole-object allocation in
+the initial fix; a failing source-preview regression now enforces the temporary-file read path. An additional date defect came from serializing the database's UTC-naive upload timestamps without
 an offset. Both attachment metadata serializers now reuse `iso_or_none(..., assume_utc=True)`. New uploads at
 00:23 UTC correctly display the previous evening's local date, 10/17/2026, instead of 10/18/2026.
 

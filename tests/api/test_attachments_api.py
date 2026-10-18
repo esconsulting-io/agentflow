@@ -157,6 +157,7 @@ def attachments_harness(monkeypatch):
         file_id: str,
         tenant: str | None = None,
         *,
+        source_text: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         return state["attachment_contents"].get(file_id)

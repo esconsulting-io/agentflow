@@ -310,18 +310,18 @@ async def test_attachment_code_preview_preserves_bounded_original_source(monkeyp
     class Store:
         async def download_file(self, key, *, return_content=False):
             reads.append(key)
-            if return_content:
-                return source.encode()
+            assert return_content is False, "Preview must use the streaming temporary-file path"
             path = tmp_path / f"internal-parser-name.{extension}"
             path.write_text(source)
             return str(path)
 
     _patch_attachment_metadata(monkeypatch, metadata)
-    monkeypatch.setattr(document_viewer, "get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr(ingestion, "get_s3_service", lambda _tenant: Store())
     payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id=file_id)
 
-    assert payload["content"] == source[:MAX_TEXT_LENGTH]
+    assert payload["content"] == (
+        source if len(source) <= MAX_TEXT_LENGTH else source[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
+    )
     assert payload.get("content_preview_truncated", False) is (len(source) > MAX_TEXT_LENGTH)
     assert payload["filename"] == f"Evidence.{extension}"
     assert reads == [metadata["s3_key"]]
