@@ -41,6 +41,8 @@ async def test_non_openai_embedding_dispatch_uses_the_provider_once(monkeypatch,
         "input_type": "search_document",
         "api_key": "test-memory-cohere-key",
         "timeout": 10.0,
+        # These cases verify transport attempts even if another suite enabled LiteLLM's result cache.
+        "caching": False,
     }
     if provider_name == "bedrock":
         arguments.update(
