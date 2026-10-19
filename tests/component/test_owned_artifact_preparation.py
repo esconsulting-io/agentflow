@@ -27,7 +27,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
 
     async def prepare(content):
         assert "word_count" not in content
-        assert "source_id" not in content
+        assert content["source_id"] == "source"
         if not content["text"]:
             raise ValueError("Document must have text")
         return {**content, "word_count": len(content["text"].split())}
