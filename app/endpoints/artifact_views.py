@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.artifacts.view_controls import validate_view_registration
 from framework.artifacts.view_models import ViewCredential, ViewReceipt, ViewRegistration
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_view_service import acknowledge_view, register_viewer
@@ -20,6 +21,10 @@ async def register_artifact_viewer(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> ViewCredential:
     await require_conversation_access(body.conversation_id, current_user.user_id, required_access_level="editor")
+    try:
+        validate_view_registration(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid artifact viewer state.") from exc
     return await register_viewer(current_user.tenant_name, current_user.user_id, body)
 
 

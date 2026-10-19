@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 class ViewTarget(BaseModel):
     model_config = ConfigDict(extra="forbid")
     artifact_id: str = Field(pattern=r"^art_[A-Za-z0-9_-]{1,128}$")
+    kind: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
     component_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
     incarnation: UUID
     interaction_revision: int = Field(strict=True, ge=0)

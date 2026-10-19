@@ -39,6 +39,7 @@ class MapObserved(BaseModel):
 
 
 class MapControls:
+    state_model = MapObserved
     operations = MAP_OPERATIONS
 
     @staticmethod

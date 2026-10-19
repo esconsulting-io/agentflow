@@ -5,8 +5,8 @@ from typing import Any
 
 from framework.artifacts import list_artifacts
 from framework.artifacts.custom_renderer import custom_artifact_maps
-from framework.artifacts.map_controls import MapControls, MapObserved
-from framework.artifacts.view_models import ViewTarget
+from framework.artifacts.map_controls import MapControls
+from framework.artifacts.view_models import ViewRegistration, ViewTarget
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
@@ -14,6 +14,16 @@ from framework.services.artifact_view_service import get_viewer
 from framework.tools.runtime_context import ToolRuntimeContext
 
 VIEW_CONTROLLERS = {"Map": MapControls}
+
+
+def validate_view_registration(registration: ViewRegistration) -> None:
+    """Validate optional client observations at registration, before discovery consumes them."""
+    for target in registration.targets:
+        controller = VIEW_CONTROLLERS.get(target.kind)
+        if controller is None:
+            raise ValueError("Unsupported artifact view kind.")
+        if target.current_view is not None:
+            controller.state_model.model_validate(target.current_view)
 
 
 async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeContext) -> list[dict[str, Any]]:
@@ -41,7 +51,7 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
     result = []
     for raw in viewer["targets"]:
         target = ViewTarget.model_validate(raw)
-        if target.artifact_id != artifact.id or target.component_id not in maps:
+        if target.artifact_id != artifact.id or target.kind != "Map" or target.component_id not in maps:
             continue
         if (
             artifact.updated_at is None
@@ -51,7 +61,7 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
             continue
         title, markers = maps[target.component_id]
         if target.current_view is not None:
-            target.current_view = MapObserved.model_validate(target.current_view).model_dump(mode="json")
+            target.current_view = MapControls.state_model.model_validate(target.current_view).model_dump(mode="json")
         result.append(
             {
                 **target.model_dump(mode="json"),

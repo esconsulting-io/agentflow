@@ -39,6 +39,7 @@ async def view_storage(monkeypatch):
 async def test_scoped_view_receipt_is_single_use_and_returns_observed_state(view_storage):
     tenant = view_storage
     target = ViewTarget(
+        kind="Map",
         artifact_id="art_map",
         component_id="office-map",
         incarnation=uuid4(),
@@ -123,6 +124,7 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
 
     targets = [
         ViewTarget(
+            kind="Map",
             artifact_id=artifact.id,
             component_id=component,
             incarnation=uuid4(),
@@ -226,6 +228,7 @@ async def test_http_receipts_reject_wrong_viewer_and_invalid_outcomes(view_stora
     access = AsyncMock()
     monkeypatch.setattr(routes, "require_conversation_access", access)
     target = ViewTarget(
+        kind="Map",
         artifact_id="art_http",
         component_id="map",
         incarnation=uuid4(),
@@ -240,7 +243,15 @@ async def test_http_receipts_reject_wrong_viewer_and_invalid_outcomes(view_stora
         )
         assert registration.status_code == 200
         credential = registration.json()
-        access.assert_awaited_once_with("conv_http", principal.user_id, required_access_level="editor")
+        invalid_view = ViewRegistration(conversation_id="conv_http", targets=[target]).model_dump(mode="json")
+        invalid_view["targets"][0]["current_view"] = {"zoom": "invalid"}
+        rejected_view = await client.post("/artifact-views", json=invalid_view)
+        assert rejected_view.status_code == 422
+        assert rejected_view.json() == {"detail": "Invalid artifact viewer state."}
+        invalid_view["targets"][0]["current_view"] = None
+        invalid_view["targets"][0]["kind"] = "Unsupported"
+        assert (await client.post("/artifact-views", json=invalid_view)).status_code == 422
+        access.assert_awaited_with("conv_http", principal.user_id, required_access_level="editor")
         command = await views.create_view_request(
             view_storage, credential["viewer_id"], "conv_http", target, "map.fit_locations", {}
         )
