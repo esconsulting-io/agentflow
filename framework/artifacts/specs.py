@@ -479,6 +479,14 @@ def artifact(
         raise ValueError("Derived artifact content requires a content_preparer and supports_streaming=False.")
     if validated_derived_content_keys & validated_managed_content_keys:
         raise ValueError("Derived and immutable artifact content keys must be disjoint.")
+    if validated_derived_content_keys:
+        if content_schema is None:
+            raise ValueError("Derived artifact content requires a content_schema.")
+        if any(
+            key not in content_schema.model_fields or content_schema.model_fields[key].is_required()
+            for key in validated_derived_content_keys
+        ):
+            raise ValueError("Derived content fields must be declared in content_schema with defaults.")
     validated_content_attributes = _validate_policy_keys(
         type_name,
         content_attributes,
