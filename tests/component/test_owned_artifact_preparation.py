@@ -15,7 +15,10 @@ from framework.database.base import ArtifactData
 from framework.services import artifact_service as service
 
 
-async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_candidates_before_write(monkeypatch):
+@pytest.mark.parametrize("llm_authored", [True, False])
+async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_candidates_before_write(
+    monkeypatch, llm_authored
+):
     class Document(BaseModel):
         model_config = ConfigDict(extra="forbid")
         text: str
@@ -24,6 +27,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
 
     async def prepare(content):
         assert "word_count" not in content
+        assert "source_id" not in content
         if not content["text"]:
             raise ValueError("Document must have text")
         return {**content, "word_count": len(content["text"].split())}
@@ -36,6 +40,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
             defaults.get_artifact_default("report"),
             name=kind,
             new_agent_order=None,
+            llm_authored=llm_authored,
             supports_streaming=False,
             content_preparer=prepare,
             derived_content_keys=frozenset({"word_count"}),
@@ -47,7 +52,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
         None, kind, {"text": "one two three", "source_id": "source"}, conversation_id="conv_prepared"
     )
     assert created == {"text": "one two three", "source_id": "source", "word_count": 3}
-    assert editable_artifact_content(kind, created) == {"text": "one two three"}
+    assert editable_artifact_content(kind, created) == ({"text": "one two three"} if llm_authored else created)
     current = ArtifactData(id="art_prepared", conversation_id="conv_prepared", artifact_type=kind, content=created)
     writes = []
 
