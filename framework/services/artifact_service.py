@@ -16,7 +16,6 @@ import uuid
 
 from framework.artifacts import Artifact, get_artifact
 from framework.artifacts.assets import validate_a2mdx_assets
-from framework.artifacts.content_edits import editable_artifact_content
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
@@ -28,6 +27,7 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.defaults import (
+    artifact_read_only_content_keys,
     artifact_server_managed_content_keys,
     artifact_server_managed_state_keys,
     get_artifact_default,
@@ -257,8 +257,11 @@ async def _prepare_owned_content(artifact_type: str, content: dict[str, Any]) ->
     normalized = _normalize_content_for_persistence(artifact_type, content)
     default = get_artifact_default(artifact_type)
     if default is not None and default.content_preparer is not None:
+        read_only = artifact_read_only_content_keys(artifact_type)
         try:
-            prepared = await default.content_preparer(editable_artifact_content(artifact_type, normalized))
+            prepared = await default.content_preparer(
+                {key: value for key, value in normalized.items() if key not in read_only}
+            )
         except ValueError as exc:
             raise ArtifactContentValidationError(
                 artifact_type, [{"loc": (), "msg": str(exc), "type": "value_error.content_preparation"}]
