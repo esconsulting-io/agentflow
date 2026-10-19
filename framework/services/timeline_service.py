@@ -726,12 +726,16 @@ class TimelineBuilder:
             else None
         )
         dm = ep.display_metadata
-        # ``display_metadata`` is stamped from the executable's
-        # ``label or name`` at event time, so ``display_name`` is the
-        # authoritative field here. The ``tool_name`` fallback covers
-        # persisted events that lack a ``display_name``.
-        display_label = dm.get("display_name") or ep.tool_name
         call_type = self._call_type(ep.part_type)
+        from framework.agents.display_name import resolve_tool_display_name
+
+        # Format missing/raw tool labels at read time; retain authored labels
+        # and persisted execution identity without rewriting conversation parts.
+        display_label = (
+            resolve_tool_display_name(name=ep.tool_name or "", decorator_label=dm.get("display_name"))
+            if call_type == "tool"
+            else dm.get("display_name") or ep.tool_name
+        )
         input_payload = ep.input_data if isinstance(ep.input_data, dict) else {}
         is_non_blocking = input_payload.get("blocking") is False
         execution_status = response_part.status if response_part is not None else ep.status
@@ -1564,7 +1568,7 @@ class TimelineBuilder:
             "content": terminal_part.error_info,
             "display_config": {
                 "icon": "error",
-                "title": ep.tool_name,
+                "title": display_label if call_type == "tool" else ep.tool_name,
                 "duration_ms": terminal_part.duration_ms,
             },
             "metadata": {

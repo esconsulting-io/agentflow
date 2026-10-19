@@ -25,6 +25,7 @@ def _part(
     status: str | None = None,
     input_data: dict | None = None,
     output_data: dict | None = None,
+    error_info: dict | None = None,
     completed_at: datetime | None = None,
     display_metadata: dict | None = None,
     extra_metadata: dict | None = None,
@@ -42,6 +43,7 @@ def _part(
         status=status,
         input_data=input_data,
         output_data=output_data,
+        error_info=error_info,
         display_metadata=display_metadata or {},
         started_at=started_at,
         completed_at=completed_at,
@@ -67,7 +69,20 @@ def _metric(call_id: str):
     )
 
 
-def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
+@pytest.mark.parametrize(
+    ("label", "expected_label"),
+    [
+        (None, "Mcp Mt Studio List Classes"),
+        ("   ", "Mcp Mt Studio List Classes"),
+        ("mcp_mt_studio_list_classes", "Mcp Mt Studio List Classes"),
+        ("List Classes", "List Classes"),
+        ("Studio API_v2", "Studio API_v2"),
+    ],
+)
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts(
+    label: str | None, expected_label: str, status: str
+):
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     root_call_id = "agent_root_1"
 
@@ -94,8 +109,9 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
             call_id="tool_1",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="search_knowledge_base",
-            status="completed",
+            tool_name="mcp_mt_studio_list_classes",
+            display_metadata={"display_name": label} if label is not None else {},
+            status=status,
             input_data={"query": "mariana tek"},
             started_at=base_ts + timedelta(milliseconds=20),
         ),
@@ -106,9 +122,10 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
             call_id="tool_1",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="search_knowledge_base",
-            status="completed",
+            tool_name="mcp_mt_studio_list_classes",
+            status=status,
             output_data={"result": {"hits": 3}},
+            error_info={"error_message": "MCP user credential is not configured"} if status == "failed" else None,
             started_at=base_ts + timedelta(milliseconds=21),
             completed_at=base_ts + timedelta(milliseconds=21),
         ),
@@ -142,7 +159,11 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
         e for e in events if e.get("type") == "start" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
     )
     tool_end = next(
-        e for e in events if e.get("type") == "end" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
+        e
+        for e in events
+        if e.get("type") == ("error" if status == "failed" else "end")
+        and e.get("call_type") == "tool"
+        and e.get("call_id") == "tool_1"
     )
     post_delta = next(
         e
@@ -151,6 +172,12 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
     )
 
     assert pre_delta["seq"] < tool_start["seq"] < tool_end["seq"] < post_delta["seq"]
+    assert tool_start["display_config"]["title"] == expected_label
+    assert tool_start["metadata"]["display_name"] == expected_label
+    assert tool_end["display_config"]["title"] == expected_label
+    assert tool_end["metadata"]["display_name"] == expected_label
+    assert tool_start["call_name"] == "mcp_mt_studio_list_classes"
+    assert parts[2].display_metadata == ({"display_name": label} if label is not None else {})
 
 
 def test_timeline_uses_visible_assistant_part_for_message_identity_when_reasoning_arrives_last():
