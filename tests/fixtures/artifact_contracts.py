@@ -69,6 +69,7 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "title": "My plan",
         "steps": [{"id": "step_1", "content": "step 1", "status": "pending", "order": 0}],
     },
+    "spreadsheet": {"title": "Workbook", "sheets": [{"name": "Sheet1", "cells": {"A1": {"value": 1}}}]},
     "report": {"title": "Report title", "content": "# heading"},
     "account_summary": {"account_name": "Acme", "summary": "..."},
     "account_health": {"risk_level": "low", "health_score": 80},
