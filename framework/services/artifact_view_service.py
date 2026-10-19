@@ -1,0 +1,122 @@
+"""Short-lived, origin-bound view requests. No saved artifact content is changed."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import time
+from typing import Any
+from uuid import UUID, uuid4
+
+from pydantic import JsonValue
+
+from framework.artifacts.view_models import ViewCredential, ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
+from framework.utils.redis_pool import get_shared_redis
+
+
+def _key(tenant: str, kind: str, identity: str) -> str:
+    # Hash, rather than normalize, tenant identity to preserve isolation exactly.
+    scope = hashlib.sha256(tenant.encode()).hexdigest()
+    return f"agentflow:artifact-view:{scope}:{kind}:{identity}"
+
+
+async def view_redis() -> Any:
+    redis = await get_shared_redis()
+    if redis is None:
+        raise RuntimeError("Artifact view coordination is unavailable.")
+    return redis
+
+
+async def register_viewer(tenant: str, user: str, registration: ViewRegistration) -> ViewCredential:
+    redis = await view_redis()
+    credential = ViewCredential(viewer_id=uuid4(), token=secrets.token_urlsafe(32))
+    value = {
+        **registration.model_dump(mode="json"),
+        "user": user,
+        "token_hash": hashlib.sha256(credential.token.encode()).hexdigest(),
+    }
+    await redis.set(_key(tenant, "viewer", str(credential.viewer_id)), json.dumps(value), ex=1800)
+    return credential
+
+
+async def get_viewer(tenant: str, user: str, viewer_id: str, conversation_id: str) -> dict[str, Any] | None:
+    redis = await view_redis()
+    raw = await redis.get(_key(tenant, "viewer", viewer_id))
+    if raw is None:
+        return None
+    viewer = json.loads(raw)
+    if viewer["user"] != user or viewer["conversation_id"] != conversation_id:
+        return None
+    return viewer
+
+
+async def acknowledge_view(tenant: str, user: str, command_id: UUID, receipt: ViewReceipt) -> bool:
+    redis = await view_redis()
+    request_key = _key(tenant, "request", str(command_id))
+    raw = await redis.get(request_key)
+    if raw is None:
+        return False
+    request = json.loads(raw)
+    viewer = await get_viewer(tenant, user, str(receipt.viewer_id), request["conversation_id"])
+    if (
+        viewer is None
+        or request["viewer_id"] != str(receipt.viewer_id)
+        or not secrets.compare_digest(viewer["token_hash"], hashlib.sha256(receipt.token.encode()).hexdigest())
+    ):
+        raise PermissionError("View response does not belong to this viewer.")
+    if time.time() > request["expires_at"]:
+        return False
+    # Only a live request may enqueue one outcome. The request and queue share a bounded lifetime.
+    accepted = await redis.eval(
+        "if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end "
+        "if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', 30) then return 0 end "
+        "redis.call('LPUSH', KEYS[3], ARGV[1]); redis.call('EXPIRE', KEYS[3], 30); return 1",
+        3,
+        request_key,
+        _key(tenant, "received", str(command_id)),
+        _key(tenant, "response", str(command_id)),
+        receipt.outcome.model_dump_json(),
+    )
+    return bool(accepted)
+
+
+async def create_view_request(
+    tenant: str,
+    viewer_id: str,
+    conversation_id: str,
+    target: ViewTarget,
+    operation: str,
+    arguments: dict[str, JsonValue],
+) -> dict[str, Any]:
+    redis = await view_redis()
+    command_id = str(uuid4())
+    sequence_key = _key(tenant, "sequence", f"{viewer_id}:{target.incarnation}")
+    sequence = await redis.incr(sequence_key)
+    await redis.expire(sequence_key, 1800)
+    request = {
+        "type": "artifact_view_command",
+        "command_id": command_id,
+        "viewer_id": viewer_id,
+        "conversation_id": conversation_id,
+        **target.model_dump(mode="json"),
+        "sequence": sequence,
+        "operation": operation,
+        "arguments": arguments,
+        "expires_at": time.time() + 25,
+    }
+    await redis.set(_key(tenant, "request", command_id), json.dumps(request), ex=30)
+    return request
+
+
+async def wait_view_response(tenant: str, command_id: str) -> ViewOutcome:
+    redis = await view_redis()
+    response = await redis.blpop(_key(tenant, "response", command_id), timeout=25)
+    if response is None:
+        return ViewOutcome(status="unavailable")
+    return ViewOutcome.model_validate_json(response[1])
+
+
+async def discard_view_request(tenant: str, command_id: str) -> None:
+    redis = await view_redis()
+    await redis.delete(*(_key(tenant, kind, command_id) for kind in ("request", "response", "received")))

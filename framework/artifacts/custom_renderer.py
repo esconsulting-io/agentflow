@@ -459,6 +459,30 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
     return references
 
 
+def custom_artifact_maps(
+    source: str, content: dict[str, JsonValue]
+) -> dict[str, tuple[str, list[dict[str, JsonValue]]]]:
+    """Resolve map identities and markers using the saved A2MDX binding rules."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    _validate_component_values(document.root, data, content=content)
+    return {
+        attributes["id"]: (
+            attributes.get("title", "Locations"),
+            cast(
+                list[dict[str, JsonValue]],
+                (
+                    _lookup_data_path(scope, attributes["markers"][2:-2].strip())
+                    if _INTERPOLATION_RE.fullmatch(attributes["markers"])
+                    else json.loads(attributes["markers"])
+                ),
+            ),
+        )
+        for component, attributes, scope, _paths in _component_contexts(document.root, data, content)
+        if component == "Map"
+    }
+
+
 def custom_artifact_forms(source: str, content: dict[str, JsonValue]) -> dict[str, CustomArtifactForm]:
     """Resolve only forms actually declared by the validated saved definition."""
     document = _parse_a2mdx_blocks(source)

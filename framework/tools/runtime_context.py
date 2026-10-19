@@ -72,6 +72,7 @@ class ToolClientContext:
     goal_mode_active: bool = False
     goal_unattended: bool = False
     goal_autonomy: GoalAutonomy | None = None
+    artifact_viewer_id: str | None = None
     browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     mcp_use_user_credential: bool = False
@@ -152,6 +153,7 @@ class ToolRuntimeSnapshot:
             goal_mode_active=self.client.goal_mode_active,
             goal_unattended=self.client.goal_unattended,
             goal_autonomy=self.client.goal_autonomy,
+            artifact_viewer_id=self.client.artifact_viewer_id,
             browser_location=(
                 copy.deepcopy(dict(self.client.browser_location)) if self.client.browser_location is not None else None
             ),
@@ -175,6 +177,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "goal_unattended",
         "goal_autonomy",
         "browser_location",
+        "artifact_viewer_id",
         "tool_approval_policies",
         "budget_context",
         "mcp_use_user_credential",
@@ -243,6 +246,7 @@ def _project_request_context(
             goal_unattended=request.goal_unattended,
             goal_autonomy=request.goal_autonomy,
             browser_location=browser_location,
+            artifact_viewer_id=request.artifact_viewer_id,
             tool_approval_policies=approval_policies,
             mcp_use_user_credential=mcp_use_user_credential,
         ),
