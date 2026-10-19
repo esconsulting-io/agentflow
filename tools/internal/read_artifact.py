@@ -35,6 +35,7 @@ PageLimit = Annotated[int, Field(strict=True, ge=1, le=min(8192, HISTORY_RESULT_
         "If the artifact changes between pages, restart at offset=0 with content_hash=null; never combine hashes. "
         "Use path (a JSON pointer, e.g. /content) to page only a field for a focused patch. "
         "All pages use the whole-document content_hash, including field reads. "
+        "The root exposes editable content; use an explicit path to inspect saved read-only calculation results. "
         "For view-only requests, view_components lists open components and their interact_artifact operations. "
         "Read all pages only for a complete rewrite; never reconstruct unseen content from a summary."
     ),
@@ -89,7 +90,9 @@ async def read_artifact(
             error_type="ArtifactContentChanged",
         )
     try:
-        selected = JsonPointer(path).resolve(editable_artifact_content(artifact.artifact_type, artifact.content))
+        selected = JsonPointer(path).resolve(
+            artifact.content if path else editable_artifact_content(artifact.artifact_type, artifact.content)
+        )
     except JsonPointerException as exc:
         raise ToolError(
             "Content path does not exist.", tool_name="read_artifact", error_type="ArtifactPathNotFound"

@@ -15,7 +15,7 @@ from framework.artifacts.content_edits import (
     apply_artifact_content_patch,
     editable_artifact_content,
 )
-from framework.artifacts.defaults import artifact_server_managed_content_keys
+from framework.artifacts.defaults import artifact_read_only_content_keys
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.progress import artifact_result_delta_payload
@@ -119,8 +119,8 @@ async def update_artifact(
             content = apply_artifact_content_patch(
                 editable_artifact_content(current.artifact_type, current.content), patch
             )
-            if artifact_server_managed_content_keys(current.artifact_type).intersection(content):
-                raise ValueError("Patch cannot include server-managed fields.")
+            if artifact_read_only_content_keys(current.artifact_type).intersection(content):
+                raise ValueError("Patch cannot include read-only fields.")
         except ValueError as exc:
             raise ToolError(
                 f"{exc} Read the current field; use a unique exact passage or valid JSON path before retrying.",

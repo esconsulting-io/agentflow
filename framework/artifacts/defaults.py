@@ -21,7 +21,7 @@ Each entry carries metadata + the ``summarizer_name`` key into the
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
@@ -113,6 +113,9 @@ class ArtifactBackendActionRoute:
             raise ValueError("Artifact backend action paths must start with '/artifacts/{artifact_id}/'")
 
 
+ArtifactContentPreparer = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
 @dataclass(slots=True)
 class ArtifactDefault:
     name: str
@@ -144,6 +147,8 @@ class ArtifactDefault:
     backend_action_routes: dict[str, ArtifactBackendActionRoute] = field(default_factory=dict)
     server_managed_state_keys: frozenset[str] = field(default_factory=frozenset)
     server_managed_content_keys: frozenset[str] = field(default_factory=frozenset)
+    derived_content_keys: frozenset[str] = field(default_factory=frozenset)
+    content_preparer: ArtifactContentPreparer | None = None
     llm_authored: bool = True
     export_formats: frozenset[ArtifactExportFormat] = field(default_factory=frozenset)
     default_export_format: ArtifactExportFormat | None = None
@@ -286,6 +291,12 @@ def artifact_server_managed_content_keys(name: str) -> frozenset[str]:
     """Return artifact-owned content keys that user edits may not overwrite."""
     default = get_artifact_default(name)
     return default.server_managed_content_keys if default else frozenset()
+
+
+def artifact_read_only_content_keys(name: str) -> frozenset[str]:
+    """Fields excluded from authored edits: immutable outputs and owner-recomputed values."""
+    default = get_artifact_default(name)
+    return default.server_managed_content_keys | default.derived_content_keys if default else frozenset()
 
 
 def is_llm_authored_artifact_type(name: str) -> bool:
