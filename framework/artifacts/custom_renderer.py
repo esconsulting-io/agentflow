@@ -396,6 +396,10 @@ def _component_contexts(
 def _validate_component_values(root: str, data: dict[str, JsonValue], *, content: dict[str, JsonValue]) -> None:
     for component, attributes, scope, paths, _scope_path in _component_contexts(root, data, content):
         validate_component_values(component, attributes, scope)
+        if component == "Button" and "call" in attributes:
+            binding = _INTERPOLATION_RE.fullmatch(attributes["result"])
+            if binding is None or binding[1].strip()[1:] not in paths:
+                raise ValueError("Button.result must bind data from example_data and runtime content")
         if component in {"Audio", "Video", "Image", "Document", "File"}:
             for attribute in ("file", "captions"):
                 if attribute not in attributes:
