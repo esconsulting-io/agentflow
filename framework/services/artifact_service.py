@@ -27,7 +27,6 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.defaults import (
-    artifact_read_only_content_keys,
     artifact_server_managed_content_keys,
     artifact_server_managed_state_keys,
     get_artifact_default,
@@ -257,10 +256,9 @@ async def _prepare_owned_content(artifact_type: str, content: dict[str, Any]) ->
     normalized = _normalize_content_for_persistence(artifact_type, content)
     default = get_artifact_default(artifact_type)
     if default is not None and default.content_preparer is not None:
-        read_only = artifact_read_only_content_keys(artifact_type)
         try:
             prepared = await default.content_preparer(
-                {key: value for key, value in normalized.items() if key not in read_only}
+                {key: value for key, value in normalized.items() if key not in default.derived_content_keys}
             )
         except ValueError as exc:
             raise ArtifactContentValidationError(
