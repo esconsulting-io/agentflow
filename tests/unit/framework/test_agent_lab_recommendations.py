@@ -176,6 +176,7 @@ def test_recommendation_schema_only_allows_run_scoped_editable_paths() -> None:
         "prompt_blocks",
         "prompt_block_removals",
     }
+    assert "value" not in change_schema["properties"]
     assert "reasoning_summary" not in runtime_schema["properties"]
     response_format_schema = runtime_schema["properties"]["response_format"]["anyOf"][1]
     assert response_format_schema["properties"]["type"] == {
@@ -330,16 +331,20 @@ def test_evidence_truncates_large_tool_output_within_the_message_limit() -> None
     assert int(marker.group(1)) == len(tool_output) - len(kept)
 
 
-@pytest.mark.parametrize("invalid", ["placement", "temperature", "reasoning"])
+@pytest.mark.parametrize(
+    "invalid", ["placement", "temperature", "reasoning", "corrected_temperature", "inherited_temperature"]
+)
 async def test_analyst_rejects_unrunnable_output_before_recommendations_are_published(monkeypatch, invalid):
     from unittest.mock import AsyncMock
 
     model = "openai/gpt-5.4-mini"
     block = {"name": "answer_directly", "body": "Use the supplied facts.", "scope": "conversation", "message": "system"}
     runtime = {"model": model, "temperature": 1.0, "reasoning_effort": "medium"}
-    if invalid == "placement":
+    if invalid == "inherited_temperature":
+        runtime["temperature"] = None
+    elif invalid == "placement":
         block["scope"] = "turn"
-    elif invalid == "temperature":
+    elif invalid in {"temperature", "corrected_temperature"}:
         runtime["temperature"] = 0.0
     else:
         runtime["reasoning_effort"] = "invented"
@@ -348,12 +353,12 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
         "id": "p1",
         "title": "Answer directly",
         "hypothesis": "Instructions were missing.",
-        "changes": [
-            {"path": "prompt_blocks", "operation": "add", "value": [block], "rationale": "Use provided facts."}
-        ],
+        "changes": [{"path": "prompt_blocks", "operation": "add", "rationale": "Use provided facts."}],
         "effective_config": effective,
         "expected_tradeoffs": "More direct answers.",
     }
+    if invalid in {"corrected_temperature", "inherited_temperature"}:
+        proposal["changes"].append({"path": "temperature", "operation": "set", "rationale": "Use supported sampling."})
     completion = AsyncMock(
         return_value=SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"proposals": [proposal]})))]
@@ -366,6 +371,15 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
         "framework.services.agent_lab_recommendations.resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model=model)),
     )
+    if invalid in {"corrected_temperature", "inherited_temperature"}:
+        repaired = json.loads(json.dumps(proposal))
+        repaired["effective_config"]["runtime_overrides"]["temperature"] = 1.0
+        completion.side_effect = [
+            completion.return_value,
+            SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"proposals": [repaired]})))]
+            ),
+        ]
     ServiceRegistry.register("llm_service", SimpleNamespace(create_chat_completion=completion))
     try:
         snapshot = build_evidence_snapshot(
@@ -382,9 +396,23 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
             messages=[],
             available_options={"models": [model]},
         )
-        with pytest.raises(ValueError, match="no recommendations were added"):
-            await recommend_agent_lab_configurations(snapshot, tenant_id="tenant-1")
-        completion.assert_awaited_once()
+        if invalid in {"corrected_temperature", "inherited_temperature"}:
+            result = await recommend_agent_lab_configurations(snapshot, tenant_id="tenant-1")
+            assert result.proposals[0].effective_config.runtime_overrides["temperature"] == 1.0
+            assert result.proposals[0].changes[0].value == [block]
+            assert result.proposals[0].changes[1].value == 1.0
+        else:
+            with pytest.raises(ValueError, match="No recommendations were added after one correction"):
+                await recommend_agent_lab_configurations(snapshot, tenant_id="tenant-1")
+        schema = completion.call_args.kwargs["response_format"]
+        validate_response_format(schema)
+        runtime_schema = schema["json_schema"]["schema"]["properties"]["proposals"]["items"]["properties"][
+            "effective_config"
+        ]["properties"]["runtime_overrides"]
+        model_schema = next(item for item in runtime_schema["anyOf"] if model in item["properties"]["model"]["enum"])
+        assert model_schema["properties"]["temperature"] == {"type": ["number", "null"], "minimum": 1.0, "maximum": 1.0}
+        assert completion.await_count == 2
+        assert "execution validation" in completion.call_args.kwargs["messages"][-1]["content"]
     finally:
         ServiceRegistry.clear()
 

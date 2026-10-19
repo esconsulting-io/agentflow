@@ -71,13 +71,16 @@ class AgentLabEvidenceSnapshot(BaseModel):
     available_options: dict[str, Any]
 
 
-class AgentLabConfigChange(BaseModel):
+class AgentLabChangeExplanation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: AgentLabChangePath
     operation: Literal["add", "remove", "replace", "set"]
-    value: Any
     rationale: str = Field(min_length=1, max_length=2000)
+
+
+class AgentLabConfigChange(AgentLabChangeExplanation):
+    value: Any
 
 
 def _prompt_block_value(value: Any) -> dict[str, Any]:
