@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import (
@@ -677,25 +678,43 @@ def test_record_artifact_action_duplicate_preserves_follow_up_identity():
     write_action_mock.assert_awaited_once()
 
 
-def test_form_action_enforces_access_snapshot_and_server_owned_summary():
+@pytest.mark.parametrize("mode", ["form", "button"])
+def test_authored_action_enforces_access_snapshot_and_server_owned_summary(mode):
     """The HTTP boundary commits one bounded intent and never trusts client question labels."""
     source = (
         '@surface review catalog=basic\n@root\n<Form id="review" title="Project review">'
         + "".join(f'<Input id="answer{i}" type="text" label="Question {i}" />' for i in range(20))
         + "</Form>"
     )
+    if mode == "button":
+        source = source.replace(
+            "</Form>",
+            '<Button id="analyze" label="Analyze" call="/artifacts/{artifact_id}/call-agent" '
+            'input="{{/query}}" result="{{/answer}}" /></Form>',
+        )
     spec = _choice_artifact_spec()
     spec.name, spec.mdx_source = "custom_review", source
-    artifact = _artifact(artifact_id="art_review", artifact_type=spec.name, content={})
+    artifact = _artifact(
+        artifact_id="art_review",
+        artifact_type=spec.name,
+        content={"query": {"subject": "Saved question"}, "answer": ""},
+    )
     db = SimpleNamespace(get_conversation_part=AsyncMock(return_value=None))
     summary = {
-        "formId": "review",
+        ("formId" if mode == "form" else "componentId"): "review" if mode == "form" else "analyze",
         "definitionHash": hashlib.sha256(source.encode()).hexdigest(),
         "expectedUpdatedAt": artifact.updated_at.isoformat(),
         "values": {f"answer{i}": f"Response {i}" for i in range(20)},
     }
-    body = {"actionName": "form_submitted", "eventId": "response_1", "summary": summary}
+    action_name = "form_submitted" if mode == "form" else "button_clicked"
+    body = {"actionName": action_name, "eventId": "response_1", "summary": summary}
     client = TestClient(_build_test_app(_test_user))
+
+    def post():
+        if mode == "button":
+            return client.post("/artifacts/art_review/call-agent", json={**body["summary"], "eventId": body["eventId"]})
+        return client.post("/artifacts/art_review/action", json=body)
+
     with (
         patch.object(artifacts.ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(artifacts, "get_database", new=AsyncMock(return_value=db)),
@@ -707,48 +726,58 @@ def test_form_action_enforces_access_snapshot_and_server_owned_summary():
             artifacts, "write_artifact_action_part", new=AsyncMock(return_value=("accepted_response", True))
         ) as write,
     ):
-        response = client.post("/artifacts/art_review/action", json=body)
+        response = post()
         assert response.status_code == 200
         assert response.json() == {
             "ok": True,
             "part_id": "accepted_response",
             "triggers_follow_up": True,
-            "follow_up_part_id": "msg_art_art_review_form_submitted_response_1",
+            "follow_up_part_id": f"msg_art_art_review_{action_name}_response_1",
         }
         db.get_conversation_part.assert_awaited_once()
         write.assert_awaited_once()
         intent = write.await_args.kwargs
         assert intent["expected_updated_at"] == artifact.updated_at.isoformat()
-        assert intent["outbox_intent"][1]["summary"] == {
-            "form_id": "review",
-            "title": "Project review",
-            "responses": [
-                {"input_id": f"answer{i}", "label": f"Question {i}", "value": f"Response {i}"} for i in range(20)
-            ],
-        }
+        saved_summary = intent["outbox_intent"][1]["summary"]
+        if mode == "form":
+            assert saved_summary == {
+                "form_id": "review",
+                "title": "Project review",
+                "responses": [
+                    {"input_id": f"answer{i}", "label": f"Question {i}", "value": f"Response {i}"} for i in range(20)
+                ],
+            }
+        else:
+            assert {key: value for key, value in saved_summary.items() if key != "instruction"} == {
+                "component_id": "analyze",
+                "input": {"subject": "Saved question"},
+                "values": summary["values"],
+                "result_path": ["answer"],
+            }
+            assert "artifact editing tools" in saved_summary["instruction"]
 
         # A stale view and a write-time concurrent edit both return a conflict, not acceptance.
         body["summary"] = {**summary, "definitionHash": "0" * 64}
-        assert client.post("/artifacts/art_review/action", json=body).status_code == 409
+        assert post().status_code == 409
         assert write.await_count == 1
         body["summary"] = summary
         write.side_effect = ArtifactContentConflict("The artifact changed")
-        assert client.post("/artifacts/art_review/action", json=body).status_code == 409
+        assert post().status_code == 409
         assert write.await_count == 2
 
         # A previously committed receipt survives a later declaration change without a second write.
         spec.mdx_source = source.replace("Project review", "Updated review")
         for replaced_at in (None, datetime(2026, 10, 16, tzinfo=timezone.utc)):
             db.get_conversation_part.return_value = SimpleNamespace(replaced_at=replaced_at)
-            response = client.post("/artifacts/art_review/action", json=body)
+            response = post()
             assert response.status_code == 200
-            assert response.json()["follow_up_part_id"] == "msg_art_art_review_form_submitted_response_1"
+            assert response.json()["follow_up_part_id"] == f"msg_art_art_review_{action_name}_response_1"
             assert write.await_count == 2
 
         # No receipt lookup may reveal an accepted response to someone who cannot write the chat.
         db.get_conversation_part.reset_mock()
         access.side_effect = HTTPException(403, "Write access required")
-        assert client.post("/artifacts/art_review/action", json=body).status_code == 403
+        assert post().status_code == 403
         db.get_conversation_part.assert_not_awaited()
 
 

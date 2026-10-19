@@ -27,6 +27,7 @@ from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
 from framework.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
+from framework.artifacts.custom_requests import BUTTON_CLICKED_ACTION, ArtifactComponentCall, prepare_agent_call
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
 from framework.artifacts.specs import (
@@ -411,6 +412,26 @@ async def update_artifact_state(
     )
 
 
+@router.post("/{artifact_id}/call-agent", response_model=ArtifactActionResponse, response_model_exclude_none=True)
+async def call_agent_from_artifact(
+    artifact_id: Annotated[str, Path(description="Artifact ID")],
+    body: ArtifactComponentCall,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> ArtifactActionResponse:
+    """Use the existing durable action/outbox flow for an authored button call."""
+    return await record_artifact_action(
+        artifact_id=artifact_id,
+        body=ArtifactActionRequest(
+            action_name=BUTTON_CLICKED_ACTION,
+            event_id=body.event_id,
+            summary=body.model_dump(by_alias=True),
+        ),
+        current_user=current_user,
+        credentials=credentials,
+    )
+
+
 @router.post("/{artifact_id}/action", response_model=ArtifactActionResponse, response_model_exclude_none=True)
 async def record_artifact_action(
     artifact_id: str = Path(..., description="Artifact ID"),
@@ -458,7 +479,7 @@ async def record_artifact_action(
             detail=f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
         )
     declared_events = get_event_actions(artifact.artifact_type)
-    form_source = spec.mdx_source if body.action_name == FORM_SUBMITTED_ACTION else None
+    form_source = spec.mdx_source if body.action_name in {FORM_SUBMITTED_ACTION, BUTTON_CLICKED_ACTION} else None
     if form_source is None and body.action_name not in declared_events:
         declared = ", ".join(sorted(declared_events)) or "(none)"
         raise HTTPException(
@@ -486,7 +507,12 @@ async def record_artifact_action(
                 ),
             )
         try:
-            prepared = prepare_form_submission(form_source, artifact.content, summary)
+            if body.action_name == BUTTON_CLICKED_ACTION:
+                summary, expected_updated_at = prepare_agent_call(form_source, artifact.content, summary)
+            else:
+                prepared = prepare_form_submission(form_source, artifact.content, summary)
+                summary = prepared.summary
+                expected_updated_at = prepared.expected_updated_at
         except ArtifactContentConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValidationError as exc:
@@ -499,8 +525,6 @@ async def record_artifact_action(
             ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        summary = prepared.summary
-        expected_updated_at = prepared.expected_updated_at
     else:
         summary = _validate_action_summary(
             artifact_type=artifact.artifact_type,

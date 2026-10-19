@@ -129,12 +129,10 @@ def test_map_details_validate_every_point_and_collect_nested_authorized_images()
             )
 
 
-def test_map_details_cannot_run_actions_or_escape_their_data_scope() -> None:
-    with pytest.raises(ValueError, match="Map details do not support Form"):
+def test_map_details_cannot_nest_maps_or_escape_their_data_scope() -> None:
+    with pytest.raises(ValueError, match="Map cannot be nested"):
         validate_custom_artifact_component_data(
-            SOURCE.replace(
-                " />", '><Form id="form" title="Send"><Input id="input" type="text" label="Name" /></Form></Map>'
-            ),
+            SOURCE.replace(" />", '><Map id="nested" markers="{{/places}}" /></Map>'),
             {"places": [POINT]},
         )
     with pytest.raises(ValueError, match="missing example data"):

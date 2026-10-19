@@ -12,7 +12,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
 
-from framework.artifacts.a2mdx_components import FormInput, form_input_definition, validate_component_values
+from framework.artifacts.a2mdx_components import (
+    FormInput,
+    form_input_definition,
+    resolve_component_value,
+    validate_component_values,
+)
 from framework.artifacts.state_models import ArtifactStreamStatus
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
@@ -224,7 +229,8 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             text
             and stack
             and (
-                stack[-1][0] in _LEAF_COMPONENTS or (stack[-1][0] == "Button" and stack[-1][1].get("action") == "copy")
+                stack[-1][0] in _LEAF_COMPONENTS
+                or (stack[-1][0] == "Button" and (stack[-1][1].get("action") == "copy" or "call" in stack[-1][1]))
             )
         ):
             raise ValueError(f"{stack[-1][0]} cannot contain child components or text")
@@ -257,23 +263,12 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             raise ValueError(f"A2MDX component id '{component_id}' is duplicated")
         ids.add(component_id)
         parent = stack[-1][0] if stack else None
-        if parent in _LEAF_COMPONENTS or (parent == "Button" and stack[-1][1].get("action") == "copy"):
+        if parent in _LEAF_COMPONENTS or (
+            parent == "Button" and (stack[-1][1].get("action") == "copy" or "call" in stack[-1][1])
+        ):
             raise ValueError(f"{parent} cannot contain child components or text")
-        if any(item[0] == "Map" for item in stack) and component not in {
-            "Column",
-            "Row",
-            "Grid",
-            "Card",
-            "Text",
-            "Markdown",
-            "Divider",
-            "Image",
-            "Metric",
-            "Link",
-            "Status",
-            "Progress",
-        }:
-            raise ValueError(f"Map details do not support {component}")
+        if component == "Map" and any(item[0] == "Map" for item in stack):
+            raise ValueError("Map cannot be nested inside another Map")
         required_parent = {"Tab": "Tabs", "Step": "Steps"}.get(component)
         if required_parent is not None and parent != required_parent:
             raise ValueError(f"{component} must be a direct child of {required_parent}")
@@ -349,19 +344,19 @@ def validate_custom_artifact_mdx_definition(
 
 
 _ComponentPaths = dict[str, tuple[str | int, ...]]
-_ComponentScope = tuple[dict[str, JsonValue], _ComponentPaths]
+_ComponentScope = tuple[dict[str, JsonValue], _ComponentPaths, tuple[str | int, ...]]
 
 
 def _component_contexts(
     root: str, data: dict[str, JsonValue], content: dict[str, JsonValue]
-) -> Iterator[tuple[str, dict[str, str], dict[str, JsonValue], _ComponentPaths]]:
+) -> Iterator[tuple[str, dict[str, str], dict[str, JsonValue], _ComponentPaths, tuple[str | int, ...]]]:
     """Yield component bindings and canonical content paths, including each map detail instance."""
-    contexts: list[_ComponentScope] = [(data, {key: (key,) for key in content})]
+    contexts: list[_ComponentScope] = [(data, {key: (key,) for key in content}, ())]
     stack: list[list[_ComponentScope]] = []
     cursor = 0
     for match in _TAG_RE.finditer(root):
         text = root[cursor : match.start()]
-        for scope, _paths in contexts:
+        for scope, _paths, _scope_path in contexts:
             for binding in _INTERPOLATION_RE.finditer(text):
                 if _lookup_data_path(scope, binding[1].strip()) is _MISSING:
                     raise ValueError(f"A2MDX interpolation paths are missing example data: {binding[1].strip()}")
@@ -371,8 +366,8 @@ def _component_contexts(
             contexts = stack.pop()
             continue
         attributes = _parse_attributes(raw_attributes)
-        for scope, paths in contexts:
-            yield component, attributes, scope, paths
+        for scope, paths, scope_path in contexts:
+            yield component, attributes, scope, paths, scope_path
         if self_closing:
             continue
         stack.append(contexts)
@@ -395,11 +390,11 @@ def _component_contexts(
                 scope = {**data, **{f"point.{field}": value for field, value in details.items()}}
                 paths: _ComponentPaths = {key: (key,) for key in content}
                 paths.update({f"point.{field}": (key, index, "details", field) for field in details})
-                contexts.append((scope, paths))
+                contexts.append((scope, paths, (key, index, "details")))
 
 
 def _validate_component_values(root: str, data: dict[str, JsonValue], *, content: dict[str, JsonValue]) -> None:
-    for component, attributes, scope, paths in _component_contexts(root, data, content):
+    for component, attributes, scope, paths, _scope_path in _component_contexts(root, data, content):
         validate_component_values(component, attributes, scope)
         if component in {"Audio", "Video", "Image", "Document", "File"}:
             for attribute in ("file", "captions"):
@@ -427,7 +422,7 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
     """Collect attachment uses from an already validated component tree and payload."""
     document = _parse_a2mdx_blocks(source)
     references = []
-    for component, attributes, scope, paths in _component_contexts(
+    for component, attributes, scope, paths, _scope_path in _component_contexts(
         document.root, {**document.data, **content}, content
     ):
         if component not in {"Image", "Audio", "Video", "Document", "File"}:
@@ -478,24 +473,69 @@ def custom_artifact_maps(
                 ),
             ),
         )
-        for component, attributes, scope, _paths in _component_contexts(document.root, data, content)
+        for component, attributes, scope, _paths, _scope_path in _component_contexts(document.root, data, content)
         if component == "Map"
     }
 
 
-def custom_artifact_forms(source: str, content: dict[str, JsonValue]) -> dict[str, CustomArtifactForm]:
+def custom_artifact_component(
+    source: str,
+    content: dict[str, JsonValue],
+    component_name: str,
+    component_id: str,
+    context_path: tuple[str | int, ...],
+) -> tuple[dict[str, JsonValue], _ComponentPaths]:
+    """Resolve one saved component in its exact data context for authorized user actions."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    _validate_component_values(document.root, data, content=content)
+    for component, attributes, scope, paths, path in _component_contexts(document.root, data, content):
+        if component == component_name and attributes["id"] == component_id and path == context_path:
+            resolved = {name: resolve_component_value(value, scope) for name, value in attributes.items()}
+            bindings = {}
+            for name, value in attributes.items():
+                binding = _INTERPOLATION_RE.fullmatch(value)
+                if binding and binding[1].strip()[1:] in paths:
+                    bindings[name] = paths[binding[1].strip()[1:]]
+            return resolved, bindings
+    raise ValueError("This artifact does not declare the component in the selected context")
+
+
+def custom_artifact_forms(
+    source: str, content: dict[str, JsonValue], context_path: tuple[str | int, ...] = ()
+) -> dict[str, CustomArtifactForm]:
     """Resolve only forms actually declared by the validated saved definition."""
     document = _parse_a2mdx_blocks(source)
     data = {**document.data, **content}
     _validate_component_values(document.root, data, content=content)
     return {
-        form_id: CustomArtifactForm(
-            id=form_id,
-            title=nodes.attributes["title"],
-            inputs=tuple(form_input_definition(attributes, data) for attributes in nodes.inputs),
+        attributes["id"]: CustomArtifactForm(
+            id=attributes["id"],
+            title=str(resolve_component_value(attributes["title"], scope)),
+            inputs=tuple(form_input_definition(item, scope) for item in document.forms[attributes["id"]].inputs),
         )
-        for form_id, nodes in document.forms.items()
+        for component, attributes, scope, _paths, path in _component_contexts(document.root, data, content)
+        if component == "Form" and path == context_path
     }
+
+
+def custom_artifact_button_form(
+    source: str, content: dict[str, JsonValue], button_id: str, context_path: tuple[str | int, ...]
+) -> CustomArtifactForm | None:
+    """Use the containing Form's existing input contract for a button call."""
+    document = _parse_a2mdx_blocks(source)
+    stack: list[tuple[str, dict[str, str]]] = []
+    for closing, component, raw, self_closing in _TAG_RE.findall(document.root):
+        if closing:
+            stack.pop()
+            continue
+        attributes = _parse_attributes(raw)
+        if component == "Button" and attributes["id"] == button_id:
+            form = next((attrs["id"] for name, attrs in reversed(stack) if name == "Form"), None)
+            return custom_artifact_forms(source, content, context_path)[form] if form else None
+        if not self_closing:
+            stack.append((component, attributes))
+    raise ValueError("This artifact does not declare the button")
 
 
 class CustomArtifactMdxDocument(BaseModel):

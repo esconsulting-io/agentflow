@@ -9,7 +9,7 @@ on:
       - "docs/**"
       - ".cursor/**"
   pull_request:
-    branches: [ main, dev, "codex/kb-*", "codex/a2mdx-*" ]
+    branches: [ main, dev, "codex/kb-*", "codex/a2mdx-*", "codex/artifact-*" ]
     paths-ignore:
       - "*.md"
       - "**/*.md"

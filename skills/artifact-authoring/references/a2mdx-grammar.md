@@ -85,8 +85,16 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
   required nonempty `label` and string `value` (literal or `{{/key}}` binding). Values are copied exactly, including
   spaces, tabs, line breaks and Unicode; an empty string is valid. Copy buttons are leaves: no child text/components.
   Success/failure is announced locally; copying does not update artifact data, submit a Form, call tools or contact
-  an agent. Buttons without an action remain disabled display-only controls. Do not author one as an interactive action.
+  an agent. Buttons without an action or call remain disabled display-only controls.
   Other action names, value without copy, event handlers and arbitrary attributes are rejected.
+  Alternatively, use `call="/published-operation/{artifact_id}" input="{{/request}}" result="{{/response}}"`.
+  `input` must bind an object; `result` binds existing saved data, including structured objects/arrays. Calls are
+  leaves and cannot combine with copy/action/value. Use only an operation documented by this installation; never
+  invent endpoints, arbitrary tool execution, credentials or JavaScript. The operation owns auth, caching and
+  result persistence. A Refresh button can call the same operation with a separate input containing `refresh: true`.
+  `call="/artifacts/{artifact_id}/call-agent"` uses the existing durable agent follow-up. Put a call button inside
+  Form to include validated Input values; the Form then omits its implicit submit button. Results update the same
+  artifact's declared result binding. Existing content remains visible while calls run or fail.
 - `List` — `items=["a", "b"]`, `ordered?`.
 - `BarChart`, `LineChart`, `DonutChart` — `title?`, `rows='[{"label":"Jan","value":42}]'`.
 - `Ticket` — `code`, `eyebrow?`, `artist`, `venue`, `date`, `time`, `section`, `row`, `seat`, `price`.
@@ -405,7 +413,7 @@ Retrying an unconfirmed
 response reuses its event id. Accepted responses stay accepted after later artifact edits. The form confirms
 `Sent to chat`; this confirms persistence, not completion of the agent's reply. Starting another response is explicit.
 Action summaries are limited to 16 KiB including server-derived labels; keep forms concise. Do not add executable
-attributes, tool names, arbitrary event names, HTML form controls, or JavaScript. `Button action="copy"` is a separate local clipboard action; it never submits a form. Buttons without an action remain disabled.
+attributes, tool names, arbitrary event names, HTML form controls, or JavaScript. `Button action="copy"` is a separate local clipboard action; it never submits a form. Buttons without an action or call remain disabled.
 
 
 ## Kanban boards
@@ -599,7 +607,7 @@ and other authored content in sibling components. Preview and download do not ch
 
 A Map may contain a detail layout. Clicking a pin or location row opens that layout beside the map when space allows, or below the map in narrow panels. The map remains visible. Map supplies the selected location heading and Close control; do not repeat the location name inside the detail layout. Selection keeps the current zoom. A built-in location search is available for two or more points. It matches supplied display labels and IDs using case-insensitive substring matching; it does not translate names or geocode new places. For example, a point with id `tokyo` and label `東京` matches either name. Search filters only the location list, so the map and its points remain visible when no locations match. Use this native search rather than wrapping Map in a Filter for location search; a generic Filter intentionally removes rows from its children. Lists with more than five points show a compact initial subset with Show all.
 
-Detail layouts reuse Column, Row, Grid, Card, Text, Markdown, Divider, Image, Metric, Link, Status and Progress. They do not accept forms, buttons, nested maps or arbitrary code. Each marker must supply a details object when the layout has children. Bind fields using {{/point.field}}; point bindings exist only inside Map. Every supplied marker is validated against the same layout. Markers must be bound to runtime content so attachment access remains authoritative. Use at least one representative marker when designing a detail layout. Runtime lists may be empty. Images use the existing Image file or src contract; file references remain authorized against the artifact's supplied content.
+Detail layouts compose the existing component catalog, including tabs, charts, forms and buttons. Nested maps and arbitrary code are unsupported. Each marker must supply a details object when the layout has children. Bind fields using {{/point.field}}; point bindings exist only inside Map. Every supplied marker is validated against the same layout. Markers must be bound to runtime content so attachment access remains authoritative. Use at least one representative marker when designing a detail layout. Runtime lists may be empty. Images use the existing Image file or src contract; file references remain authorized against the artifact's supplied content.
 
 ```a2mdx
 @surface places catalog=basic
