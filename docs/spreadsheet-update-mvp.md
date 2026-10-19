@@ -73,7 +73,9 @@ pointer such as `/calculation/sheets/1/cells/B1` can inspect saved calculated va
 
 `derived_content_keys` differs deliberately from `server_managed_content_keys`: the latter stays immutable during
 ordinary content writes; the former is recalculated by its owner. Registration requires non-streamed content for
-these preparations. Existing artifact types are unchanged. No migration, new database query, background job,
+these preparations. Derived schema fields must declare defaults so fresh inputs validate before their owner computes
+outputs. Preparers receive the preserved immutable inputs but cannot replace their saved values. Existing artifact
+types are unchanged. No migration, new database query, background job,
 parallel document store, or new agent tool is required.
 
 ## Reliability and limits
