@@ -36,6 +36,7 @@ from framework.guardrails.review import (
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.security.redaction import redact_value
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -51,6 +52,28 @@ from framework.services.system_events import (
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
+
+
+def _execution_error_content(error_info: dict[str, Any], output_data: Any) -> dict[str, Any]:
+    """Restore public executable diagnostics retained in the durable result.
+
+    Dispatch historically stored only error_message in error_info. The result
+    still carries the canonical error envelope, including connection actions.
+    Project its declared diagnostic fields, not arbitrary tool output.
+    """
+    if (
+        not isinstance(output_data, dict)
+        or not isinstance(output_data.get("error_type"), str)
+        or not isinstance(output_data.get("error_message"), str)
+        or error_info.get("error_type") not in (None, output_data["error_type"])
+    ):
+        return redact_value(error_info)
+    content = classification_from_error_info(output_data)
+    for key in ("error_type", "error_message", "error_info", "details"):
+        if key in output_data:
+            content[key] = output_data[key]
+    content.update(error_info)
+    return redact_value(content)
 
 
 def _is_timeline_execution_request_part_type(part_type: str | None) -> bool:
@@ -1565,7 +1588,7 @@ class TimelineBuilder:
             "call_id": ep.call_id,
             "parent_call_id": ep.parent_call_id,
             "root_call_id": ep.root_call_id or ep.call_id,
-            "content": terminal_part.error_info,
+            "content": _execution_error_content(terminal_part.error_info, terminal_part.output_data),
             "display_config": {
                 "icon": "error",
                 "title": display_label if call_type == "tool" else ep.tool_name,
