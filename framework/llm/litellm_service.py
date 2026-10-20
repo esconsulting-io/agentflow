@@ -1460,6 +1460,10 @@ class _ManagedStream:
                     maybe_awaitable = self._on_unstarted_close()
                     if inspect.isawaitable(maybe_awaitable):
                         await maybe_awaitable
+                except OperationCancelled:
+                    # The metrics iterator transfers provider accounting to its
+                    # finalizer before propagating cooperative cancellation.
+                    pass
                 except Exception as exc:  # noqa: BLE001 - cleanup must continue.
                     logger.error(
                         f"Failed to run unstarted LLM stream cleanup callback: {exc}",
