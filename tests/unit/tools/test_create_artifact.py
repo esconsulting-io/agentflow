@@ -155,3 +155,63 @@ async def test_generated_preparation_failure_is_structured_and_never_saved(creat
     assert error.value.message.startswith("Artifact content is invalid. Correct these fields before retrying:")
     assert emitted == []
     persist.assert_not_awaited()
+
+
+async def test_template_creation_copies_all_saved_rows_and_wiring_without_model_reconstruction(creation):
+    saved, _db, catalog, persist, runtime = creation
+    template = {
+        "title": "Regional map",
+        "places": [
+            {
+                "id": "brasilia",
+                "lat": -15.8,
+                "lng": -47.9,
+                "details": {"news": "", "news_input": {"source": "news", "query": "Brasília"}},
+            },
+            {
+                "id": "rio",
+                "lat": -22.9,
+                "lng": -43.2,
+                "details": {"news": "", "news_input": {"source": "news", "query": "Rio"}},
+            },
+        ],
+    }
+    source = '@surface regional catalog=basic\n@root\n<Map id="map" title="Locations" markers="{{/places}}" />'
+    spec = SimpleNamespace(id="map-type", name="regional_map", mdx_source=source, example_data=template)
+    catalog.return_value = [spec]
+    before = deepcopy(template)
+
+    async def save(**kwargs):
+        from framework.artifacts.custom_renderer import validate_custom_artifact_runtime_data
+
+        validate_custom_artifact_runtime_data(template, kwargs["content"], mdx_source=source)
+        saved.artifact_type = "regional_map"
+        saved.content = kwargs["content"]
+        return saved
+
+    persist.side_effect = save
+    events = [event async for event in module.create_artifact("regional_map", use_template=True, runtime=runtime)]
+    assert events[0]["content"] == before
+    assert events[1]["saved"] is True
+    assert events[1]["artifact_ids"] == [saved.id]
+    assert template == before
+    assert saved.content is not template
+
+
+@pytest.mark.parametrize(
+    "content,use_template,error_type",
+    [
+        (None, False, "ArtifactInputInvalid"),
+        ({}, True, "ArtifactInputInvalid"),
+        (None, True, "ArtifactTemplateUnavailable"),
+    ],
+)
+async def test_creation_rejects_ambiguous_inputs_or_missing_template_without_saving(
+    creation, content, use_template, error_type
+):
+    _saved, _db, catalog, persist, runtime = creation
+    catalog.return_value = [SimpleNamespace(id="report-type", name="report", mdx_source=None, example_data=None)]
+    with pytest.raises(ToolError) as error:
+        _ = [event async for event in module.create_artifact("report", content, use_template, runtime=runtime)]
+    assert error.value.error_type == error_type
+    persist.assert_not_awaited()
