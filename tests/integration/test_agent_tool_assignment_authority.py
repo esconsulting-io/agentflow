@@ -112,6 +112,32 @@ async def _make_database() -> PostgreSQLDatabase:
     return database
 
 
+async def test_resource_author_can_read_saved_drafts_after_tool_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reopened drafts must be readable rather than reconstructed from summaries."""
+    from agents.tool_defaults import get_system_agent_tool_defaults
+
+    author_defaults = get_system_agent_tool_defaults()["ResourceAuthorAgent"]
+    database = await _make_database()
+    agent_id = f"draft-reader-{uuid4().hex}"
+    agent_name = f"DraftReader{uuid4().hex}"
+    # Redirect the real bundled defaults to a test-owned agent. No seeded tenant
+    # agent or user assignment is required or modified by this regression.
+    monkeypatch.setattr("agents.tool_defaults.get_system_agent_tool_defaults", lambda: {agent_name: author_defaults})
+    async with database.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=True))
+        await session.commit()
+    try:
+        await TenantToolState().sync_system_tools_to_db(database)
+        assignments = await get_active_agent_tool_assignments(database, [agent_id])
+        assert "get_cached_result" in assignments[agent_id].tool_names
+        assert await _assignment(database, agent_id, "get_cached_result") == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.commit()
+        await database.close()
+
+
 async def _tool_updated_at(database: PostgreSQLDatabase, tool_name: str):
     async with database.async_session_factory() as session:
         row = (
