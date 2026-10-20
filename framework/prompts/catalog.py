@@ -37,6 +37,7 @@ DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "cached_results",
     "mentions",
     "citations",
+    "ui_core",
     "error_handling",
     "available_artifacts",
     "available_skills",

@@ -224,6 +224,8 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "line_chart",
     "bar_chart",
     "donut_chart",
+    "scatter_chart",
+    "heatmap_chart",
     "sparkline",
 }
 
