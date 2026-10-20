@@ -19,6 +19,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactDraftState,
     a2mdx_asset_references,
     component_data_contracts,
+    validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database.connection import get_async_session
@@ -57,8 +58,18 @@ def build_custom_artifact_mdx_teaching_prompt(
     """Teach the LLM to emit runtime data while the catalog owns presentation."""
     import json
 
-    # Arrays teach a representative row; copying the full dataset can truncate the contract.
-    example = {key: value[:1] if isinstance(value, list) else value for key, value in example_data.items()}
+    validate_custom_artifact_runtime_data(example_data, example_data, mdx_source=mdx_source)
+    example = dict(example_data)
+    # Compact independently so one component constraint does not retain unrelated large datasets.
+    for key, value in example_data.items():
+        if not isinstance(value, list) or len(value) < 2:
+            continue
+        candidate = {**example, key: value[:1]}
+        try:
+            validate_custom_artifact_runtime_data(example_data, candidate, mdx_source=mdx_source)
+        except ValueError:
+            continue
+        example = candidate
     example_json = json.dumps(example, indent=2, ensure_ascii=False)
     contracts = component_data_contracts(mdx_source)
     asset_contract = (
@@ -152,7 +163,7 @@ value types, except any component-owned row contracts below:
 {example_json}
 </{name}>
 
-Example arrays show sample rows, not a fixed row count. Runtime arrays may be empty or contain many rows.
+Example arrays show sample rows, not a fixed row count. Runtime arrays must satisfy the saved component contracts.
 Outside explicit component-owned contracts, every row must retain the first example row's keys and JSON value types.
 
 Do not wrap the tag or its JSON body in a Markdown fence or blockquote. Do not emit nested XML field tags,
