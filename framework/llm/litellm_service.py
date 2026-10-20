@@ -9072,6 +9072,8 @@ class LiteLLMService:
                         "name": func["name"],
                         "description": func.get("description", ""),
                         "parameters": copy.deepcopy(func.get("parameters", {})),
+                        # Responses otherwise attempts strict normalization, making optional fields required.
+                        "strict": func.get("strict", False),
                     }
                 )
             else:

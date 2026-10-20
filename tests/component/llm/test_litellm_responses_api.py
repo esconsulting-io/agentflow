@@ -285,24 +285,36 @@ class TestMessagesToResponsesInput:
 
 
 class TestToolsToResponsesFormat:
-    def test_converts_chat_completions_format(self):
+    @pytest.mark.parametrize("strict", [None, False, True])
+    def test_converts_chat_completions_format(self, strict):
         tools = [
             {
                 "type": "function",
                 "function": {
                     "name": "get_weather",
                     "description": "Get weather",
-                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}, "units": {"type": "string"}},
+                        "required": ["city"],
+                    },
                 },
             },
         ]
+        if strict is not None:
+            tools[0]["function"]["strict"] = strict
         result = LiteLLMService._tools_to_responses_format(tools)
         assert result == [
             {
                 "type": "function",
                 "name": "get_weather",
                 "description": "Get weather",
-                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}, "units": {"type": "string"}},
+                    "required": ["city"],
+                },
+                "strict": strict if strict is not None else False,
             },
         ]
 
