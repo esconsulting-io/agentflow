@@ -482,6 +482,20 @@ def custom_artifact_maps(
     }
 
 
+def custom_artifact_visuals(source: str, content: dict[str, JsonValue]) -> dict[str, tuple[str, str]]:
+    """Resolve declared visual identities using the same component scopes as rendering."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    return {
+        attributes["id"]: (
+            "Image" if component == "Image" else "Chart",
+            attributes.get("alt", attributes.get("title", component)),
+        )
+        for component, attributes, _scope, _paths, _scope_path in _component_contexts(document.root, data, content)
+        if component in {"Image", "BarChart", "LineChart", "DonutChart", "ScatterChart", "HeatmapChart"}
+    }
+
+
 def custom_artifact_component(
     source: str,
     content: dict[str, JsonValue],

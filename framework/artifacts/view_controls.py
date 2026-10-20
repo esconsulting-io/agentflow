@@ -4,16 +4,34 @@ import hashlib
 from typing import Any
 
 from framework.artifacts import list_artifacts
-from framework.artifacts.custom_renderer import custom_artifact_maps
+from framework.artifacts.custom_renderer import custom_artifact_maps, custom_artifact_visuals
+from framework.artifacts.inspection import VisualControls
 from framework.artifacts.map_controls import MapControls
 from framework.artifacts.view_models import ViewRegistration, ViewTarget
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
 from framework.services.artifact_view_service import get_viewer
+from framework.services.markdown_render import render_markdown_to_html
 from framework.tools.runtime_context import ToolRuntimeContext
 
-VIEW_CONTROLLERS = {"Map": MapControls}
+VIEW_CONTROLLERS = {"Map": MapControls, "Image": VisualControls, "Chart": VisualControls}
+
+
+def view_capabilities(targets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Expose the same current component capabilities on reads and interaction receipts."""
+    components = [
+        {key: target[key] for key in ("component_id", "title", "kind", "operations", "current_view")}
+        for target in targets
+    ]
+    result: dict[str, Any] = {"view_components": components}
+    if components:
+        result["view_operations"] = {
+            name: schema.model_json_schema()
+            for kind in sorted({item["kind"] for item in components})
+            for name, schema in VIEW_CONTROLLERS[kind].operations.items()
+        }
+    return result
 
 
 def validate_view_registration(registration: ViewRegistration) -> None:
@@ -44,20 +62,48 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
         resource_type="artifact_type",
     )
     spec = next((item for item in catalog if item.name == artifact.artifact_type), None)
-    if not spec or not spec.mdx_source:
+    if not spec:
         return []
-    maps = custom_artifact_maps(spec.mdx_source, artifact.content)
-    digest = hashlib.sha256(spec.mdx_source.encode()).hexdigest()
+    maps = {}
+    visuals = {}
+    if spec.mdx_source:
+        source = spec.mdx_source
+        maps = custom_artifact_maps(source, artifact.content)
+        visuals = custom_artifact_visuals(source, artifact.content)
+    elif artifact.artifact_type == "report":
+        source = artifact.content["content"]
+        charts, _html = render_markdown_to_html(source)
+        visuals = {
+            f"chart-{index}": ("Chart", chart.get("title") or f"Chart {index + 1}")
+            for index, chart in enumerate(chart for chart in charts if chart is not None)
+        }
+    else:
+        return []
+    digest = hashlib.sha256(source.encode()).hexdigest()
     result = []
     for raw in viewer["targets"]:
         target = ViewTarget.model_validate(raw)
-        if target.artifact_id != artifact.id or target.kind != "Map" or target.component_id not in maps:
+        if target.artifact_id != artifact.id:
+            continue
+        if target.kind != "Map":
+            if target.component_id not in visuals or target.kind != visuals[target.component_id][0]:
+                continue
+        elif target.component_id not in maps:
             continue
         if (
             artifact.updated_at is None
             or target.definition_hash != digest
             or target.updated_at != artifact.updated_at.isoformat()
         ):
+            continue
+        if target.kind != "Map":
+            result.append(
+                {
+                    **target.model_dump(mode="json"),
+                    "title": visuals[target.component_id][1],
+                    "operations": list(VisualControls.operations),
+                }
+            )
             continue
         title, markers = maps[target.component_id]
         if target.current_view is not None:

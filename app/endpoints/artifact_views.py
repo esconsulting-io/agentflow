@@ -10,7 +10,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.artifacts.view_controls import validate_view_registration
 from framework.artifacts.view_models import ViewCredential, ViewReceipt, ViewRegistration
 from framework.services.access_control_service import require_conversation_access
-from framework.services.artifact_view_service import acknowledge_view, register_viewer
+from framework.services.artifact_view_service import acknowledge_view, refresh_viewer, register_viewer
 
 router = APIRouter(prefix="/artifact-views", tags=["artifacts"], dependencies=[Depends(bind_selected_scope_partition)])
 
@@ -41,3 +41,28 @@ async def respond_to_view_command(
     if not accepted:
         raise HTTPException(status_code=409, detail="View request expired or already answered.")
     return {"accepted": True}
+
+
+class ViewRefresh(ViewCredential):
+    registration: ViewRegistration
+
+
+@router.patch("", response_model=dict[str, bool])
+async def refresh_artifact_viewer(
+    body: ViewRefresh,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> dict[str, bool]:
+    await require_conversation_access(
+        body.registration.conversation_id, current_user.user_id, required_access_level="editor"
+    )
+    try:
+        validate_view_registration(body.registration)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid artifact viewer state.") from exc
+    try:
+        refreshed = await refresh_viewer(current_user.tenant_name, current_user.user_id, body, body.registration)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not refreshed:
+        raise HTTPException(status_code=409, detail="Artifact viewer expired.")
+    return {"refreshed": True}

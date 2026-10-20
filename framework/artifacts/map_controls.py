@@ -4,6 +4,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from framework.artifacts.inspection import INSPECT_OPERATION, InspectArtifact, VisualControls
+
 
 class SetMapView(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -12,10 +14,22 @@ class SetMapView(BaseModel):
     zoom: Annotated[
         float,
         Field(
-            strict=True, ge=0, le=18, allow_inf_nan=False, description="Overview supports zoom 0–6; light/streets 0–18."
+            strict=True,
+            ge=0,
+            le=18,
+            allow_inf_nan=False,
+            description=(
+                "Choose zoom for the geographic extent of the data: 0–3 world, 4–6 country, "
+                "6–8 regional (roughly 100 km), 9–11 city, 12–18 streets/buildings. "
+                "A regional measurement needs regional context even when centered on a point. "
+                "Overview supports only 0–6; light/streets support 0–18."
+            ),
         ),
     ]
-    basemap: Literal["overview", "light", "streets"] = "light"
+    basemap: Literal["overview", "light", "streets"] = Field(
+        default="light",
+        description="Use light for regional context; use streets when street detail is requested.",
+    )
 
     @model_validator(mode="after")
     def supported_zoom(self) -> Self:
@@ -34,6 +48,7 @@ class SelectMapPoint(BaseModel):
 
 
 MAP_OPERATIONS = {
+    INSPECT_OPERATION: InspectArtifact,
     "map.set_view": SetMapView,
     "map.fit_locations": FitMapLocations,
     "map.select_point": SelectMapPoint,
@@ -62,6 +77,8 @@ class MapControls:
 
     @staticmethod
     def observed(operation: str, arguments: dict, values: dict) -> dict:
+        if operation == INSPECT_OPERATION:
+            return VisualControls.observed(operation, arguments, values)
         observed = MapObserved.model_validate(values)
         if operation == "map.select_point" and observed.selected_point_id != arguments["point_id"]:
             raise ValueError("Viewer did not select the requested point.")
