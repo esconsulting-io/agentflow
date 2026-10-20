@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contracts import ScopeRef
 from framework.services.agent_tool_assignment_service import session_scope
 from framework.skills.frontmatter import validate_skill_frontmatter
 
@@ -171,6 +172,7 @@ class _ContentCatalogMixin:
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
         is_system_skill: bool = False,
+        creation_scope_path: tuple[ScopeRef, ...] = (),
     ) -> dict[str, Any]:
         """Idempotent upsert of a skill row + its support files.
 
@@ -216,14 +218,51 @@ class _ContentCatalogMixin:
                         text("DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid)"),
                         {"id": id},
                     )
-                    for path, content in files.items():
+                    if files:
                         await session.execute(
                             text(
                                 "INSERT INTO skill_files (skill_id, path, content) "
                                 "VALUES (CAST(:id AS uuid), :path, :content)"
                             ),
-                            {"id": id, "path": path, "content": content},
+                            [{"id": id, "path": path, "content": content} for path, content in files.items()],
                         )
+
+                if creation_scope_path:
+                    from framework.services.scoped_resource_binding_service import (
+                        upsert_scoped_resource_binding_in_session,
+                    )
+
+                    root, leaf = creation_scope_path[0], creation_scope_path[-1]
+                    creation = {
+                        "scoped_creation": True,
+                        "scoped_creation_scope_type": leaf.scope_type,
+                        "scoped_creation_scope_id": leaf.scope_id,
+                    }
+                    # Skills remain enabled in the tenant catalog so runtime
+                    # assignments can load them. Scope decisions narrow that
+                    # baseline: siblings inherit the exclusion, descendants of
+                    # the creation scope inherit its explicit inclusion.
+                    if root != leaf:
+                        await upsert_scoped_resource_binding_in_session(
+                            session,
+                            provider=root.provider,
+                            scope_type=root.scope_type,
+                            scope_id=root.scope_id,
+                            resource_type="skill",
+                            resource_id=id,
+                            binding_action="remove",
+                            binding_document={**creation, "enabled": False},
+                        )
+                    await upsert_scoped_resource_binding_in_session(
+                        session,
+                        provider=leaf.provider,
+                        scope_type=leaf.scope_type,
+                        scope_id=leaf.scope_id,
+                        resource_type="skill",
+                        resource_id=id,
+                        binding_action="add",
+                        binding_document={**creation, "enabled": True},
+                    )
 
                 await session.commit()
             return await self.get_db_skill(id=id, include_disabled=True) or {}
@@ -296,6 +335,7 @@ class _ContentCatalogMixin:
         frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
+        creation_scope_path: tuple[ScopeRef, ...] = (),
     ) -> dict[str, Any]:
         return await self.upsert_db_skill(
             id=str(uuid.uuid4()),
@@ -308,6 +348,7 @@ class _ContentCatalogMixin:
             files=files,
             created_by_user_id=created_by_user_id,
             is_system_skill=False,
+            creation_scope_path=creation_scope_path,
         )
 
     async def update_db_skill(

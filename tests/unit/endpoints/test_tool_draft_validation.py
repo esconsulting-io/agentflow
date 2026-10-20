@@ -114,6 +114,42 @@ def test_valid_draft_reports_valid_without_registering(client, monkeypatch):
     assert response.json() == {"valid": True, "errors": [], "execution_tested": False}
 
 
+@pytest.mark.parametrize("declaration", ["", 'import type { integration } from "@agentflow/sandbox";'])
+def test_validation_rejects_missing_runtime_sandbox_import(client, declaration, monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    body = payload(
+        function_code=declaration + "\nexport async function calculate_discount(price) { "
+        'return integration.client("qa_api").get("/?price=" + price); }'
+    )
+    response = client.post("/agent/main/tools/validate", json=body)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["valid"] is False
+    assert result["errors"][0]["field"] == "function_code"
+    assert 'import { integration } from "@agentflow/sandbox"' in result["errors"][0]["message"]
+    assert "file://" not in result["errors"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import { integration as api } from "@agentflow/sandbox"; '
+        'export async function calculate_discount(price) { return api.client("qa_api").get("/?price=" + price); }',
+        'import { integration } from "@agentflow/sandbox"; '
+        "export async function calculate_discount(price) { "
+        'return integration.client("qa_api").get("/?price=" + price); }',
+        "export function calculate_discount(price) { const integration = { value: price }; return integration.value; }",
+        "export function calculate_discount(price) { "
+        'return { integration: "integration.client is documentation", price }; }',
+    ],
+)
+def test_validation_accepts_runtime_import_alias_and_local_bindings_without_execution(client, source, monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    response = client.post("/agent/main/tools/validate", json=payload(function_code=source))
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": [], "execution_tested": False}
+
+
 def test_validation_requires_control_plane_permission(client, monkeypatch):
     monkeypatch.setattr(
         management, "_require_agent_control_plane_admin", AsyncMock(side_effect=HTTPException(403, "Admin required"))
