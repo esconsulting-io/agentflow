@@ -63,9 +63,12 @@ async def test_new_user_turn_does_not_automatically_resend_previous_inspection(m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["other-conversation", "unrequested-upload", "oversize", "missing-pixels"])
+@pytest.mark.parametrize(
+    "reason",
+    ["other-conversation", "unrequested-upload", "oversize", "missing-pixels", "empty-pixels", "unready-image"],
+)
 async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_to_model(monkeypatch, reason):
-    metadata = {"conversation_id": "conv_visual", "source": "artifact_image", "file_size": 100}
+    metadata = {"conversation_id": "conv_visual", "source": "artifact_image", "file_size": 100, "file_type": ".png"}
     if reason == "other-conversation":
         metadata["conversation_id"] = "conv_other"
     if reason == "unrequested-upload":
@@ -73,7 +76,13 @@ async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_
     if reason == "oversize":
         metadata["file_size"] = 5_000_001
     monkeypatch.setattr(media, "get_attachment_metadata", AsyncMock(return_value=metadata))
-    load = AsyncMock(return_value=None)
+    content = None
+    if reason in {"empty-pixels", "unready-image"}:
+        content = {"metadata": metadata, "vision_image": {}}
+        if reason == "unready-image":
+            metadata["processing_status"] = "unavailable"
+            content["vision_image"] = {"url": "data:image/png;base64,aW1hZ2U="}
+    load = AsyncMock(return_value=content)
     monkeypatch.setattr(media, "get_attachment_content", load)
     result = await media.with_tool_images(
         [tool_image(str(uuid4()))], model="openai/gpt-5.4", tenant="tenant", conversation_id="conv_visual"
@@ -81,7 +90,7 @@ async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_
     assert isinstance(result[-1]["content"], str)
     assert result[-1]["content"].startswith("Visual inspection ")
     assert "image_url" not in json.dumps(result)
-    if reason != "missing-pixels":
+    if reason not in {"missing-pixels", "empty-pixels", "unready-image"}:
         load.assert_not_called()
 
 

@@ -115,4 +115,13 @@ async def with_tool_images(
     )
     if invalid_images:
         prompt += " " + failure + " Only the images attached here were successfully inspected."
-    return [*messages, {"role": "user", "content": create_vision_message(prompt, files, True, image_detail="high")}]
+    content = create_vision_message(prompt, files, True, image_detail="high")
+    if isinstance(content, str) or sum(part["type"] == "image_url" for part in content) != len(files):
+        return [
+            *messages,
+            {
+                "role": "user",
+                "content": "Visual inspection failed: pixels could not be delivered. Do not claim to have seen them.",
+            },
+        ]
+    return [*messages, {"role": "user", "content": content}]
