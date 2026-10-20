@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from framework.agents.display_name import (
     AGENT_SUFFIX,
     humanize_identifier,
@@ -150,9 +152,10 @@ class TestResolveToolDisplayName:
         assert resolve_tool_display_name(name="", decorator_label=None) == ""
         assert resolve_tool_display_name(name="   ", decorator_label=None) == ""
 
-    def test_blank_label_falls_through(self) -> None:
+    @pytest.mark.parametrize("label", [None, "", "   ", "search_records"])
+    def test_missing_or_identifier_label_falls_through(self, label: str | None) -> None:
         result = resolve_tool_display_name(
             name="search_records",
-            decorator_label="   ",
+            decorator_label=label,
         )
         assert result == "Search Records"
