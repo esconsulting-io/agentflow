@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
+from starlette.requests import Request
 
 from app.endpoints import meta, shared
 from framework.context.tool_context import set_auth_principal
@@ -79,7 +80,11 @@ async def test_customer_skill_creation_is_denied_before_database_access(monkeypa
     monkeypatch.setattr(skills, "get_database", database)
     principal = authenticated_principal_fixture(user_id="auth0|customer", tenant_name="tenant")
     with pytest.raises(HTTPException) as denied:
-        await skills.create_skill(skills.SkillCreateRequest(name="customer-skill", description="A skill"), principal)
+        await skills.create_skill(
+            skills.SkillCreateRequest(name="customer-skill", description="A skill"),
+            principal,
+            http_request=Request({"type": "http", "headers": []}),
+        )
     assert denied.value.status_code == 403
     database.assert_not_awaited()
 
