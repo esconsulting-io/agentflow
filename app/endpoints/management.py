@@ -942,11 +942,13 @@ def _runtime_tools_for_unloaded_assignments(
 
     resolved: dict[str, Any] = {}
     for tool_name, assignment in sorted(unloaded_assignments.items()):
+        persisted = assignment.persisted_tool
+        if persisted is not None and not persisted.runtime_available:
+            continue
         tool = tool_registry.get_tool(tool_name)
         if tool is not None:
             resolved[tool_name] = tool
             continue
-        persisted = assignment.persisted_tool
         if persisted is not None:
             try:
                 runtime_tool = _runtime_tool_from_catalog_row(persisted)

@@ -1,16 +1,27 @@
 """View-only operations owned by the existing geographic map component."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SetMapView(BaseModel):
     model_config = ConfigDict(extra="forbid")
     lat: Annotated[float, Field(strict=True, ge=-85, le=85, allow_inf_nan=False)]
     lng: Annotated[float, Field(strict=True, ge=-180, le=180, allow_inf_nan=False)]
-    zoom: Annotated[float, Field(strict=True, ge=0, le=18, allow_inf_nan=False)]
+    zoom: Annotated[
+        float,
+        Field(
+            strict=True, ge=0, le=18, allow_inf_nan=False, description="Overview supports zoom 0–6; light/streets 0–18."
+        ),
+    ]
     basemap: Literal["overview", "light", "streets"] = "light"
+
+    @model_validator(mode="after")
+    def supported_zoom(self) -> Self:
+        if self.basemap == "overview" and self.zoom > 6:
+            raise ValueError("World overview supports zoom up to 6. Use light or streets for closer detail.")
+        return self
 
 
 class FitMapLocations(BaseModel):

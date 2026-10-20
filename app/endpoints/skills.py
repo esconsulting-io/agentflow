@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 
@@ -20,6 +20,7 @@ from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
     require_tenant_admin_principal,
 )
+from app.endpoints.scope_selection import resolve_admin_scope_selection
 from app.endpoints.shared import (
     MessageResponse,
     ResourceAvailabilityUpdate,
@@ -30,6 +31,7 @@ from app.endpoints.shared import (
     invalidate_tenant_runtime_caches,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.scope_headers import selected_scope_headers_present
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -411,8 +413,19 @@ async def get_skill_content(
 
 
 @router.post("/skills", summary="Create Skill")
-async def create_skill(request: SkillCreateRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
+async def create_skill(
+    request: SkillCreateRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    *,
+    http_request: Request,
+):
     await _require_skill_authoring(current_user)
+    selection = (
+        await resolve_admin_scope_selection(http_request, current_user, scope_label="Skill creation")
+        if selected_scope_headers_present(http_request)
+        else None
+    )
+    creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
     db = await get_database()
     if request.name in _MANAGED_SKILL_NAMES:
         # Block POST'ing a managed name even if the bootstrapped row was deleted
@@ -436,6 +449,7 @@ async def create_skill(request: SkillCreateRequest, current_user: AuthenticatedP
             frontmatter=request.frontmatter,
             files=request.files,
             created_by_user_id=current_user.user_id,
+            creation_scope_path=creation_scope_path,
         )
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
