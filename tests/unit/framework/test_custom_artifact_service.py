@@ -20,21 +20,27 @@ def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     example = {"studio_name": "QA North & South", "member_count": 42, "notes": 'Growth < 5%; "up"\nNext line'}
     example["records"] = [{"name": f"Record {i}", "description": "Detailed source material " * 50} for i in range(40)]
     example["source_note"] = "Required field after the large array"
+    example["shares"] = [{"label": "Not started", "value": 0}, {"label": "Complete", "value": 5}]
+    mdx_source = (
+        "@surface studio-summary catalog=basic\n\n@root\n"
+        '<Column id="root"><Text id="studio">{{/studio_name}}</Text>'
+        '<DonutChart id="chart" rows="{{/shares}}" /></Column>'
+    )
     before = deepcopy(example)
     prompt = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
         name=name,
         label="Studio summary",
         description="Summarize studio performance.",
         example_data=example,
-        mdx_source='@surface studio-summary catalog=basic\n\n@root\n<Text id="studio">{{/studio_name}}</Text>',
+        mdx_source=mdx_source,
     )
     start = prompt.index(f"<{name}>\n")
     end = prompt.index(f"</{name}>", start) + len(f"</{name}>")
     content = parse_artifact_xml(name, prompt[start:end])
     assert tool_result_fits_history(prompt), "The model must receive the complete creation contract"
+    validate_custom_artifact_runtime_data(example, content, mdx_source=mdx_source)
     assert content == {**example, "records": example["records"][:1]}
     assert example == before
-    validate_custom_artifact_runtime_data(example, content)
 
 
 class _Transaction:
