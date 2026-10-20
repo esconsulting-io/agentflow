@@ -244,6 +244,19 @@ def _should_forward_runner_event(
 ) -> bool:
     if context_verbose or is_user_interaction_event or _is_live_stream_event(event):
         return True
+    # User OAuth failures require an inline connection action even when the
+    # caller omits diagnostic tool events. Preserve the child call identity.
+    if event.type == EventType.ERROR and isinstance(event.content, dict):
+        content = event.content
+        error_info = content.get("error_info")
+        details = error_info.get("details") if isinstance(error_info, dict) else content.get("details")
+        if (
+            content.get("error_type") in {"MCP_AUTH_REQUIRED", "MCP_REAUTH_REQUIRED"}
+            and isinstance(details, dict)
+            and details.get("auth_type") == "oauth"
+            and details.get("credential_scope") == "user"
+        ):
+            return True
     return is_sub_agent and _is_nested_reasoning_event(event)
 
 
@@ -1498,16 +1511,30 @@ class ToolExecutor:
             )
         return str(child_id)
 
+    def _tool_authorization_name(self, tool_name: str) -> str:
+        """Connection-only capabilities retain their selected provider's authority."""
+        from framework.mcp.connection_prompt import McpConnectionPromptTool
+        from framework.mcp.runtime_tool import McpTool
+
+        tool = self.tool_manager.get_tool(tool_name)
+        if isinstance(tool, McpConnectionPromptTool):
+            assigned = self.tool_manager.get_tool(tool.assigned_tool_name)
+            if not isinstance(assigned, McpTool) or assigned.mcp_config.server_id != tool.server_id:
+                raise ValueError(f"Connection capability '{tool_name}' has no assigned MCP tool")
+            return assigned.name
+        return tool_name
+
     def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
         """Callback that revalidates one plain tool after an approval wait."""
         if self.agent_id is None:
             return None
         agent_id = self.agent_id
         expected = self.expected_tool_fingerprints
+        authorization_name = self._tool_authorization_name(tool_name)
 
         async def _recheck() -> None:
             db = await get_database()
-            await require_active_agent_tools(db, agent_id, {tool_name}, expected)
+            await require_active_agent_tools(db, agent_id, {authorization_name}, expected)
 
         return _recheck
 
@@ -1530,7 +1557,7 @@ class ToolExecutor:
             return None
         return execution_guard(
             agent_id=self.agent_id,
-            tool_names={tool_name},
+            tool_names={self._tool_authorization_name(tool_name)},
             expected_tool_fingerprints=self.expected_tool_fingerprints,
         )
 
@@ -1561,17 +1588,19 @@ class ToolExecutor:
             runtime_resource_decisions,
         )
 
+        authorization_name = self._tool_authorization_name(tool_name)
+        authorization_tool = self.tool_manager.get_tool(authorization_name)
         if not executable_is_enabled_by_runtime_decisions(
             runtime_resource_decisions(get_auth_principal()),
-            executable=tool_obj,
-            resource_name=tool_obj.name,
+            executable=authorization_tool,
+            resource_name=authorization_name,
         ):
             raise ValueError(f"Executable '{tool_name}' is not available in this execution scope")
 
         if tool_obj.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
             from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 
-            require_tool_runtime_enabled(tool_obj.name)
+            require_tool_runtime_enabled(authorization_name)
 
         tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
         return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)
@@ -1659,7 +1688,7 @@ class ToolExecutor:
             if tool_obj.role == ExecutionType.SUB_AGENT:
                 requested_sub_agent_ids.add(self._require_sub_agent_id(tool_obj, name))
             else:
-                requested_tool_names.add(tool_obj.name)
+                requested_tool_names.add(self._tool_authorization_name(tool_obj.name))
 
         recheck_tools = self.agent_id is not None and bool(requested_tool_names)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)

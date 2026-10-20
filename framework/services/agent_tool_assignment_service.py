@@ -9,6 +9,8 @@ from typing import Any
 
 from sqlalchemy import text
 
+from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
+
 
 class AgentToolAuthorityError(RuntimeError):
     """Raised when a tool is inactive or its execution policy changed since runtime construction."""
@@ -110,6 +112,8 @@ async def get_active_agent_tool_assignments(
     ``session`` shares one caller-owned session so batched authority reads pay a
     single connection checkout instead of one per query.
     """
+    from framework.mcp.models import parse_mcp_tool_configuration
+
     requested_ids = list(agent_ids) if agent_ids is not None else None
     if requested_ids == []:
         return {}
@@ -162,6 +166,14 @@ async def get_active_agent_tool_assignments(
         fingerprints = fingerprints_by_agent_id.setdefault(agent_id, [])
         agent_updated_at_by_id[agent_id] = str(row.agent_updated_at)
         if row.tool_name is not None:
+            # Assignment rows survive refresh so a rediscovered tool retains
+            # its policy. Only an active remote catalog entry grants runtime
+            # authority, including on cache hits and dispatch rechecks.
+            if (
+                row.tool_contract.get("source") == MCP_SERVER_TOOL_SOURCE
+                and parse_mcp_tool_configuration(row.catalog_config).catalog_status != "active"
+            ):
+                continue
             tool_name = str(row.tool_name)
             tools.append((str(row.tool_id), tool_name))
             fingerprints.append((tool_name, _tool_authority_fingerprint(row)))
