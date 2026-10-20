@@ -178,6 +178,8 @@ def test_map_rejects_country_data_that_cannot_be_rendered(regions: list, message
     ("attributes", "point", "message"),
     [
         ('color_by="category"', POINT, "category"),
+        ('color_by="value"', POINT, "finite number"),
+        ('color_by="value"', {**POINT, "value": -1}, "nonnegative"),
         ('size_by="value"', POINT, "finite number"),
         ('size_by="value"', {**POINT, "value": -1}, "nonnegative"),
         ('color_by="category" size_by="value"', POINT, "not both"),
@@ -198,3 +200,10 @@ def test_map_detail_templates_require_a_representative_example_and_do_not_drop_t
         )
     with pytest.raises(ValueError, match="text must be inside"):
         validate_custom_artifact_component_data(SOURCE.replace(" />", ">Invisible text</Map>"), {"places": [POINT]})
+
+
+def test_map_numeric_color_accepts_real_zero_and_preserves_category_as_optional() -> None:
+    source = SOURCE.replace(" />", ' color_by="value" value_label="Detections" category_label="Region" />')
+    validate_custom_artifact_component_data(
+        source, {"places": [{**POINT, "value": 0}, {"lat": -3, "lng": -60, "value": 40}]}
+    )

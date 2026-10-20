@@ -49,7 +49,18 @@ _ATTRIBUTES = {
     "Kanban": {"id", "label", "columns", "rows"},
     "Calendar": {"id", "label", "rows", "view", "date"},
     "Diagram": {"id", "label", "graph", "direction"},
-    "Map": {"id", "title", "markers", "basemap", "color_by", "size_by", "regions", "region_label"},
+    "Map": {
+        "id",
+        "title",
+        "markers",
+        "basemap",
+        "color_by",
+        "size_by",
+        "regions",
+        "region_label",
+        "value_label",
+        "category_label",
+    },
 }
 
 
@@ -357,12 +368,15 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
     )
     if len(markers) > 200:
         raise ValueError("Map.markers cannot contain more than 200 locations")
-    if "color_by" in attributes and attributes["color_by"] != "category":
-        raise ValueError("Map.color_by must be category")
+    if "color_by" in attributes and attributes["color_by"] not in {"category", "value"}:
+        raise ValueError("Map.color_by must be category or value")
+    for label in ("value_label", "category_label"):
+        if label in attributes:
+            _string(resolve_component_value(attributes[label], data), f"Map.{label}")
     if "size_by" in attributes and attributes["size_by"] != "value":
         raise ValueError("Map.size_by must be value")
     if "color_by" in attributes and "size_by" in attributes:
-        raise ValueError("Map supports category color or numeric size, not both")
+        raise ValueError("Map supports color or numeric size, not both")
     identities: set[str] = set()
     categories: set[str] = set()
     for marker in markers:
@@ -370,11 +384,13 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
             raise ValueError("Map markers require lat and lng")
         if marker.keys() - {"lat", "lng", "label", "id", "details", "category", "value"}:
             raise ValueError("Map marker contains unsupported fields")
-        if "category" in marker or "color_by" in attributes:
+        if "category" in marker or attributes.get("color_by") == "category":
             categories.add(_string(marker.get("category"), "Map marker category"))
             if len(categories) > 8:
                 raise ValueError("Map supports at most 8 categories")
-        if ("value" in marker or "size_by" in attributes) and _number(marker.get("value"), "Map marker value") < 0:
+        if ("value" in marker or "size_by" in attributes or attributes.get("color_by") == "value") and _number(
+            marker.get("value"), "Map marker value"
+        ) < 0:
             raise ValueError("Map marker value must be nonnegative")
         if "details" in marker:
             details = marker["details"]
