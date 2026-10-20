@@ -4720,3 +4720,63 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
     # The exact prompt is still captured, through the blob arguments.
     assert snapshot.await_args.kwargs["messages"] == messages
     assert snapshot.await_args.kwargs["tools"] == tools
+
+
+@pytest.mark.asyncio
+async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provider_accounting(service):
+    """A background guardrail can cancel between provider dispatch and first iteration."""
+    from framework.llm.litellm_service import _LLMSlotStream, _ManagedStream
+    from framework.utils.async_tasks import drain_background_tasks
+
+    cancellation = asyncio.Event()
+    cancellation.set()
+    closed = asyncio.Event()
+
+    async def provider():
+        try:
+            yield SimpleNamespace(
+                model="openai/gpt-5.4",
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="rejected"), finish_reason="stop")],
+                usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
+            )
+        finally:
+            closed.set()
+
+    semaphore = asyncio.BoundedSemaphore(1)
+    await semaphore.acquire()
+    slot = _LLMSlotStream(provider(), semaphore)
+    metrics_stream = service._wrap_stream_with_metrics(
+        stream_generator=slot,
+        messages=[],
+        model="openai/gpt-5.4",
+        context=SimpleNamespace(call_id="guardrail-cancelled", cancellation_token=cancellation),
+        stream=True,
+        tenant_id="tenant-123",
+        usage_event_key="usage-unstarted-guardrail",
+        charge_plan=_local_charge_plan("openai/gpt-5.4"),
+        provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-guardrail", tenant_id="tenant-123"),
+        stream_cleanup=slot,
+    )
+
+    async def close_unstarted():
+        async for _chunk in metrics_stream:
+            pytest.fail("Cancelled stream exposed rejected model content")
+
+    wrapped = _ManagedStream(metrics_stream, cleanup=slot, on_unstarted_close=close_unstarted)
+    with (
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.llm.litellm_service.logger.error") as errors,
+    ):
+        await wrapped.aclose()
+        await drain_background_tasks(timeout=1)
+        await wrapped.aclose()
+
+    errors.assert_not_called()
+    assert closed.is_set()
+    await _assert_semaphore_permits(semaphore, 1)
+    usage_event.assert_awaited_once()
+    recorded = usage_event.await_args.kwargs
+    assert recorded["input_tokens"] == 100
+    assert recorded["output_tokens"] == 20
+    assert recorded["provider_dispatch_attempt"].attempt_id == "dispatch-guardrail"
