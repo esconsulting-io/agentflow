@@ -53,7 +53,7 @@ dependencies = [
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
-    "pillow>=12.3.0",
+    "pillow>=13.0.0",
     "psycopg[binary]>=3.1",
     "pydub>=0.25.1",
     "pydantic>=2",
@@ -100,6 +100,9 @@ package = true
 # they are pinned here so a re-lock cannot quietly drop back to a version with a
 # known advisory.
 constraint-dependencies = [
+    # GHSA-6q48-6c7w-9gw2: remove the emSign root whose intermediate CA
+    # keys were compromised. Reaches us through HTTP clients.
+    "certifi>=2026.10.19",
     # CVE-2026-7246: click.edit() command injection. Reaches us through
     # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
     "click>=8.3.3",

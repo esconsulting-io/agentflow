@@ -1549,7 +1549,8 @@ class TestCreateResponse:
         assert visible_content == []
 
     @pytest.mark.asyncio
-    async def test_chat_completion_buffered_public_text_flushes_on_terminal_chunk(self):
+    @pytest.mark.parametrize("text", ["analysis to=", "[", "[System:"])
+    async def test_chat_completion_buffered_public_text_flushes_on_terminal_chunk(self, text):
         """Withheld safe text must not be emitted after the provider terminal chunk."""
         service = LiteLLMService(enable_cost_tracking=False)
 
@@ -1557,7 +1558,7 @@ class TestCreateResponse:
             yield SimpleNamespace(
                 choices=[
                     SimpleNamespace(
-                        delta=SimpleNamespace(content="analysis to=", tool_calls=None),
+                        delta=SimpleNamespace(content=text, tool_calls=None),
                         finish_reason=None,
                     )
                 ]
@@ -1587,7 +1588,7 @@ class TestCreateResponse:
             chunks = [chunk async for chunk in stream]
 
         assert [(chunk.choices[0].delta.content, chunk.choices[0].finish_reason) for chunk in chunks] == [
-            ("analysis to=", "stop")
+            (text, "stop")
         ]
 
     @pytest.mark.asyncio
@@ -4548,3 +4549,67 @@ class TestUnpairedFunctionCallRepair:
         assert json.loads(outputs_by_call_id["call_missing"])["status"] == "cancelled"
         # The real tool output is untouched and arrives exactly once.
         assert sum(1 for item in result if item.get("type") == "function_call_output") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ("[Sys", "tem: Empty message ", "content sanitised to satisfy protocol]"),
+        ("[Sys", "tem: Empty message ", "content sanitised to satisfy pretty]"),
+        ("[Sys", "tem: Empty message ", "content sani"),
+        ("[Sys", "tem: Empty message "),
+    ],
+    ids=["complete", "altered-suffix", "eof-mid-word", "eof-after-message"],
+)
+async def test_internal_placeholder_never_reaches_stream_or_durable_text(monkeypatch, chunks):
+    """Split internal text is rejected before any assistant text can be saved."""
+    from unittest.mock import AsyncMock
+
+    from framework.agents._models import ChatTurnPayload
+    from framework.agents.agent import Agent
+    from framework.models.executable import Event, ExecutionContext
+
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = Agent(name="PlaceholderBoundary")
+    context = ExecutionContext(call_id="call_placeholder", root_call_id="call_placeholder", conversation_id="conv_qa")
+
+    async def provider_stream():
+        for text in chunks:
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta=text)
+        yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_placeholder", output=[]))
+
+    async def chat(**kwargs):
+        text = ""
+        async for chunk in service._adapt_responses_stream(provider_stream(), {}, model="anthropic/claude-sonnet-4-6"):
+            if chunk.choices[0].delta.content:
+                text += chunk.choices[0].delta.content
+                yield Event.delta(call_id=context.call_id, content=chunk.choices[0].delta.content), None
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response=text,
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+                finish_reason="stop",
+            ),
+        )
+
+    monkeypatch.setattr(agent, "chat", chat)
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    outbox = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", outbox)
+    visible = []
+    with pytest.raises(LLMProtocolError, match="internal empty-message placeholder"):
+        async for event, _ in agent._process_chat_turn(context):
+            if event is not None and isinstance(event.content, str):
+                visible.append(event.content)
+    assert visible == []
+    begin.assert_not_awaited()
+    checkpoint.assert_not_awaited()
+    outbox.assert_not_awaited()
