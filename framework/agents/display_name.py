@@ -84,9 +84,10 @@ def resolve_tool_display_name(
 
     No tenant override (tools are not customer-renamable today). No
     " Agent" suffix. Snake-case tool names humanize to Title Case so
-    ``"search_records"`` → ``"Search Records"``.
+    ``"search_records"`` → ``"Search Records"``. A label equal to the
+    execution name is an unresolved fallback, not an authored title.
     """
-    if decorator_label and decorator_label.strip():
+    if decorator_label and decorator_label.strip() and decorator_label.strip() != name:
         return decorator_label.strip()
     stripped = (name or "").strip()
     if not stripped:
