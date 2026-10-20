@@ -93,6 +93,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
     "ResourceAuthorAgent": frozenset(
         {
+            "get_cached_result",
             "load_skill",
             "load_artifact_spec",
             "read_conversation",

@@ -447,8 +447,73 @@ async def test_list_mcp_connections_exposes_only_current_user_connection_state(
             },
         }
     ]
+
     assert "endpoint_url" not in response.json()[0]
     assert "oauth_client_id" not in response.json()[0]
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_unavailable_mcp_cannot_start_oauth_and_scoped_denials_are_hidden(monkeypatch, disabled):
+    server = _server(
+        auth_type="oauth",
+        status="disabled" if disabled else "active",
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+    )
+    principal = _principal(principal_type="user", scopes=["tools:read"], user_id=canonical_test_user_id("mcp-user"))
+    if not disabled:
+        principal = principal.model_copy(
+            update={
+                "runtime_provider": "external",
+                "runtime_scope_path": [{"provider": "external", "scopeType": "account", "scopeId": "account"}],
+                "runtime_context": {
+                    "effectiveConfigDetail": {
+                        "resourceDecisions": [
+                            {
+                                "resource_type": "mcp_server",
+                                "resource_id": server.id,
+                                "strategy": "enablement",
+                                "binding_action": "override",
+                                "enabled": False,
+                                "registered": True,
+                                "version": "v1",
+                                "scope_type": "account",
+                                "scope_id": "account",
+                            }
+                        ]
+                    }
+                },
+            }
+        )
+    monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
+    monkeypatch.setattr(McpService, "list_servers", AsyncMock(return_value=[server]))
+    monkeypatch.setattr(
+        McpService, "list_visible_credential_summaries_by_server", AsyncMock(return_value={server.id: []})
+    )
+    start = AsyncMock()
+    monkeypatch.setattr(mcp_endpoint_module, "start_authorization", start)
+    async with _client(principal) as client:
+        response = await client.post(f"/api/v1/mcp/servers/{server.id}/oauth/flows", json={})
+        connections = await client.get("/api/v1/mcp/connections")
+    assert response.status_code == 403
+    assert response.json()["detail"] == "This MCP connection is unavailable in the current context"
+    start.assert_not_awaited()
+    assert connections.status_code == 200
+    assert connections.json() == (
+        [
+            {
+                "id": server.id,
+                "display_name": server.display_name,
+                "description": None,
+                "icon": None,
+                "auth_type": "oauth",
+                "status": "disabled",
+                "credential": None,
+            }
+        ]
+        if disabled
+        else []
+    )
 
 
 async def test_direct_oauth_start_binds_bridge_principal_and_agentflow_callback(
