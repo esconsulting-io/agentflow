@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
+from starlette.requests import Request
 
 from app.endpoints import skills as skills_endpoint
 from framework.skills import Skill
@@ -485,6 +486,7 @@ async def test_create_skill_returns_conflict_when_name_is_reserved_by_deleted_ro
         await skills_endpoint.create_skill(
             skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
             current_user=_non_admin_user(),
+            http_request=Request({"type": "http", "headers": []}),
         )
 
     assert exc.value.status_code == 409
@@ -515,6 +517,7 @@ async def test_create_skill_reraises_non_unique_integrity_error(monkeypatch: pyt
         await skills_endpoint.create_skill(
             skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
             current_user=SimpleNamespace(user_id="auth0|user"),
+            http_request=Request({"type": "http", "headers": []}),
         )
 
 
@@ -764,6 +767,7 @@ async def test_create_skill_forwards_required_tools(monkeypatch: pytest.MonkeyPa
             required_tools=["a_tool"],
         ),
         current_user=_current_user(),
+        http_request=Request({"type": "http", "headers": []}),
     )
 
     assert create_calls[0]["required_tools"] == ["a_tool"]
