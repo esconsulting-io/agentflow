@@ -20,6 +20,7 @@ from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME, local_development_features_enabled, settings
 from framework.database.connection import get_database, tenant_context
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.catalog import (
@@ -1083,7 +1084,16 @@ async def list_mcp_connections(
         detail="MCP connections require an authenticated user principal",
     )
     user_id = current_user.user_id
-    servers = await McpService.list_servers()
+    servers = [
+        server
+        for server in await McpService.list_servers()
+        if runtime_resource_is_enabled(
+            current_user,
+            resource_type="mcp_server",
+            resource_id=server.id,
+            resource_name=server.name,
+        )
+    ]
     summaries = await McpService.list_visible_credential_summaries_by_server(
         server_ids=[server.id for server in servers],
         user_id=user_id,
@@ -1283,6 +1293,13 @@ async def _resolve_oauth_scope_and_user(
     Mirrors the credential POST authz split: tenant scope requires MCP admin;
     user scope requires a user principal bound to the caller's auth0 user id.
     """
+    if server.status != "active" or not runtime_resource_is_enabled(
+        current_user,
+        resource_type="mcp_server",
+        resource_id=server.id,
+        resource_name=server.name,
+    ):
+        raise HTTPException(status_code=403, detail="This MCP connection is unavailable in the current context")
     if server.auth_type != "oauth":
         raise HTTPException(status_code=422, detail="This MCP server does not use OAuth")
     credential_scope: CredentialScope = "user"
