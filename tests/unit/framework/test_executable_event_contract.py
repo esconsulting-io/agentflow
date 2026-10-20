@@ -599,8 +599,12 @@ async def test_persist_trace_phases_rejects_non_boolean():
 
 
 @pytest.mark.asyncio
-async def test_executable_events_include_stable_identity_metadata():
-    tool = _SimpleTool(name="contract_tool")
+@pytest.mark.parametrize(
+    ("label", "expected_label"),
+    [(None, "Contract Tool"), ("   ", "Contract Tool"), ("contract_tool", "Contract Tool"), ("API_v2", "API_v2")],
+)
+async def test_executable_events_include_stable_identity_metadata(label: str | None, expected_label: str):
+    tool = _SimpleTool(name="contract_tool", label=label)
 
     events = [
         event
@@ -630,6 +634,12 @@ async def test_executable_events_include_stable_identity_metadata():
     assert end_event.metadata.additional_data["executable_name"] == "contract_tool"
 
     serialized = event_to_base_dict(end_event)
+    assert tool.get_display_metadata()["display_name"] == expected_label
+    assert tool.to_dict()["display_name"] == expected_label
+    for event in events:
+        if event.call_id == "tool_contract":
+            assert event_to_public_dict(event)["metadata"]["display_name"] == expected_label
+    assert tool.name == "contract_tool"
     assert serialized["metadata"]["role"] == "tool"
     assert serialized["metadata"]["call_type"] == "tool"
     assert serialized["metadata"]["executable_type"] == "tool"
