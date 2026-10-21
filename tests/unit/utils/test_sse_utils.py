@@ -1,15 +1,17 @@
 """Unit tests for SSE slot acquisition helpers."""
 
 import asyncio
+from collections.abc import Mapping
 import contextvars
 import json
 from unittest.mock import Mock
 
 import pytest
 
+from app.endpoints.sse_event_shapes import conversation_stream_event
 from framework.agents.trace_phases import TracePhase
 from framework.context.tool_context import clear_context
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils import sse as sse_utils
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -800,3 +802,122 @@ async def test_shutdown_rejects_new_slots_but_in_flight_response_drains_and_rele
     assert chunks[0] == "retry: 5000\n\n"
     assert lease.released is True
     assert semaphore.locked() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type", ["conversation_snapshot", "conversation_update"])
+async def test_conversation_recovery_preserves_approval_arguments_and_tool_results(event_type):
+    arguments = {
+        "id": "1234567890123456789",
+        "filters": {"accounts": [{"active": False, "limit": 0}]},
+        "optional": None,
+        "empty_object": {},
+        "empty_list": [],
+        "user.fields": ["id", "name"],
+    }
+    message = {
+        "id": "assistant_1",
+        "role": "assistant",
+        "unifiedEvents": [
+            {"type": "approval_required", "call_id": "tool_1", "content": {"id": "approval_1", "arguments": arguments}},
+            {"type": "end", "call_id": "tool_2", "content": {"result": {"users": [{"id": "123", "name": "Example"}]}}},
+        ],
+    }
+    snapshot = {"conversation": {"id": "conv_1"}, "messages": [message], "markers": [], "is_active": True}
+    content = snapshot if event_type == "conversation_snapshot" else {"delta": snapshot}
+    event = conversation_stream_event(
+        event_type=event_type, conversation_id="conv_1", event_id="cursor_7", seq=7, content=content
+    )
+
+    async def events():
+        yield event
+
+    lease = sse_utils.SseSlotLease(semaphore=asyncio.Semaphore(0))
+    response = sse_utils.create_sse_response(events(), sse_lease=lease)
+    frames = [frame async for frame in response.body_iterator]
+    data_lines = [line[6:] for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
+    assert len(data_lines) == 1
+    assert json.loads(data_lines[0]) == event
+    assert frames[1].startswith("id: cursor_7\n")
+    assert lease.released is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type, key", [(EventType.APPROVAL_REQUIRED, "arguments"), (EventType.END, "result")])
+async def test_direct_event_preserves_native_nested_arguments_and_results(event_type, key):
+    value = {"leaf": [{"enabled": False, "limit": 0, "id": "1234567890123456789"}]}
+    for _ in range(8):
+        value = {"nested": value}
+    content = {"id": "approval_1", key: value}
+    event = Event(type=event_type, call_id="tool_1", content=content, seq=1)
+
+    async def events():
+        yield event
+
+    response = sse_utils.create_sse_response(events(), sse_lease=sse_utils.SseSlotLease(semaphore=asyncio.Semaphore(0)))
+    frames = [frame async for frame in response.body_iterator]
+    data_lines = [line[6:] for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
+    assert len(data_lines) == 1
+    assert json.loads(data_lines[0])["content"] == content
+
+
+@pytest.mark.asyncio
+async def test_sse_frame_retains_bounded_fallback_for_cycles_and_non_json_objects():
+    cyclic = {}
+    cyclic["self"] = cyclic
+
+    async def values():
+        yield "never-consumed"
+
+    generator = values()
+    payload = {"cycle": cyclic, "generator": generator}
+    try:
+
+        async def events():
+            yield payload
+
+        response = sse_utils.create_sse_response(
+            events(), sse_lease=sse_utils.SseSlotLease(semaphore=asyncio.Semaphore(0))
+        )
+        frames = [frame async for frame in response.body_iterator]
+        data_lines = [line[6:] for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
+        assert len(data_lines) == 1
+        assert json.loads(data_lines[0]) == {
+            "cycle": {"self": "<cycle:dict>"},
+            "generator": "<async_generator: async_generator>",
+            "seq": 0,
+        }
+    finally:
+        await generator.aclose()
+
+
+def test_native_envelopes_do_not_expand_custom_object_introspection_budget():
+    class PrivateObject:
+        def __init__(self):
+            self.field = "must not be inspected"
+
+    native = {"envelope": {"value": {"nested": {"custom": PrivateObject(), "native": {"preserved": True}}}}}
+    assert sse_utils.safe_json_serialize(native, _max_depth=1) == {
+        "envelope": {"value": {"nested": {"custom": "<PrivateObject>", "native": {"preserved": True}}}}
+    }
+
+
+@pytest.mark.parametrize("base", [dict, Mapping])
+def test_custom_containers_remain_depth_bounded_when_each_child_is_new(base):
+    class RecursiveContainer(base):
+        def __getitem__(self, key):
+            return RecursiveContainer()
+
+        def __iter__(self):
+            return iter(["child"])
+
+        def __len__(self):
+            return 1
+
+        def items(self):
+            return [("child", RecursiveContainer())]
+
+    expected = "<RecursiveContainer>"
+    for _ in range(7):
+        expected = {"child": expected}
+    assert sse_utils.safe_json_serialize(RecursiveContainer()) == expected

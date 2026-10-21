@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import ipaddress
@@ -14,7 +14,9 @@ from urllib.parse import parse_qsl, urlparse
 import uuid
 
 from jsonschema.exceptions import SchemaError
+from jsonschema.protocols import Validator
 from jsonschema.validators import validator_for
+from referencing import Registry
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 
@@ -185,6 +187,13 @@ def validate_uuid_string(value: Any, *, field_name: str) -> str:
     if str(parsed) != value:
         raise ValueError(f"{field_name} must be a canonical UUID string")
     return value
+
+
+def mcp_schema_validator(schema: dict[str, Any]) -> Validator:
+    """Resolve provider schema references only from the supplied schema, never the network."""
+    validator_cls = validator_for(schema)
+    validator_cls.check_schema(schema)
+    return validator_cls(schema, registry=Registry())
 
 
 def validate_json_schema(schema: Any, *, field_name: str, require_object: bool = False) -> dict[str, Any]:
@@ -496,6 +505,7 @@ class McpServerRecord:
     last_catalog: dict[str, Any] | None = None
     catalog_digest: str | None = None
     last_discovered_at: Any | None = None
+    discovery_configuration_fingerprint: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", validate_uuid_string(self.id, field_name="server.id"))

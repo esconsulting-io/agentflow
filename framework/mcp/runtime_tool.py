@@ -9,7 +9,7 @@ from functools import cached_property
 from typing import Any
 
 from jsonschema import ValidationError
-from jsonschema.validators import validator_for
+from referencing.exceptions import Unresolvable
 
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolExecutionError, ToolValidationError
@@ -24,6 +24,7 @@ from framework.mcp.models import (
     McpServerRecord,
     McpToolConfiguration,
     credential_scope_for_auth_type,
+    mcp_schema_validator,
     parse_mcp_tool_configuration,
 )
 from framework.mcp.token_refresh import (
@@ -214,22 +215,19 @@ class McpTool(Tool):
 
     def validate_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate remote JSON keys directly, without Python field names or coercion."""
-        schema = self._mcp_input_schema
-        validator_cls = validator_for(schema)
-        validator_cls.check_schema(schema)
-        validator = validator_cls(schema)
-        errors = list(validator.iter_errors(args))
-        if errors:
-            first = errors[0]
-            path = ".".join(str(part) for part in first.path)
+        try:
+            mcp_schema_validator(self._mcp_input_schema).validate(args)
+        except (ValidationError, Unresolvable) as exc:
+            path = ".".join(str(part) for part in exc.path) if isinstance(exc, ValidationError) else ""
             location = f" at {path}" if path else ""
-            message = f"MCP tool '{self.name}' arguments failed schema validation{location}: {first.message}"
+            reason = exc.message if isinstance(exc, ValidationError) else "schema references must resolve locally"
+            message = f"MCP tool '{self.name}' arguments failed schema validation{location}: {reason}"
             raise ToolValidationError(
                 message=redact_text(message),
                 tool_name=self.name,
                 details={"inputs": redact_value(args)},
                 execution_id=f"validate_{self.name}",
-            )
+            ) from exc
         return args
 
     async def _resolve_server(self) -> McpServerRecord:
@@ -392,12 +390,11 @@ class McpTool(Tool):
                 error_type="MCP_OUTPUT_SCHEMA_MISSING",
             )
         try:
-            validator_cls = validator_for(output_schema)
-            validator_cls.check_schema(output_schema)
-            validator_cls(output_schema).validate(structured)
-        except ValidationError as exc:
+            mcp_schema_validator(output_schema).validate(structured)
+        except (ValidationError, Unresolvable) as exc:
+            reason = exc.message if isinstance(exc, ValidationError) else "schema references must resolve locally"
             raise ToolExecutionError(
-                message=redact_text(f"MCP tool '{self.name}' output failed schema validation: {exc.message}"),
+                message=redact_text(f"MCP tool '{self.name}' output failed schema validation: {reason}"),
                 tool_name=self.name,
                 inputs={},
                 execution_id=context.call_id,

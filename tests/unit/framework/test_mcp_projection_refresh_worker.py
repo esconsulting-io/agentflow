@@ -69,6 +69,7 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
 
     async def _merge(_server_id, **kwargs):  # noqa: ANN001, ANN003, ANN202
         assert kwargs["session"] is session
+        assert kwargs["expected_server"] is server
         calls.append("merge")
 
     async def _replace(**kwargs):  # noqa: ANN003, ANN202

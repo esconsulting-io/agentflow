@@ -231,8 +231,8 @@ def safe_json_serialize(
     if _seen is None:
         _seen = set()
 
-    # Depth/cycle guard for complex objects
-    if _depth > _max_depth:
+    # Bound object introspection, not native JSON envelopes and payloads.
+    if _depth > _max_depth and type(obj) not in (dict, list, tuple, set):
         return f"<{type(obj).__name__}>"
     obj_id = id(obj)
     if obj_id in _seen:
