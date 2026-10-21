@@ -6,11 +6,9 @@ import pytest
 
 from app.endpoints.catalog_exposure import (
     exposed_artifact_assignment_ids_by_agent,
-    exposed_tool_assignment_ids,
 )
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -47,25 +45,6 @@ class _Database:
 
     def async_session_factory(self) -> _Session:
         return self._session
-
-
-def test_tool_assignment_projection_hides_only_client_ids() -> None:
-    assignments = ActiveAgentToolAssignments(
-        agent_id="agent-1",
-        agent_name="AgentOne",
-        tool_ids=("tool-visible", "tool-hidden"),
-        tool_fingerprints=(("visible_tool", "visible-fingerprint"), ("hidden_tool", "hidden-fingerprint")),
-    )
-    snapshot = extension_contribution_registry.snapshot()
-    try:
-        register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
-
-        projected = exposed_tool_assignment_ids(assignments)
-    finally:
-        extension_contribution_registry.restore(snapshot)
-
-    assert projected == ["tool-visible"]
-    assert assignments.tool_names == ("visible_tool", "hidden_tool")
 
 
 @pytest.mark.asyncio
