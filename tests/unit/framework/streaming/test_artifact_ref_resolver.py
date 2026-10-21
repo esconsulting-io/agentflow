@@ -347,7 +347,7 @@ class TestStreamingOrder:
             '<artifact-marker type="report" id="art_visible" stream_status="complete" has_renderable_payload="true" />'
         )
         hidden = marker.replace("art_visible", "art_example")
-        content = f'{fence}python\nsnippet = "{fence}"\n{hidden}\n{fence}\n{marker}'
+        content = f'{fence}python\nsnippet = "{fence}"\n{fence}  still code\n{hidden}\n{fence}  \n{marker}'
         assert artifact_marker_ids(content) == ["art_visible"]
 
     @pytest.mark.asyncio
@@ -358,7 +358,7 @@ class TestStreamingOrder:
             '<artifact-marker type="report" id="art_visible" stream_status="complete" has_renderable_payload="true" />'
         )
         hidden = marker.replace("art_visible", "art_example")
-        prefix = f'{fence}python\nsnippet = "{fence}"\n{hidden}\n{fence}\n'
+        prefix = f'{fence}python\nsnippet = "{fence}"\n{fence}  still code\n{hidden}\n{fence}  \n'
         output = ""
         for offset in range(0, len(prefix), chunk_size):
             output += await middleware.process_chunk(prefix[offset : offset + chunk_size])

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 import re
 
-_FENCE_CLOSE_TRAILER = re.compile(r"[ \t\r]*(?:\n|$)")
+_FENCE_CLOSE_TRAILER = re.compile(r"[ \t\r]*\n")
 
 ARTIFACT_ID_PATTERN = re.compile(r"^art_[A-Za-z0-9_-]{1,128}$")
 ARTIFACT_MARKER_TAG_NAME = "artifact-marker"
@@ -28,7 +28,7 @@ def scan_markdown_code_state(
     inline_length: int = 0,
     line_indent: int | None = 0,
 ) -> tuple[str | None, int, int, int | None]:
-    """Track code delimiters and up to three leading spaces across text chunks."""
+    """Track code delimiters and indentation; confirm closing fences only at a newline."""
     index = 0
     while index < len(text):
         delimiter = text[index]
