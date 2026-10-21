@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import html
 import os
+import re
 from typing import Annotated, Literal, TypedDict
 from urllib.parse import quote, urlsplit
 
 from pydantic import Field
 
 from framework import ToolRuntimeContext
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.services.access_control_service import verify_conversation_access
@@ -52,6 +53,7 @@ class ConversationLinkResult(TypedDict):
 
 
 def _configured_web_base_url() -> str:
+    """Resolve an origin, optionally substituting one hostname label from tenant context."""
     raw_base_url = os.getenv(_WEB_BASE_URL_ENV)
     if raw_base_url is None:
         raise ToolError(
@@ -86,6 +88,25 @@ def _configured_web_base_url() -> str:
             f"{_WEB_BASE_URL_ENV} must be an absolute http(s) origin without userinfo, path, query, or fragment",
             tool_name=_TOOL_NAME,
         )
+
+    if "{" in raw_base_url or "}" in raw_base_url:
+        if (
+            raw_base_url.count("{tenant}") != 1
+            or "{tenant}" not in hostname.split(".")
+            or "{" in raw_base_url.replace("{tenant}", "")
+            or "}" in raw_base_url.replace("{tenant}", "")
+        ):
+            raise ToolError(
+                f"{_WEB_BASE_URL_ENV} allows one {{tenant}} placeholder as a complete hostname label",
+                tool_name=_TOOL_NAME,
+            )
+        tenant = get_tenant_id()
+        if not tenant or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", tenant) is None:
+            raise ToolError(
+                f"{_WEB_BASE_URL_ENV} requires a tenant context containing one lowercase DNS label",
+                tool_name=_TOOL_NAME,
+            )
+        return raw_base_url.replace("{tenant}", tenant)
 
     return raw_base_url
 

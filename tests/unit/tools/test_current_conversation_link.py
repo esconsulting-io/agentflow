@@ -150,6 +150,42 @@ async def test_requires_configured_base_url_outside_local_development(conversati
         await ccl.get_current_conversation_link(label="Conversation", runtime=_runtime(conversation_id))
 
 
+@pytest.mark.parametrize("tenant", ["acme", "north-star", "2nd-team"])
+async def test_tenant_origin_uses_authenticated_context(monkeypatch, conversation_id: str, tenant: str):
+    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://{tenant}.app.example.test")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id=tenant, user_id=canonical_test_user_id("u1"), agent_id="MainAgent"
+    )
+
+    with (
+        patch.object(ccl, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(
+            ccl.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id)),
+        ),
+    ):
+        result = await ccl.get_current_conversation_link(label="Conversation", runtime=_runtime(conversation_id))
+
+    url = f"https://{tenant}.app.example.test/agent/c/{conversation_id}"
+    assert result["url"] == url
+    assert result["formats"] == {
+        "plain_text": f"Conversation: {url}",
+        "markdown": f"[Conversation]({url})",
+        "slack_mrkdwn": f"<{url}|Conversation>",
+        "html": f'<a href="{url}">Conversation</a>',
+    }
+
+
+@pytest.mark.parametrize("tenant", [None, "other.example", "user@other", "../other", "-invalid", "A-Team", "x" * 64])
+async def test_tenant_origin_rejects_missing_or_invalid_dns_label(monkeypatch, tenant):
+    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://{tenant}.app.example.test")
+    monkeypatch.setattr(ccl, "get_tenant_id", lambda: tenant)
+
+    with pytest.raises(ToolError, match="requires a tenant context containing one lowercase DNS label"):
+        ccl._configured_web_base_url()
+
+
 @pytest.mark.parametrize(
     "base_url",
     [
@@ -160,6 +196,9 @@ async def test_requires_configured_base_url_outside_local_development(conversati
         "https://user:pass@syncly.test",
         "https://syncly.test/",
         "https://syncly.test?next=/agent",
+        "https://prefix-{tenant}.example.test",
+        "https://{tenant}.{tenant}.example.test",
+        "https://{other}.example.test",
     ],
 )
 async def test_rejects_invalid_base_urls(monkeypatch, base_url, conversation_id: str):
