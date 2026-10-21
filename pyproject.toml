@@ -60,7 +60,7 @@ dependencies = [
     "pydantic-settings>=2.0.0",
     "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.19.0",
+    "pypdf>=6.21.1",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -119,6 +119,9 @@ constraint-dependencies = [
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.
     "soupsieve>=2.8.4",
+    # CVE-2026-113722 et al.: quote generated launchers and activation scripts.
+    # Reaches developer environments through pre-commit.
+    "virtualenv>=21.14.9",
 ]
 
 [tool.setuptools]

@@ -921,3 +921,41 @@ def test_custom_containers_remain_depth_bounded_when_each_child_is_new(base):
     for _ in range(7):
         expected = {"child": expected}
     assert sse_utils.safe_json_serialize(RecursiveContainer()) == expected
+
+
+@pytest.mark.parametrize("depth", [128, 129])
+def test_native_json_nesting_has_an_explicit_resource_boundary(depth):
+    payload = {}
+    for _ in range(depth):
+        payload = {"child": payload}
+    if depth == 128:
+        assert sse_utils.safe_json_serialize(payload) == payload
+    else:
+        with pytest.raises(ValueError, match="SSE JSON nesting exceeds 128 levels"):
+            sse_utils.safe_json_serialize(payload)
+
+
+@pytest.mark.asyncio
+async def test_excessive_approval_nesting_emits_error_without_partial_arguments_and_releases_slot():
+    payload = {}
+    for _ in range(129):
+        payload = {"child": payload}
+
+    async def events():
+        yield Event(
+            type=EventType.APPROVAL_REQUIRED,
+            call_id="deep-approval",
+            content={"id": "approval_1", "tool_name": "provider_search", "arguments": payload},
+            seq=1,
+        )
+
+    semaphore = asyncio.Semaphore(0)
+    response = sse_utils.create_sse_response(events(), sse_lease=sse_utils.SseSlotLease(semaphore=semaphore))
+    frames = [frame async for frame in response.body_iterator]
+    data = [json.loads(line[6:]) for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
+    assert len(data) == 1
+    assert data[0]["type"] == "error"
+    assert data[0]["call_id"] == "deep-approval"
+    assert data[0]["content"]["error_type"] == "ValueError"
+    assert data[0]["content"]["error_message"] == "SSE JSON nesting exceeds 128 levels"
+    assert not semaphore.locked()

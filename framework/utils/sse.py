@@ -204,6 +204,7 @@ def _log_invalid_primary_custom_metric(key: str, value: Any) -> None:
 
 
 _JSON_SCALAR_TYPES = (str, int, float, bool)
+_MAX_JSON_CONTAINER_DEPTH = 128
 
 
 def safe_json_serialize(
@@ -227,6 +228,11 @@ def safe_json_serialize(
     # bypass the cycle bookkeeping and introspection machinery below.
     if obj is None or isinstance(obj, _JSON_SCALAR_TYPES):
         return obj
+
+    # Reject oversized nesting explicitly; never turn partial approval arguments
+    # into a seemingly valid JSON payload or exhaust the interpreter stack.
+    if _depth > _MAX_JSON_CONTAINER_DEPTH:
+        raise ValueError(f"SSE JSON nesting exceeds {_MAX_JSON_CONTAINER_DEPTH} levels")
 
     if _seen is None:
         _seen = set()
