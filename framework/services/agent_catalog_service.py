@@ -14,6 +14,7 @@ from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.database.connection import get_database
+from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -206,7 +207,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 "icon_color": cfg.icon_color,
                 "llm_config": cfg.llm_config,
                 "memory_policy": cfg.memory_policy.model_dump(),
-                "tool_count": assignments[cfg.id].tool_count,
+                "tool_count": len(exposed_tool_names(assignments[cfg.id].tool_names)),
                 "skill_count": skill_counts[cfg.id],
                 "can_be_chat_root": not AgentFactory.inherits_parent_tools(cfg.name),
                 "status": "active",
