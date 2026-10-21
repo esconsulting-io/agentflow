@@ -231,7 +231,8 @@ def safe_json_serialize(
 
     # Reject oversized nesting explicitly; never turn partial approval arguments
     # into a seemingly valid JSON payload or exhaust the interpreter stack.
-    if _depth > _MAX_JSON_CONTAINER_DEPTH:
+    # The root container is level one (_depth=0).
+    if _depth >= _MAX_JSON_CONTAINER_DEPTH:
         raise ValueError(f"SSE JSON nesting exceeds {_MAX_JSON_CONTAINER_DEPTH} levels")
 
     if _seen is None:

@@ -926,7 +926,7 @@ def test_custom_containers_remain_depth_bounded_when_each_child_is_new(base):
 @pytest.mark.parametrize("depth", [128, 129])
 def test_native_json_nesting_has_an_explicit_resource_boundary(depth):
     payload = {}
-    for _ in range(depth):
+    for _ in range(depth - 1):
         payload = {"child": payload}
     if depth == 128:
         assert sse_utils.safe_json_serialize(payload) == payload
