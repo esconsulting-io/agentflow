@@ -1225,7 +1225,13 @@ class ArtifactMiddleware:
 
     def _trailing_markdown_control_start(self) -> int | None:
         """Hold trailing escapes/delimiters so chunk splits cannot change code state."""
-        if not self.buffer or self.buffer[-1] not in {"\\", "`", "~"}:
+        if not self.buffer:
+            return None
+        if self.buffer[-1] in {" ", "\t", "\r"}:
+            fence = re.search(r"(?:^|\n) {0,3}(`{3,}|~{3,})[ \t\r]*\Z", self.buffer)
+            if fence is not None:
+                return fence.start(1)
+        if self.buffer[-1] not in {"\\", "`", "~"}:
             return None
         control = self.buffer[-1]
         start = len(self.buffer) - 1
