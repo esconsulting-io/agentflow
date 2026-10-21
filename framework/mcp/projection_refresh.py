@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Iterable
 from contextlib import suppress
 
-from config.settings import MAIN_AGENT_NAME
 from framework.agents.shared_registry import get_agent_registry
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -153,12 +152,11 @@ async def _provision_new_neutral_definitions(
 ) -> None:
     """Import newly observed definitions without broadening any user's access."""
     try:
-        provisioned = await McpService.provision_catalog_tools_to_agent(
+        provisioned = await McpService.import_catalog_tools(
             server=server,
             discovery=discovery,
             created_by_user_id=actor_user_id,
             credential_scope_policy="user_required",
-            agent_name=MAIN_AGENT_NAME,
         )
         if not provisioned:
             return
