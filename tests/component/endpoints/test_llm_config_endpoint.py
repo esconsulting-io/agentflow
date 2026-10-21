@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import llm
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.providers import tenant_budget_context
@@ -120,6 +121,152 @@ async def _user_principal() -> AuthenticatedPrincipal:
         raw_token="user-token",
         runtime_budget_context=tenant_budget_context("tenant-a"),
     )
+
+
+async def _machine_generation_config_principal() -> AuthenticatedPrincipal:
+    principal = await _machine_principal()
+    return principal.model_copy(update={"token_scopes": [*principal.token_scopes, MACHINE_AGENT_CHAT_SCOPE]})
+
+
+def test_validate_generation_configs_accepts_model_and_reasoning_changes_without_provider_calls(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    tenant_service = MagicMock(side_effect=AssertionError("Validation must not resolve tenant credentials"))
+    monkeypatch.setattr(llm, "get_tenant_llm_service", tenant_service)
+
+    response = TestClient(app).post(
+        "/internal/llm/config/validate",
+        json={
+            "configs": [
+                {"model": "openai/gpt-5.4-mini"},
+                {"model": "openai/gpt-5.4-mini", "reasoning_effort": "low"},
+                {"reasoning_effort": "high"},
+                {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "high"}},
+                {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "disabled"}},
+                {
+                    "model": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                    "reasoning": {"mode": "budget", "reasoning_budget_tokens": 2048},
+                },
+                {"reasoning": {"mode": "effort", "effort": "high"}},
+                {"reasoning": None},
+                {},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": []}
+    tenant_service.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"reasoning": "high"}, "llm_config.reasoning is invalid"),
+        ({"reasoning": {"mode": "effort", "effort": "unsupported"}}, "llm_config.reasoning is invalid"),
+        ({"reasoning": {"mode": "disabled", "unexpected": True}}, "llm_config.reasoning is invalid"),
+        (
+            {"model": "openrouter/openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}},
+            "cannot prove support for explicit reasoning controls",
+        ),
+        (
+            {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "budget", "reasoning_budget_tokens": 2048}},
+            "does not support an explicit reasoning token budget",
+        ),
+        (
+            {"reasoning": {"mode": "effort", "effort": "high"}, "reasoning_effort": "low"},
+            "reasoning and legacy reasoning_effort cannot both be supplied",
+        ),
+    ],
+)
+def test_validate_generation_configs_rejects_invalid_canonical_reasoning(config, message):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}, config]})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert len(body["errors"]) == 1
+    assert body["errors"][0]["index"] == 1
+    assert body["errors"][0]["path"] == "config"
+    assert message in body["errors"][0]["message"]
+
+
+def test_validate_generation_configs_preserves_batch_indices_and_canonical_errors():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post(
+        "/internal/llm/config/validate",
+        json={
+            "configs": [
+                {"model": "openai/gpt-5.4-mini", "reasoning_effort": "low"},
+                {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+                {"reasoning_effort": "unsupported"},
+                {"unknown_control": True},
+                {"max_tokens": "100"},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert {error["index"] for error in body["errors"]} == {1, 2, 3, 4}
+    assert all(error["path"] and error["message"] for error in body["errors"])
+    assert "temperature" in body["errors"][0]["message"]
+    assert "reasoning_effort" in body["errors"][1]["message"]
+    assert "unknown_control" in body["errors"][2]["message"]
+    assert "max_tokens" in body["errors"][3]["message"]
+
+
+@pytest.mark.parametrize("configs", [[], [{}] * 101, [None], ["model"]])
+def test_validate_generation_configs_rejects_malformed_or_out_of_bounds_input(configs):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": configs})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][:2] == ["body", "configs"]
+
+
+def test_validate_generation_configs_accepts_maximum_batch():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}] * 100})
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": []}
+
+
+@pytest.mark.parametrize("principal", [_machine_principal, _user_principal])
+def test_validate_generation_configs_requires_scoped_machine(principal):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}]})
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": (
+            f"Machine token is missing required scope: {MACHINE_AGENT_CHAT_SCOPE}"
+            if principal is _machine_principal
+            else "This endpoint requires a machine principal."
+        )
+    }
+
+
+def test_validate_generation_configs_requires_authentication(monkeypatch):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+
+    response = TestClient(_build_test_app()).post("/internal/llm/config/validate", json={"configs": [{}]})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
 
 
 async def _non_admin_user_principal() -> AuthenticatedPrincipal:

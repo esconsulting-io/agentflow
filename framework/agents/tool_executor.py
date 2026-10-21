@@ -1754,9 +1754,10 @@ class ToolExecutor:
         # text concatenation kept for UI/transcript rendering only.
         assistant_msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
-            "content": content,
             "tool_calls": tool_calls,
         }
+        if content and content.strip():
+            assistant_msg["content"] = content
         if reasoning_content:
             assistant_msg["reasoning_content"] = reasoning_content
         if thinking_blocks:
