@@ -121,13 +121,13 @@ class TenantToolState:
         self._load_lock = asyncio.Lock()
         self._system_tool_sync_lock = asyncio.Lock()
 
-    async def _load_tool_assignments_from_db(self, db: Any) -> int:
+    async def _load_tool_assignments_from_db(self, db: Any, *, session: Any | None = None) -> int:
         """Load tool-agent assignments from the tenant DB into memory.
 
         Inactive rows are intentionally absent: runtime needs only the active
         assignment set, while admin APIs read the full table directly.
         """
-        assignments_by_agent_id = await get_active_agent_tool_assignments(db)
+        assignments_by_agent_id = await get_active_agent_tool_assignments(db, session=session)
 
         self._tenant_active_assignments.clear()
         assignment_count = 0
@@ -153,8 +153,13 @@ class TenantToolState:
                 logger.warning("Database not available for loading tenant tool state")
                 return
 
-            if not self._system_tool_sync_complete:
-                await self.ensure_system_tools_synced(db, raise_on_error=True)
+            from framework.bootstrap.catalog_readiness import require_catalog_ready
+
+            # One lease: the assignments cached for the life of the process must
+            # come from the snapshot whose readiness admitted this load.
+            async with db.async_session_factory() as session:
+                await require_catalog_ready(db, session=session)
+                await self._load_tool_assignments_from_db(db, session=session)
             try:
                 assignment_count = self.active_tool_assignment_count()
                 logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")

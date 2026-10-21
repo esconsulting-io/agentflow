@@ -3,7 +3,6 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 import uuid
 
 from fastapi import HTTPException, status
@@ -341,7 +340,6 @@ async def test_list_sub_agents_skips_a_child_deleted_during_assignment_hydration
 
     monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", fake_require_permission)
     monkeypatch.setattr(subagents, "get_active_agent_config", fake_get_agent_by_id)
-    monkeypatch.setattr(subagents, "get_agent_registry", lambda: SimpleNamespace(ensure_tenant_ready=AsyncMock()))
     monkeypatch.setattr(subagents, "get_database", fake_get_database)
     monkeypatch.setattr(subagents.SubAgentService, "list_sub_agent_relationships", fake_relationships)
     monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_tool_assignments)

@@ -65,6 +65,7 @@ from app.middleware.auth0_middleware import (
     get_current_principal,
     security,
 )
+from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
 from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
@@ -678,6 +679,9 @@ async def run_tool_directly(
                 "error_message": redact_text(str(e)),
             },
         )
+        if isinstance(e, TenantCatalogNotReady):
+            # Rendered by the app-level handler as the retryable 503 + Retry-After.
+            raise
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e
 
@@ -1081,7 +1085,9 @@ async def run_sub_agent_directly(
         raise
     except Exception as e:
         internal_error_info = _error_info(e, lifecycle.runtime_call_id)
-        logger.exception("Error running sub-agent")
+        catalog_not_ready = isinstance(e, TenantCatalogNotReady)
+        if not catalog_not_ready:
+            logger.exception("Error running sub-agent")
         await lifecycle.fail(status="failed", error_info=internal_error_info)
         if _persisted_conversation_id and lifecycle.runtime_call_id is not None and not lifecycle.handed_off:
             await _persist_error_assistant_message(
@@ -1091,6 +1097,9 @@ async def run_sub_agent_directly(
                 error_info=internal_error_info,
                 root_call_id=lifecycle.runtime_call_id,
             )
+        if catalog_not_ready:
+            # Rendered by the app-level handler as the retryable 503 + Retry-After.
+            raise
         raise HTTPException(status_code=500, detail="Internal error") from e
     finally:
         await lifecycle.release_lock_if_unhanded()

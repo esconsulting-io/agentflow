@@ -186,6 +186,12 @@ class Application:
         self.registry = DatabaseBackedRegistry(llm_service=self.llm_service)
 
         # ===== Phase 2: Tenant-specific pre-warming (optional) =====
+        # Compute the immutable composition fingerprint off the serving event
+        # loop even when no tenants are selected for pre-warming.
+        from framework.bootstrap.catalog_readiness import catalog_revision
+
+        await asyncio.to_thread(catalog_revision)
+
         # Pre-warming happens when PREWARM_TENANTS or TENANT is explicitly set.
         # Auth still chooses tenant context per request, but production can now
         # remove the first-request bootstrap penalty for known tenants.
@@ -378,7 +384,7 @@ class Application:
                 if bootstrap_result.deferred:
                     self.registry._defer_tenant_bootstrap(tenant_name)
                     self._record_tenant_unready(tenant_name, _TENANT_BOOTSTRAP_DEFERRED_REASON)
-                    logger.warning(f"Tenant bootstrap deferred for '{tenant_name}'; the next request will retry")
+                    logger.warning(f"Tenant bootstrap deferred for '{tenant_name}'; waiting for the convergence owner")
                     return
                 self.registry._bootstrap_deferred_tenants.discard(tenant_name)
                 self.registry._bootstrapped_tenants.add(tenant_name)

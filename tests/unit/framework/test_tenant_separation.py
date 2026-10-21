@@ -8,6 +8,7 @@ No database required — all dependencies are mocked.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -16,6 +17,11 @@ import pytest
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.fixture(autouse=True)
+def _ready_catalog(monkeypatch):
+    monkeypatch.setattr("framework.bootstrap.catalog_readiness.require_catalog_ready", AsyncMock())
 
 
 # ---------------------------------------------------------------------------
@@ -87,6 +93,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
         async def fake_get_database():
             db = AsyncMock()
+            db.async_session_factory = Mock(return_value=AsyncMock())
             if call_count["tenant"] == "tenant_a":
                 db.list_agents = AsyncMock(return_value=agents_a)
             else:
@@ -123,102 +130,25 @@ class TestDatabaseBackedRegistryTenantIsolation:
                 assert "id-a" not in registry._cache.get("tenant_b", {})
 
     @pytest.mark.asyncio
-    async def test_tenant_bootstrap_error_propagates(self, registry):
-        """Fatal tenant bootstrap failures must not silently seed a registry cache."""
-        from framework.agents.registry_errors import TenantRegistryUnavailable
-        from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
+    async def test_unready_catalog_never_converges_or_populates_names(self, registry, monkeypatch):
+        from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
 
         db = AsyncMock()
-        db.list_agents = AsyncMock(return_value=[])
-        bootstrap_error = TenantBootstrapError(BootstrapResult(errors=["agent upsert failed"]))
-
-        async def fake_get_database():
-            return db
-
-        with (
-            patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
-            patch(
-                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
-                AsyncMock(side_effect=bootstrap_error),
-            ),
-            pytest.raises(TenantRegistryUnavailable) as exc_info,
-        ):
-            await registry._ensure_tenant_initialized()
-
-        assert exc_info.value.__cause__ is bootstrap_error
-        assert exc_info.value.to_details() == {"tenant": "tenant_a", "operation": "bootstrap_tenant"}
-        db.list_agents.assert_not_awaited()
-        assert "tenant_a" not in registry._name_to_id_cache
-        assert "tenant_a" not in registry._bootstrapped_tenants
-
-    @pytest.mark.asyncio
-    async def test_deferred_tenant_bootstrap_retries_after_registry_cache_population(self, registry):
-        from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
-
-        db = AsyncMock()
-        db.list_agents = AsyncMock(return_value=[])
-        bootstrap = AsyncMock(
-            side_effect=[
-                BootstrapResult(deferred=True, warnings=["catalog busy"]),
-                BootstrapResult(),
-            ]
+        db.async_session_factory = Mock(return_value=AsyncMock())
+        bootstrap = AsyncMock()
+        monkeypatch.setattr("framework.agents.database_registry.get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
+        monkeypatch.setattr(
+            "framework.bootstrap.catalog_readiness.require_catalog_ready",
+            AsyncMock(side_effect=TenantCatalogNotReady()),
         )
-
-        async def fake_get_database():
-            return db
-
-        with (
-            patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
-            patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap),
-        ):
-            with pytest.raises(TenantBootstrapDeferred):
+        for _ in range(2):
+            with pytest.raises(TenantCatalogNotReady):
                 await registry._ensure_tenant_initialized()
-            assert "tenant_a" not in registry._name_to_id_cache
-            assert "tenant_a" in registry._bootstrap_deferred_tenants
-            assert "tenant_a" not in registry._bootstrapped_tenants
-
-            with pytest.raises(TenantBootstrapDeferred):
-                await registry._ensure_tenant_initialized()
-            assert bootstrap.await_count == 1
-
-            registry._bootstrap_retry_after["tenant_a"] = 0.0
-            await registry._ensure_tenant_initialized()
-
-        assert bootstrap.await_count == 2
-        assert "tenant_a" not in registry._bootstrap_deferred_tenants
-        assert "tenant_a" not in registry._bootstrap_retry_after
-        assert "tenant_a" in registry._bootstrapped_tenants
-
-    @pytest.mark.asyncio
-    async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):
-        """Unexpected bootstrap failures must not be downgraded to a partial registry init."""
-        from framework.agents.registry_errors import TenantRegistryUnavailable
-
-        db = AsyncMock()
-        db.list_agents = AsyncMock(return_value=[])
-        bootstrap_error = RuntimeError("tenant scope missing")
-
-        async def fake_get_database():
-            return db
-
-        with (
-            patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
-            patch(
-                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
-                AsyncMock(side_effect=bootstrap_error),
-            ),
-            pytest.raises(TenantRegistryUnavailable) as exc_info,
-        ):
-            await registry._ensure_tenant_initialized()
-
-        assert exc_info.value.__cause__ is bootstrap_error
-        assert exc_info.value.to_details() == {"tenant": "tenant_a", "operation": "bootstrap_tenant"}
+        bootstrap.assert_not_awaited()
         db.list_agents.assert_not_awaited()
         assert "tenant_a" not in registry._name_to_id_cache
-        assert "tenant_a" not in registry._bootstrapped_tenants
 
     @pytest.mark.asyncio
     async def test_invalidate_cache_scoped_to_tenant(self, registry):
@@ -370,7 +300,7 @@ class TestTenantToolState:
         class _Db:
             pass
 
-        async def fake_get_active_agent_tool_assignments(_db):
+        async def fake_get_active_agent_tool_assignments(_db, *, session=None):
             return {
                 "agent-b": ActiveAgentToolAssignments(
                     agent_id="agent-b",
@@ -392,69 +322,34 @@ class TestTenantToolState:
         assert tool_state._tenant_active_assignments == {"tool_x": {"AgentB"}}
 
     @pytest.mark.asyncio
-    async def test_ensure_loaded_uses_sync_populated_assignments(self, tool_state, monkeypatch):
-        """Decorator sync should converge and load assignments before runtime reads them."""
-        sync_calls = 0
+    async def test_ensure_loaded_reads_authority_without_convergence(self, tool_state, monkeypatch):
+        sessions = []
 
-        class _Db:
-            async_session_factory = object()
+        @asynccontextmanager
+        async def session_factory():
+            sessions.append(object())
+            yield sessions[-1]
 
-        async def fake_get_database():
-            return _Db()
-
-        async def fake_sync(_db, *, raise_on_error=True):
-            nonlocal sync_calls
-            assert raise_on_error is True
-            sync_calls += 1
-            tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
-            return 1
-
-        async def fake_list_tools(**_kwargs):
-            return []
-
-        monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
-        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", fake_sync)
-
-        from framework.services.tool_service import ToolService
-
-        monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
-
+        db = SimpleNamespace(async_session_factory=session_factory)
+        read = AsyncMock()
+        ready = AsyncMock()
+        sync = AsyncMock(side_effect=AssertionError("Runtime reads must not converge"))
+        monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr("framework.bootstrap.catalog_readiness.require_catalog_ready", ready)
+        monkeypatch.setattr(tool_state, "_load_tool_assignments_from_db", read)
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", sync)
+        monkeypatch.setattr("framework.services.tool_service.ToolService.list_tools", AsyncMock(return_value=[]))
         await tool_state.ensure_loaded()
         await tool_state.ensure_loaded()
-
-        assert sync_calls == 1
-        assert tool_state._loaded is True
-        assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
-
-    @pytest.mark.asyncio
-    async def test_ensure_loaded_skips_completed_decorator_sync(self, tool_state, monkeypatch):
-        """Bootstrap convergence is not repeated when lazy loading follows it."""
-        tool_state._system_tool_sync_complete = True
-        tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
-
-        class _Db:
-            async_session_factory = object()
-
-        async def fake_get_database():
-            return _Db()
-
-        async def unexpected_sync(*_args, **_kwargs):
-            raise AssertionError("completed decorator sync must not run twice")
-
-        async def fake_list_tools(**_kwargs):
-            return []
-
-        monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
-        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", unexpected_sync)
-
-        from framework.services.tool_service import ToolService
-
-        monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
-
+        # Readiness and the assignments it admits share one lease (one snapshot).
+        assert len(sessions) == 1
+        ready.assert_awaited_once_with(db, session=sessions[0])
+        read.assert_awaited_once_with(db, session=sessions[0])
+        sync.assert_not_awaited()
+        tool_state.invalidate()
         await tool_state.ensure_loaded()
-
-        assert tool_state._loaded is True
-        assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
+        assert read.await_count == 2
+        sync.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_ensure_system_tools_synced_coalesces_concurrent_calls(self, tool_state, monkeypatch):

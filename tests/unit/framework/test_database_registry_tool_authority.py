@@ -22,6 +22,11 @@ from framework.tools.integration_dependencies import ToolIntegrationDependency
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _ready_catalog(monkeypatch):
+    monkeypatch.setattr("framework.bootstrap.catalog_readiness.require_catalog_ready", AsyncMock())
+
+
 class _FakeSession:
     async def __aenter__(self) -> "_FakeSession":
         return self

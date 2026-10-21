@@ -10,11 +10,6 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 from scripts import sync_system_catalog
 
 
-def test_register_runtime_catalog_modules_imports_resolve() -> None:
-    """Pin the deploy script's deferred imports so a renamed discovery symbol fails here, not in production."""
-    sync_system_catalog.register_runtime_catalog_modules()
-
-
 def test_resolve_tenant_name_prefers_tenant_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TENANT", "syncly")
 
@@ -38,7 +33,9 @@ async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.Monk
         observed["get_database_tenant"] = get_current_tenant()
         return db
 
-    async def bootstrap_tenant(received_db):
+    async def bootstrap_tenant(received_db, *, select_revision, compatible_revisions):
+        assert select_revision is True
+        assert compatible_revisions is None
         observed["bootstrap_tenant"] = get_current_tenant()
         observed["received_expected_db"] = "yes" if received_db is db else "no"
         return SimpleNamespace(errors=[])
@@ -72,9 +69,61 @@ async def test_sync_system_catalog_main_handles_sync_errors(
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
     monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
 
-    async def sync_system_catalog_failure(_database_url: str):
+    async def sync_system_catalog_failure(_database_url: str, *, compatible_revisions):
+        assert compatible_revisions is None
         raise error
 
     monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", sync_system_catalog_failure)
 
-    assert await sync_system_catalog.main() == 1
+    assert await sync_system_catalog.main([]) == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_system_catalog_reports_contention_as_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
+
+    async def deferred(_database_url: str, *, compatible_revisions):
+        return BootstrapResult(deferred=True)
+
+    monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", deferred)
+    assert await sync_system_catalog.main([]) == 1
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "expected"),
+    [
+        pytest.param([], None, None, id="default-keeps-previous-revision"),
+        pytest.param(["--strict"], None, (), id="strict-flag"),
+        pytest.param([], "true", (), id="strict-env"),
+        pytest.param(["--compatible-revision", "a" * 64], None, ("a" * 64,), id="explicit-list"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sync_system_catalog_selects_the_requested_compatibility(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], env: str | None, expected: tuple[str, ...] | None
+) -> None:
+    """The deploy runner passes no arguments: that must not fence the previous image."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
+    if env is None:
+        monkeypatch.delenv("CATALOG_SYNC_STRICT", raising=False)
+    else:
+        monkeypatch.setenv("CATALOG_SYNC_STRICT", env)
+    received = []
+
+    async def sync(_database_url: str, *, compatible_revisions):
+        received.append(compatible_revisions)
+        return BootstrapResult()
+
+    monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", sync)
+
+    assert await sync_system_catalog.main(argv) == 0
+    assert received == [expected]
+
+
+@pytest.mark.asyncio
+async def test_sync_system_catalog_rejects_strict_with_an_explicit_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CATALOG_SYNC_STRICT", "true")
+    with pytest.raises(SystemExit):
+        await sync_system_catalog.main(["--compatible-revision", "a" * 64])

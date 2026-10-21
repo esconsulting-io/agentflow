@@ -171,7 +171,7 @@ def admin_client():
 
 
 @pytest.fixture
-def initialized_agent_registry() -> None:
+def initialized_agent_registry(converged_catalog) -> None:
     """Provide the production registry required by runtime agent routes."""
     set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
     try:

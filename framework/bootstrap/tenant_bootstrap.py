@@ -847,11 +847,42 @@ async def _initialize_budget_policies(db: Any) -> None:
         await session.commit()
 
 
-async def bootstrap_tenant(db: Any) -> BootstrapResult:
+async def bootstrap_tenant(
+    db: Any, *, select_revision: bool = False, compatible_revisions: tuple[str, ...] | None = None
+) -> BootstrapResult:
+    """Explicit startup/provisioning/maintenance owner for catalog convergence."""
+    from framework.bootstrap.catalog_readiness import catalog_convergence, publish_catalog_ready
+
+    _assert_tenant_scoped_database(db)
+    async with catalog_convergence(
+        db, select_revision=select_revision, compatible_revisions=compatible_revisions
+    ) as work:
+        if work:
+            result = await _bootstrap_tenant_contents(db)
+            if not result.deferred:
+                await publish_catalog_ready(db, work)
+            return result
+
+    # Not converging here: the catalog is already converged for this revision,
+    # or another owner holds the convergence lease (deferred). Budget policy
+    # defaults are not part of the catalog revision: they stay level-triggered
+    # on every bootstrap so a missing or inconsistent active policy fails
+    # startup and provisioning.
+    result = BootstrapResult(deferred=work is False)
+    try:
+        await _initialize_budget_policies(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Budget policy initialization failed: {e}")
+        logger.warning(f"Tenant bootstrap: budget policy initialization failed: {e}")
+        raise TenantBootstrapError(result) from e
+    return result
+
+
+async def _bootstrap_tenant_contents(db: Any) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
     Idempotent. Level-triggered (compares desired vs actual, not events).
-    Safe to call on every startup and first-request-per-tenant.
+    Called only by the explicit convergence owner.
     """
     result = BootstrapResult()
     _assert_tenant_scoped_database(db)

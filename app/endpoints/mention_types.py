@@ -16,6 +16,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.agent_request_options import validate_exact_non_empty_string
+from framework.bootstrap.catalog_readiness import require_catalog_ready
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
@@ -49,6 +50,7 @@ from framework.mentions.providers import (
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.redaction import redact_text
+from framework.services.agent_tool_assignment_service import session_scope
 
 router = APIRouter(tags=["mention-types"])
 logger = get_logger()
@@ -273,7 +275,10 @@ async def _get_agent_mention_config(db: Any, agent_id: str, *, session: Any = No
     except ValueError:
         raise HTTPException(status_code=400, detail="Agent ID is required") from None
     assert validated_id is not None
-    agent = await db.get_agent(validated_id, session=session)
+    async with session_scope(db, session) as scoped:
+        # Readiness and the agent row must come from one snapshot.
+        await require_catalog_ready(db, session=scoped)
+        agent = await db.get_agent(validated_id, session=scoped)
     if agent is None or not agent.is_active:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent

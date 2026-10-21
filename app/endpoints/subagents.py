@@ -673,8 +673,6 @@ async def list_sub_agents(
         await _require_sub_agent_control_plane_admin(current_user)
     else:
         await _require_user_or_sub_agent_control_plane_admin(current_user)
-    # Before the lease: first-request bootstrap must never nest inside it.
-    await get_agent_registry().ensure_tenant_ready()
     db = await get_database()
     async with db.async_session_factory() as session:
         await get_active_agent_config(id, session=session)

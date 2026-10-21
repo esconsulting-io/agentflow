@@ -35,6 +35,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 @pytest.fixture(autouse=True)
 def disable_customer_toolkit_sandbox_gate_by_default(monkeypatch):
     monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "false")
+    # These tests exercise cache authority and startup signals. Durable catalog
+    # ownership and readiness are covered over PostgreSQL in integration tests.
+    monkeypatch.setattr("framework.bootstrap.catalog_readiness.require_catalog_ready", AsyncMock())
 
 
 class _FakeSession:
@@ -435,8 +438,7 @@ class TestExplicitAgentCacheInvalidation:
 
         assert exc_info.value.to_details() == {
             "tenant": "tenant_a",
-            "operation": "get_agent_by_id",
-            "agent_id": "agent-x",
+            "operation": "require_catalog_ready",
         }
 
     @pytest.mark.asyncio
@@ -500,8 +502,7 @@ class TestExplicitAgentCacheInvalidation:
 
         assert exc_info.value.to_details() == {
             "tenant": "tenant_a",
-            "operation": "get_agent_by_name",
-            "agent_name": "MainAgent",
+            "operation": "require_catalog_ready",
         }
 
     @pytest.mark.asyncio

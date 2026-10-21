@@ -85,7 +85,7 @@ async def test_bootstrap_names_the_slug_id_row_instead_of_crashing_on_a_cast():
     db = await get_database()
 
     with pytest.raises(TenantBootstrapError) as excinfo:
-        await bootstrap_tenant(db)
+        await bootstrap_tenant(db, select_revision=True)
 
     message = str(excinfo.value)
     # The failure must be the diagnosable refusal, carrying the row to fix —

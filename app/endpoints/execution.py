@@ -91,6 +91,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
+from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
 from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
@@ -3397,7 +3398,9 @@ async def _chat_with_agent_impl(
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
         await _cancel_and_drain_tasks(chat_setup_tasks)
-        logger.exception("Error chatting with agent")
+        catalog_not_ready = isinstance(e, TenantCatalogNotReady)
+        if not catalog_not_ready:
+            logger.exception("Error chatting with agent")
         internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()
         await lifecycle.fail(status="failed", error_info=internal_error_info)
@@ -3409,4 +3412,9 @@ async def _chat_with_agent_impl(
                 error_info=internal_error_info,
                 root_call_id=lifecycle.runtime_call_id,
             )
+        if catalog_not_ready:
+            # The app-level handler owns the contract for an unready catalog:
+            # a structured retryable 503 with Retry-After, as on every other
+            # gated route. Wrapping it here would hide it behind a 500.
+            raise
         raise HTTPException(status_code=500, detail="Internal error") from e
