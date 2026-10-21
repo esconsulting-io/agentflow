@@ -1,17 +1,20 @@
 """Metadata catalog reads keep the registry's tenant-readiness and error contracts."""
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.endpoints import subagents
+from app.endpoints.management import _build_agent_config_response
 import framework.agents.database_registry as registry_module
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
+from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_catalog_service as catalog
 from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
@@ -92,6 +95,41 @@ async def test_first_listing_bootstraps_the_tenant_once_before_its_lease(monkeyp
     await catalog.list_agent_catalog(registry)
     assert bootstraps == [1]
     assert db.sessions == sessions_after_first + 1
+
+
+@pytest.mark.asyncio
+async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch):
+    _wire_unconverged_tenant(monkeypatch)
+    assignments = ActiveAgentToolAssignments(
+        agent_id=MAIN_ID,
+        agent_name="MainAgent",
+        tool_ids=("00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"),
+        tool_fingerprints=(("visible_tool", "visible"), ("hidden_tool", "hidden")),
+    )
+
+    async def load_assignments(_db, _agent_ids, **_kwargs):
+        return {MAIN_ID: assignments}
+
+    monkeypatch.setattr(catalog, "get_active_agent_tool_assignments", load_assignments)
+    monkeypatch.setattr(
+        extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"hidden_tool"})
+    )
+
+    listed = await catalog.list_agent_catalog(DatabaseBackedRegistry())
+
+    assert [(entry.name, payload["tool_count"]) for entry, payload in listed] == [("MainAgent", 1)]
+    entry = listed[0][0]
+    agent = SimpleNamespace(
+        name=entry.name,
+        description="Main agent",
+        icon="sparkles",
+        config=entry.config,
+        list_sub_agents=lambda: [],
+    )
+    config = _build_agent_config_response(agent, [], [], [], [], assignments)
+    assert config.tool_count == listed[0][1]["tool_count"]
+    assert config.tool_ids == [assignments.tool_ids[0]]
+    assert assignments.tool_names == ("visible_tool", "hidden_tool")
 
 
 @pytest.mark.asyncio
