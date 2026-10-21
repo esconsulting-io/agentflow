@@ -147,7 +147,7 @@ async def test_cache_invalidation_during_authority_validation_rebuilds_agent(
 
     assert result is rebuilt
     assert registry._cache["_default"]["root"] is rebuilt
-    build.assert_awaited_once_with("root", llm_service=None)
+    build.assert_awaited_once_with("root", llm_service=None, admit_catalog=True)
 
 
 @pytest.mark.asyncio
@@ -157,7 +157,7 @@ async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agen
     build_started = asyncio.Event()
     release_build = asyncio.Event()
 
-    async def build_agent(_agent_id, *, llm_service=None):  # noqa: ARG001
+    async def build_agent(_agent_id, *, llm_service=None, **_kwargs):  # noqa: ARG001
         build_started.set()
         await release_build.wait()
         return built
@@ -274,7 +274,7 @@ async def test_batch_cache_validation_rebuilds_only_the_stale_agent() -> None:
     assert result.agents_by_id == {"current": current, "stale": rebuilt}
     load_tools.assert_awaited_once()
     load_relationships.assert_awaited_once()
-    rebuild_agent.assert_awaited_once_with("stale", llm_service=None)
+    rebuild_agent.assert_awaited_once_with("stale", llm_service=None, admit_catalog=True)
 
 
 @pytest.mark.asyncio
@@ -311,7 +311,7 @@ async def test_batch_load_can_filter_active_relationship_children_before_constru
     assert result.agents_by_id == {"parent": parent}
     load_relationships.assert_awaited_once()
     load_child_ids.assert_awaited_once()
-    build_agent.assert_awaited_once_with("parent", llm_service=None)
+    build_agent.assert_awaited_once_with("parent", llm_service=None, admit_catalog=True)
 
 
 @pytest.mark.asyncio

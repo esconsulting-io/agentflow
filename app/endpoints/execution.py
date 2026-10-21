@@ -16,6 +16,7 @@ import hashlib
 import json
 import time
 from typing import Any, NamedTuple, Protocol
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
@@ -2372,6 +2373,9 @@ _OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
 # retention), so a repeat warm inside 90% of that window only bills the prefix
 # again. Every provider hit also refreshes that lifetime.
 _PREWARM_CLAIM_SECONDS = 270
+# Limit speculative backend preparation independently of real chat admission.
+_PREWARM_PREPARATION_LIMIT = 2
+_prewarm_preparation_gates: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
 
 
 async def _build_prewarm_request_context(
@@ -2455,6 +2459,21 @@ async def prewarm_agent_cache(
         required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
         detail="Machine token is missing required scope for agent chat execution.",
     )
+    loop = asyncio.get_running_loop()
+    gate = _prewarm_preparation_gates.setdefault(loop, asyncio.Semaphore(_PREWARM_PREPARATION_LIMIT))
+    async with gate:
+        return await _prewarm_agent_cache_impl(
+            http_request=http_request, id=id, current_user=current_user, credentials=credentials
+        )
+
+
+async def _prewarm_agent_cache_impl(
+    *,
+    http_request: StarletteRequest | None,
+    id: str,
+    current_user: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> dict[str, Any]:
     current_user = await get_execution_principal(http_request, current_user)
     user_settings, agent = await _init_authenticated_request(
         current_user=current_user,

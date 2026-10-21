@@ -579,7 +579,11 @@ class DatabaseBackedRegistry:
                     )
                     tenant_cache.pop(agent_id, None)
 
-            await self._ensure_tenant_initialized()
+            # The build snapshot reads readiness on its own lease because this
+            # entry path asks it to (admit_catalog). Only a tenant whose names
+            # are not loaded yet needs the separate initialization.
+            if tenant_key not in self._name_to_id_cache:
+                await self._ensure_tenant_initialized()
             await self._require_database(
                 operation="get_agent_by_id",
                 message="Agent registry could not load the requested agent.",
@@ -588,7 +592,7 @@ class DatabaseBackedRegistry:
 
             if use_cache and self._cache_enabled:
                 tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
-            agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+            agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service, admit_catalog=True)
             if _cached_agent_id(agent) != agent_id:
                 raise AgentRegistryUnavailable(
                     "Agent registry built an agent with a mismatched id.",
