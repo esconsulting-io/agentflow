@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 import re
 
+_FENCE_CLOSE_TRAILER = re.compile(r"[ \t\r]*(?:\n|$)")
+
 ARTIFACT_ID_PATTERN = re.compile(r"^art_[A-Za-z0-9_-]{1,128}$")
 ARTIFACT_MARKER_TAG_NAME = "artifact-marker"
 ARTIFACT_MARKER_TAG_PATTERN = re.compile(
@@ -24,28 +26,39 @@ def scan_markdown_code_state(
     fence_char: str | None = None,
     fence_length: int = 0,
     inline_length: int = 0,
-) -> tuple[str | None, int, int]:
-    """Return active backtick/tilde fence and inline-code state after ``text``."""
+    line_indent: int | None = 0,
+) -> tuple[str | None, int, int, int | None]:
+    """Track code delimiters and up to three leading spaces across text chunks."""
     index = 0
     while index < len(text):
         delimiter = text[index]
         if delimiter not in {"`", "~"}:
+            if delimiter == "\n":
+                line_indent = 0
+            elif line_indent is not None:
+                line_indent = line_indent + 1 if delimiter == " " and line_indent < 3 else None
             index += 1
             continue
         run_length = 1
         while index + run_length < len(text) and text[index + run_length] == delimiter:
             run_length += 1
+        at_fence_start = line_indent is not None
+        line_indent = None
         preceding_backslashes = 0
         while index > preceding_backslashes and text[index - preceding_backslashes - 1] == "\\":
             preceding_backslashes += 1
         if fence_char is None and inline_length == 0 and preceding_backslashes % 2:
             index += run_length
             continue
-        if run_length >= 3 and inline_length == 0:
+        if run_length >= 3 and inline_length == 0 and at_fence_start:
             if fence_char is None:
                 fence_char = delimiter
                 fence_length = run_length
-            elif delimiter == fence_char and run_length >= fence_length:
+            elif (
+                delimiter == fence_char
+                and run_length >= fence_length
+                and _FENCE_CLOSE_TRAILER.match(text, index + run_length)
+            ):
                 fence_char = None
                 fence_length = 0
         elif delimiter == "`" and fence_char is None:
@@ -54,24 +67,27 @@ def scan_markdown_code_state(
             elif run_length == inline_length:
                 inline_length = 0
         index += run_length
-    return fence_char, fence_length, inline_length
+    return fence_char, fence_length, inline_length, line_indent
 
 
 def _presentation_markers(content: str) -> Iterator[re.Match[str]]:
     fence_char: str | None = None
     fence_length = 0
     inline_length = 0
+    line_indent: int | None = 0
     cursor = 0
     for marker in ARTIFACT_MARKER_TAG_PATTERN.finditer(content):
-        fence_char, fence_length, inline_length = scan_markdown_code_state(
+        fence_char, fence_length, inline_length, line_indent = scan_markdown_code_state(
             content[cursor : marker.start()],
             fence_char,
             fence_length,
             inline_length,
+            line_indent,
         )
         if fence_char is None and inline_length == 0:
             yield marker
         cursor = marker.end()
+        line_indent = None
 
 
 def split_artifact_markers(content: str) -> tuple[str, list[str]]:
