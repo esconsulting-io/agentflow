@@ -341,6 +341,32 @@ class TestStreamingOrder:
 
         assert artifact_marker_ids(f"`{inline}`\n```xml\n{fenced}\n```\n{marker}") == ["art_selected"]
 
+    @pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+    def test_artifact_marker_after_fenced_delimiter_literal_is_not_hidden(self, fence):
+        marker = (
+            '<artifact-marker type="report" id="art_visible" stream_status="complete" has_renderable_payload="true" />'
+        )
+        hidden = marker.replace("art_visible", "art_example")
+        content = f'{fence}python\nsnippet = "{fence}"\n{hidden}\n{fence}\n{marker}'
+        assert artifact_marker_ids(content) == ["art_visible"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fence", ["```", "~~~"])
+    @pytest.mark.parametrize("chunk_size", [1, 7])
+    async def test_streaming_fence_context_survives_delimiter_literals(self, middleware, fence, chunk_size):
+        marker = (
+            '<artifact-marker type="report" id="art_visible" stream_status="complete" has_renderable_payload="true" />'
+        )
+        hidden = marker.replace("art_visible", "art_example")
+        prefix = f'{fence}python\nsnippet = "{fence}"\n{hidden}\n{fence}\n'
+        output = ""
+        for offset in range(0, len(prefix), chunk_size):
+            output += await middleware.process_chunk(prefix[offset : offset + chunk_size])
+        assert hidden in output
+        with pytest.raises(ArtifactPresentationContractError, match="transport tags cannot create or present"):
+            await middleware.process_chunk(marker)
+            await middleware.flush()
+
     def test_artifact_marker_ids_ignore_tilde_fenced_code_examples(self):
         hidden = (
             '<artifact-marker type="report" id="art_hidden" stream_status="complete" has_renderable_payload="true" />'
