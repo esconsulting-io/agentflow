@@ -18,7 +18,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal, requi
 from app.endpoints.shared import get_agent_registry
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import MAIN_AGENT_NAME, local_development_features_enabled, settings
+from config.settings import local_development_features_enabled, settings
 from framework.database.connection import get_database, tenant_context
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
@@ -424,7 +424,7 @@ def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> No
         ) from exc
 
 
-async def _invalidate_mcp_provisioning_caches(server_id: str) -> None:
+async def _invalidate_mcp_catalog_caches(server_id: str) -> None:
     tool_registry.invalidate_tenant_state()
     try:
         await get_agent_registry().invalidate_cache()
@@ -436,7 +436,7 @@ async def _invalidate_mcp_provisioning_caches(server_id: str) -> None:
         )
 
 
-async def _provision_mcp_discovery_to_main_agent(
+async def _import_mcp_discovery(
     *,
     server: McpServerRecord,
     discovery: McpDiscoveryResult,
@@ -444,17 +444,16 @@ async def _provision_mcp_discovery_to_main_agent(
     actor_user_id: str,
 ) -> list[str]:
     credential_scope_policy = "tenant_required" if credential_scope == "tenant" else "user_required"
-    provisioned = await McpService.provision_catalog_tools_to_agent(
+    provisioned = await McpService.import_catalog_tools(
         server=server,
         discovery=discovery,
         created_by_user_id=actor_user_id,
         credential_scope_policy=credential_scope_policy,
-        agent_name=MAIN_AGENT_NAME,
     )
     if provisioned:
-        await _invalidate_mcp_provisioning_caches(server.id)
+        await _invalidate_mcp_catalog_caches(server.id)
         logger.info(
-            f"Auto-provisioned {len(provisioned)} MCP tool(s) from server {server.name!r} to {MAIN_AGENT_NAME}",
+            f"Imported {len(provisioned)} MCP tool(s) from server {server.name!r} into the catalog",
             event="mcp.auto_provision",
             data={"server_id": server.id, "tool_count": len(provisioned)},
         )
@@ -517,7 +516,7 @@ def _stored_catalog_discovery(server: McpServerRecord) -> McpDiscoveryResult | N
     )
 
 
-async def _auto_provision_existing_mcp_catalog_after_server_save(
+async def _import_existing_mcp_catalog_after_server_save(
     *,
     server: McpServerRecord,
     current_user: AuthenticatedPrincipal,
@@ -544,7 +543,7 @@ async def _auto_provision_existing_mcp_catalog_after_server_save(
         )
         if credential is None or credential.status != "active":
             return []
-        return await _provision_mcp_discovery_to_main_agent(
+        return await _import_mcp_discovery(
             server=server,
             discovery=discovery,
             credential_scope=credential_scope,
@@ -559,7 +558,7 @@ async def _auto_provision_existing_mcp_catalog_after_server_save(
         return []
 
 
-async def _auto_provision_mcp_after_credential_change(
+async def _refresh_mcp_catalog_after_credential_change(
     *,
     server_id: str,
     credential: McpCredentialRecord,
@@ -570,7 +569,7 @@ async def _auto_provision_mcp_after_credential_change(
 
     User OAuth grants add neutral definitions and replace only that user's observed
     access projection. Tenant-owned credentials may perform authoritative shared
-    catalog reconciliation and provision newly imported tools to MainAgent.
+    catalog reconciliation and import new catalog tools without agent assignment.
 
     Post-commit best-effort: the credential write already committed, so every failure here
     is swallowed and logged rather than turned into a 5xx. ``CancelledError`` (a
@@ -601,7 +600,7 @@ async def _auto_provision_mcp_after_credential_change(
                 credential_grant_id=credential.oauth_grant_id,
                 headers=headers,
             )
-            await _provision_mcp_discovery_to_main_agent(
+            await _import_mcp_discovery(
                 server=server,
                 discovery=discovery,
                 credential_scope="user",
@@ -609,7 +608,7 @@ async def _auto_provision_mcp_after_credential_change(
             )
             return
         discovery = await McpService.discover_server(server.id, headers=headers)
-        await _provision_mcp_discovery_to_main_agent(
+        await _import_mcp_discovery(
             server=server,
             discovery=discovery,
             credential_scope=credential.credential_scope,
@@ -668,7 +667,7 @@ async def _complete_user_oauth_projection(
     return activated_credential, discovery
 
 
-async def _provision_user_mcp_tools_best_effort(
+async def _import_user_mcp_tools_best_effort(
     *,
     server: McpServerRecord,
     discovery: McpDiscoveryResult,
@@ -676,7 +675,7 @@ async def _provision_user_mcp_tools_best_effort(
 ) -> None:
     """Register neutral MCP definitions without turning them into tenant access."""
     try:
-        await _provision_mcp_discovery_to_main_agent(
+        await _import_mcp_discovery(
             server=server,
             discovery=discovery,
             credential_scope="user",
@@ -980,7 +979,7 @@ async def install_mcp_catalog_item(
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    provisioned = await _auto_provision_existing_mcp_catalog_after_server_save(
+    provisioned = await _import_existing_mcp_catalog_after_server_save(
         server=server,
         current_user=current_user,
     )
@@ -1176,7 +1175,7 @@ async def update_mcp_server(
         raise
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    provisioned = await _auto_provision_existing_mcp_catalog_after_server_save(
+    provisioned = await _import_existing_mcp_catalog_after_server_save(
         server=server,
         current_user=current_user,
     )
@@ -1232,7 +1231,7 @@ async def upsert_mcp_credential(
         )
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _auto_provision_mcp_after_credential_change(
+    await _refresh_mcp_catalog_after_credential_change(
         server_id=server_id,
         credential=credential,
         tenant_id=current_user.tenant_name,
@@ -1477,7 +1476,7 @@ async def complete_direct_mcp_oauth_callback(
             except Exception:
                 logger.exception("Failed to persist terminal MCP OAuth flow failure")
             return _oauth_callback_page(successful=False)
-        await _provision_user_mcp_tools_best_effort(
+        await _import_user_mcp_tools_best_effort(
             server=server,
             discovery=discovery,
             user_id=binding.user_id,
@@ -1611,7 +1610,7 @@ async def exchange_mcp_oauth(
         except Exception:
             logger.exception("Failed to persist terminal MCP OAuth flow failure")
         raise
-    await _provision_user_mcp_tools_best_effort(
+    await _import_user_mcp_tools_best_effort(
         server=server,
         discovery=discovery,
         user_id=user_id,
@@ -1687,7 +1686,7 @@ async def rotate_mcp_credential(
         raise
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _auto_provision_mcp_after_credential_change(
+    await _refresh_mcp_catalog_after_credential_change(
         server_id=server_id,
         credential=updated,
         tenant_id=current_user.tenant_name,
@@ -1837,14 +1836,14 @@ async def _discover_mcp_server(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    provisioned = await _provision_mcp_discovery_to_main_agent(
+    provisioned = await _import_mcp_discovery(
         server=server,
         discovery=discovery,
         credential_scope=credential_scope,
         actor_user_id=current_user.user_id,
     )
     if not provisioned:
-        await _invalidate_mcp_provisioning_caches(server.id)
+        await _invalidate_mcp_catalog_caches(server.id)
     return await _discovery_response(discovery, server=server)
 
 
