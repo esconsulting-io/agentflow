@@ -29,8 +29,8 @@ Charts — all values are **comma-separated inline data** (not column names):
 - `<line_chart title="Signups by Month" x="Jan,Feb,Mar,Apr" y="120,185,210,240" />`
 - `<bar_chart title="Items by Status" x="Open,In Progress,Blocked,Done" y="12,8,5,3" />`
 - `<donut_chart title="Tasks by Priority" labels="High,Medium,Low" values="45,30,25" />`
-- `<sparkline values="3,5,4,7,6,8" />`
-`x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading. Labels and numbers must not contain commas, apostrophes, or quotes — rewrite the label without them ("Acme Inc") and use plain digits ("1234"). If a value cannot be rewritten safely, use a `<table>` instead.
+- `<sparkline title="Daily trend" values="3,5,4,7,6,8" />`
+`x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` is optional on every chart tag: add a concise heading when useful, or omit it when the surrounding text already provides the context. Labels and numbers must not contain commas, apostrophes, or quotes — rewrite the label without them ("Acme Inc") and use plain digits ("1234"). If a value cannot be rewritten safely, use a `<table>` instead.
 YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." thumbnail="URL" />`
 The UI renders this as an embedded video player the user can watch directly in the chat — always use this tag instead of pasting YouTube URLs. Required: videoId. Optional: title, channel, thumbnail. Wrap multiple in `<gallery>` for a grid layout.
 
