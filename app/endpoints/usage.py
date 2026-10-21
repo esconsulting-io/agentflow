@@ -37,9 +37,11 @@ from decimal import Decimal
 from functools import wraps
 import hashlib
 import io
+from itertools import islice
 import json
 from typing import Any, Literal, ParamSpec, TypeVar
 import uuid
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
@@ -55,11 +57,12 @@ from app.endpoints.decimal_response import (
 )
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import LLM_BUDGET_PER_USER
+from config.settings import LLM_BUDGET_PER_USER, USAGE_METRICS_DEADLINE_SECONDS, USAGE_METRICS_SHARED_GATE
 from framework.billing.monthly_spend import month_spend_by_principal
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
+from framework.database.tenant_registry import sessions_are_admission_leases
 from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
@@ -88,9 +91,19 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
     "90d": 90,
 }
 _USAGE_METRICS_QUERY_CONCURRENCY = 4
+_USAGE_METRICS_QUERIES_PER_SESSION = 2
+# Opt-in (USAGE_METRICS_SHARED_GATE). Off keeps one gate per report: a report
+# never waits for another report's queries.
+_USAGE_METRICS_SHARED_GATE: bool = USAGE_METRICS_SHARED_GATE
+# The database object owns one tenant pool in this process. Weak keys release
+# the shared reporting gate when the tenant registry evicts that database instance.
+_usage_metric_query_gates: WeakKeyDictionary[DatabaseInterface, asyncio.Semaphore] = WeakKeyDictionary()
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
 _REPORTING_DEADLINE_SECONDS = 15
+# Opt-in (USAGE_METRICS_DEADLINE_SECONDS). None keeps the metrics report free of
+# a deadline: it completes however long its queries or a shared gate take.
+_USAGE_METRICS_DEADLINE_SECONDS: float | None = USAGE_METRICS_DEADLINE_SECONDS
 _ReportingParams = ParamSpec("_ReportingParams")
 _ReportingResult = TypeVar("_ReportingResult")
 
@@ -156,29 +169,74 @@ async def _execute_usage_metric_query_batch(
     db: DatabaseInterface,
     specs: list[_UsageMetricQuerySpec],
 ) -> dict[str, Any]:
-    semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+    # A per-request gate lets R concurrent dashboards take 4R connections, and
+    # is the default: behind a gate shared across requests a fast report waits
+    # for every slow report ahead of it, without bound when no deadline is set.
+    # The shared gate is taken before any session is opened.
+    if _USAGE_METRICS_SHARED_GATE:
+        semaphore = _usage_metric_query_gates.get(db)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+            _usage_metric_query_gates[db] = semaphore
+    else:
+        semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
 
-    async def _execute(
-        name: str,
-        statement: sa.TextClause,
-        query_params: dict[str, object],
-        mode: _UsageMetricQueryMode,
-    ) -> tuple[str, Any]:
-        try:
-            async with semaphore, db.async_session_factory() as session:
-                rows = (await session.execute(statement, query_params)).mappings()
-                return name, rows.one() if mode == "one" else rows.all()
-        except SQLAlchemyError as exc:
-            raise RuntimeError(f"Usage metric query {name!r} failed") from exc
+    pending = iter(specs)
+    if sessions_are_admission_leases(db):
+        # Managed registry: other sessions wait for admission for a bounded
+        # time and then fail, so a lease is held for one query, as before
+        # queries shared a session. Two queries per lease made overlapping
+        # reports fail on admission at half the query duration.
+        bundle_size = 1
+    else:
+        bundle_size = min(_USAGE_METRICS_QUERIES_PER_SESSION, max(1, len(specs) // _USAGE_METRICS_QUERY_CONCURRENCY))
 
-    tasks = [asyncio.create_task(_execute(*spec)) for spec in specs]
+    async def _execute_worker() -> dict[str, Any]:
+        results: dict[str, Any] = {}
+        with start_span("usage.metrics.worker"):
+            while bundle := list(islice(pending, bundle_size)):
+                # Release between bundles so other pool users can progress.
+                async with semaphore, db.async_session_factory() as session:
+                    for name, statement, query_params, mode in bundle:
+                        try:
+                            with (
+                                start_span("usage.metrics.query", resource=name),
+                                start_span("usage.metrics.execute", resource=name),
+                            ):
+                                rows = (await session.execute(statement, query_params)).mappings()
+                                results[name] = rows.one() if mode == "one" else rows.all()
+                        except SQLAlchemyError as exc:
+                            raise RuntimeError(f"Usage metric query {name!r} failed") from exc
+        return results
+
+    tasks = [asyncio.create_task(_execute_worker()) for _ in range(min(len(specs), _USAGE_METRICS_QUERY_CONCURRENCY))]
     try:
-        return dict(await asyncio.gather(*tasks))
-    except Exception:
+        # A configured deadline includes reporting-gate and connection-pool
+        # waits in the same budget. Without one (the default) the batch waits
+        # for its turn: every gate slot is released after one bounded bundle
+        # and a worker never holds a slot while waiting for another.
+        async with asyncio.timeout(_USAGE_METRICS_DEADLINE_SECONDS) as deadline:
+            return {name: rows for result in await asyncio.gather(*tasks) for name, rows in result.items()}
+    except TimeoutError as exc:
+        # Only the reporting deadline is "taking too long". A driver timeout
+        # raised by a query is a failure and keeps its pre-deadline handling.
+        if not deadline.expired():
+            raise
+        logger.warning("Usage metrics read timed out", event="usage.metrics.timeout")
+        raise HTTPException(
+            status_code=504,
+            detail="Usage reporting is taking too long. Please retry.",
+            headers={"Retry-After": "30"},
+        ) from exc
+    finally:
+        # Drain cleanup on failure, deadline, or caller cancellation before
+        # returning; no query task may retain a session after its batch exits.
         for task in tasks:
-            task.cancel()
+            # gather already cancels children when its caller is cancelled.
+            # A second cancel can interrupt asyncpg's connection cleanup.
+            if not task.done() and not task.cancelling():
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        raise
 
 
 def _usage_rows_by_agent_select(extra_select: str, order_by: str, *, conversation_fallback: bool = True) -> str:

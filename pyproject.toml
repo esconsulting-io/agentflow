@@ -60,7 +60,7 @@ dependencies = [
     "pydantic-settings>=2.0.0",
     "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.19.0",
+    "pypdf>=6.21.1",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",

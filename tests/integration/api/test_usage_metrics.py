@@ -8,9 +8,11 @@ source rows around each case.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from types import SimpleNamespace
 import uuid
 
 from httpx import ASGITransport, AsyncClient
@@ -18,8 +20,16 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
+import app.endpoints.usage as usage_endpoints
 from app.middleware.auth0_middleware import get_current_user
+from framework.database.base import DatabaseConfig
 from framework.database.connection import get_database, set_current_tenant
+from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.tenant_registry import (
+    TenantDatabaseRegistry,
+    TenantDatabaseRegistrySettings,
+    sessions_are_admission_leases,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
@@ -327,9 +337,113 @@ async def test_usage_metrics_rejects_non_admin_users(non_admin_client):
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
+async def test_usage_metrics_reports_complete_unless_a_deadline_is_configured(authed_client, monkeypatch):
+    # Any configured deadline expires at once, so every report is "too slow"
+    # for it. Without one (the default) overlapping reports complete.
+    def expiring_timeout(seconds: float | None) -> asyncio.Timeout:
+        return asyncio.timeout(None if seconds is None else 0)
+
+    monkeypatch.setattr(usage_endpoints, "asyncio", SimpleNamespace(**(vars(asyncio) | {"timeout": expiring_timeout})))
+    url = "/api/v1/admin/usage/metrics?range=7d"
     async with authed_client as client:
-        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+        overlapping = await asyncio.wait_for(asyncio.gather(*(client.get(url) for _ in range(6))), timeout=60)
+        assert [resp.status_code for resp in overlapping] == [200] * 6, overlapping[0].text
+        assert len({json.dumps(resp.json()["totals"], sort_keys=True) for resp in overlapping}) == 1
+
+        monkeypatch.setattr(usage_endpoints, "_USAGE_METRICS_DEADLINE_SECONDS", 15)
+        timed_out = await client.get(url)
+        assert timed_out.status_code == 504
+        assert timed_out.json() == {"detail": "Usage reporting is taking too long. Please retry."}
+        assert timed_out.headers["Retry-After"] == "30"
+
+        monkeypatch.setattr(usage_endpoints, "_USAGE_METRICS_DEADLINE_SECONDS", None)
+        assert (await client.get(url)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_overlapping_slow_reports_complete_under_tenant_admission(authed_client, monkeypatch):
+    # Managed registry with its documented defaults: 12 leases per tenant and
+    # a 1 s admission wait. Five reports ask for 20 leases, so eight wait.
+    # Every query takes 0.55 s: a lease held for one query is released in
+    # time; held for two (1.1 s) the waiters fail with DatabaseBusyError and
+    # their reports return 500 "Failed to load usage metrics".
+    monkeypatch.setenv("DB_POOL_SIZE", "5")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "10")
+    tenant_db = await get_database()
+    registry = TenantDatabaseRegistry(
+        create_database=lambda _tenant: PostgreSQLDatabase(
+            DatabaseConfig(
+                database_type="postgresql",
+                connection_string=tenant_db.engine.url.render_as_string(hide_password=False),
+                pool_size=5,
+                max_overflow=10,
+            )
+        ),
+        max_instances=1,
+        settings=TenantDatabaseRegistrySettings(
+            enabled=True, tenant_admission_limit=12, process_admission_limit=50, admission_timeout_seconds=1.0
+        ),
+    )
+    db = await registry.get_or_create(TENANT)
+    checkouts: list[int] = []
+
+    def checkout(_conn, record, _proxy):
+        record.info["usage_test_lease"] = len(checkouts)
+        checkouts.append(0)
+
+    def slow_statement(conn, cursor, _statement, _parameters, _context, _many):
+        checkouts[conn.info["usage_test_lease"]] += 1
+        cursor.execute("SELECT pg_sleep(0.55)")
+
+    async def managed_database():
+        return db
+
+    sa.event.listen(db.engine.sync_engine, "checkout", checkout)
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", slow_statement)
+    monkeypatch.setattr(usage_endpoints, "get_database", managed_database)
+    try:
+        async with authed_client as client:
+            url = "/api/v1/admin/usage/metrics?range=7d"
+            responses = await asyncio.wait_for(asyncio.gather(*(client.get(url) for _ in range(5))), timeout=120)
+    finally:
+        await registry.shutdown()
+
+    assert [resp.status_code for resp in responses] == [200] * 5, [resp.text[:200] for resp in responses]
+    # One query per lease, as before queries shared a session.
+    assert checkouts == [1] * (28 * 5)
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
+    db = await get_database()
+    statements: list[str] = []
+    checkouts: list[int] = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+        checkouts[_conn.info["usage_test_lease"]] += 1
+
+    def checkout(_conn, record, _proxy):
+        record.info["usage_test_lease"] = len(checkouts)
+        checkouts.append(0)
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+    sa.event.listen(db.engine.sync_engine, "checkout", checkout)
+    try:
+        async with authed_client as client:
+            resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+        sa.event.remove(db.engine.sync_engine, "checkout", checkout)
+
+    # Reporting retains its aggregates while bounding each lease: two queries
+    # on a plain pool session, one on a managed-registry lease (which other
+    # sessions can only wait for until the admission timeout).
+    assert len(statements) == 28
+    if sessions_are_admission_leases(db):
+        assert checkouts == [1] * 28
+    else:
+        assert checkouts == [2] * 14
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
