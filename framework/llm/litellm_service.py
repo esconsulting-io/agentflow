@@ -177,6 +177,7 @@ from framework.llm.http_client import (
     install_shared_http_client,
     install_shared_responses_client,
 )
+from framework.llm.message_content import prepare_message_content
 from framework.llm.model_registry import (
     DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
@@ -920,6 +921,9 @@ def _public_text_protocol_hold_start(text: str, enabled_tool_names: set[str]) ->
     return max(min(hold_starts), tail_start)
 
 
+_INTERNAL_EMPTY_MESSAGE_PREFIX = "[System: Empty message content sanitised"
+
+
 def _assert_public_text_delta(
     text: str,
     *,
@@ -928,6 +932,11 @@ def _assert_public_text_delta(
     operation: str,
     event: Any | None = None,
 ) -> None:
+    if _INTERNAL_EMPTY_MESSAGE_PREFIX in text:
+        raise LLMProtocolError(
+            "LLM provider returned an internal empty-message placeholder as public assistant text; "
+            f"model={model!r}, operation={operation!r}"
+        )
     leaked_target = _extract_tool_call_protocol_target(text, enabled_tool_names)
     if not leaked_target:
         return
@@ -951,7 +960,7 @@ def _assert_public_text_delta(
 
 
 class _PublicTextProtocolGate:
-    """Validate streamed public text before releasing text that could form leaked tool protocol."""
+    """Reject internal provider protocol before releasing streamed public text."""
 
     def __init__(self, *, enabled_tool_names: set[str], model: str, operation: str) -> None:
         self._enabled_tool_names = enabled_tool_names
@@ -960,8 +969,6 @@ class _PublicTextProtocolGate:
         self._pending = ""
 
     def push(self, text: str, *, event: Any | None = None) -> str:
-        if not self._enabled_tool_names:
-            return text
         candidate = f"{self._pending}{text}"
         _assert_public_text_delta(
             candidate,
@@ -970,7 +977,13 @@ class _PublicTextProtocolGate:
             operation=self._operation,
             event=event,
         )
-        hold_start = _public_text_protocol_hold_start(candidate, self._enabled_tool_names)
+        hold_start = (
+            _public_text_protocol_hold_start(candidate, self._enabled_tool_names) if self._enabled_tool_names else None
+        )
+        partial_length = _partial_marker_suffix_length(candidate, _INTERNAL_EMPTY_MESSAGE_PREFIX)
+        if partial_length:
+            marker_start = len(candidate) - partial_length
+            hold_start = marker_start if hold_start is None else min(hold_start, marker_start)
         if hold_start is None:
             self._pending = ""
             return candidate
@@ -988,10 +1001,15 @@ class _PublicTextProtocolGate:
     def flush(self) -> str:
         released = self._pending
         self._pending = ""
+        if released.startswith("[System: Empty"):
+            raise LLMProtocolError(
+                "LLM provider ended with an incomplete internal empty-message placeholder; "
+                f"model={self._model!r}, operation={self._operation!r}"
+            )
         return released
 
 
-def _thinking_tag_partial_suffix_length(text: str, tag: str) -> int:
+def _partial_marker_suffix_length(text: str, tag: str) -> int:
     max_suffix_length = min(len(tag) - 1, len(text))
     for suffix_length in range(max_suffix_length, 0, -1):
         if text.endswith(tag[:suffix_length]):
@@ -1151,7 +1169,7 @@ class _ThinkingTagSplitter:
             if self._inside_thinking:
                 close_index = candidate.find(self._CLOSE_TAG, cursor)
                 if close_index < 0:
-                    keep = _thinking_tag_partial_suffix_length(candidate[cursor:], self._CLOSE_TAG)
+                    keep = _partial_marker_suffix_length(candidate[cursor:], self._CLOSE_TAG)
                     emit_end = len(candidate) - keep
                     if emit_end > cursor:
                         reasoning_parts.append(candidate[cursor:emit_end])
@@ -1164,7 +1182,7 @@ class _ThinkingTagSplitter:
 
             open_index = candidate.find(self._OPEN_TAG, cursor)
             if open_index < 0:
-                keep = _thinking_tag_partial_suffix_length(candidate[cursor:], self._OPEN_TAG)
+                keep = _partial_marker_suffix_length(candidate[cursor:], self._OPEN_TAG)
                 emit_end = len(candidate) - keep
                 if emit_end > cursor:
                     public_parts.append(candidate[cursor:emit_end])
@@ -7690,6 +7708,7 @@ class LiteLLMService:
             nm["role"] = role
             if role != "user":
                 nm.pop("name", None)
+            prepare_message_content(nm)
             _prepare_reasoning_blocks_for_dispatch(
                 nm,
                 target_model=target_model,
@@ -7712,7 +7731,14 @@ class LiteLLMService:
             # history rebuilt from a Gemini conversation still carries it.
             if not target_is_gemini and isinstance(nm.get("tool_calls"), list):
                 nm["tool_calls"] = _tool_calls_without_thought_signatures(nm["tool_calls"])
+            if role == "assistant" and not any(
+                nm.get(key) for key in ("content", "tool_calls", "thinking_blocks", "reasoning_content")
+            ):
+                continue
             normalized_messages.append(nm)
+
+        if not normalized_messages:
+            raise ValueError("LLM request contains no messages with a provider payload")
 
         # Anthropic prompt caching: split the system message at the agent-static
         # boundary and tag the agent-static prefix with an ephemeral
@@ -9072,6 +9098,8 @@ class LiteLLMService:
                         "name": func["name"],
                         "description": func.get("description", ""),
                         "parameters": copy.deepcopy(func.get("parameters", {})),
+                        # Responses otherwise attempts strict normalization, making optional fields required.
+                        "strict": func.get("strict", False),
                     }
                 )
             else:
@@ -9921,13 +9949,22 @@ class LiteLLMService:
                 normalized_message["role"] = role
                 if role != "user" and "name" in normalized_message:
                     normalized_message.pop("name", None)
+                prepare_message_content(normalized_message)
                 _prepare_reasoning_blocks_for_dispatch(
                     normalized_message,
                     target_model=target_model,
                     response_metadata=response_metadata,
                 )
                 _strip_internal_message_keys(normalized_message, keep_runtime_context_marker=True)
+                if role == "assistant" and not any(
+                    normalized_message.get(key)
+                    for key in ("content", "tool_calls", "thinking_blocks", "reasoning_items")
+                ):
+                    continue
                 normalized_messages.append(normalized_message)
+
+            if not normalized_messages:
+                raise ValueError("LLM request contains no messages with a provider payload")
 
             # Build input: minimal continuation for server-side state, full history otherwise
             use_previous = previous_response_id and self._supports_previous_response_id(target_model)
