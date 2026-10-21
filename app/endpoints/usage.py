@@ -32,6 +32,7 @@ import asyncio
 import base64
 from collections.abc import Awaitable, Callable, Mapping
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
@@ -62,6 +63,7 @@ from framework.billing.monthly_spend import month_spend_by_principal
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
+from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
 from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
@@ -106,6 +108,39 @@ _REPORTING_DEADLINE_SECONDS = 15
 _USAGE_METRICS_DEADLINE_SECONDS: float | None = USAGE_METRICS_DEADLINE_SECONDS
 _ReportingParams = ParamSpec("_ReportingParams")
 _ReportingResult = TypeVar("_ReportingResult")
+
+
+@dataclass
+class _UsageStageRead:
+    task: asyncio.Task[dict[str, Any]]
+    waiters: int = 0
+
+
+_usage_stage_reads: WeakKeyDictionary[DatabaseInterface, dict[datetime, _UsageStageRead]] = WeakKeyDictionary()
+
+
+async def _read_usage_latency_stages(db: DatabaseInterface, sql: sa.TextClause, since: datetime) -> Any:
+    """Share only unfinished equal reads; completed results are never cached."""
+    reads = _usage_stage_reads.setdefault(db, {})
+    read = reads.get(since)
+    if read is None or read.task.done() or read.task.cancelling():
+        read = _UsageStageRead(
+            asyncio.create_task(
+                _execute_usage_metric_query_batch(db, [("latency_stages", sql, {"since": since}, "all")])
+            )
+        )
+        reads[since] = read
+    read.waiters += 1
+    try:
+        return (await asyncio.shield(read.task))["latency_stages"]
+    finally:
+        read.waiters -= 1
+        if read.waiters == 0:
+            if reads.get(since) is read:
+                del reads[since]
+            if not read.task.done() and not read.task.cancelling():
+                read.task.cancel()
+            await asyncio.gather(read.task, return_exceptions=True)
 
 
 def _bounded_reporting_read(
@@ -2999,9 +3034,11 @@ async def get_usage_latency_stages(
         """
     )
     try:
-        async with db.async_session_factory() as session:
-            rows = (await session.execute(sql, {"since": _history_since(since)})).mappings().all()
-    except SQLAlchemyError as exc:
+        rows = await _read_usage_latency_stages(db, sql, _history_since(since))
+    except DatabaseBusyError:
+        # Admission saturation keeps its retryable 503 database_busy response.
+        raise
+    except (RuntimeError, SQLAlchemyError) as exc:
         logger.error(
             f"Failed to load usage latency stages: {exc}",
             event="usage_latency_stages_query_failed",
