@@ -15,7 +15,7 @@ from framework.database.base import DatabaseConfig
 from framework.database.migration_models import Agent, Base, LLMConfigurationModel, TenantConfigModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
-from framework.services import tenant_llm_service
+from framework.services import subagent_service, tenant_llm_service
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -50,6 +50,7 @@ async def model_access_database(requires_database, monkeypatch):
 
         monkeypatch.setattr(service, "_database_for_tenant", database_for_tenant)
         monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: service)
+        monkeypatch.setattr(subagent_service, "get_database", AsyncMock(return_value=db))
         monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(encrypt=lambda _key: "encrypted"))
         monkeypatch.setattr(service, "_validate_new_byo_model_pricing_for_scope", AsyncMock())
         monkeypatch.setattr(service, "_validate_new_model_pricing", AsyncMock())
@@ -69,7 +70,15 @@ async def model_access_database(requires_database, monkeypatch):
 async def seed_agent(factory, *, model=SELECTED, active=True):
     agent_id = str(uuid.uuid4())
     async with factory() as session:
-        session.add(Agent(id=agent_id, name=f"Model access {agent_id}", llm_config={"model": model}, is_active=active))
+        session.add(
+            Agent(
+                id=agent_id,
+                name=f"Model access {agent_id}",
+                llm_config={"model": model},
+                is_active=active,
+                is_system_agent=False,
+            )
+        )
         await session.commit()
     return agent_id
 
@@ -158,7 +167,7 @@ async def test_selection_winning_race_prevents_removal(model_access_database, wr
                 ),
             )
         else:
-            await db._update_agent_in_session(
+            await db.update_agent_configuration_in_session(
                 selection,
                 agent_id,
                 {"is_active": True} if writer == "reactivate" else {"llm_config": {"model": SELECTED}},
@@ -217,6 +226,10 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
                     llm_config={"model": SELECTED},
                     is_system_agent=False,
                 )
+            )
+        if writer == "update":
+            return await subagent_service.SubAgentService.update_sub_agent(
+                agent_id, {"llm_config": {"model": SELECTED}}
             )
         return await db.update_agent(
             agent_id, {"is_active": True} if writer == "reactivate" else {"llm_config": {"model": SELECTED}}
