@@ -977,9 +977,10 @@ class PGVectorDB(HybridSearchMixin):
             await self._synchronize_published_index_state(conn)
             if replace_all and job_ownership is not None:
                 await conn.execute(
-                    "UPDATE knowledge_bases SET config=jsonb_set(jsonb_set("
+                    "UPDATE knowledge_bases SET config=jsonb_set(jsonb_set(jsonb_set("
                     "config #- '{source_config,needs_reindex}', '{source_paths}', $2::jsonb), "
-                    "'{chunkless_source_paths}', $3::jsonb), updated_at=NOW() WHERE id=$1",
+                    "'{chunkless_source_paths}', $3::jsonb), '{source_config,processing_status}', "
+                    "'\"ready\"'::jsonb), updated_at=NOW() WHERE id=$1",
                     self.kb_id,
                     json.dumps([batch.source_file for batch in batches]),
                     json.dumps([batch.source_file for batch in batches if not batch.records]),

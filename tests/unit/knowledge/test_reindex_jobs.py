@@ -9,6 +9,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
 from framework.knowledge import refresh
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -54,6 +55,26 @@ def _job(job_id: str, *, tenant_id: str = "tenant-a", kb_id: str | None = None, 
             "config": {"kb_id": kb_id or str(uuid4())},
         },
     }
+
+
+@pytest.mark.asyncio
+async def test_reindex_job_cannot_change_another_knowledge_bases_status(monkeypatch):
+    ownership = make_batch_job_ownership(str(uuid4()))
+    job = _job(ownership.job_id, kb_id=str(uuid4()), status="processing")
+    monkeypatch.setattr(refresh, "get_status", AsyncMock(return_value=job))
+    failed = AsyncMock(return_value=True)
+    monkeypatch.setattr(refresh, "mark_failed", failed)
+    write_status = AsyncMock()
+    monkeypatch.setattr(refresh, "_write_owned_reindex_status", write_status)
+
+    await refresh.process_kb_reindex_job(
+        ownership=ownership, request_payload={"kb_id": str(uuid4())}, tenant_id="tenant-a"
+    )
+
+    write_status.assert_not_awaited()
+    failed.assert_awaited_once_with(
+        ownership, "Knowledge-base reindex failed: Reindex job does not own this knowledge base"
+    )
 
 
 @pytest.mark.asyncio

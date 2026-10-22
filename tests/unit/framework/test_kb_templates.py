@@ -402,7 +402,7 @@ class _FakeWebsiteKB:
     async def get_stats(self) -> dict[str, int]:
         return {"total_chunks": 5}
 
-    async def save_to_database(self) -> None:
+    async def save_to_database(self, *, processing_status: str | None = None) -> None:
         self.saved = True
 
 
@@ -411,10 +411,11 @@ async def test_website_refresh_completes_after_nonempty_build() -> None:
     kb = _FakeWebsiteKB({"kept", "new"})
 
     response = await refresh_service._refresh_website(kb, force_rebuild=True)
-    await refresh_service._persist_website_status(kb, status="completed", clear_refresh_flags=True)
+    await refresh_service._persist_website_status(kb, status="ready", clear_refresh_flags=True)
 
     assert response == {"documents_indexed": 2, "chunks_indexed": 5}
-    assert kb.source_config["website"]["processing_status"] == "completed"
+    assert kb.source_config["processing_status"] == "ready"
+    assert "processing_status" not in kb.source_config["website"]
     assert "needs_refresh" not in kb.source_config["website"]
     assert kb.saved is True
 

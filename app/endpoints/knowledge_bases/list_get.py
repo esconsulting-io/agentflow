@@ -13,6 +13,7 @@ from app.endpoints.knowledge_bases.helpers import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_decisions
+from framework.knowledge.processing_status import get_processing_status
 from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
     owner_scope_from_columns,
@@ -105,7 +106,7 @@ def _serialize_catalog_row(
     document_count = int(row["document_count"] or 0)
     source_config = config.get("source_config") or {}
     website_cfg = source_config.get("website") or {}
-    processing_status = website_cfg.get("processing_status") if source_type == "website" else "completed"
+    processing_status = get_processing_status(source_config)
     processing_error = website_cfg.get("processing_error")
     searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
     searchable_index_version = website_cfg.get("searchable_index_version")

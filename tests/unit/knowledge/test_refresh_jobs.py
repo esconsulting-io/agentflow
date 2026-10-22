@@ -90,7 +90,7 @@ class _FakeWebsiteKB:
             raise self.build_error
         return {"doc-a", "doc-b"}
 
-    async def save_to_database(self) -> None:
+    async def save_to_database(self, *, processing_status: str | None = None) -> None:
         return None
 
 
@@ -111,10 +111,10 @@ def _job(job_id: str, *, tenant_id: str = "tenant-a", kb_id: str | None = None, 
 def test_refresh_status_markers_do_not_change_index_fingerprint() -> None:
     kb = _FakeWebsiteKB()
     baseline = refresh.build_kb_cache_fingerprint(kb)
+    kb.source_config["processing_status"] = "processing"
     kb.source_config["website"].update(
         {
             "needs_refresh": True,
-            "processing_status": "processing",
             "processing_error": "temporary failure",
             "refresh_finalization": {"job_id": str(uuid4())},
             "refresh_required_settings": ["max_crawl_pages"],
@@ -177,7 +177,7 @@ async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: 
     set_tenant_context.assert_called_once_with("tenant-a")
 
     assert kb.last_force_rebuild is True
-    assert [entry["status"] for entry in persisted] == ["processing", "processing", "completed"]
+    assert [entry["status"] for entry in persisted] == ["processing", "processing", "ready"]
     save_results.assert_awaited_once_with(
         make_batch_job_ownership("job-1"),
         [
@@ -267,7 +267,7 @@ async def test_legacy_job_payload_with_force_key_still_refreshes(monkeypatch: py
     )
 
     assert kb.last_force_rebuild is True
-    assert [entry["status"] for entry in persisted] == ["processing", "processing", "completed"]
+    assert [entry["status"] for entry in persisted] == ["processing", "processing", "ready"]
     mark_completed.assert_awaited_once_with(make_batch_job_ownership("job-legacy-force"))
     mark_failed.assert_not_awaited()
 
@@ -294,7 +294,8 @@ async def test_post_publish_finalization_failure_leaves_marker_for_reload_recove
     )
 
     website_config = kb.source_config["website"]
-    assert website_config["processing_status"] == "completed"
+    assert kb.source_config["processing_status"] == "processing"
+    assert "processing_status" not in website_config
     assert website_config[refresh.REFRESH_FINALIZATION_KEY]["job_id"] == "job-post-publish"
     assert kb.last_force_rebuild is True
     assert mark_completed.await_count == 0
@@ -309,7 +310,8 @@ async def test_post_publish_finalization_failure_leaves_marker_for_reload_recove
         tenant_id="tenant-a",
     )
 
-    assert kb.source_config["website"]["processing_status"] == "completed"
+    assert kb.source_config["processing_status"] == "ready"
+    assert "processing_status" not in kb.source_config["website"]
     assert refresh.REFRESH_FINALIZATION_KEY not in kb.source_config["website"]
     assert kb.vector_db.document_count_value == 2
     assert kb.build_error is None
@@ -382,7 +384,7 @@ async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: 
     create_job = AsyncMock()
     monkeypatch.setattr(refresh, "create_job_in_session", create_job)
     persist_status = AsyncMock()
-    monkeypatch.setattr(refresh, "_persist_queued_website_status", persist_status)
+    monkeypatch.setattr(refresh, "write_processing_status", persist_status)
 
     submission = await refresh.submit_refresh_job(
         kb=kb,

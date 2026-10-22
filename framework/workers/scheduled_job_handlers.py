@@ -135,13 +135,13 @@ async def _get_stranded_website_ingestions(threshold_seconds: int) -> list[_Stra
         result = await session.execute(
             text(
                 "SELECT id, name, is_active, "
-                "config->'source_config'->'website'->>'processing_status' AS processing_status, "
+                "config->'source_config'->>'processing_status' AS processing_status, "
                 "EXISTS (SELECT 1 FROM kb_documents d WHERE d.kb_id = knowledge_bases.id) AS has_documents, "
                 "updated_at, "
                 "config->'source_config'->'website'->>'provisional_publication_protocol' "
                 "AS provisional_publication_protocol "
                 "FROM knowledge_bases "
-                "WHERE config->'source_config'->'website'->>'processing_status' "
+                "WHERE config->>'source_type' = 'website' AND config->'source_config'->>'processing_status' "
                 "IN ('queued', 'processing', 'cleanup_pending', 'publish_pending') "
                 "AND updated_at < now() - (:threshold * interval '1 second')"
             ),
@@ -213,7 +213,7 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
                 continue
             source_config = dict(kb.source_config or {})
             website_config = dict(source_config.get("website") or {})
-            website_config["processing_status"] = "completed"
+            source_config["processing_status"] = "ready"
             website_config.pop("processing_error", None)
             source_config["website"] = website_config
             kb.source_config = source_config

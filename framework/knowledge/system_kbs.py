@@ -39,6 +39,7 @@ from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import KnowledgeBaseError
 from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
 from framework.llm.litellm_errors import litellm_exception_types
 from framework.logging.enhanced_logger import get_logger
 
@@ -270,6 +271,8 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
                 continue
 
             upsert_config = dict(spec.config)
+            source_config = upsert_config.get("source_config") or {}
+            upsert_config["source_config"] = with_processing_status(source_config, get_processing_status(source_config))
             # Persist source_paths in the row config for url/website seeds so
             # load_from_database() rehydrates the URL — system KBs have no
             # tenant and can't fall back to save_to_database() for this.
@@ -295,7 +298,9 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
                          CAST(:metadata AS jsonb), NOW(), NOW())
                     ON CONFLICT (id) DO UPDATE SET
                         name = EXCLUDED.name, description = EXCLUDED.description,
-                        is_public = EXCLUDED.is_public, config = EXCLUDED.config,
+                        is_public = EXCLUDED.is_public,
+                        config = jsonb_set(EXCLUDED.config, '{source_config,processing_status}',
+                            COALESCE(knowledge_bases.config#>'{source_config,processing_status}', 'null'::jsonb)),
                         is_active = NOT knowledge_bases.source_index_empty,
                         extra_metadata = COALESCE(knowledge_bases.extra_metadata, '{}'::jsonb)
                             || EXCLUDED.extra_metadata,
@@ -466,6 +471,7 @@ async def reindex_system_kb_sources(
             if not spec.source_path:
                 continue
 
+            processing_started = False
             try:
                 kb = await KnowledgeBase.load_from_database(spec.id, include_unavailable=True, include_empty=True)
                 if not kb:
@@ -477,6 +483,10 @@ async def reindex_system_kb_sources(
                     if not force_rebuild and await kb._is_cache_valid():
                         stats["source_kbs_skipped"] += 1
                         continue
+                async with db.async_session_factory() as session:
+                    await write_processing_status(session, spec.id, "processing")
+                    await session.commit()
+                processing_started = True
                 if spec.config.get("source_type") == "website":
                     # source_paths/source_config were rehydrated by
                     # load_from_database() from the upserted row config above.
@@ -485,12 +495,18 @@ async def reindex_system_kb_sources(
                     indexed_document_ids = await kb.build_or_load(force_rebuild=force_rebuild)
                     chunk_count = kb._last_build_chunk_count
                     if indexed_document_ids and chunk_count:
+                        async with db.async_session_factory() as session:
+                            await write_processing_status(session, spec.id, "ready")
+                            await session.commit()
                         stats["source_kbs_indexed"] += 1
                         logger.info(
                             f"Reindexed website '{spec.source_path}' into '{spec.name}' "
                             f"({len(indexed_document_ids)} documents, {chunk_count} chunks)"
                         )
                     else:
+                        async with db.async_session_factory() as session:
+                            await write_processing_status(session, spec.id, "failed")
+                            await session.commit()
                         stats["source_kbs_failed"] += 1
                         logger.warning(
                             f"Reindexing website '{spec.source_path}' for '{spec.name}' produced no searchable index; "
@@ -500,6 +516,9 @@ async def reindex_system_kb_sources(
 
                 source_file = project_root / spec.source_path
                 if not source_file.exists():
+                    async with db.async_session_factory() as session:
+                        await write_processing_status(session, spec.id, "failed")
+                        await session.commit()
                     stats["source_kbs_missing"] += 1
                     logger.warning(f"System KB source not found: {source_file}")
                     continue
@@ -509,12 +528,22 @@ async def reindex_system_kb_sources(
                 await kb.replace_files([str(source_file)])
                 chunk_count = kb._last_build_chunk_count
                 if chunk_count:
+                    async with db.async_session_factory() as session:
+                        await write_processing_status(session, spec.id, "ready")
+                        await session.commit()
                     stats["source_kbs_indexed"] += 1
                     logger.info(f"Reindexed '{spec.source_path}' into '{spec.name}' ({chunk_count} chunks)")
                 else:
+                    async with db.async_session_factory() as session:
+                        await write_processing_status(session, spec.id, "failed")
+                        await session.commit()
                     stats["source_kbs_failed"] += 1
                     logger.warning(f"Reindexing '{spec.source_path}' for '{spec.name}' produced no chunks")
             except _best_effort_reindex_exception_types() as e:
+                if processing_started:
+                    async with db.async_session_factory() as session:
+                        await write_processing_status(session, spec.id, "failed")
+                        await session.commit()
                 stats["source_kbs_failed"] += 1
                 logger.warning(f"Failed to reindex '{spec.source_path}' for '{spec.name}': {e}")
 

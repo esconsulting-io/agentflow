@@ -124,7 +124,7 @@ async def test_background_url_safety_failure_cleans_up_queued_kb(
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000002"
         name = "background-unsafe-redirect"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
         async def save_to_database(self) -> None:
             return None
@@ -165,9 +165,11 @@ async def test_background_url_cleanup_failure_is_left_retryable(
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000008"
         name = "cleanup-retry"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             assert is_active is False
 
         async def initialize(self, *, load_source: bool = True) -> None:
@@ -183,7 +185,7 @@ async def test_background_url_cleanup_failure_is_left_retryable(
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
-    assert kb.source_config["website"]["processing_status"] == "cleanup_pending"
+    assert kb.source_config["processing_status"] == "cleanup_pending"
     assert kb.source_config["website"]["needs_refresh"] is True
 
 
@@ -205,7 +207,7 @@ async def test_background_empty_website_removes_provisional_kb_and_skips_registr
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000006"
         name = "title-only-site"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
         async def save_to_database(self) -> None:
             return None
@@ -252,9 +254,11 @@ async def test_background_zero_chunk_ingestion_is_not_published(
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000007"
         name = "empty-index"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             if is_active is True:
                 calls.append("publish")
 
@@ -345,9 +349,11 @@ async def test_background_lease_loss_defers_cleanup_to_the_reaper(
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000009"
         name = "lease-lost"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             return None
 
     async def lose_lease(_awaitable, _kb_id: str):  # noqa: ANN001, ANN202
@@ -369,7 +375,7 @@ async def test_background_lease_loss_defers_cleanup_to_the_reaper(
 
 
 @pytest.mark.asyncio
-async def test_background_url_post_processing_failure_keeps_completed_status(
+async def test_background_url_post_processing_failure_keeps_ready_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     publication_calls: list[tuple[str, str, str]] = []
@@ -385,9 +391,11 @@ async def test_background_url_post_processing_failure_keeps_completed_status(
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000003"
         name = "post-processing-failure"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
@@ -414,7 +422,7 @@ async def test_background_url_post_processing_failure_keeps_completed_status(
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
-    assert kb.source_config["website"]["processing_status"] == "completed"
+    assert kb.source_config["processing_status"] == "ready"
     assert "processing_error" not in kb.source_config["website"]
     assert publication_calls == [
         (
@@ -442,9 +450,11 @@ async def test_background_url_publication_fence_skips_registration(
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000004"
         name = "publication-fenced"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
@@ -470,7 +480,7 @@ async def test_background_url_publication_fence_skips_registration(
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
-    assert kb.source_config["website"]["processing_status"] == "processing"
+    assert kb.source_config["processing_status"] == "processing"
     assert calls == []
 
 
@@ -489,9 +499,11 @@ async def test_background_url_publication_error_is_left_for_recovery(
         source_type = "website"
         id = "00000000-0000-0000-0000-000000000005"
         name = "publication-deferred"
-        source_config = {"website": {"processing_status": "queued"}}
+        source_config = {"processing_status": "queued", "website": {}}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
@@ -513,7 +525,7 @@ async def test_background_url_publication_error_is_left_for_recovery(
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
-    assert kb.source_config["website"]["processing_status"] == "processing"
+    assert kb.source_config["processing_status"] == "processing"
 
 
 def test_create_from_url_persists_crawl_config_and_overlap(
@@ -529,7 +541,9 @@ def test_create_from_url_persists_crawl_config_and_overlap(
         name = "docs-kb"
         source_config: dict[str, object] = {}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
@@ -666,7 +680,9 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
         name = "single-page-kb"
         source_config: dict[str, object] = {}
 
-        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
+        async def save_to_database(
+            self, *, is_active: bool | None = None, creation_ownership=None, processing_status=None
+        ) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:

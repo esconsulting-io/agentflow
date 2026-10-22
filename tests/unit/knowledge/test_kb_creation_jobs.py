@@ -585,13 +585,13 @@ async def test_rebuild_provisional_kb_rejects_an_empty_rebuilt_index() -> None:
 
 async def test_process_and_index_kb_persists_then_reports_indexed_documents() -> None:
     """``process_and_index_kb`` saves first, then returns exactly what ``initialize`` indexed."""
-    calls: list[tuple[str, bool | None]] = []
+    calls: list[tuple[str, bool | None, str | None]] = []
 
-    async def _save_to_database(*, is_active: bool) -> None:
-        calls.append(("save_to_database", is_active))
+    async def _save_to_database(*, is_active: bool, processing_status: str) -> None:
+        calls.append(("save_to_database", is_active, processing_status))
 
     async def _initialize() -> set[str]:
-        calls.append(("initialize", None))
+        calls.append(("initialize", None, None))
         return {"doc-parsed.txt"}
 
     kb = SimpleNamespace(
@@ -603,7 +603,11 @@ async def test_process_and_index_kb_persists_then_reports_indexed_documents() ->
 
     indexed = await creation_runtime.process_and_index_kb(kb)
 
-    assert calls == [("save_to_database", False), ("initialize", None), ("save_to_database", True)]
+    assert calls == [
+        ("save_to_database", False, "processing"),
+        ("initialize", None, None),
+        ("save_to_database", True, "ready"),
+    ]
     assert indexed == {"doc-parsed.txt"}
 
 
@@ -619,7 +623,7 @@ async def test_process_and_index_kb_never_publishes_an_empty_or_failed_index(fai
     with pytest.raises(ConnectionError if failure else ValueError):
         await creation_runtime.process_and_index_kb(kb)
 
-    kb.save_to_database.assert_awaited_once_with(is_active=False)
+    kb.save_to_database.assert_awaited_once_with(is_active=False, processing_status="processing")
 
 
 async def test_strict_runtime_registration_propagates_failures(monkeypatch) -> None:

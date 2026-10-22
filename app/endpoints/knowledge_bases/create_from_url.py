@@ -71,7 +71,7 @@ async def _acquire_website_processing_lease(kb: Any) -> None:
 
     source_config = dict(kb.source_config or {})
     website_config = dict(source_config.get("website") or {})
-    website_config["processing_status"] = "processing"
+    source_config["processing_status"] = "processing"
     source_config["website"] = website_config
     kb.source_config = source_config
 
@@ -178,7 +178,7 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 
             source_config = dict(kb.source_config or {})
             website_config = dict(source_config.get("website") or {})
-            website_config["processing_status"] = "completed"
+            source_config["processing_status"] = "ready"
             website_config.pop("processing_error", None)
             source_config["website"] = website_config
             kb.source_config = source_config
@@ -441,10 +441,7 @@ async def create_kb_from_url(
 
     kb.source_config = {
         **(kb.source_config or {}),
-        "website": {
-            **((kb.source_config or {}).get("website") or {}),
-            "processing_status": "queued",
-        },
+        "processing_status": "queued",
     }
     # This is a provisional ingestion resource, not yet a knowledge base.
     # Active catalog/search visibility begins only after indexing succeeds.

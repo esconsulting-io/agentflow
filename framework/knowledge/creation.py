@@ -1195,7 +1195,12 @@ async def publish_operation(
                 KnowledgeBaseModel.is_active.is_(False),
                 KnowledgeBaseModel.source_index_empty.is_(False),
             )
-            .values(is_active=True, source_index_empty=False, updated_at=_now())
+            .values(
+                is_active=True,
+                source_index_empty=False,
+                updated_at=_now(),
+                config=sa.text("jsonb_set(config, '{source_config,processing_status}', '\"ready\"'::jsonb, true)"),
+            )
         )
         if activated.rowcount != 1:
             raise CreationConflictError("Provisional knowledge base is missing or already published")
@@ -2221,6 +2226,10 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         create_settings["source_paths"] = source_paths if file_sources is None else []
         create_settings["tenant"] = tenant_id
         create_settings["kb_id"] = str(operation.target_kb_id)
+        create_settings["source_config"] = {
+            **create_settings.get("source_config", {}),
+            "processing_status": "processing",
+        }
         if getattr(operation, "owner_provider", None) is not None:
             create_settings["owner_scope"] = ScopeRef(
                 provider=operation.owner_provider,

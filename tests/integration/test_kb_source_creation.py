@@ -275,7 +275,7 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
                     snapshot["config"]["source_config"]["file"]["image_text"]["model"] == "anthropic/claude-sonnet-4-6"
                 )
             else:
-                assert snapshot["config"]["source_config"] == {}
+                assert snapshot["config"]["source_config"] == {"processing_status": "ready"}
             fresh = await KnowledgeBase.load_from_database(kb_id)
             assert fresh is not None
             try:
@@ -651,6 +651,7 @@ async def test_durable_worker_publishes_custody_and_releases_only_staging_copies
     assert set(by_name) == {filename for filename, _content in payloads}
     assert [by_name[filename].state for filename, _content in payloads] == ["indexed", "empty", "failed"]
     assert (await _snapshot(kb_id))["is_active"] is True
+    assert (await _snapshot(kb_id))["config"]["source_config"]["processing_status"] == "ready"
     assert (await _snapshot(kb_id))["config"]["source_paths"] == []
     assert len(pipeline.embeddings) == 1
     assert len(pipeline.uploads) == 3
