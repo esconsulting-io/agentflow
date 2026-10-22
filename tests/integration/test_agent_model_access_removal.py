@@ -186,7 +186,7 @@ async def test_selection_winning_race_prevents_removal(model_access_database, wr
         assert SELECTED in (await session.execute(sa.select(TenantConfigModel.llm_enabled_models))).scalar_one()
 
 
-@pytest.mark.parametrize("writer", ["update", "create", "reactivate", "upsert"])
+@pytest.mark.parametrize("writer", ["update", "create", "reactivate"])
 async def test_removal_winning_race_rejects_unavailable_selection(model_access_database, monkeypatch, writer):
     db, service, factory = model_access_database
     agent_id = await seed_agent(
@@ -218,8 +218,6 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
                     is_system_agent=False,
                 )
             )
-        if writer == "upsert":
-            return await db.upsert_agent({"agent_id": agent_id, "llm_config": {"model": SELECTED}})
         return await db.update_agent(
             agent_id, {"is_active": True} if writer == "reactivate" else {"llm_config": {"model": SELECTED}}
         )
@@ -261,3 +259,30 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
         assert (agent.llm_config["model"], agent.is_active) == (
             (SELECTED, False) if writer == "reactivate" else (RETAINED, True)
         )
+
+
+async def test_system_bootstrap_defaults_retain_runtime_fallback(model_access_database):
+    db, service, factory = model_access_database
+    async with factory() as session:
+        await session.execute(sa.update(TenantConfigModel).values(llm_enabled_models=[RETAINED]))
+        await session.commit()
+    agent_id = str(uuid.uuid4())
+    # Production bootstrap is the sole upsert caller. Its code-owned default is
+    # not an admin selection and must be seedable on restricted installations.
+    for _ in range(2):
+        await db.upsert_agent(
+            {
+                "agent_id": agent_id,
+                "name": f"System default {agent_id}",
+                "is_system_agent": True,
+                "llm_config": {"model": SELECTED},
+            }
+        )
+    agent = await db.get_agent(agent_id)
+    assert agent.llm_config["model"] == SELECTED
+    resolved = await service._resolve_policy_model("owned-test", agent.llm_config["model"], allow_fallback=True)
+    assert resolved.model == RETAINED
+    # An admin's explicit edit on that same system agent still cannot select a
+    # different unavailable model; this is a bootstrap-only default contract.
+    with pytest.raises(ValueError, match="not available"):
+        await db.update_agent(agent_id, {"llm_config": {"model": "openai/gpt-5.4-nano"}})

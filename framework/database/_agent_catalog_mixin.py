@@ -503,6 +503,9 @@ class _AgentCatalogMixin:
         If name is provided and exists, updates that agent.
         Otherwise, creates a new agent.
 
+        System bootstrap uses this path for code-owned defaults, which retain
+        runtime model fallback. Admin model selections use create/update instead.
+
         Args:
             agent_data: Dictionary with agent fields. Must include either 'agent_id' or 'name'.
             clear_none_keys: Field keys whose explicit ``None`` values should clear existing DB values.
@@ -546,12 +549,10 @@ class _AgentCatalogMixin:
                                 exclude_agent_id=str(db_agent.id),
                             )
 
-                    await self._validate_agent_model_change_in_session(
-                        session,
-                        db_agent,
-                        agent_data["llm_config"] if agent_data.get("llm_config") is not None else db_agent.llm_config,
-                        agent_data["is_active"] if agent_data.get("is_active") is not None else db_agent.is_active,
-                    )
+                    # Bootstrap persists code-owned defaults, which may rely on
+                    # runtime fallback (for example GPT defaults on a Bedrock-only
+                    # installation). Admin selections use create/update instead.
+                    # Keep the policy lock so bootstrap and removal still serialize.
                     # Update existing agent
                     self._apply_updates(
                         db_agent,
@@ -597,9 +598,6 @@ class _AgentCatalogMixin:
                         created_at=now,
                         updated_at=now,
                         is_active=agent_data.get("is_active", True),
-                    )
-                    await self._validate_agent_model_change_in_session(
-                        session, None, db_agent.llm_config, db_agent.is_active
                     )
                     session.add(db_agent)
                     logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.id})")
