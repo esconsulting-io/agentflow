@@ -2493,8 +2493,11 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     assert "Ready to save!" not in visible
     assert "<draft_artifact_renderer>" not in visible
     rejected_rows = [row for row in rows.values() if prefix in row["content"]]
-    assert len(rejected_rows) == (1 if repair_succeeds else 3)
+    assert len(rejected_rows) == (0 if repair_succeeds else 2)
     assert all(row["replaced"] for row in rejected_rows)
+    active_text = "\n".join(row["content"] for row in rows.values() if not row["replaced"])
+    assert prefix not in active_text
+    assert '<artifact-marker type="draft_artifact_renderer" id="art_committed"' in active_text
 
     async def public_stream():
         for event in events:
@@ -2502,12 +2505,10 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
 
     public_events = await collect_events_to_json(public_stream())
     discards = [event for event in public_events if event["metadata"].get("result_segment_discard")]
-    assert len(discards) == len(rejected_rows)
+    assert len(discards) == (1 if repair_succeeds else 3)
     assert all(event["metadata"]["result_segment_discard"] == "call_repair" for event in discards)
     assert all(event["metadata"]["result_segment_start_seq"] < event["seq"] for event in discards)
-    assert [event["metadata"]["result_segment_characters"] for event in discards] == [
-        len(row["content"]) for row in rejected_rows
-    ]
+    assert all(event["metadata"]["result_segment_characters"] >= len(prefix) for event in discards)
     retire_artifacts.assert_not_awaited()
     assert "resp_attempt_1" not in persisted_response_ids
     for request in requests[1:]:
@@ -2523,8 +2524,9 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
         assert (
             terminal_events[0]
             .content["result"]
-            .startswith('<artifact-marker type="draft_artifact_renderer" id="art_repaired"')
+            .startswith('<artifact-marker type="draft_artifact_renderer" id="art_committed"')
         )
+        assert 'id="art_repaired"' in terminal_events[0].content["result"]
         assert persisted_response_ids[-1] == "resp_attempt_2"
     else:
         assert saved == [good]
