@@ -1512,7 +1512,10 @@ class ArtifactMiddleware:
                             "message_id": self.message_id,
                             "artifact_type": self.tag_type,
                             **({"failure_code": exc.failure_code} if isinstance(exc, ToolDraftGenerationError) else {}),
-                            "reason": str(exc),
+                            "reason": redact_text(
+                                exc.feedback if isinstance(exc, ArtifactContentValidationError) else str(exc),
+                                max_chars=4096,
+                            ),
                         },
                     )
                     # A rejected draft must not escape through the agent's raw-content
