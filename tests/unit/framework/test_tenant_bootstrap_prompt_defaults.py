@@ -293,7 +293,7 @@ class _FakeResourceCatalogDb:
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23505"))
         self.artifacts.append(kwargs)
 
-    async def remove_main_agent_authoring_assignments(self) -> None:
+    async def apply_resource_assignment_exclusions(self, **_kwargs) -> None:
         self.authoring_cleanup_calls += 1
 
     async def assign_default_resources_if_absent(
@@ -328,7 +328,7 @@ class _FakeRetireSystemSkillsSession:
 
 @pytest.mark.asyncio
 async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconciling(monkeypatch):
-    from agents.resource_author_agent import ResourceAuthorAgent
+    from agents.artifact_author_agent import ArtifactAuthorAgent
 
     fake_db = _FakeAgentUpsertDb(
         [
@@ -346,16 +346,16 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     with monkeypatch.context() as patcher:
         patcher.setattr(
             "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
-            lambda: {"ResourceAuthorAgent": ResourceAuthorAgent},
+            lambda: {"ArtifactAuthorAgent": ArtifactAuthorAgent},
         )
         upserted = await _upsert_system_agents(fake_db)
 
     assert upserted == 1
-    assert fake_db.lookup_session.select_params == [{"name": "ResourceAuthorAgent"}]
+    assert fake_db.lookup_session.select_params == [{"name": "ArtifactAuthorAgent"}]
     assert len(fake_db.upserts) == 1
-    assert fake_db.upserts[0]["agent_id"] == "3795144a-9d91-47b2-a5f0-928f82a9fd21"
+    assert fake_db.upserts[0]["agent_id"] == "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20"
     assert fake_db.upserts[0]["llm_config"] == {
-        "model": "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        "model": "openai/gpt-5.4",
         "temperature": 1.0,
         "max_tokens": 16384,
     }
@@ -363,7 +363,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     assert fake_db.upserts[0]["max_reflection_attempts"] == 4
     assert fake_db.upserts[0]["reflection_model"] == "openai/gpt-5.4"
     assert fake_db.upserts[0]["reflection_criteria"] == "Always cite the source table."
-    assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Resource Author"}
+    assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Artifact Author"}
     # Blocks-only agents carry no clearable free-text prompt fields.
     assert fake_db.clear_none_key_sets == [None]
 

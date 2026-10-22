@@ -73,6 +73,44 @@ def _run_startup_script(tmp_path: Path, *, module_name: str, script: str) -> Non
     assert result.returncode == 0, result.stderr
 
 
+def test_zero_extension_catalog_exposes_main_agent_authoring_without_a_dedicated_agent(tmp_path: Path) -> None:
+    _run_startup_script(
+        tmp_path,
+        module_name="",
+        script="""
+        import asyncio
+
+        from framework.bootstrap.startup import Application
+        from framework.agents.agent_factory import AgentFactory
+        from framework.skills.defaults import load_skill_defaults
+        from framework.artifacts.defaults import load_artifact_defaults
+        from framework.prompts.block_registry import prompt_block_registry
+
+        async def no_op():
+            return None
+
+        async def start():
+            application = Application()
+            application._create_litellm_service = no_op
+            application._load_application_tools = no_op
+            application._validate_composed_registries = lambda registered: None
+            application._startup_tenant_names = lambda: ()
+            await application.startup()
+
+        asyncio.run(start())
+        assert "ResourceAuthorAgent" not in AgentFactory.list_implementations()
+        assert prompt_block_registry.get_block("resource_author_role") is None
+        for defaults, names in (
+            (load_skill_defaults(), {"skill-authoring", "tool-authoring", "artifact-authoring"}),
+            (load_artifact_defaults(), {"draft_skill", "draft_tool", "draft_artifact_renderer"}),
+        ):
+            selected = {default.name: default for default in defaults if default.name in names}
+            assert set(selected) == names
+            assert all("MainAgent" in default.default_agents for default in selected.values())
+        """,
+    )
+
+
 def test_startup_loads_extension_descriptors_before_prompt_discovery(tmp_path: Path) -> None:
     _write_prompt_extension(
         tmp_path,

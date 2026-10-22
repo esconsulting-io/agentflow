@@ -47,7 +47,7 @@ def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) 
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
-    agent=["ResourceAuthorAgent"],
+    agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:

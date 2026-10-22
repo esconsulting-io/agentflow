@@ -54,16 +54,16 @@ async def _empty_ids() -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_signed_customer_session_cannot_discover_or_execute_resource_author(configured_runtime, monkeypatch):
+async def test_signed_customer_session_cannot_discover_or_execute_admin_only_agent(configured_runtime, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
+    from agents.artifact_author_agent import ArtifactAuthorAgent
     from agents.main_agent import MainAgent
-    from agents.resource_author_agent import ResourceAuthorAgent
     from app.endpoints import execution, meta, shared
 
     main = MainAgent()
-    author = ResourceAuthorAgent()
+    author = ArtifactAuthorAgent()
     main_id = main.config.id
     author_id = author.config.id
     assert main_id is not None and author_id is not None

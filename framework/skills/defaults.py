@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import gzip
 import os
 from pathlib import Path
@@ -172,7 +172,12 @@ def load_skill_defaults(root: Path | None = None, *, strict: bool = False) -> li
                 continue
             out.append(skill)
             seen.add(skill.name)
-    return out
+    return [
+        replace(skill, default_agents=list(policy.default_agents))
+        if (policy := extension_contribution_registry.resource_policy("skill", skill.name)) is not None
+        else skill
+        for skill in out
+    ]
 
 
 def default_skill_ids_for_new_agents() -> list[str]:

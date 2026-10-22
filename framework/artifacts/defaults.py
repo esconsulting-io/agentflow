@@ -22,7 +22,7 @@ Each entry carries metadata + the ``summarizer_name`` key into the
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import importlib.util
 from pathlib import Path
 import sys
@@ -234,6 +234,8 @@ def load_artifact_defaults(
     default logs and skips so a single broken file can't take down the
     tenant bootstrap.
     """
+    from framework.extensions.contributions import extension_contribution_registry
+
     if root is not None:
         _scan_artifact_root(root, strict=strict)
         return list(_DEFAULTS.values())
@@ -243,7 +245,12 @@ def load_artifact_defaults(
     _scan_artifact_root(_default_artifacts_root(), strict=strict, layer="framework")
     for extension_root in extension_artifact_roots():
         _scan_artifact_root(extension_root, strict=strict, layer="extension")
-    return list(_DEFAULTS.values())
+    return [
+        replace(default, default_agents=list(policy.default_agents))
+        if (policy := extension_contribution_registry.resource_policy("artifact_type", default.name)) is not None
+        else default
+        for default in _DEFAULTS.values()
+    ]
 
 
 def default_artifact_ids_for_new_agents() -> list[str]:

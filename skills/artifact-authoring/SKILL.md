@@ -1,8 +1,8 @@
 ---
-description: Design or revise a declarative A2MDX definition for a tenant administrator's custom artifact. Use only in the artifact-lab authoring chat.
+description: Design or revise a declarative A2MDX definition when a user asks to create a reusable custom artifact.
 agents:
   - ArtifactAuthorAgent
-  - ResourceAuthorAgent
+  - MainAgent
 tags:
   - artifacts
   - authoring

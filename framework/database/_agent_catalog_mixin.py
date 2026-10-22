@@ -43,33 +43,33 @@ created_by_user_id, updated_by_user_id, created_at, updated_at
 
 
 class _AgentCatalogMixin:
-    async def remove_main_agent_authoring_assignments(self) -> None:
-        """Retire the former authoring grants in one bounded bootstrap transaction."""
-        from config.settings import MAIN_AGENT_NAME
-        from framework.agents.resource_authoring import AUTHORING_ARTIFACT_TYPES, AUTHORING_SKILL_NAMES
-        from framework.artifacts.defaults import artifact_id_for
-        from framework.skills.defaults import skill_id_for
-
+    async def apply_resource_assignment_exclusions(
+        self, *, skill_assignments: list[tuple[str, str]], artifact_assignments: list[tuple[str, str]]
+    ) -> None:
+        """Apply installation exclusions to system agents in at most two statements."""
+        if not skill_assignments and not artifact_assignments:
+            return
         async with self.async_session_factory() as session:
-            await session.execute(
-                text(
-                    "UPDATE agent_skills SET is_active = false WHERE is_active = true "
-                    "AND agent_id IN (SELECT id FROM agents WHERE name = :agent_name AND is_system_agent = true) "
-                    "AND skill_id = ANY(CAST(:resource_ids AS uuid[]))"
-                ),
-                {"agent_name": MAIN_AGENT_NAME, "resource_ids": [skill_id_for(name) for name in AUTHORING_SKILL_NAMES]},
-            )
-            await session.execute(
-                text(
-                    "UPDATE agent_artifacts SET is_active = false WHERE is_active = true "
-                    "AND agent_id IN (SELECT id FROM agents WHERE name = :agent_name AND is_system_agent = true) "
-                    "AND artifact_id = ANY(CAST(:resource_ids AS uuid[]))"
-                ),
-                {
-                    "agent_name": MAIN_AGENT_NAME,
-                    "resource_ids": [artifact_id_for(name) for name in AUTHORING_ARTIFACT_TYPES],
-                },
-            )
+            for table, column, assignments in (
+                ("agent_skills", "skill_id", skill_assignments),
+                ("agent_artifacts", "artifact_id", artifact_assignments),
+            ):
+                if assignments:
+                    await session.execute(
+                        text(
+                            f"UPDATE {table} AS assignment SET is_active = false "
+                            "FROM agents AS agent, jsonb_to_recordset(CAST(:bindings AS jsonb)) "
+                            "AS binding(agent_name text, resource_id text) "
+                            "WHERE assignment.agent_id = agent.id AND agent.name = binding.agent_name "
+                            f"AND assignment.{column} = CAST(binding.resource_id AS uuid) "
+                            "AND agent.is_system_agent = true AND assignment.is_active = true"
+                        ),
+                        {
+                            "bindings": json.dumps(
+                                [{"agent_name": name, "resource_id": rid} for name, rid in assignments]
+                            )
+                        },
+                    )
             await session.commit()
 
     async def _assert_agent_name_available(
