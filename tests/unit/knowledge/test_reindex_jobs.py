@@ -9,6 +9,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
 from framework.knowledge import refresh
+from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -75,6 +76,31 @@ async def test_reindex_job_cannot_change_another_knowledge_bases_status(monkeypa
     failed.assert_awaited_once_with(
         ownership, "Knowledge-base reindex failed: Reindex job does not own this knowledge base"
     )
+
+
+@pytest.mark.asyncio
+async def test_reindex_failure_terminalizes_job_when_status_persistence_also_fails(monkeypatch):
+    kb = KnowledgeBase(name="Reindex failure", description="", tenant="tenant-a")
+    ownership = make_batch_job_ownership(str(uuid4()))
+    job = _job(ownership.job_id, kb_id=kb.id, status="processing")
+    job["metadata"]["config"]["source_versions"] = [{"document_id": "source.txt", "generation": str(uuid4())}]
+    monkeypatch.setattr(refresh, "get_status", AsyncMock(return_value=job))
+    monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(
+        refresh, "begin_source_processing", AsyncMock(side_effect=ValueError("Original is unavailable"))
+    )
+    failed = AsyncMock(return_value=True)
+    monkeypatch.setattr(refresh, "mark_failed", failed)
+
+    async def write_status(_ownership, _kb_id, status):
+        if status == "failed":
+            raise ConnectionError("Status write unavailable")
+
+    monkeypatch.setattr(refresh, "_write_owned_reindex_status", write_status)
+
+    await refresh.process_kb_reindex_job(ownership=ownership, request_payload={"kb_id": kb.id}, tenant_id="tenant-a")
+
+    failed.assert_awaited_once_with(ownership, "Knowledge-base reindex failed: Original is unavailable")
 
 
 @pytest.mark.asyncio

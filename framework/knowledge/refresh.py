@@ -638,8 +638,16 @@ async def process_kb_reindex_job(
     except Exception as exc:  # noqa: BLE001 - worker must terminalize every reindex failure.
         safe_error = redact_text(f"Knowledge-base reindex failed: {exc}")
         if owns_kb_status and kb_id is not None:
-            with contextlib.suppress(BatchJobClaimLost):
+            try:
                 await _write_owned_reindex_status(ownership, kb_id, "failed")
+            except BatchJobClaimLost:
+                pass
+            except Exception as status_exc:  # noqa: BLE001 - projection failure must not strand the durable job.
+                logger.error(
+                    "Could not persist failed KB reindex status",
+                    event="knowledge_base_reindex_status_save_failed",
+                    data={"job_id": job_id, "kb_id": kb_id, "error_type": type(status_exc).__name__},
+                )
         await mark_failed(ownership, safe_error)
         logger.error(
             "KB reindex failed",
