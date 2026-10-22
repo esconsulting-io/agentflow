@@ -2981,6 +2981,7 @@ class Agent(PromptMixin, Executable):
         last_durable_checkpoint_at = 0.0
         last_durable_checkpoint_len = 0
         durable_write_task: asyncio.Task[Any] | None = None
+        preserved_artifact_markers = ""
 
         async def _run_durable_write(coro: Awaitable[Any], stream_state: str) -> None:
             try:
@@ -3293,6 +3294,20 @@ class Agent(PromptMixin, Executable):
                 # turn with default tool_calls/reasoning.
                 raise RuntimeError("chat() generator exhausted without yielding a terminal ChatTurnPayload")
             normal_chat_done = True
+            if turn_generation_feedback and not pending_reflection:
+                # Buffered artifacts such as HTML canvas have no live result
+                # snapshot. Retain their trusted presentation markers as well
+                # as their stored objects; otherwise a text discard hides them.
+                committed_ids = set(turn_streamed_artifact_ids)
+                preserved_artifact_markers = "\n".join(
+                    {
+                        match.group("artifact_id"): match.group(0)
+                        for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(content_buffer)
+                        if match.group("artifact_id") in committed_ids
+                        and match.group("stream_status") == "complete"
+                        and match.group("renderable") == "true"
+                    }.values()
+                )
             # Force a final checkpoint so trailing chars below the coalescing
             # thresholds (`DURABLE_TEXT_CHECKPOINT_MIN_CHARS` / `..._SECONDS`)
             # land in the durable row before the next stage runs. The gap
@@ -3302,7 +3317,16 @@ class Agent(PromptMixin, Executable):
             # process crash would drop those last chars from durable storage
             # even though the in-memory `content_buffer` is correct.
             if durable_text_part_id and not durable_finalized:
-                if turn_generation_feedback:
+                if turn_generation_feedback and preserved_artifact_markers:
+                    # Finalize only server-authored markers in the existing row;
+                    # no rejected prose survives and no per-artifact I/O is added.
+                    rejected_content = content_buffer
+                    content_buffer = preserved_artifact_markers
+                    try:
+                        await _checkpoint_durable_text("completed", force=True)
+                    finally:
+                        content_buffer = rejected_content
+                elif turn_generation_feedback:
                     await _checkpoint_durable_text(
                         "failed_partial",
                         {
@@ -3374,6 +3398,18 @@ class Agent(PromptMixin, Executable):
                 ),
                 None,
             )
+            if preserved_artifact_markers:
+                yield (
+                    Event.delta(
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        content=preserved_artifact_markers,
+                        metadata=context.metadata,
+                        seq=context.next_seq(),
+                    ),
+                    None,
+                )
 
         for phase_event in completed_phase_events(
             context,
