@@ -91,7 +91,7 @@ def _validate_tags_and_attrs(soup: BeautifulSoup) -> None:
             attr_value_stripped = attr_value.strip()
 
             if attr_name.startswith("on"):
-                raise HtmlValidationError(f"Inline event handlers are not supported: {attr_name}.")
+                raise HtmlValidationError("Inline event handlers are not supported.")
 
             if attr_name in _URL_ATTRS and not (tag_name == "link" and attr_name == "href"):
                 _validate_url_attr(tag_name, attr_name, attr_value_stripped)
