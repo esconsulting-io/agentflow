@@ -25,19 +25,6 @@ _PROCESSING_TENANT_PREFIX = "processing-test-"
 
 
 @pytest_asyncio.fixture
-async def converged_catalog():
-    """Select the actual test-process composition before testing runtime consumers."""
-    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-    from scripts.sync_system_catalog import register_runtime_catalog_modules
-
-    register_runtime_catalog_modules()
-    db = await get_database()
-    result = await bootstrap_tenant(db, select_revision=True)
-    assert not result.deferred and result.errors == []
-    return db
-
-
-@pytest_asyncio.fixture
 async def source_kb(processing_tenant):
     """A real KB and vector store shared by custody and ingestion regression tests."""
     from framework.database.connection import get_async_session

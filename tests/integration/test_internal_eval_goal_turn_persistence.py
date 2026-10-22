@@ -114,7 +114,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     register_runtime_catalog_modules()
     monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     db = await get_database()
-    await bootstrap_tenant(db, select_revision=True)
+    await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
@@ -288,7 +288,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     register_runtime_catalog_modules()
     monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     db = await get_database()
-    await bootstrap_tenant(db, select_revision=True)
+    await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))

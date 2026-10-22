@@ -359,6 +359,7 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
 
     monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", noop_check)
     monkeypatch.setattr(subagents, "get_active_agent_config", noop_parent_lookup)
+    monkeypatch.setattr(subagents, "get_agent_registry", lambda: SimpleNamespace(ensure_tenant_ready=AsyncMock()))
     monkeypatch.setattr(subagents, "get_database", fake_database)
     monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_tool_assignments)
     monkeypatch.setattr(subagents.SubAgentService, "list_sub_agent_relationships", fake_relationships)

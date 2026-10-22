@@ -129,8 +129,6 @@ class AgentFactory:
         _loading_path: tuple[str, ...] | None = None,
         _build_cache: dict[str, "asyncio.Future[Agent]"] | None = None,
         _snapshot: AgentBuildSnapshot | None = None,
-        *,
-        admit_catalog: bool = False,
     ) -> Agent:
         """
         Create an agent instance from a database record.
@@ -152,9 +150,6 @@ class AgentFactory:
                 caller for an id schedules the build task; any concurrent or
                 later caller awaits that same task. Created fresh per
                 top-level call; never a cross-request cache.
-            admit_catalog: Read catalog readiness on the snapshot lease and raise
-                ``TenantCatalogNotReady`` when it is unready. Only the registry
-                entry path passes it; every other caller builds without the gate.
 
         Returns:
             Configured agent instance
@@ -190,7 +185,6 @@ class AgentFactory:
                 loading_path=loading_path,
                 build_cache=_build_cache,
                 snapshot=_snapshot,
-                admit_catalog=admit_catalog,
             )
         )
         _build_cache[agent_id] = build_task
@@ -235,7 +229,6 @@ class AgentFactory:
         loading_path: tuple[str, ...],
         build_cache: dict[str, "asyncio.Future[Agent]"],
         snapshot: AgentBuildSnapshot | None = None,
-        admit_catalog: bool = False,
     ) -> Agent:
         """Construct one agent (and recurse into its sub-agents).
 
@@ -247,7 +240,7 @@ class AgentFactory:
             raise RuntimeError("Database not configured. Cannot create agent from database.")
 
         if snapshot is None:
-            snapshot = await load_agent_build_snapshot(db, agent_id, admit=admit_catalog)
+            snapshot = await load_agent_build_snapshot(db, agent_id)
         if agent_id in snapshot.errors:
             raise ValueError(snapshot.errors[agent_id])
         agent_data = snapshot.configs.get(agent_id)

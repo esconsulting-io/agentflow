@@ -571,11 +571,11 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to upsert agent: {e}")
             raise
 
-    async def count_agents(self, *, session: AsyncSession | None = None) -> int:
+    async def count_agents(self) -> int:
         """Return the total number of agents."""
         try:
-            async with session_scope(self, session) as scoped_session:
-                result = await scoped_session.execute(select(func.count(Agent.id)))
+            async with self.async_session_factory() as session:
+                result = await session.execute(select(func.count(Agent.id)))
                 return result.scalar_one()
         except SQLAlchemyError as e:
             logger.error(f"Failed to count agents: {e}")

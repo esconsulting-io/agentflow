@@ -171,7 +171,7 @@ async def _assignment_rows(db, agent_id: str):
 
 
 @pytest.mark.asyncio
-async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(converged_catalog, lifecycle_state):
+async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lifecycle_state):
     db, state = lifecycle_state
 
     await db.assign_knowledge_base(state.agent_id, state.kb_id)

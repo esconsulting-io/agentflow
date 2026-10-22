@@ -22,11 +22,6 @@ from framework.tools.integration_dependencies import ToolIntegrationDependency
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _ready_catalog(monkeypatch):
-    monkeypatch.setattr("framework.bootstrap.catalog_readiness.require_catalog_ready", AsyncMock())
-
-
 class _FakeSession:
     async def __aenter__(self) -> "_FakeSession":
         return self
@@ -147,7 +142,7 @@ async def test_cache_invalidation_during_authority_validation_rebuilds_agent(
 
     assert result is rebuilt
     assert registry._cache["_default"]["root"] is rebuilt
-    build.assert_awaited_once_with("root", llm_service=None, admit_catalog=True)
+    build.assert_awaited_once_with("root", llm_service=None)
 
 
 @pytest.mark.asyncio
@@ -274,7 +269,7 @@ async def test_batch_cache_validation_rebuilds_only_the_stale_agent() -> None:
     assert result.agents_by_id == {"current": current, "stale": rebuilt}
     load_tools.assert_awaited_once()
     load_relationships.assert_awaited_once()
-    rebuild_agent.assert_awaited_once_with("stale", llm_service=None, admit_catalog=True)
+    rebuild_agent.assert_awaited_once_with("stale", llm_service=None)
 
 
 @pytest.mark.asyncio
@@ -311,7 +306,7 @@ async def test_batch_load_can_filter_active_relationship_children_before_constru
     assert result.agents_by_id == {"parent": parent}
     load_relationships.assert_awaited_once()
     load_child_ids.assert_awaited_once()
-    build_agent.assert_awaited_once_with("parent", llm_service=None, admit_catalog=True)
+    build_agent.assert_awaited_once_with("parent", llm_service=None)
 
 
 @pytest.mark.asyncio

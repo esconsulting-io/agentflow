@@ -75,7 +75,6 @@ from app.schemas.errors import ApiError
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
-from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.database.errors import DatabaseBusyError
 from framework.llm.litellm_service import (
@@ -279,19 +278,6 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
         ),
     )
     return _attach_cors_headers(request, response)
-
-
-@app.exception_handler(TenantCatalogNotReady)
-async def tenant_catalog_not_ready_handler(request: Request, exc: TenantCatalogNotReady):
-    return _structured_error_response(
-        request,
-        status_code=503,
-        code="tenant_catalog_not_ready",
-        category="tenant_bootstrap",
-        message="Tenant catalog is not ready for this application revision.",
-        retryable=True,
-        retry_after_seconds=exc.retry_after_seconds,
-    )
 
 
 @app.exception_handler(AgentRegistryUnavailable)

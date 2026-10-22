@@ -81,15 +81,6 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
-        "M59-cold-catalog-composition",
-        "framework/bootstrap/catalog_readiness.py",
-        "    register_catalog_modules()\n    from framework.agents.agent_factory import AgentFactory",
-        "    from framework.agents.agent_factory import AgentFactory",
-        "Fresh tenant provisioning publishes an incomplete catalog revision that the server refuses to serve.",
-        ("tests/integration/test_catalog_revision_composition.py",),
-        requires_database=True,
-    ),
-    Mutation(
         "M55-kb-search-funding-context",
         "app/endpoints/knowledge_bases/search.py",
         "with budget_context_scope(current_user.runtime_budget_context):\n"

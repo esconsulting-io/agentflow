@@ -1321,12 +1321,7 @@ async def test_agent_mention_manifest_binds_request_context_before_availability_
         return []
 
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
-
-    async def catalog_ready(*_args, **_kwargs):
-        return None
-
     monkeypatch.setattr("app.endpoints.mention_types.get_database", return_database)
-    monkeypatch.setattr("app.endpoints.mention_types.require_catalog_ready", catalog_ready)
     monkeypatch.setattr("app.endpoints.mention_types._list_agent_mention_types", list_agent_mention_types)
 
     response = await get_agent_mention_manifest("agent-1", current_user, credentials)

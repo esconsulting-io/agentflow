@@ -11,12 +11,12 @@ from sqlalchemy.exc import IntegrityError
 from framework.bootstrap.tenant_bootstrap import (
     TenantBootstrapError,
     _assert_tenant_scoped_database,
-    _bootstrap_tenant_contents,
     _retire_removed_system_skills,
     _sync_prompt_defaults,
     _sync_relationships,
     _sync_resource_catalog,
     _upsert_system_agents,
+    bootstrap_tenant,
 )
 from framework.database.base import PromptBlockData
 from framework.database.connection import get_current_tenant, set_current_tenant
@@ -667,7 +667,7 @@ async def test_bootstrap_tenant_blocks_when_prompt_snapshot_sync_fails():
         ),
         pytest.raises(TenantBootstrapError) as excinfo,
     ):
-        await _bootstrap_tenant_contents(_FakeDb())
+        await bootstrap_tenant(_FakeDb())
 
     result = excinfo.value.result
     assert result.agents_upserted == 1
@@ -714,7 +714,7 @@ async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
         ),
         pytest.raises(TenantBootstrapError) as excinfo,
     ):
-        await _bootstrap_tenant_contents(_FakeDb())
+        await bootstrap_tenant(_FakeDb())
 
     result = excinfo.value.result
     assert any("Agent upsert failed: agent write failed" in err for err in result.errors)
@@ -757,7 +757,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_runtime_error_as_hard_
         ),
         pytest.raises(TenantBootstrapError) as excinfo,
     ):
-        await _bootstrap_tenant_contents(_FakeDb())
+        await bootstrap_tenant(_FakeDb())
 
     result = excinfo.value.result
     assert any("Scheduled job seed failed" in err for err in result.errors)
@@ -800,7 +800,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_infra_error_as_warning
             new=AsyncMock(return_value={"kbs_upserted": 2}),
         ),
     ):
-        result = await _bootstrap_tenant_contents(_FakeDb())
+        result = await bootstrap_tenant(_FakeDb())
 
     assert result.errors == []
     assert any("Scheduled job seed failed: connection reset" in warning for warning in result.warnings)
@@ -852,7 +852,7 @@ async def test_bootstrap_tenant_syncs_tools_before_counts():
             new=AsyncMock(return_value={"kbs_upserted": 1}),
         ),
     ):
-        result = await _bootstrap_tenant_contents(_FakeDb())
+        result = await bootstrap_tenant(_FakeDb())
 
     assert result.tools_synced == 7
     assert calls.index("tools") < calls.index("counts")
@@ -1097,7 +1097,7 @@ async def test_bootstrap_tenant_survives_a_failing_reserved_name_check():
             new=AsyncMock(return_value={"kbs_upserted": 2}),
         ),
     ):
-        result = await _bootstrap_tenant_contents(_FakeDb())
+        result = await bootstrap_tenant(_FakeDb())
 
     assert result.errors == []
     assert result.reserved_name_collisions == 0

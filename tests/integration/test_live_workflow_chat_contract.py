@@ -458,7 +458,7 @@ async def test_attach_disconnect_does_not_cancel_run_and_reattach_recovers():
         await db.delete_conversation(conversation_id)
 
 
-async def test_follow_up_turn_access_owner_editor_tenant_viewer(converged_catalog):
+async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     """Continuation turns require editor access: the delegated owner passes,
     tenant-visibility members are watch-only — a viewer's follow-up POST to
     the real chat endpoint is denied with the opaque 404 before any agent

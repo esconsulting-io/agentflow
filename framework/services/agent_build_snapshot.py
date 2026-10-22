@@ -7,7 +7,6 @@ from typing import Any
 
 from sqlalchemy import select, text
 
-from framework.bootstrap.catalog_readiness import catalog_revision, require_catalog_ready
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import Agent as AgentRow
 from framework.models.agent_models import AgentConfig
@@ -44,23 +43,20 @@ class _PendingSnapshot:
     waiters: int = 0
 
 
-_inflight: dict[tuple[asyncio.AbstractEventLoop, int, str | None, str, str, bool], _PendingSnapshot] = {}
+_inflight: dict[tuple[asyncio.AbstractEventLoop, int, str | None, str], _PendingSnapshot] = {}
 
 
-async def load_agent_build_snapshot(db: Any, root_id: str, *, admit: bool = False) -> AgentBuildSnapshot:
+async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
     """Coalesce overlapping reads, with independently owned data for every build.
 
     Completed snapshots are never cached: the next independent access reads
     current authority. Cancelling one waiter keeps a needed shared read alive;
     cancelling the final waiter cancels and drains its DB task.
-
-    ``admit`` is passed only by the registry entry path. An admitted read and an
-    unadmitted one are never shared: neither may inherit the other's outcome.
     """
-    key = (asyncio.get_running_loop(), id(db), get_current_tenant(), catalog_revision(), root_id, admit)
+    key = (asyncio.get_running_loop(), id(db), get_current_tenant(), root_id)
     pending = _inflight.get(key)
     if pending is None or pending.task.done():
-        pending = _PendingSnapshot(asyncio.create_task(_read_agent_build_snapshot(db, root_id, admit=admit)))
+        pending = _PendingSnapshot(asyncio.create_task(_read_agent_build_snapshot(db, root_id)))
         _inflight[key] = pending
     pending.waiters += 1
     try:
@@ -78,13 +74,8 @@ async def load_agent_build_snapshot(db: Any, root_id: str, *, admit: bool = Fals
             await asyncio.gather(pending.task, return_exceptions=True)
 
 
-async def _read_agent_build_snapshot(db: Any, root_id: str, *, admit: bool = False) -> AgentBuildSnapshot:
-    """Four bounded reads on one lease, plus durable readiness admission when asked.
-
-    Readiness admission belongs to the registry/request entry, which passes
-    ``admit``. Follow-ups, the batch fallback and lazy sub-agent loads build
-    without it, as they did before this snapshot existed: an unready catalog
-    must not fail work that was already admitted.
+async def _read_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
+    """Four bounded reads on one lease.
 
     REPEATABLE READ prevents a mix of assignment/policy versions across the
     reads. The transaction is released before tool materialization, integration
@@ -92,11 +83,8 @@ async def _read_agent_build_snapshot(db: Any, root_id: str, *, admit: bool = Fal
     authority; this snapshot is owned by one build, never cached across users.
     """
     async with db.async_session_factory() as session:
-        # Set here, not only by the readiness read: an unadmitted read needs the
-        # same single snapshot. The level rides on BEGIN, so it adds no statement.
+        # The level rides on BEGIN, so it adds no statement.
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        if admit:
-            await require_catalog_ready(db, session=session)
         reachable = text("""
             WITH RECURSIVE reachable(id) AS (
                 SELECT id FROM agents WHERE id = :root_id AND is_active = true

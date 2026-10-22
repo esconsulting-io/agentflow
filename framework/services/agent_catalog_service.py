@@ -13,7 +13,6 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
-from framework.bootstrap.catalog_readiness import require_catalog_ready
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
@@ -22,7 +21,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments, session_scope
+from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.skills import count_skills_by_agent_ids
 from framework.utils.icon_resolver import get_icon_metadata
@@ -81,9 +80,7 @@ async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None
     assert validated_id is not None
     try:
         db = await get_database()
-        async with session_scope(db, session) as scoped:
-            await require_catalog_ready(db, session=scoped)
-            config = await db.get_agent(validated_id, session=scoped)
+        config = await db.get_agent(validated_id, session=session)
     except AgentRegistryUnavailable:
         raise
     except DATABASE_UNAVAILABLE_ERRORS as exc:
@@ -127,11 +124,12 @@ async def _authority_by_agent(read: Any, db: Any, agent_ids: list[str], session:
 
 
 async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
-    """Read readiness and six catalog sets on one short lease, then project."""
+    """Six set-wise reads on one short lease, then pure metadata projection."""
+    # Before the lease: first-request bootstrap must never nest inside it.
+    await registry.ensure_tenant_ready()
     try:
         db = await get_database()
         async with db.async_session_factory() as session:
-            await require_catalog_ready(db, session=session)
             configs = await db.list_agents(limit=None, active_only=True, session=session)
             if not any(config.name == MAIN_AGENT_NAME for config in configs):
                 raise AgentRegistryUnavailable(

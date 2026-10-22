@@ -15,43 +15,28 @@ from framework.tools.tool import Tool
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.fixture(autouse=True)
-async def selected_catalog(processing_tenant):
-    from framework.bootstrap.catalog_readiness import catalog_revision
+@pytest.fixture
+async def rollback_tenant():
+    """Own a whole database: real bootstrap populates more than the test agent."""
+    from framework.database.connection import _tenant_database_registry, tenant_context
+    from framework.database.tenant_provisioning import TenantProvisioner
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        previous = (
-            (
-                await session.execute(
-                    text("SELECT desired_revision, completed_revision FROM system_catalog_state WHERE id=1")
-                )
-            )
-            .mappings()
-            .first()
-        )
-        await session.execute(
-            text(
-                "INSERT INTO system_catalog_state (id, desired_revision, completed_revision) "
-                "VALUES (1, :revision, :revision) ON CONFLICT (id) DO UPDATE "
-                "SET desired_revision = :revision, completed_revision = :revision"
-            ),
-            {"revision": catalog_revision()},
-        )
-        await session.commit()
-    yield
-    async with db.async_session_factory() as session:
-        if previous is None:
-            await session.execute(text("DELETE FROM system_catalog_state WHERE id=1"))
-        else:
-            await session.execute(
-                text(
-                    "UPDATE system_catalog_state SET desired_revision=:desired_revision, "
-                    "completed_revision=:completed_revision WHERE id=1"
-                ),
-                dict(previous),
-            )
-        await session.commit()
+    tenant = f"catalog-rollback-{uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    created = False
+    try:
+        created = await provisioner.create_database(tenant)
+        assert created, "Rollback fixture database must be newly owned"
+        await provisioner.run_migrations(tenant)
+        async with tenant_context(tenant):
+            yield tenant
+    finally:
+        if created:
+            entry = _tenant_database_registry.detach_for_testing(tenant)
+            if entry is not None:
+                await entry.close()
+            result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+            assert result.database_dropped
 
 
 async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(processing_tenant, monkeypatch):
@@ -114,13 +99,12 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
             statements.clear()
             checkouts.clear()
             opens.clear()
-            # The registry entry path asks for readiness on the snapshot lease.
-            root = await AgentFactory.create_from_db(ids[0], admit_catalog=True)
+            root = await AgentFactory.create_from_db(ids[0])
             assert root._db_agent_id == ids[0]
             assert len(root.list_sub_agent_ids()) == count - 1
             assert root.tool_manager.get_tool(name) is runtime_tool
             assert root.tool_manager._approval_overrides[name].enabled is True
-            assert len(statements) == 5
+            assert len(statements) == 4
             assert all(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements)
             assert len(checkouts) == 1 and opens == []
             assert engine.pool.checkedout() == 0
@@ -341,17 +325,45 @@ async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_r
             await session.commit()
 
 
-async def test_cold_registry_build_admits_readiness_on_the_snapshot_lease(processing_tenant):
+@pytest.mark.parametrize("marker", [None, "previous-image-revision"])
+async def test_cold_registry_build_ignores_catalog_revision_markers(rollback_tenant, monkeypatch, marker):
+    from httpx import ASGITransport, AsyncClient
+
+    from app.asgi import app
+    from app.endpoints import meta, shared
+    from app.middleware.auth0_middleware import get_current_user
     from framework.agents.database_registry import DatabaseBackedRegistry
-    from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
+    from tests.fixtures.principals import authenticated_principal_fixture
 
     db = await get_database()
     agent_id = str(uuid4())
     async with db.async_session_factory() as session:
-        session.add(Agent(id=agent_id, name=f"ColdBuild{uuid4().hex[:6]}", is_system_agent=False))
+        session.add(Agent(id=agent_id, name=f"ColdBuild{uuid4().hex[:6]}", is_system_agent=False, voice="friendly"))
+        await session.commit()
+    async with db.async_session_factory() as session:
+        await session.execute(text("DELETE FROM system_catalog_state"))
+        if marker is not None:
+            await session.execute(
+                text(
+                    "INSERT INTO system_catalog_state (id, desired_revision, completed_revision) "
+                    "VALUES (1, :revision, :revision)"
+                ),
+                {"revision": marker},
+            )
         await session.commit()
     registry = DatabaseBackedRegistry()
-    await registry._ensure_tenant_initialized()  # the tenant's agent names are loaded once
+    monkeypatch.delenv("TENANT", raising=False)
+    monkeypatch.delenv("PREWARM_TENANTS", raising=False)
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(shared, "get_agent_registry", lambda: registry)
+    principal = authenticated_principal_fixture(user_id=f"auth0|rollback-{uuid4()}", tenant_name=rollback_tenant)
+    monkeypatch.setattr(app, "dependency_overrides", {**app.dependency_overrides, get_current_user: lambda: principal})
+    # The first HTTP read must initialize this existing tenant without prewarming
+    # or a deployment-time catalog selection. Keep the real bootstrap here.
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/api/v1/agents")
+    assert response.status_code == 200, response.text
+    assert agent_id in {row["id"] for row in response.json()}
     statements, checkouts = [], []
     engine = db.engine.sync_engine
 
@@ -364,32 +376,36 @@ async def test_cold_registry_build_admits_readiness_on_the_snapshot_lease(proces
     event.listen(engine, "before_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
     try:
-        agent = await registry.get_agent_by_id(agent_id, use_cache=False)
+        agent = await shared.get_agent_by_id(agent_id)
         assert agent is not None and agent.id == agent_id
         assert len(checkouts) == 1
-        assert sum("system_catalog_state" in statement for statement in statements) == 1
+        assert not any("system_catalog_state" in statement for statement in statements)
+        assert agent.config.voice == "friendly"
         assert engine.pool.checkedout() == 0
 
+        cached = await registry.get_agent_by_id(agent_id)
+        assert await registry.get_agent_by_id(agent_id) is cached
+        assert not any("system_catalog_state" in statement for statement in statements)
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE system_catalog_state SET completed_revision = NULL WHERE id = 1"))
-            await session.commit()
-        with pytest.raises(TenantCatalogNotReady):
-            await registry.get_agent_by_id(agent_id, use_cache=False)
+            rows = (
+                await session.execute(text("SELECT desired_revision, completed_revision FROM system_catalog_state"))
+            ).all()
+        assert rows == ([] if marker is None else [(marker, marker)])
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
         event.remove(engine, "checkout", checkout)
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+            await session.execute(text("DELETE FROM system_catalog_state"))
             await session.commit()
 
 
 @pytest.mark.parametrize("caller", ["direct", "follow_up", "batch_fallback", "lazy_sub_agent"])
-async def test_unready_catalog_gates_only_the_registry_entry(processing_tenant, monkeypatch, caller):
-    """Readiness is admitted at the registry entry; every other build works as it did before the snapshot."""
+async def test_all_build_callers_work_without_catalog_revision_selection(rollback_tenant, monkeypatch, caller):
+    """Registry, follow-up, batch and lazy builds require no deployment selection."""
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.batch import processor
-    from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
     from framework.services.conversation_service import ConversationService
     from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
@@ -403,7 +419,7 @@ async def test_unready_catalog_gates_only_the_registry_entry(processing_tenant, 
             ]
         )
         await session.commit()
-    conversation = await ConversationService.create_conversation(agent_id=agent_id, title="unready catalog")
+    conversation = await ConversationService.create_conversation(agent_id=agent_id, title="no catalog marker")
     registry = DatabaseBackedRegistry()
     await registry._ensure_tenant_initialized()  # the tenant's agent names are loaded once
     parent = await AgentFactory.create_from_db(agent_id)
@@ -435,8 +451,8 @@ async def test_unready_catalog_gates_only_the_registry_entry(processing_tenant, 
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE system_catalog_state SET completed_revision = NULL WHERE id = 1"))
             await session.commit()
-        with pytest.raises(TenantCatalogNotReady):
-            await registry.get_agent_by_id(agent_id, use_cache=False)
+        loaded = await registry.get_agent_by_id(agent_id, use_cache=False)
+        assert loaded is not None and loaded.id == agent_id
 
         if caller == "direct":
             event.listen(engine, "before_cursor_execute", query)
@@ -478,11 +494,8 @@ async def test_unready_catalog_gates_only_the_registry_entry(processing_tenant, 
             await session.commit()
 
 
-@pytest.mark.parametrize("admit_catalog", [False, True], ids=["unadmitted", "admitted"])
-async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_build(
-    processing_tenant, monkeypatch, admit_catalog
-):
-    """Every caller reads agents and relationships from one snapshot, admitted or not."""
+async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_build(processing_tenant, monkeypatch):
+    """Agents and relationships come from one repeatable-read snapshot."""
     import framework.services.agent_build_snapshot as snapshot_module
 
     db = await get_database()
@@ -509,7 +522,7 @@ async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_b
 
     monkeypatch.setattr(snapshot_module, "_load_active_agent_tool_rows", attach_then_load)
     try:
-        agent = await AgentFactory.create_from_db(root, admit_catalog=admit_catalog)
+        agent = await AgentFactory.create_from_db(root)
         assert agent.id == root
         assert isolation == ["repeatable read"]
         assert db.engine.sync_engine.pool.checkedout() == 0

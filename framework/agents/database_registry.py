@@ -10,8 +10,7 @@ to prevent cross-tenant data leakage.
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Collection, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import logging
 from time import monotonic
@@ -263,34 +262,74 @@ class DatabaseBackedRegistry:
         return db
 
     async def _ensure_tenant_initialized(self) -> None:
-        """Read readiness and lazily populate names; never converge from a request."""
-        from framework.bootstrap.catalog_readiness import require_catalog_ready
+        """
+        Lazily initialize name-to-id mappings for the current tenant.
 
-        db = await self._require_database(
-            operation="require_catalog_ready",
-            message="Tenant catalog readiness could not be checked.",
-            tenant_initialization=True,
-        )
+        On first access for a tenant, runs the tenant bootstrap (idempotent
+        system data sync) then queries the DB to populate the name->id cache.
+
+        Concurrent first-requests for the same tenant are serialized by a
+        per-tenant lock so bootstrap_tenant() runs exactly once.
+        """
         tenant_key = self._tenant_key()
-        if tenant_key in self._name_to_id_cache:
-            await require_catalog_ready(db)
+        self._enforce_bootstrap_retry_backoff(tenant_key)
+        if tenant_key in self._name_to_id_cache and tenant_key not in self._bootstrap_deferred_tenants:
             return
+
         lock = self._tenant_init_locks.setdefault(tenant_key, asyncio.Lock())
         async with lock:
+            self._enforce_bootstrap_retry_backoff(tenant_key)
+            # Re-check after acquiring — a sibling task may have completed init.
+            if tenant_key in self._name_to_id_cache and tenant_key not in self._bootstrap_deferred_tenants:
+                return
+
+            db = await self._require_database(
+                operation="initialize_tenant",
+                message="Agent registry tenant initialization failed because the database is unavailable.",
+                tenant_initialization=True,
+            )
+
+            if tenant_key not in self._bootstrapped_tenants:
+                from framework.bootstrap.tenant_bootstrap import (
+                    TenantBootstrapDeferred,
+                    TenantBootstrapError,
+                    bootstrap_tenant,
+                )
+
+                try:
+                    bootstrap_result = await bootstrap_tenant(db)
+                    if bootstrap_result.deferred:
+                        self._defer_tenant_bootstrap(tenant_key)
+                        raise TenantBootstrapDeferred(tenant_key)
+                    else:
+                        self._bootstrap_deferred_tenants.discard(tenant_key)
+                        self._bootstrap_retry_after.pop(tenant_key, None)
+                        self._bootstrapped_tenants.add(tenant_key)
+                except TenantBootstrapDeferred:
+                    raise
+                except TenantBootstrapError as exc:
+                    logger.error(f"Tenant bootstrap failed fatally for '{tenant_key}'")
+                    raise TenantRegistryUnavailable(
+                        str(exc),
+                        tenant_key=tenant_key,
+                        operation="bootstrap_tenant",
+                    ) from exc
+                except _DATABASE_UNAVAILABLE_ERRORS as exc:
+                    logger.error(f"Tenant bootstrap failed unexpectedly for '{tenant_key}': {exc}")
+                    raise TenantRegistryUnavailable(
+                        "Agent registry tenant initialization failed during tenant bootstrap.",
+                        tenant_key=tenant_key,
+                        operation="bootstrap_tenant",
+                    ) from exc
+
             try:
-                async with db.async_session_factory() as session:
-                    await require_catalog_ready(db, session=session)
-                    if tenant_key in self._name_to_id_cache:
-                        return
-                    agents = await db.list_agents(limit=None, session=session)
+                agents = await db.list_agents(limit=None)
                 self._name_to_id_cache[tenant_key] = {}
                 for agent in agents:
                     self._cache_agent_name(tenant_key, agent)
 
                 agent_count = len(self._name_to_id_cache[tenant_key])
                 logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
-            except TenantRegistryUnavailable:
-                raise
             except _DATABASE_UNAVAILABLE_ERRORS as exc:
                 logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {exc}")
                 raise TenantRegistryUnavailable(
@@ -299,21 +338,13 @@ class DatabaseBackedRegistry:
                     operation="load_agent_names",
                 ) from exc
 
-    @asynccontextmanager
-    async def _ready_session(self, db: Any) -> AsyncIterator[Any]:
-        """Yield one lease whose snapshot holds readiness and the caller's read.
+    async def ensure_tenant_ready(self) -> None:
+        """Run first-request tenant bootstrap and honor its deferred-retry backoff.
 
-        A warm tenant pays a single checkout: readiness is read on the session
-        the caller then reads its data from. Only a tenant whose names are not
-        loaded yet takes the separate initialization lease first.
+        Metadata reads that bypass the registry call this before opening their
+        own lease. Once the tenant is initialized it is an in-memory check.
         """
-        from framework.bootstrap.catalog_readiness import require_catalog_ready
-
-        if self._tenant_key() not in self._name_to_id_cache:
-            await self._ensure_tenant_initialized()
-        async with db.async_session_factory() as session:
-            await require_catalog_ready(db, session=session)
-            yield session
+        await self._ensure_tenant_initialized()
 
     async def initialize(self) -> None:
         """
@@ -385,9 +416,6 @@ class DatabaseBackedRegistry:
                     message="Agent registry could not load the requested agent list.",
                 )
                 async with session_scope(db, None) as authority_session:
-                    from framework.bootstrap.catalog_readiness import require_catalog_ready
-
-                    await require_catalog_ready(db, session=authority_session)
                     if relationship_parent_ids:
                         try:
                             relationships_by_parent_id = await get_active_sub_agent_relationships(
@@ -530,9 +558,6 @@ class DatabaseBackedRegistry:
                             agent_id=agent_id,
                         )
                         async with session_scope(db, None) as authority_session:
-                            from framework.bootstrap.catalog_readiness import require_catalog_ready
-
-                            await require_catalog_ready(db, session=authority_session)
                             live_tools = await get_active_agent_tool_assignments(
                                 db, cached_tree.keys(), session=authority_session
                             )
@@ -579,9 +604,7 @@ class DatabaseBackedRegistry:
                     )
                     tenant_cache.pop(agent_id, None)
 
-            # The build snapshot reads readiness on its own lease because this
-            # entry path asks it to (admit_catalog). Only a tenant whose names
-            # are not loaded yet needs the separate initialization.
+            # Bootstrap and load names once per tenant before building runtimes.
             if tenant_key not in self._name_to_id_cache:
                 await self._ensure_tenant_initialized()
             await self._require_database(
@@ -592,7 +615,7 @@ class DatabaseBackedRegistry:
 
             if use_cache and self._cache_enabled:
                 tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
-            agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service, admit_catalog=True)
+            agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
             if _cached_agent_id(agent) != agent_id:
                 raise AgentRegistryUnavailable(
                     "Agent registry built an agent with a mismatched id.",
@@ -619,8 +642,6 @@ class DatabaseBackedRegistry:
                 operation="get_agent_by_id",
                 agent_id=agent_id,
             ) from exc
-        except TenantRegistryUnavailable:
-            raise
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             logger.error(f"Error loading agent {agent_id}: {exc}")
             raise AgentRegistryUnavailable(
@@ -651,11 +672,8 @@ class DatabaseBackedRegistry:
         tenant_key = self._tenant_key()
         tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
 
-        # For a mapped name, ID lookup owns warm authority admission or cold
-        # readiness. A separate readiness check here would add a redundant lease.
-        if name not in tenant_name_cache:
-            await self._ensure_tenant_initialized()
-            tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
+        await self._ensure_tenant_initialized()
+        tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
 
         # Look up agent_id from name cache
         agent_id = tenant_name_cache.get(name)
@@ -722,15 +740,14 @@ class DatabaseBackedRegistry:
         Raises:
             AgentRegistryUnavailable: If registry infrastructure cannot load active agents
         """
+        await self._ensure_tenant_initialized()
+
         db = await self._require_database(
             operation="list_active_agents",
             message="Agent registry could not list active agents.",
         )
         try:
-            async with self._ready_session(db) as session:
-                all_agents = await db.list_agents(limit=None, active_only=True, session=session)
-        except AgentRegistryUnavailable:
-            raise
+            all_agents = await db.list_agents(limit=None, active_only=True)
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             raise AgentRegistryUnavailable(
                 "Agent registry could not list active agents.",
@@ -793,15 +810,14 @@ class DatabaseBackedRegistry:
         Raises:
             AgentRegistryUnavailable: If registry infrastructure cannot count agents
         """
+        await self._ensure_tenant_initialized()
+
         db = await self._require_database(
             operation="get_agent_count",
             message="Agent registry could not count agents.",
         )
         try:
-            async with self._ready_session(db) as session:
-                return await db.count_agents(session=session)
-        except AgentRegistryUnavailable:
-            raise
+            return await db.count_agents()
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             logger.error(f"Error getting agent count: {exc}")
             raise AgentRegistryUnavailable(

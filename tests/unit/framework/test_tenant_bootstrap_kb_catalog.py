@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
@@ -10,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import _bootstrap_tenant_contents
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.knowledge.system_kbs import SystemKBSpec
 
 
@@ -142,7 +141,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     monkeypatch.setattr("framework.knowledge.system_kbs.sync_system_kb_catalog", sync_catalog)
     monkeypatch.setattr("framework.knowledge.system_kbs.reindex_system_kb_sources", fail_reindex)
 
-    result = await _bootstrap_tenant_contents(db)
+    result = await bootstrap_tenant(db)
 
     assert result.kbs_synced == 1
     assert not any("catalog converger" in warning for warning in result.warnings)
@@ -178,45 +177,12 @@ async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monke
         ),
     )
 
-    result = await _bootstrap_tenant_contents(db)
+    result = await bootstrap_tenant(db)
 
     assert result.kbs_synced == 0
     assert result.deferred is True
     assert result.errors == []
     assert result.warnings[-1] == "KB sync deferred because another catalog converger held the tenant lock"
-
-
-@pytest.mark.parametrize(
-    ("work", "deferred"),
-    [
-        pytest.param(None, False, id="already-converged"),
-        pytest.param(False, True, id="another-owner-converging"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_bootstrap_tenant_initializes_budget_policies_when_it_does_not_converge(
-    monkeypatch: pytest.MonkeyPatch, work: bool | None, deferred: bool
-) -> None:
-    """Budget policy initialization runs on every bootstrap, as before readiness existed."""
-
-    @asynccontextmanager
-    async def catalog_convergence(_db: Any, **_selection: Any):
-        yield work
-
-    db = object()
-    initialize = AsyncMock()
-    monkeypatch.setattr("framework.bootstrap.catalog_readiness.catalog_convergence", catalog_convergence)
-    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", initialize)
-    monkeypatch.setattr(tenant_bootstrap, "_bootstrap_tenant_contents", AsyncMock(side_effect=AssertionError))
-
-    result = await tenant_bootstrap.bootstrap_tenant(db)
-
-    assert result.deferred is deferred
-    initialize.assert_awaited_once_with(db)
-
-    initialize.side_effect = ValueError("inconsistent active policy")
-    with pytest.raises(tenant_bootstrap.TenantBootstrapError, match="Budget policy initialization failed"):
-        await tenant_bootstrap.bootstrap_tenant(db)
 
 
 @pytest.mark.asyncio

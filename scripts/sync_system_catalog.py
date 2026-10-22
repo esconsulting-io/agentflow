@@ -12,7 +12,6 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import argparse
 import asyncio
 import os
 from urllib.parse import urlparse
@@ -30,15 +29,31 @@ def _resolve_tenant_name(database_url: str) -> str | None:
 
 
 def register_runtime_catalog_modules() -> None:
-    """Compose the process exactly as server startup does before anything is hashed.
+    """Import code-defined runtime modules needed by bootstrap catalog sync."""
+    from framework.extensions import load_configured_extensions
 
-    The catalog revision fingerprints loaded extensions, their content roots and
-    the registered tools. A sync that skipped any of these would select a
-    revision no server with the same configuration can ever match.
-    """
-    from framework.bootstrap.catalog_readiness import register_catalog_modules
+    load_configured_extensions()
 
-    register_catalog_modules()
+    from framework.prompts.blocks import discover_extension_prompts
+
+    discover_extension_prompts()
+
+    from agents import register_agent_implementations
+
+    register_agent_implementations()
+
+    from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+
+    import_internal_tool_modules()
+    import_tool_modules("tools")
+
+    from framework.toolkits.discovery import import_toolkit_modules
+
+    import_toolkit_modules()
+
+    from framework.extensions.contributions import extension_contribution_registry
+
+    extension_contribution_registry.apply_client_overrides()
 
     # The model catalog gate fails closed so a server that never ran the ASGI
     # lifespan cannot serve an unloaded catalog. This entrypoint validates
@@ -50,7 +65,7 @@ def register_runtime_catalog_modules() -> None:
     set_model_catalog_ready(True)
 
 
-async def _sync_system_catalog(database_url: str, *, compatible_revisions: tuple[str, ...] | None = None):
+async def _sync_system_catalog(database_url: str):
     from framework.database.connection import get_database, tenant_context
 
     tenant_name = _resolve_tenant_name(database_url)
@@ -64,50 +79,20 @@ async def _sync_system_catalog(database_url: str, *, compatible_revisions: tuple
 
         from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
-        return await bootstrap_tenant(db, select_revision=True, compatible_revisions=compatible_revisions)
+        return await bootstrap_tenant(db)
 
 
-async def main(argv: list[str] | None = None) -> int:
+async def main() -> int:
     from dotenv import load_dotenv
 
     load_dotenv()
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--print-revision", action="store_true", help="Print this composition's catalog revision")
-    parser.add_argument(
-        "--compatible-revision",
-        action="append",
-        default=[],
-        help="Allow exactly these proven-compatible compositions to serve the selected catalog "
-        "(default: the previously completed revision and the ones it kept, so a rolling deploy keeps old "
-        "replicas serving, also while this sync runs; an explicit list answers 503 on every replica until "
-        "the sync completes)",
-    )
-    parser.add_argument(
-        "--strict",
-        action="store_true",
-        help="Select with no compatible revisions: every replica answers 503 while this sync runs and replicas of "
-        "any other revision until replaced (maintenance-window deploys; also CATALOG_SYNC_STRICT=true)",
-    )
-    args = parser.parse_args(argv)
-    strict = args.strict or os.environ.get("CATALOG_SYNC_STRICT", "").lower() in {"1", "true", "yes", "on"}
-    if strict and args.compatible_revision:
-        parser.error("strict selection (--strict / CATALOG_SYNC_STRICT) cannot be combined with --compatible-revision")
-    import re
-
-    if any(not re.fullmatch(r"[0-9a-f]{64}", revision) for revision in args.compatible_revision):
-        parser.error("compatible revisions must be exact lowercase SHA-256 digests")
-    register_runtime_catalog_modules()
-    if args.print_revision:
-        from framework.bootstrap.catalog_readiness import catalog_revision
-
-        print(catalog_revision())
-        return 0
 
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
         logger.error("DATABASE_URL environment variable not set")
         return 1
+
+    register_runtime_catalog_modules()
 
     from asyncpg.exceptions import DataError as AsyncPGDataError
     from sqlalchemy.exc import SQLAlchemyError
@@ -115,10 +100,7 @@ async def main(argv: list[str] | None = None) -> int:
     from framework.bootstrap.tenant_bootstrap import TenantBootstrapError
 
     try:
-        # None keeps the previously completed revisions compatible; an empty
-        # tuple is the strict selection.
-        compatible_revisions = tuple(args.compatible_revision) if strict or args.compatible_revision else None
-        result = await _sync_system_catalog(database_url, compatible_revisions=compatible_revisions)
+        result = await _sync_system_catalog(database_url)
     except (RuntimeError, ValueError, OSError, TenantBootstrapError, SQLAlchemyError, AsyncPGDataError) as exc:
         logger.error(f"System catalog sync failed: {exc}")
         return 1
@@ -127,8 +109,6 @@ async def main(argv: list[str] | None = None) -> int:
         from framework.utils.redis_pool import close_shared_redis
         from framework.utils.shared_cache import close_shared_cache_clients
 
-        # Maintenance owns these clients too; drain them before asyncio.run
-        # destroys the event loop, on both convergence success and failure.
         cleanup = await asyncio.gather(
             close_database(), close_shared_redis(), close_shared_cache_clients(), return_exceptions=True
         )
@@ -139,6 +119,7 @@ async def main(argv: list[str] | None = None) -> int:
     if result.deferred:
         logger.error("System catalog sync deferred: another owner is converging this tenant; retry after it finishes")
         return 1
+
     logger.info(
         f"System catalog sync complete: {result.agents_upserted} agents upserted, "
         f"{result.orphans_deleted} orphans deleted, "

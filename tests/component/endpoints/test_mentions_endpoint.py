@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import mention_types, request_context
-from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.mentions import providers as mention_providers
 from framework.mentions.models import (
@@ -149,14 +148,6 @@ def test_hover_route_awaits_request_context_and_returns_live_fields():
     admin.assert_awaited_once_with(user)
 
 
-@pytest.fixture(autouse=True)
-def catalog_ready(monkeypatch):
-    """The fake database has no readiness row; the gate's outcome is set per test."""
-    gate = AsyncMock()
-    monkeypatch.setattr(mention_types, "require_catalog_ready", gate)
-    return gate
-
-
 class _SearchDb:
     def __init__(self, catalog_size=1):
         self.reads = Counter()
@@ -271,23 +262,6 @@ def test_agent_mentions_reject_unavailable_agents(endpoint, state):
     assert response.status_code == 404
     assert response.json() == {"detail": f"Agent with ID '{agent_id}' not found"}
     assert db.reads == {"agent": 1}
-
-
-@pytest.mark.parametrize("endpoint", ["search", "manifest"])
-def test_agent_mentions_require_a_ready_catalog_before_reading_the_agent(endpoint, catalog_ready):
-    db = _SearchDb()
-    catalog_ready.side_effect = TenantCatalogNotReady()
-    path = f"/api/v1/agents/{db.agent.id}/mentions/"
-    path += f"{db.rows[0]['id']}/search?q=ada" if endpoint == "search" else "manifest"
-    with (
-        patch.object(mention_types, "get_database", new=AsyncMock(return_value=db)),
-        patch.object(request_context, "resolve_request_tool_context_admin", new=AsyncMock(return_value=False)),
-        pytest.raises(TenantCatalogNotReady),
-    ):
-        TestClient(_build_test_app()).get(path)
-    catalog_ready.assert_awaited_once()
-    assert db.reads == {}
-    assert db.session_leases == 1
 
 
 def test_agent_mention_search_observes_assignment_and_enablement_changes():

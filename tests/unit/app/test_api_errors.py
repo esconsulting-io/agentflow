@@ -75,31 +75,6 @@ def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
     assert "REDIS_URL" in body["message"]
 
 
-def test_catalog_readiness_maps_to_retryable_503_without_replaying_work(monkeypatch):
-    from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
-
-    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
-    route_path = "/_test/catalog-readiness"
-
-    @app.get(route_path)
-    async def unready_catalog():
-        raise TenantCatalogNotReady()
-
-    try:
-        response = TestClient(app, raise_server_exceptions=False).get(
-            route_path, headers={"X-Request-ID": "req-catalog-ready"}
-        )
-    finally:
-        app.router.routes[:] = [route for route in app.router.routes if getattr(route, "path", None) != route_path]
-    assert response.status_code == 503
-    assert response.headers["Retry-After"] == "5"
-    body = response.json()
-    assert body["code"] == "tenant_catalog_not_ready"
-    assert body["retryable"] is True
-    assert body["retry_after_seconds"] == 5
-    assert body["request_id"] == "req-catalog-ready"
-
-
 def test_tenant_storage_not_provisioned_maps_to_safe_actionable_503(monkeypatch):
     """A missing tenant bucket is an operator problem without leaking its identifier."""
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")

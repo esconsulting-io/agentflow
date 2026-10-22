@@ -1,4 +1,4 @@
-"""Metadata catalog reads keep the registry's error and payload contracts."""
+"""Metadata catalog reads keep the registry's tenant-readiness and error contracts."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -6,10 +6,14 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
+from app.endpoints import subagents
 from app.endpoints.management import _build_agent_config_response
+import framework.agents.database_registry as registry_module
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
-from framework.bootstrap.catalog_readiness import TenantCatalogNotReady
+from framework.bootstrap import tenant_bootstrap
+from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_catalog_service as catalog
@@ -21,14 +25,16 @@ pytestmark = pytest.mark.unit
 MAIN_ID = "00000000-0000-0000-0000-000000000001"
 
 
-class _CatalogDb:
-    """Catalog rows served from memory; every read shares the caller's lease."""
+class _UnconvergedDb:
+    """A tenant whose system agents only exist after bootstrap has run."""
 
     def __init__(self) -> None:
         self.rows: list[AgentConfig] = []
+        self.sessions = 0
 
     @asynccontextmanager
     async def async_session_factory(self):
+        self.sessions += 1
         yield object()
 
     async def list_agents(self, **_kwargs):
@@ -38,14 +44,21 @@ class _CatalogDb:
         return {agent_id: [] for agent_id in agent_ids}
 
 
-def _wire_catalog(monkeypatch) -> _CatalogDb:
-    db = _CatalogDb()
+def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_UnconvergedDb, list[int]]:
+    db = _UnconvergedDb()
+    bootstraps: list[int] = []
 
     async def get_database():
         return db
 
-    async def ready(_db, **_kwargs):
-        return None
+    async def bootstrap(target):
+        # The catalog lease must not be open while bootstrap converges the tenant.
+        assert target.sessions == 0
+        bootstraps.append(1)
+        if deferred:
+            return BootstrapResult(deferred=True)
+        target.rows.append(AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True))
+        return BootstrapResult(agents_upserted=1)
 
     async def no_assignments(_db, agent_ids, **_kwargs):
         return {agent_id: ActiveAgentToolAssignments(agent_id=agent_id, agent_name="") for agent_id in agent_ids}
@@ -59,24 +72,34 @@ def _wire_catalog(monkeypatch) -> _CatalogDb:
     async def no_overrides(**_kwargs):
         return {}
 
+    monkeypatch.setattr(registry_module, "get_database", get_database)
     monkeypatch.setattr(catalog, "get_database", get_database)
-    monkeypatch.setattr(catalog, "require_catalog_ready", ready)
+    monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)
     monkeypatch.setattr(catalog, "get_active_agent_tool_assignments", no_assignments)
     monkeypatch.setattr(catalog, "get_active_sub_agent_relationships", no_relationships)
     monkeypatch.setattr(catalog, "count_skills_by_agent_ids", no_skills)
     monkeypatch.setattr(catalog, "get_agent_display_name_overrides", no_overrides)
-    return db
+    return db, bootstraps
 
 
-class _ReadyRegistry:
-    def cached_performance_stats(self, _agent_id: str):
-        return None
+@pytest.mark.asyncio
+async def test_first_listing_bootstraps_the_tenant_once_before_its_lease(monkeypatch):
+    db, bootstraps = _wire_unconverged_tenant(monkeypatch)
+    registry = DatabaseBackedRegistry()
+
+    listed = await catalog.list_agent_catalog(registry)
+    assert [entry.name for entry, _payload in listed] == ["MainAgent"]
+    assert bootstraps == [1]
+
+    sessions_after_first = db.sessions
+    await catalog.list_agent_catalog(registry)
+    assert bootstraps == [1]
+    assert db.sessions == sessions_after_first + 1
 
 
 @pytest.mark.asyncio
 async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch):
-    db = _wire_catalog(monkeypatch)
-    db.rows = [AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True)]
+    _wire_unconverged_tenant(monkeypatch)
     assignments = ActiveAgentToolAssignments(
         agent_id=MAIN_ID,
         agent_name="MainAgent",
@@ -92,7 +115,8 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
         extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"hidden_tool"})
     )
 
-    listed = await catalog.list_agent_catalog(_ReadyRegistry())
+    listed = await catalog.list_agent_catalog(DatabaseBackedRegistry())
+
     assert [(entry.name, payload["tool_count"]) for entry, payload in listed] == [("MainAgent", 1)]
     entry = listed[0][0]
     agent = SimpleNamespace(
@@ -109,8 +133,43 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_listing_honors_deferred_bootstrap_backoff(monkeypatch):
+    db, bootstraps = _wire_unconverged_tenant(monkeypatch, deferred=True)
+    registry = DatabaseBackedRegistry()
+    registry._defer_tenant_bootstrap(registry._tenant_key())
+
+    with pytest.raises(TenantBootstrapDeferred):
+        await catalog.list_agent_catalog(registry)
+    assert bootstraps == []
+    assert db.sessions == 0
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_listing_bootstraps_before_reading_the_parent(monkeypatch):
+    _db, _bootstraps = _wire_unconverged_tenant(monkeypatch, deferred=True)
+    registry = DatabaseBackedRegistry()
+    registry._defer_tenant_bootstrap(registry._tenant_key())
+
+    async def allow(_user):
+        return None
+
+    monkeypatch.setattr(subagents, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", allow)
+    with pytest.raises(TenantBootstrapDeferred):
+        await subagents.list_sub_agents(id=MAIN_ID, include_disabled=False, current_user=object())
+
+
+class _ReadyRegistry:
+    async def ensure_tenant_ready(self) -> None:
+        return None
+
+    def cached_performance_stats(self, _agent_id: str):
+        return None
+
+
+@pytest.mark.asyncio
 async def test_listing_reports_database_failure_as_registry_unavailable(monkeypatch):
-    db = _wire_catalog(monkeypatch)
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
 
     async def pool_exhausted(**_kwargs):
         raise PoolTimeout("QueuePool limit reached")
@@ -124,7 +183,7 @@ async def test_listing_reports_database_failure_as_registry_unavailable(monkeypa
 
 @pytest.mark.asyncio
 async def test_agent_lookup_reports_database_failure_as_registry_unavailable(monkeypatch):
-    db = _wire_catalog(monkeypatch)
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
 
     async def pool_exhausted(_agent_id, **_kwargs):
         raise PoolTimeout("QueuePool limit reached")
@@ -138,7 +197,7 @@ async def test_agent_lookup_reports_database_failure_as_registry_unavailable(mon
 
 @pytest.mark.asyncio
 async def test_agent_lookup_reports_invalid_metadata_as_registry_unavailable(monkeypatch):
-    db = _wire_catalog(monkeypatch)
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
 
     async def invalid_parent(agent_id, **_kwargs):
         return AgentConfig(
@@ -154,7 +213,7 @@ async def test_agent_lookup_reports_invalid_metadata_as_registry_unavailable(mon
 
 @pytest.mark.asyncio
 async def test_listing_skips_only_the_parent_whose_child_availability_check_fails(monkeypatch):
-    db = _wire_catalog(monkeypatch)
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     db.rows = [
         AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True),
         AgentConfig(id="parent", name="custom_parent", is_system_agent=False),
@@ -179,7 +238,7 @@ async def test_listing_skips_only_the_parent_whose_child_availability_check_fail
 
 @pytest.mark.asyncio
 async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch):
-    db = _wire_catalog(monkeypatch)
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     helper = AgentConfig(id="helper", name="custom_helper", description="Researches accounts", is_system_agent=False)
     db.rows = [AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True), helper]
 
@@ -210,22 +269,8 @@ async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_catalog_not_ready_keeps_its_own_retryable_error(monkeypatch):
-    _wire_catalog(monkeypatch)
-
-    async def not_ready(_db, **_kwargs):
-        raise TenantCatalogNotReady()
-
-    monkeypatch.setattr(catalog, "require_catalog_ready", not_ready)
-    with pytest.raises(TenantCatalogNotReady):
-        await catalog.list_agent_catalog(_ReadyRegistry())
-    with pytest.raises(TenantCatalogNotReady):
-        await catalog.get_active_agent_config(MAIN_ID, session=object())
-
-
-@pytest.mark.asyncio
 async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(monkeypatch):
-    db = _wire_catalog(monkeypatch)
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     main = AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
     db.rows = [main]
 
