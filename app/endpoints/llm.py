@@ -1687,6 +1687,8 @@ async def set_llm_key_mode(
             request.mode,
             updated_by=current_user.user_id,
         )
+    except ModelAccessReferenced as e:
+        raise _model_access_conflict(e) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return LLMKeyModeResponse(mode=mode)

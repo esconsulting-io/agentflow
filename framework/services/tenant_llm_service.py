@@ -4,7 +4,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Sequence
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from functools import cache
@@ -1087,6 +1087,50 @@ class TenantLLMService:
             default_reflection_model=default_reflection_model,
         )
 
+    async def _get_model_policy_in_session(self, session, policy_state: _TenantModelPolicyState) -> TenantModelPolicy:
+        configs = []
+        if policy_state.mode == "byo":
+            result = await session.execute(
+                sa.select(LLMConfigurationModel).where(
+                    sa.and_(LLMConfigurationModel.is_active, LLMConfigurationModel.deleted_at.is_(None))
+                )
+            )
+            configs = list(result.scalars().all())
+        return self._with_model_availability(
+            self._build_model_policy_from_configs(policy_state.mode, configs),
+            disabled_providers=policy_state.disabled_providers,
+            enabled_models=policy_state.enabled_models,
+            disabled_models=policy_state.disabled_models,
+            enabled_embedding_models=policy_state.enabled_embedding_models,
+        )
+
+    async def validate_agent_model_selection_in_session(self, session, model: str | None) -> None:
+        """Validate a new explicit selection under the removal lock, held until commit.
+
+        Agent writers take this policy lock before agent/resource locks and
+        validate the selection before staging it. Policy writers use the same
+        lock. An inherited/default model adds no explicit reference.
+        """
+        if model is None:
+            return
+        state = await self._lock_model_policy_state_in_session(session)
+        policy = await self._get_model_policy_in_session(session, state)
+        if not policy.is_model_enabled(model):
+            raise ValueError(f"Model {model!r} is not available in this tenant. Select an enabled model.")
+
+    async def _validate_model_policy_transition_in_session(
+        self, session, previous: TenantModelPolicy, following: TenantModelPolicy
+    ) -> None:
+        candidates = previous.enabled_models | previous.allowed_models
+        await self._validate_agent_model_access_in_session(
+            session,
+            removed_models=frozenset(
+                model
+                for model in candidates
+                if previous.is_model_enabled(model) and not following.is_model_enabled(model)
+            ),
+        )
+
     async def _validate_byo_policy_ready_in_session(
         self,
         session,
@@ -1096,19 +1140,12 @@ class TenantLLMService:
         enabled_models: frozenset[str] | None = None,
         disabled_models: frozenset[str] | None = None,
         enabled_embedding_models: frozenset[str] | None = None,
-    ) -> None:
-        result = await session.execute(
-            sa.select(LLMConfigurationModel).where(
-                sa.and_(
-                    LLMConfigurationModel.is_active,
-                    LLMConfigurationModel.deleted_at.is_(None),
-                )
-            )
-        )
-        policy = self._build_model_policy_from_configs("byo", list(result.scalars().all()))
-        self._validate_byo_policy_ready(
-            self._with_model_availability(
-                policy,
+    ) -> TenantModelPolicy:
+        policy = await self._get_model_policy_in_session(
+            session,
+            replace(
+                policy_state,
+                mode="byo",
                 disabled_providers=(
                     disabled_providers if disabled_providers is not None else policy_state.disabled_providers
                 ),
@@ -1119,8 +1156,10 @@ class TenantLLMService:
                     if enabled_embedding_models is not None
                     else policy_state.enabled_embedding_models
                 ),
-            )
+            ),
         )
+        self._validate_byo_policy_ready(policy)
+        return policy
 
     def _validate_byo_policy_ready(self, policy: TenantModelPolicy) -> None:
         if not policy.configured_providers:
@@ -1188,12 +1227,15 @@ class TenantLLMService:
     ) -> None:
         await session.flush()
         try:
-            await self._validate_byo_policy_ready_in_session(session, policy_state=policy_state)
+            following = await self._validate_byo_policy_ready_in_session(session, policy_state=policy_state)
         except ValueError:
             if policy_state.mode == "byo":
                 raise
             return
 
+        if policy_state.mode != "byo":
+            previous = await self._get_model_policy_in_session(session, policy_state)
+            await self._validate_model_policy_transition_in_session(session, previous, following)
         await self._set_tenant_uses_custom_keys_in_session(tenant_id, True, session)
 
     async def get_llm_key_mode(self, tenant_id: str) -> Literal["platform", "byo"]:
@@ -1431,10 +1473,15 @@ class TenantLLMService:
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             if mode == "byo":
-                await self._validate_byo_policy_ready_in_session(
+                following = await self._validate_byo_policy_ready_in_session(
                     session,
                     policy_state=policy_state,
                 )
+            else:
+                following = await self._get_model_policy_in_session(session, replace(policy_state, mode=mode))
+            if policy_state.mode != mode:
+                previous = await self._get_model_policy_in_session(session, policy_state)
+                await self._validate_model_policy_transition_in_session(session, previous, following)
             await session.execute(
                 sa.text(
                     """

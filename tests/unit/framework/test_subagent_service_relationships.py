@@ -359,6 +359,9 @@ class _FakeDB:
     def async_session_factory(self):
         return _SessionContext(self.session)
 
+    async def lock_agent_model_policy_in_session(self, _session):
+        pass  # Policy serialization is covered against real PostgreSQL.
+
     async def get_agent(self, agent_id: str):
         self.get_agent_calls.append(agent_id)
         return self.agents.get(agent_id)

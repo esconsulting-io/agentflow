@@ -43,6 +43,24 @@ created_by_user_id, updated_by_user_id, created_at, updated_at
 
 
 class _AgentCatalogMixin:
+    @staticmethod
+    async def lock_agent_model_policy_in_session(session: AsyncSession) -> None:
+        """Take the policy lock before any agent/resource locks in a selection write."""
+        from framework.services.tenant_llm_service import get_tenant_llm_service
+
+        await get_tenant_llm_service()._lock_model_policy_state_in_session(session)
+
+    @staticmethod
+    async def _validate_agent_model_change_in_session(
+        session: AsyncSession, current: Agent | None, llm_config: dict[str, Any], is_active: bool
+    ) -> None:
+        model = llm_config.get("model")
+        if is_active and (current is None or not bool(current.is_active) or model != current.llm_config.get("model")):
+            # Import at the call boundary: tenant routing also imports this catalog.
+            from framework.services.tenant_llm_service import get_tenant_llm_service
+
+            await get_tenant_llm_service().validate_agent_model_selection_in_session(session, model)
+
     async def remove_main_agent_authoring_assignments(self) -> None:
         """Retire the former authoring grants in one bounded bootstrap transaction."""
         from config.settings import MAIN_AGENT_NAME
@@ -96,6 +114,9 @@ class _AgentCatalogMixin:
     async def create_agent_in_session(self, session: AsyncSession, agent: AgentConfig) -> Agent:
         agent_name = _validate_agent_name(agent.name)
         await self._assert_agent_name_available(session, name=agent_name)
+        await self.lock_agent_model_policy_in_session(session)
+        await acquire_locks(session, [agent_lock_key(agent.id)])
+        await self._validate_agent_model_change_in_session(session, None, agent.llm_config, agent.is_active)
         db_agent = Agent(
             id=agent.id,
             name=agent_name,
@@ -173,6 +194,8 @@ class _AgentCatalogMixin:
     async def _update_agent_in_session(
         self, session: AsyncSession, agent_id: str, updates: dict[str, Any]
     ) -> Agent | None:
+        if "llm_config" in updates or updates.get("is_active") is True:
+            await self.lock_agent_model_policy_in_session(session)
         await acquire_locks(session, [agent_lock_key(agent_id)])
         db_agent = await session.get(Agent, agent_id)
         if not db_agent:
@@ -182,6 +205,12 @@ class _AgentCatalogMixin:
             updates["name"] = agent_name
             if agent_name.lower() != (db_agent.name or "").lower():
                 await self._assert_agent_name_available(session, name=agent_name, exclude_agent_id=agent_id)
+        await self._validate_agent_model_change_in_session(
+            session,
+            db_agent,
+            updates.get("llm_config", db_agent.llm_config),
+            updates.get("is_active", db_agent.is_active),
+        )
         self._apply_updates(db_agent, updates)
         db_agent.updated_at = utc_now_naive()
         return db_agent
@@ -488,6 +517,7 @@ class _AgentCatalogMixin:
 
         try:
             async with self.async_session_factory() as session:
+                await self.lock_agent_model_policy_in_session(session)
                 db_agent = None
 
                 # Try to find existing agent by ID first, then by name
@@ -504,6 +534,7 @@ class _AgentCatalogMixin:
 
                 if db_agent:
                     await acquire_locks(session, [agent_lock_key(str(db_agent.id))])
+                    await session.refresh(db_agent)
                     requested_name = agent_data.get("name")
                     if requested_name is not None:
                         agent_name = _validate_agent_name(requested_name)
@@ -515,6 +546,12 @@ class _AgentCatalogMixin:
                                 exclude_agent_id=str(db_agent.id),
                             )
 
+                    await self._validate_agent_model_change_in_session(
+                        session,
+                        db_agent,
+                        agent_data["llm_config"] if agent_data.get("llm_config") is not None else db_agent.llm_config,
+                        agent_data["is_active"] if agent_data.get("is_active") is not None else db_agent.is_active,
+                    )
                     # Update existing agent
                     self._apply_updates(
                         db_agent,
@@ -560,6 +597,9 @@ class _AgentCatalogMixin:
                         created_at=now,
                         updated_at=now,
                         is_active=agent_data.get("is_active", True),
+                    )
+                    await self._validate_agent_model_change_in_session(
+                        session, None, db_agent.llm_config, db_agent.is_active
                     )
                     session.add(db_agent)
                     logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.id})")

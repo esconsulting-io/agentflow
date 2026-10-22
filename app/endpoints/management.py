@@ -1185,6 +1185,8 @@ async def _apply_agent_config_updates(
 
     async with db.async_session_factory() as session:
         resolved_tool_ids: list[str] | None = None
+        if "llm_config" in updates or updates.get("is_active") is True:
+            await db.lock_agent_model_policy_in_session(session)
         preserve_existing_tool_sources = False
         if new_kb_ids is not None:
             try:

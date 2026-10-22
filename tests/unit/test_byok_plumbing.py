@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.context.tool_context import clear_context, current_tenant_id
 from framework.llm.litellm_service import ProviderChargePlan, _BudgetReservationBundle
 from framework.llm.utils import extract_provider
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, _TenantModelPolicyState
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -1131,7 +1131,7 @@ class TestKeyCaching:
         service._get_encryption = MagicMock()
         service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
         service._lock_model_policy_state_in_session = AsyncMock(
-            return_value=SimpleNamespace(
+            return_value=_TenantModelPolicyState(
                 mode="platform",
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),

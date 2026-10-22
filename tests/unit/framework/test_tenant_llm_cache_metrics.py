@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from framework.services.tenant_llm_service import TenantLLMService, _emit_cache_metric
+from framework.services.tenant_llm_service import TenantLLMService, _emit_cache_metric, _TenantModelPolicyState
 
 pytestmark = pytest.mark.unit
 
@@ -171,7 +171,7 @@ async def test_update_model_preferences_filters_to_active_configuration():
 
     svc._database_for_tenant = _fake_database_for_tenant  # type: ignore[method-assign]
     svc._lock_model_policy_state_in_session = AsyncMock(
-        return_value=SimpleNamespace(
+        return_value=_TenantModelPolicyState(
             mode="platform",
             disabled_providers=frozenset(),
             enabled_models=frozenset(),

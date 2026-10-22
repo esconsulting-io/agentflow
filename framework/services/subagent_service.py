@@ -520,6 +520,7 @@ class SubAgentService:
             block_ids = default_prompt_block_ids(prompt_catalog)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
         async with db.async_session_factory() as session:
+            await db.lock_agent_model_policy_in_session(session)
             validated_kb_ids = await validate_knowledge_base_ids(
                 db,
                 validated_kb_ids,
@@ -720,6 +721,8 @@ class SubAgentService:
             updates["metadata"] = current_metadata
 
         async with db.async_session_factory() as session:
+            if "llm_config" in updates or updates.get("is_active") is True:
+                await db.lock_agent_model_policy_in_session(session)
             if kb_update_requested:
                 new_kb_ids = await validate_knowledge_base_ids(
                     db,

@@ -1277,7 +1277,7 @@ def test_set_llm_model_availability_returns_unavailable_model_validation_error(m
     assert response.json() == {"detail": f"Unavailable enabled model id: {unavailable_model!r}"}
 
 
-@pytest.mark.parametrize("operation", ["availability", "delete", "save"])
+@pytest.mark.parametrize("operation", ["availability", "delete", "save", "mode"])
 def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, operation):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
@@ -1285,6 +1285,7 @@ def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, oper
     error = ModelAccessReferenced([("agent-a", "Support", "openai/gpt-5.4")])
     service = AsyncMock()
     service.set_model_availability.side_effect = error
+    service.set_llm_key_mode.side_effect = error
     service.delete_tenant_key.side_effect = error
     service.get_tenant_configurations.return_value = [SimpleNamespace(provider="openai")]
     service.update_model_preferences.side_effect = error
@@ -1294,6 +1295,8 @@ def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, oper
         response = client.put("/llm/config/availability", json={"disabled_providers": [], "enabled_models": []})
     elif operation == "delete":
         response = client.delete("/llm/config/00000000-0000-4000-8000-000000000001")
+    elif operation == "mode":
+        response = client.put("/llm/config/mode", json={"mode": "byo"})
     else:
         response = client.post("/llm/config", json={"provider": "openai", "allowed_models": []})
 
