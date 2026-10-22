@@ -24,7 +24,7 @@ from app.endpoints.usage import (
     _usage_user_id,
     get_usage_metrics,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database import DatabaseInterface
 from framework.database.migration_models import ConversationPart
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
@@ -403,7 +403,7 @@ async def test_usage_metrics_http_request_releases_sessions_when_stopped(
     monkeypatch.setattr(usage_endpoint, "get_database", get_db)
     app = FastAPI()
     app.include_router(usage_endpoint.router, prefix="/api/v1")
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app.dependency_overrides[usage_endpoint._resolve_scoped_budget_principal] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|admin"), email="admin@example.com", tenant_name="tenant"
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
