@@ -80,6 +80,8 @@ def test_migration_moves_status_without_changing_other_config_and_is_idempotent(
     assert first[equivalent] == {"source_config": {"processing_status": "ready", "website": {"max_crawl_pages": 25}}}
     migration.upgrade()
     assert dict(connection.execute(sa.text("SELECT id, config FROM knowledge_bases")).all()) == first
+    migration.downgrade()
+    assert dict(connection.execute(sa.text("SELECT id, config FROM knowledge_bases")).all()) == first
 
 
 def test_conflicting_status_aborts_without_partially_migrating_rows(migration_connection):

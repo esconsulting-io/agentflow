@@ -85,4 +85,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError("KB processing status storage is irreversible; use a canonical-storage-compatible runtime")
+    # This data conversion is permanent. Unrelated schema downgrades may proceed,
+    # but must not recreate the old field or discard recorded processing outcomes.
+    # A runtime rollback still requires a canonical-storage-compatible build.
+    pass
