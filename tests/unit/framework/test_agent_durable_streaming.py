@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import enum
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -2349,11 +2350,13 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repair_succeeds", [True, False])
 @pytest.mark.parametrize("mixed_tool_call", [False, True])
+@pytest.mark.parametrize("forced_final", [False, True])
 async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_or_stops_without_exposing_error(
-    monkeypatch, repair_succeeds, mixed_tool_call
+    monkeypatch, repair_succeeds, mixed_tool_call, forced_final
 ):
     import json
 
+    from framework.agents.response_chain import ResponseChainManager
     from framework.artifacts.specs import normalize_artifact_content
 
     bad = {
@@ -2376,12 +2379,20 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     }
     requests = []
     saved = []
+    rows = {}
+    persisted_response_ids = []
+    prefix = "The chart was successfully created and saved. "
 
     async def create_response(**kwargs):
-        requests.append([dict(message) for message in kwargs["messages"]])
+        requests.append(copy.deepcopy(kwargs))
+        kwargs["response_metadata"]["response_id"] = f"resp_attempt_{len(requests)}"
         content = good if repair_succeeds and len(requests) > 1 else bad
 
         async def stream():
+            if len(requests) == 1:
+                yield _content_chunk(f"<draft_artifact_renderer>{json.dumps(good)}</draft_artifact_renderer>")
+            if content is bad:
+                yield _content_chunk(prefix)
             yield _content_chunk(f"<draft_artifact_renderer>{json.dumps(content)}</draft_artifact_renderer>")
             yield _content_chunk("Ready to save!" if content is bad else "")
             if content is bad and mixed_tool_call:
@@ -2392,12 +2403,36 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     async def save(**kwargs):
         content = normalize_artifact_content(kwargs["artifact_type"], kwargs["content"])
         saved.append(content)
-        return SimpleNamespace(id="art_repaired", artifact_type="draft_artifact_renderer", content=content, state={})
+        artifact_id = "art_committed" if len(saved) == 1 else "art_repaired"
+        return SimpleNamespace(id=artifact_id, artifact_type="draft_artifact_renderer", content=content, state={})
+
+    async def begin(**data):
+        rows[data["part_id"]] = {**data, "replaced": False}
+
+    async def outbox(_handler, data):
+        await begin(**data)
+
+    async def checkpoint(**data):
+        rows[data["part_id"]].update(data)
+
+    async def supersede(part_id):
+        rows[part_id]["replaced"] = True
+
+    async def persist_response_id(_conversation_id, response_id, *_args):
+        persisted_response_ids.append(response_id)
+
+    async def clear_response_id(_conversation_id):
+        persisted_response_ids.append(None)
 
     monkeypatch.setattr("framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context", save)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.supersede_assistant_message_state", supersede)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", outbox)
+    monkeypatch.setattr("framework.agents.response_chain.ConversationService.set_last_response_id", persist_response_id)
+    monkeypatch.setattr("framework.agents.response_chain.ConversationService.clear_last_response_id", clear_response_id)
+    retire_artifacts = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.supersede_streamed_artifacts", retire_artifacts)
     agent = Agent(name="RepairAgent", llm_service=SimpleNamespace(create_response=create_response))
     dispatched_calls = []
 
@@ -2409,41 +2444,91 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     monkeypatch.setattr(agent, "_dispatch_tool_calls", dispatch)
     monkeypatch.setattr(agent, "_record_agent_reasoning_segment_safe", AsyncMock())
     monkeypatch.setattr(agent, "_complete_or_record_turn_text", AsyncMock())
-    context = ExecutionContext(
-        call_id="call_repair",
-        root_call_id="call_repair",
-        conversation_id="conv_repair",
-        conversation_history=[{"role": "user", "content": "Create the region dashboard."}],
-    )
     run_state = _run_state_for_finish_reason()
     run_state.allowed_artifact_types = {"draft_artifact_renderer"}
-    events = []
+    run_state.tools = [{"type": "function", "function": {"name": "send_message", "parameters": {"type": "object"}}}]
     outcome = None
-    for _attempt in range(4):
-        async for event, result in agent._run_turn(
-            context=context, run_state=run_state, conversation_part_ids_appended_as_continuations=set()
-        ):
-            if event is not None:
-                events.append(event)
-            if result is not None:
-                outcome = result
-        if outcome != TurnOutcome.CONTINUE:
-            break
+
+    async def run_turns(_input, context, **_kwargs):
+        nonlocal outcome
+        run_state.response_chain = ResponseChainManager(context, "openai", model="openai/gpt-5.4")
+        await run_state.response_chain.record({"response_id": "resp_prior_valid"})
+        if forced_final:
+            async for event in agent._run_forced_final_turn(context=context, run_state=run_state):
+                yield event
+        else:
+            for _attempt in range(4):
+                async for event, result in agent._run_turn(
+                    context=context, run_state=run_state, conversation_part_ids_appended_as_continuations=set()
+                ):
+                    if event is not None:
+                        yield event
+                    if result is not None:
+                        outcome = result
+                if outcome != TurnOutcome.CONTINUE:
+                    break
+        await run_state.response_chain.drain_persistence()
+
+    monkeypatch.setattr(agent, "_do", run_turns)
+    events = [
+        event
+        async for event in agent.run(
+            "Create the region dashboard.",
+            call_id="call_repair",
+            conversation_id="conv_repair",
+            conversation_history=[{"role": "user", "content": "Create the region dashboard."}],
+            verbose=True,
+        )
+    ]
+    await run_state.response_chain.drain_persistence()
     assert dispatched_calls == []
-    assert outcome == (TurnOutcome.COMPLETED if repair_succeeds else TurnOutcome.FAIL)
+    if not forced_final and repair_succeeds:
+        assert outcome == TurnOutcome.COMPLETED
     assert len(requests) == (2 if repair_succeeds else 3)
-    private_feedback = "\n".join(str(message.get("content", "")) for message in requests[1])
+    private_feedback = "\n".join(str(message.get("content", "")) for message in requests[1]["messages"])
     assert "Filter requires child components" in private_feedback
     visible = "\n".join(str(event.content) for event in events if event.type in {EventType.DELTA, EventType.ERROR})
     assert "Filter requires child components" not in visible
     assert "Failed to persist" not in visible
     assert "Ready to save!" not in visible
     assert "<draft_artifact_renderer>" not in visible
+    rejected_rows = [row for row in rows.values() if prefix in row["content"]]
+    assert len(rejected_rows) == (1 if repair_succeeds else 3)
+    assert all(row["replaced"] for row in rejected_rows)
+
+    async def public_stream():
+        for event in events:
+            yield event
+
+    public_events = await collect_events_to_json(public_stream())
+    discards = [event for event in public_events if event["metadata"].get("result_segment_discard")]
+    assert len(discards) == len(rejected_rows)
+    assert all(event["metadata"]["result_segment_discard"] == "call_repair" for event in discards)
+    assert all(event["metadata"]["result_segment_start_seq"] < event["seq"] for event in discards)
+    assert [event["metadata"]["result_segment_characters"] for event in discards] == [
+        len(row["content"]) for row in rejected_rows
+    ]
+    retire_artifacts.assert_not_awaited()
+    assert "resp_attempt_1" not in persisted_response_ids
+    for request in requests[1:]:
+        assert "previous_response_id" not in request["response_metadata"]
+        response_input = LiteLLMService._messages_to_responses_input(request["messages"], model="openai/gpt-5.4")
+        assert not any(item.get("type") in {"function_call", "function_call_output"} for item in response_input)
+    terminal_events = [event for event in events if event.type == EventType.END and event.call_id == "call_repair"]
+    assert all(prefix not in str(event.content) for event in terminal_events)
     if repair_succeeds:
-        assert saved == [good]
+        assert saved == [good, good]
         assert '<artifact-marker type="draft_artifact_renderer" id="art_repaired"' in visible
+        assert len(terminal_events) == 1
+        assert (
+            terminal_events[0]
+            .content["result"]
+            .startswith('<artifact-marker type="draft_artifact_renderer" id="art_repaired"')
+        )
+        assert persisted_response_ids[-1] == "resp_attempt_2"
     else:
-        assert saved == []
+        assert saved == [good]
+        assert persisted_response_ids[-1] is None
         errors = [event for event in events if event.type == EventType.ERROR]
         assert [event.content["error_type"] for event in errors] == ["GeneratedContentValidationError"]
         assert errors[0].content["error_message"] == (
