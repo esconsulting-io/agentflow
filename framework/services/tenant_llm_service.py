@@ -220,6 +220,7 @@ class ModelAccessReferenced(ValueError):
     """Model access cannot be removed while active agents select it."""
 
     def __init__(self, references: list[tuple[str, str, str]]) -> None:
+        self.agents = [{"id": agent_id, "name": name} for agent_id, name, _ in references]
         self.agent_ids = sorted({agent_id for agent_id, _, _ in references})
         self.model_ids = sorted({model for _, _, model in references})
         agents = ", ".join(f"{name} ({agent_id})" for agent_id, name, _ in references)

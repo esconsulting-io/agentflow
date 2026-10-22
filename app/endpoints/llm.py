@@ -1897,7 +1897,13 @@ async def delete_llm_configuration(
 def _model_access_conflict(error: ModelAccessReferenced) -> HTTPException:
     return HTTPException(
         status_code=409,
-        detail={"message": str(error), "agent_ids": error.agent_ids, "model_ids": error.model_ids},
+        detail={
+            "code": "model_access_referenced",
+            "message": str(error),
+            "agent_ids": error.agent_ids,
+            "agents": error.agents,
+            "model_ids": error.model_ids,
+        },
     )
 
 

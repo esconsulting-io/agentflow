@@ -1300,8 +1300,10 @@ def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, oper
     assert response.status_code == 409
     assert response.json() == {
         "detail": {
+            "code": "model_access_referenced",
             "message": str(error),
             "agent_ids": ["agent-a"],
+            "agents": [{"id": "agent-a", "name": "Support"}],
             "model_ids": ["openai/gpt-5.4"],
         }
     }
