@@ -25,12 +25,17 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 Tables: `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />` — single quotes, self-closing
 Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
-Charts — all values are **comma-separated inline data** (not column names):
+Line, bar, donut, and sparkline charts use **comma-separated inline data** (not column names):
 - `<line_chart title="Signups by Month" x="Jan,Feb,Mar,Apr" y="120,185,210,240" />`
 - `<bar_chart title="Items by Status" x="Open,In Progress,Blocked,Done" y="12,8,5,3" />`
 - `<donut_chart title="Tasks by Priority" labels="High,Medium,Low" values="45,30,25" />`
 - `<sparkline title="Daily trend" values="3,5,4,7,6,8" />`
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` is optional on every chart tag: add a concise heading when useful, or omit it when the surrounding text already provides the context. Labels and numbers must not contain commas, apostrophes, or quotes — rewrite the label without them ("Acme Inc") and use plain digits ("1234"). If a value cannot be rewritten safely, use a `<table>` instead.
+Scatterplots and heatmaps use the same JSON rows and series metadata as native artifact charts:
+- `<scatter_chart title="Response time vs load" label_key="x" rows='[{"x":1,"latency":12},{"x":2,"latency":18}]' series='[{"key":"latency","label":"Latency (ms)"}]' />`
+- `<heatmap_chart title="Requests by day and channel" rows='[{"label":"Mon","email":12,"chat":8},{"label":"Tue","email":18,"chat":15}]' series='[{"key":"email","label":"Email"},{"key":"chat","label":"Chat"}]' />`
+`rows` and `series` must be complete JSON arrays. Series require exactly `key` and `label`; each row must contain every series key with a finite number. `label_key` defaults to `label`: scatter x values must be numbers, heatmap labels must be strings. Preserve labels and values; do not replace missing values with zero. XML-escape attribute delimiters (for example `&apos;` inside a single-quoted attribute). Use native chart tags, not HTML, images, or code fences.
+
 YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." thumbnail="URL" />`
 The UI renders this as an embedded video player the user can watch directly in the chat — always use this tag instead of pasting YouTube URLs. Required: videoId. Optional: title, channel, thumbnail. Wrap multiple in `<gallery>` for a grid layout.
 
