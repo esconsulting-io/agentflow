@@ -30,17 +30,18 @@ def scope_usage_metrics_queries(
         llm_usage_events AS NOT MATERIALIZED (
             SELECT * FROM reporting_ledger_source WHERE TRUE {predicate}
         ),
+        legacy_conversation_ownership AS MATERIALIZED (
+            SELECT conversation_id
+            FROM reporting_ledger_source
+            WHERE conversation_id IS NOT NULL
+            GROUP BY conversation_id
+            HAVING bool_and(COALESCE((TRUE {predicate}), FALSE))
+        ),
         conversations AS NOT MATERIALIZED (
-            SELECT * FROM conversations c
+            SELECT c.* FROM conversations c
+            LEFT JOIN legacy_conversation_ownership ownership ON ownership.conversation_id = c.id
             WHERE c.scope_partition_key = ANY(CAST(:conversation_partitions AS text[]))
-               OR (c.scope_partition_key IS NULL AND EXISTS (
-                   SELECT 1 FROM llm_usage_events e WHERE e.conversation_id = c.id
-               ) AND NOT EXISTS (
-                   SELECT 1 FROM reporting_ledger_source other
-                   WHERE other.conversation_id = c.id AND NOT EXISTS (
-                       SELECT 1 FROM llm_usage_events visible WHERE visible.id = other.id
-                   )
-               ))
+               OR (c.scope_partition_key IS NULL AND ownership.conversation_id IS NOT NULL)
         ),
         conversation_parts AS NOT MATERIALIZED (
             SELECT * FROM conversation_parts
