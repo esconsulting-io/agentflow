@@ -14,6 +14,7 @@ from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
+from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.context.tool_context import get_auth_principal
@@ -25,7 +26,8 @@ from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments, session_scope
+from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.skills import count_skills_by_agent_ids
 from framework.utils.icon_resolver import get_icon_metadata
@@ -44,6 +46,22 @@ class AgentCatalogEntry:
     @property
     def name(self) -> str:
         return self.config.name
+
+    @property
+    def description(self) -> str:
+        return self.config.description or getattr(self.implementation, "description", f"Executable: {self.name}")
+
+    @property
+    def label(self) -> str | None:
+        return self.config.label or getattr(self.implementation, "label", None)
+
+    @property
+    def icon(self) -> str | None:
+        return self.config.icon or getattr(self.implementation, "_default_icon", None)
+
+    @property
+    def icon_type(self) -> str:
+        return getattr(self.implementation, "icon_type", "heroicon")
 
     @property
     def _db_agent_id(self) -> str | None:
@@ -134,8 +152,71 @@ async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession
         ) from exc
 
 
+async def get_active_sub_agent_catalog_entry(
+    parent_id: str, child_id: str, *, session: AsyncSession | None = None
+) -> AgentCatalogEntry:
+    """Admin metadata target: active assigned child (by id or name), or a parentless non-main agent."""
+    try:
+        validated_child_id = validate_exact_non_empty_string(child_id, "subagent_id", required=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Sub-agent ID is required") from None
+    assert validated_child_id is not None
+    not_found = HTTPException(status_code=404, detail=f"Sub-agent '{validated_child_id}' not found")
+    try:
+        db = await get_database()
+        async with session_scope(db, session) as scoped:
+            parent = await get_active_agent_catalog_entry(parent_id, session=scoped)
+            assert parent.config.id is not None
+            child = await db.get_agent(validated_child_id, session=scoped)
+            if child is None:
+                # The runtime lookup these routes used also resolved an assigned child by its
+                # registered name. Only an id miss pays this read; an assigned child needs no
+                # further ownership check.
+                child = await db.get_active_child_agent_by_name(parent.config.id, validated_child_id, session=scoped)
+                if child is None:
+                    raise not_found
+            else:
+                if not child.is_active:
+                    raise not_found
+                parents = await SubAgentService.list_active_parent_ids_by_child([validated_child_id], session=scoped)
+                child_parents = parents.get(validated_child_id, [])
+                if parent.config.id not in child_parents and (is_main_agent(child) or child_parents):
+                    raise not_found
+        return _require_agent_access(agent_catalog_entry(child))
+    except AgentRegistryUnavailable:
+        raise
+    except (*DATABASE_UNAVAILABLE_ERRORS, ValueError) as exc:
+        # Same contract as the runtime lookup: an unreadable or invalid child is 503, not 500.
+        raise AgentRegistryUnavailable(
+            "Agent registry could not load the requested sub-agent.",
+            operation="get_sub_agent_by_id",
+            agent_id=validated_child_id,
+        ) from exc
+
+
 async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
     return (await get_active_agent_catalog_entry(agent_id, session=session)).config
+
+
+@asynccontextmanager
+async def agent_metadata_lease(db: Any, agent_id: str) -> AsyncIterator[AsyncSession]:
+    """Hold one metadata lease and report its failures as the registry lookup did.
+
+    The reads that follow the identity lookup on the same lease (assignments,
+    relationships, overrides) used to run inside the registry build, which
+    reported database and invariant failures as a retryable 503.
+    """
+    try:
+        async with agent_metadata_read_session(db, agent_id=agent_id) as session:
+            yield session
+    except AgentRegistryUnavailable:
+        raise
+    except ValueError as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not build the requested agent.",
+            operation="get_agent_by_id",
+            agent_id=agent_id,
+        ) from exc
 
 
 async def _authority_by_agent(read: Any, db: Any, agent_ids: list[str], session: AsyncSession) -> dict[str, Any]:

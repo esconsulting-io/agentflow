@@ -6,7 +6,7 @@ from fastapi import HTTPException, Request
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, prompts, skills
+from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, management, prompts, skills
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.database.connection import get_current_tenant, get_database
@@ -81,7 +81,7 @@ async def test_settings_reads_are_independent_of_execution_graph(processing_tena
         raise AssertionError("A settings read constructed an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    for module in (artifact_types, skills, knowledge_bases_catalog, agent_guardrails, prompts):
+    for module in (artifact_types, skills, knowledge_bases_catalog, agent_guardrails, prompts, management):
         monkeypatch.setattr(module, "get_agent_by_id", forbidden)
     engine = db.engine.sync_engine
     sql, leases = [], []
@@ -108,6 +108,30 @@ async def test_settings_reads_are_independent_of_execution_graph(processing_tena
             assert all("system_catalog_state" not in statement for statement in sql)
             assert engine.pool.checkedout() == 0
             return result
+
+        info = await measure(lambda: management.get_agent_info(id=ids[0], current_user=user), 5, 1)
+        assert info.id == ids[0] and info.name == f"SettingsRead{ids[0][:8]}0"
+        assert info.tool_count == 0 and info.sub_agent_count == size - 1
+        detail = await measure(lambda: management.get_agent_config(id=ids[0], current_user=user), 8, 1)
+        assert detail.name == info.name and detail.sub_agent_count == info.sub_agent_count
+        assert detail.tool_ids == [] and detail.tool_count == 0
+        assert set(detail.kb_ids) == {str(id) for id in resource_ids}
+        assert set(detail.skill_ids) == {str(id) for id in resource_ids}
+        assert set(detail.artifact_ids) == {str(id) for id in resource_ids}
+        assert detail.guardrail_ids == [definition.slug]
+
+        if size > 1:
+
+            async def available_child(child_name, *, parent_agent_name):
+                assert parent_agent_name == info.name
+                assert engine.pool.checkedout() == 0
+                return child_name != f"SettingsRead{ids[0][:8]}{size - 1}"
+
+            with monkeypatch.context() as gating:
+                gating.setattr(management, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+                gating.setattr(management, "agent_available_for_integrations", available_child)
+                gated = await management.get_agent_info(id=ids[0], current_user=user)
+                assert gated.sub_agent_count == size - 2
 
         artifacts = await measure(lambda: artifact_types.get_agent_artifacts(id=ids[0], current_user=user), 4, 1)
         assert {item["id"] for item in artifacts} == {str(id) for id in resource_ids}
@@ -146,6 +170,10 @@ async def test_settings_reads_are_independent_of_execution_graph(processing_tena
         with pytest.raises(HTTPException) as error:
             await skills.get_agent_skills(id=ids[0], current_user=user)
         assert error.value.status_code == 404
+        for call in (management.get_agent_info, management.get_agent_config):
+            with pytest.raises(HTTPException) as detail_error:
+                await call(id=ids[0], current_user=user)
+            assert detail_error.value.status_code == 404
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
