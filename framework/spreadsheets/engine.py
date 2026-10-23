@@ -49,8 +49,11 @@ async def prepare_spreadsheet(content: dict) -> dict:
             ) from exc
     if process.returncode != 0:
         raise SpreadsheetCalculationError("Calculation could not finish within its resource limits.")
-    result = json.loads(stdout)
-    if "error" in result:
-        raise SpreadsheetCalculationError(result["error"])
-    snapshot = CalculationSnapshot.model_validate(result)
+    try:
+        result = json.loads(stdout)
+        if isinstance(result, dict) and isinstance(result.get("error"), str) and result["error"]:
+            raise SpreadsheetCalculationError(result["error"])
+        snapshot = CalculationSnapshot.model_validate(result)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValidationError) as exc:
+        raise SpreadsheetCalculationError("Calculation returned invalid results. Please retry.") from exc
     return {**workbook.model_dump(mode="json"), "calculation": snapshot.model_dump(mode="json")}
