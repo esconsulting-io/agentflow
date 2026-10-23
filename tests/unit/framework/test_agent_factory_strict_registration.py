@@ -8,11 +8,26 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_build_snapshot import AgentBuildSnapshot
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.tool import Tool
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _execution_catalog(monkeypatch):
+    async def snapshot(db, root_id, **_kwargs):
+        from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+
+        config = await db.get_agent(root_id)
+        assignments = await get_active_agent_tool_assignments(db, [root_id]) if isinstance(config, AgentConfig) else {}
+        return AgentBuildSnapshot(
+            {root_id: config}, assignments, {root_id: ()}, {root_id: []}, {}, {root_id: []}, {root_id: {}}
+        )
+
+    monkeypatch.setattr("framework.agents.agent_factory.load_agent_build_snapshot", snapshot)
 
 
 class FactoryGateAgent(Agent):
@@ -159,7 +174,7 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
@@ -231,7 +246,7 @@ async def test_create_from_db_keeps_enabled_capability_internal_without_tenant_a
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
@@ -460,7 +475,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
