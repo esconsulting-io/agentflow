@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from framework.artifacts.json_contract import canonical_json_bytes
+
 
 class ViewTarget(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -41,6 +43,12 @@ class ViewOutcome(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["applied", "unavailable", "superseded", "failed"]
     observed: dict[str, JsonValue] = Field(default_factory=dict, max_length=16)
+
+    @model_validator(mode="after")
+    def bounded_observation(self) -> "ViewOutcome":
+        if len(canonical_json_bytes(self.observed)) > 16 * 1024:
+            raise ValueError("Observed artifact view state exceeds 16 KiB.")
+        return self
 
 
 class ViewReceipt(BaseModel):

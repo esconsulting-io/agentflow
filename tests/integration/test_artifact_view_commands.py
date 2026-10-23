@@ -140,6 +140,7 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     )
     storage = SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))
     monkeypatch.setattr(module, "get_database", AsyncMock(return_value=storage))
+    monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=storage))
     monkeypatch.setattr(view_controls, "get_database", AsyncMock(return_value=storage))
     monkeypatch.setattr(view_controls, "list_artifacts", AsyncMock(return_value=[spec]))
     monkeypatch.setattr(module.ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
