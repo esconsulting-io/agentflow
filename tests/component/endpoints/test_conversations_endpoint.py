@@ -8,6 +8,7 @@ with mocked ConversationService and database dependencies.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -55,6 +56,17 @@ pytestmark = [
 
 def _agent_lab_metadata(record_type: str, **payload):
     return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: record_type, **payload}}
+
+
+@pytest.fixture(autouse=True)
+def _mock_read_session_owner(monkeypatch):
+    @asynccontextmanager
+    async def session_factory():
+        yield AsyncMock()
+
+    monkeypatch.setattr(
+        conversations, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -541,6 +553,7 @@ def test_list_all_conversations_returns_paginated_results():
         access_level=None,
         unread=None,
         viewer_user_id=canonical_test_user_id("auth0|user_test"),
+        session=ANY,
     )
     count_conversations.assert_awaited_once_with(
         user_id=canonical_test_user_id("auth0|user_test"),
@@ -555,6 +568,7 @@ def test_list_all_conversations_returns_paginated_results():
         access_level=None,
         unread=None,
         viewer_user_id=canonical_test_user_id("auth0|user_test"),
+        session=ANY,
     )
 
 
@@ -653,6 +667,7 @@ def test_count_conversation_inbox_route_returns_aggregate_counts():
         access_level="viewer",
         unread=None,
         viewer_user_id=canonical_test_user_id("auth0|user_test"),
+        session=ANY,
     )
 
 
@@ -756,7 +771,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
         ) as mock_count,
         patch.object(
             conversations,
-            "get_agent_by_id",
+            "get_active_agent_catalog_entry",
             new=AsyncMock(return_value=SimpleNamespace(id="agent_1")),
         ) as mock_get_agent,
     ):
@@ -787,6 +802,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
         "relationship": "workflow",
     }
     expected_filters = {
+        "session": ANY,
         "user_id": None,
         "owner_user_id": None,
         "agent_id": "agent_1",
@@ -802,7 +818,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
     }
     assert mock_list.await_args.kwargs == {**expected_filters, "limit": 1, "offset": 0}
     assert mock_count.await_args.kwargs == expected_filters
-    mock_get_agent.assert_awaited_once_with("agent_1")
+    mock_get_agent.assert_awaited_once_with("agent_1", session=ANY)
 
 
 def test_list_tenant_scope_conversations_supports_admin_review_filters_and_summary():
@@ -826,7 +842,7 @@ def test_list_tenant_scope_conversations_supports_admin_review_filters_and_summa
         ) as mock_count,
         patch.object(
             conversations,
-            "get_agent_by_id",
+            "get_active_agent_catalog_entry",
             new=AsyncMock(return_value=SimpleNamespace(id="agent_review")),
         ),
     ):

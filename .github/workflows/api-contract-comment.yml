@@ -5,7 +5,7 @@ on:
     # Must match api-contract-impact.yml. This job waits for that workflow's run,
     # so on a PR it never triggers for — a stacked PR onto a feature branch — the
     # wait can only ever time out and fail.
-    branches: [main, dev]
+    branches: [main, dev, "codex/**"]
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
