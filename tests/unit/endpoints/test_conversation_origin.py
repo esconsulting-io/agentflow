@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -12,6 +13,19 @@ import app.endpoints.conversations as conversations_endpoint
 from app.endpoints.conversations import ConversationCreateRequest
 from app.endpoints.execution import _conversation_creation_payload_from_request
 from app.endpoints.shared import BaseAgentRequest, ConversationAccessPolicy, conversation_access_policy_to_grants
+
+
+@pytest.fixture(autouse=True)
+def isolated_conversation_read_session(monkeypatch):
+    @asynccontextmanager
+    async def session_factory():
+        yield AsyncMock()
+
+    monkeypatch.setattr(
+        conversations_endpoint,
+        "get_database",
+        AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory)),
+    )
 
 
 def test_creation_payload_uses_explicit_origin_columns() -> None:
@@ -205,10 +219,10 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
 
 @pytest.mark.asyncio
 async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> None:
-    get_agent_by_id = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
+    get_active_agent_catalog_entry = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
     list_conversations = AsyncMock(return_value=[])
     count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
+    monkeypatch.setattr(conversations_endpoint, "get_active_agent_catalog_entry", get_active_agent_catalog_entry)
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
@@ -230,7 +244,7 @@ async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> 
         unread=None,
     )
 
-    get_agent_by_id.assert_awaited_once_with("agent-db-id")
+    get_active_agent_catalog_entry.assert_awaited_once_with("agent-db-id", session=ANY)
     assert list_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
     assert count_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
     assert response.total == 0
@@ -352,6 +366,7 @@ async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -
         access_level="owner",
         unread=None,
         viewer_user_id="auth0|alice",
+        session=ANY,
     )
 
 
@@ -491,6 +506,7 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
         access_level=None,
         unread=None,
         viewer_user_id="auth0|alice",
+        session=ANY,
     )
 
 
@@ -561,10 +577,10 @@ async def test_list_all_conversations_rejects_invalid_excluded_origin_type(monke
 
 @pytest.mark.asyncio
 async def test_agent_conversation_list_validates_agent_id_filter(monkeypatch) -> None:
-    get_agent_by_id = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
+    get_active_agent_catalog_entry = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
     list_conversations = AsyncMock(return_value=[])
     count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
+    monkeypatch.setattr(conversations_endpoint, "get_active_agent_catalog_entry", get_active_agent_catalog_entry)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
 
@@ -577,7 +593,7 @@ async def test_agent_conversation_list_validates_agent_id_filter(monkeypatch) ->
         attention_status=None,
     )
 
-    get_agent_by_id.assert_awaited_once_with("agent-db-id")
+    get_active_agent_catalog_entry.assert_awaited_once_with("agent-db-id", session=ANY)
     assert list_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
     assert count_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
     assert response.total == 0
