@@ -16,6 +16,7 @@ import hashlib
 import json
 import time
 from typing import Any, NamedTuple, Protocol
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
@@ -91,6 +92,8 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
+from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
@@ -2371,6 +2374,9 @@ _OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
 # retention), so a repeat warm inside 90% of that window only bills the prefix
 # again. Every provider hit also refreshes that lifetime.
 _PREWARM_CLAIM_SECONDS = 270
+# Limit speculative backend preparation independently of real chat admission.
+_PREWARM_PREPARATION_LIMIT = 2
+_prewarm_preparation_gates: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
 
 
 async def _build_prewarm_request_context(
@@ -2454,6 +2460,21 @@ async def prewarm_agent_cache(
         required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
         detail="Machine token is missing required scope for agent chat execution.",
     )
+    loop = asyncio.get_running_loop()
+    gate = _prewarm_preparation_gates.setdefault(loop, asyncio.Semaphore(_PREWARM_PREPARATION_LIMIT))
+    async with gate:
+        return await _prewarm_agent_cache_impl(
+            http_request=http_request, id=id, current_user=current_user, credentials=credentials
+        )
+
+
+async def _prewarm_agent_cache_impl(
+    *,
+    http_request: StarletteRequest | None,
+    id: str,
+    current_user: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> dict[str, Any]:
     current_user = await get_execution_principal(http_request, current_user)
     user_settings, agent = await _init_authenticated_request(
         current_user=current_user,
@@ -2869,22 +2890,8 @@ async def _chat_with_agent_impl(
             root_agent_switch_requested=root_agent_switch_requested,
         )
 
-        # A selector change made on the welcome screen is applied when this
-        # first turn creates its conversation. Persist it immediately while
-        # keeping the draft preview out of the timeline until a turn exists.
-        if is_new_conversation:
-            await persist_applied_chat_configuration_changes_best_effort(
-                request=request,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                target_agent=agent,
-                persist_root_agent=True,
-                persist_model=False,
-            )
-
-        # Persist a root-agent change only after request-level validation has
-        # succeeded. A failed tool/goal/KB preflight must not retarget the
-        # conversation for a turn that never ran.
+        # Retarget only after validation. Timeline notices are saved with the
+        # prepared user message below, after any regeneration replacement.
         if not is_new_conversation and allow_root_agent_switch:
             conversation = await _switch_conversation_agent_for_turn(
                 conversation,
@@ -2899,14 +2906,6 @@ async def _chat_with_agent_impl(
                 prompt_block_registry.invalidate_agent_cache(
                     tenant_id=current_user.tenant_name,
                     agent_name=agent.name,
-                )
-                await persist_applied_chat_configuration_changes_best_effort(
-                    request=request,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    target_agent=agent,
-                    persist_root_agent=True,
-                    persist_model=False,
                 )
 
         _reject_response_variants_without_stream(request)
@@ -2966,8 +2965,9 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         target_agent=agent,
-                        persist_root_agent=False,
+                        persist_root_agent=is_new_conversation or root_agent_switch_requested,
                         persist_model=True,
+                        regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
                     )
                     await artifact_types_task
                     prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
@@ -3186,8 +3186,9 @@ async def _chat_with_agent_impl(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 target_agent=agent,
-                persist_root_agent=False,
+                persist_root_agent=is_new_conversation or root_agent_switch_requested,
                 persist_model=True,
+                regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
             )
         except HTTPException as exc:
             replay_duplicate = (
@@ -3397,7 +3398,9 @@ async def _chat_with_agent_impl(
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
         await _cancel_and_drain_tasks(chat_setup_tasks)
-        logger.exception("Error chatting with agent")
+        retryable_registry_error = isinstance(e, (TenantBootstrapDeferred, AgentRegistryUnavailable))
+        if not retryable_registry_error:
+            logger.exception("Error chatting with agent")
         internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()
         await lifecycle.fail(status="failed", error_info=internal_error_info)
@@ -3409,4 +3412,7 @@ async def _chat_with_agent_impl(
                 error_info=internal_error_info,
                 root_call_id=lifecycle.runtime_call_id,
             )
+        if retryable_registry_error:
+            # Keep the app's retryable 503 contract after releasing execution resources.
+            raise
         raise HTTPException(status_code=500, detail="Internal error") from e

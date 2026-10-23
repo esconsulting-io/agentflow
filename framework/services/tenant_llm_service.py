@@ -16,6 +16,7 @@ import uuid
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings as config_settings
 from config.settings import DEFAULT_EMBEDDING_MODEL, DEFAULT_REFLECTION_LLM_MODEL
@@ -66,6 +67,7 @@ from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
@@ -1201,6 +1203,8 @@ class TenantLLMService:
     async def _load_model_policy_inputs(
         self,
         tenant_id: str,
+        *,
+        session: AsyncSession | None = None,
     ) -> tuple[
         _TenantModelPolicyState,
         list[LLMConfigurationModel],
@@ -1208,8 +1212,10 @@ class TenantLLMService:
         str | None,
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            result = await session.execute(
+        if session is not None and get_current_tenant() != tenant_id:
+            raise ValueError("A model-policy session must belong to the current tenant")
+        async with self._database_for_tenant(tenant_id) as db, session_scope(db, session) as scoped_session:
+            result = await scoped_session.execute(
                 sa.select(
                     TenantConfigModel.llm_key_mode,
                     TenantConfigModel.llm_disabled_providers,
@@ -1511,28 +1517,34 @@ class TenantLLMService:
         """Read the current tenant LLM key mode."""
         return await self.get_llm_key_mode(tenant_id) == "byo"
 
-    async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:
+    async def get_model_policy(self, tenant_id: str, *, session: AsyncSession | None = None) -> TenantModelPolicy:
         """Return the current tenant model policy.
 
         Model policy is authorization state. Read it from durable tenant state
         on every call so a write handled by another worker is immediately
         visible here.
         """
-        policy, _ = await self.get_model_policy_with_helpers(tenant_id)
+        policy, _ = await self.get_model_policy_with_helpers(tenant_id, session=session)
         return policy
 
     async def get_model_policy_with_helpers(
         self,
         tenant_id: str,
+        *,
+        session: AsyncSession | None = None,
     ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
-        _, policy, helper_models = await self.get_model_configuration_snapshot(tenant_id)
+        _, policy, helper_models = await self.get_model_configuration_snapshot(tenant_id, session=session)
         return policy, helper_models
 
     async def get_model_configuration_snapshot(
         self,
         tenant_id: str,
+        *,
+        session: AsyncSession | None = None,
     ) -> tuple[list[LLMConfigurationModel], TenantModelPolicy, dict[str, str | None]]:
-        state, configs, helper_models, default_reflection_model = await self._load_model_policy_inputs(tenant_id)
+        state, configs, helper_models, default_reflection_model = await self._load_model_policy_inputs(
+            tenant_id, session=session
+        )
         policy = self._build_model_policy_from_configs(state.mode, configs)
         policy = self._with_model_availability(
             policy,
