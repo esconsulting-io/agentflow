@@ -12,6 +12,7 @@ import uuid
 
 from fastapi import HTTPException, status
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -1118,6 +1119,17 @@ class ChatResponseVariant(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=2)
 
 
+def _validate_client_session_context(value: dict[str, Any]) -> dict[str, Any]:
+    if "artifact_viewer_id" in value:
+        viewer_id = value["artifact_viewer_id"]
+        if not isinstance(viewer_id, str) or str(uuid.UUID(viewer_id)) != viewer_id:
+            raise ValueError("artifact_viewer_id must be an exact UUID")
+    return value
+
+
+ClientSessionContext = Annotated[dict[str, Any], AfterValidator(_validate_client_session_context)]
+
+
 class BaseAgentRequest(AgentRuntimeOverrides):
     """Clean request model with file attachment support."""
 
@@ -1235,7 +1247,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     # Client context
     client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
-    session_context: dict[str, Any] | None = None  # Namespaced client context (page, selection, etc.)
+    session_context: ClientSessionContext | None = None  # Namespaced client context (page, selection, etc.)
 
     # Regenerate marker. When set to a persisted user-message part id, the
     # chat endpoint marks every active conversation part at or above that
@@ -2171,7 +2183,7 @@ class SystemPromptPreviewRequest(BaseModel):
     model: SupportedModelId | None = None
     image_detail: Literal["low", "high", "auto"] = "auto"
     client_timezone: str | None = None
-    session_context: dict[str, Any] | None = None
+    session_context: ClientSessionContext | None = None
     memory_policy: MemoryPolicy | None = None
     prompt_blocks: list[InlinePromptBlock] | None = None
     prompt_config: PromptConfigurationDraft | None = None
