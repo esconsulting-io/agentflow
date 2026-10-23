@@ -25,7 +25,12 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import cancellation, chat_preparation as prep_mod, execution as execution_module
+from app.endpoints import (
+    cancellation,
+    chat_configuration_events,
+    chat_preparation as prep_mod,
+    execution as execution_module,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import cancellation as cancellation_registry
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
@@ -191,8 +196,10 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_clear_last_response_id(conversation_id: str) -> None:
         captured["cleared_response_chains"].append(conversation_id)
 
-    async def _stub_get_conversation_part(part_id: str):
+    async def _stub_get_conversation_part(part_id: str, **_kwargs):
         captured["fetched_part_ids"].append(part_id)
+        if part_id.startswith("ctx_chat_configuration_"):
+            return captured.get("configuration_parts", {}).get(part_id)
         return captured.get("target_part")
 
     async def _stub_get_conversation_parts(_conversation_id: str, **_kwargs: Any):
@@ -469,6 +476,115 @@ def test_regenerate_marks_parts_replaced_and_invalidates_checkpoint(regenerate_c
     assert captured["invalidated_for"] == [_CONVERSATION_ID]
 
 
+@pytest.mark.parametrize(
+    ("switch_during_regeneration", "notice_state", "expected_notice"),
+    [
+        (False, "active", True),
+        (True, "absent", True),
+        (False, "different_agent", False),
+        (False, "replaced", False),
+        (False, "other_conversation", False),
+    ],
+)
+def test_regenerate_retains_the_applied_agent_switch_notice(
+    regenerate_client, monkeypatch, switch_during_regeneration, notice_state, expected_notice
+) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+    active_notices: list[ConversationPartData] = []
+    if not switch_during_regeneration:
+        original_notice = ConversationPartData(
+            id="ctx_chat_configuration_part-user-1_root_agent",
+            conversation_id=_CONVERSATION_ID,
+            part_type="system_event",
+            seq=6,
+            content="<system_events>original switch</system_events>",
+            extra_metadata={
+                "trigger_type": "chat_configuration_changed",
+                "chat_change_kind": "root_agent",
+                "chat_change_to_id": _AGENT_ID,
+                "trigger_display": "Switched from Previous Agent to New Agent",
+                "show_in_history": False,
+            },
+        )
+        if notice_state == "different_agent":
+            original_notice.extra_metadata["chat_change_to_id"] = "unselected-agent"
+        elif notice_state == "replaced":
+            original_notice.replaced_at = utc_now_naive()
+        elif notice_state == "other_conversation":
+            original_notice.conversation_id = _OTHER_CONVERSATION_ID
+        active_notices.append(original_notice)
+        captured["configuration_parts"] = {original_notice.id: original_notice}
+
+    async def resolve_previous_agent_conversation(**_kwargs):
+        conversation = _make_conversation()
+        conversation.agent_id = "previous-agent" if switch_during_regeneration else _AGENT_ID
+        return execution_module.ConversationResolveResult(False, conversation)
+
+    async def switch_agent(conversation, *, agent_id, **_kwargs):
+        conversation.agent_id = agent_id
+        return conversation
+
+    async def replace_parts(**_kwargs):
+        # The real regeneration cascade removes every active row after the
+        # source user, including a notice saved prematurely for this request.
+        active_notices.clear()
+        return 1
+
+    async def save_notice(*, conversation_id, part_id, content, extra_metadata, **_kwargs):
+        part = ConversationPartData(
+            id=part_id,
+            conversation_id=conversation_id,
+            part_type="system_event",
+            seq=100,
+            content=content,
+            extra_metadata=extra_metadata,
+        )
+        active_notices.append(part)
+        return part
+
+    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", resolve_previous_agent_conversation)
+    monkeypatch.setattr(execution_module, "_switch_conversation_agent_for_turn", switch_agent)
+    monkeypatch.setattr(_StubAgent, "icon", "agent", raising=False)
+    monkeypatch.setattr(_StubAgent.config, "label", "New Agent", raising=False)
+    monkeypatch.setattr(_StubAgent.config, "icon_color", None, raising=False)
+    monkeypatch.setattr(chat_configuration_events, "get_agent_display_name_overrides", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "get_agent_by_id",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                name="PreviousAgent",
+                config=SimpleNamespace(label="Previous Agent"),
+            )
+        ),
+    )
+    monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(replace_parts))
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(save_notice))
+
+    response = client.post(
+        f"/api/v1/agent/{_AGENT_ID}/chat",
+        json=_chat_payload(
+            chat_configuration_changes=[
+                {
+                    "kind": "root_agent",
+                    "from_id": "previous-agent",
+                    "to_id": _AGENT_ID,
+                }
+            ]
+            if switch_during_regeneration
+            else None
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    assert [(part.id, part.extra_metadata["trigger_display"]) for part in active_notices] == (
+        [("ctx_chat_configuration_msg-new-1_root_agent", "Switched from Previous Agent to New Agent")]
+        if expected_notice
+        else []
+    )
+
+
 def test_regenerate_marks_replaced_but_skips_checkpoint_when_target_above_covered(regenerate_client) -> None:
     client, captured = regenerate_client
     captured["target_part"] = _make_part(seq=15)
@@ -731,3 +847,64 @@ def test_non_regenerate_clears_unreadable_response_chain_state(regenerate_client
         "Clearing unreadable persisted response-chain state; restarting chain from canonical history"
     )
     assert cleared_calls[0].kwargs["data"] == {"conversation_id": _CONVERSATION_ID}
+
+
+@pytest.mark.parametrize("failure", ["lookup", "write"])
+def test_root_notice_failure_does_not_discard_model_notice(regenerate_client, monkeypatch, failure):
+    client, captured = regenerate_client
+    notices = []
+
+    async def resolve(**_kwargs):
+        conversation = _make_conversation()
+        conversation.agent_id = "previous-agent"
+        return execution_module.ConversationResolveResult(False, conversation)
+
+    async def switch(conversation, *, agent_id, **_kwargs):
+        conversation.agent_id = agent_id
+        return conversation
+
+    async def save_notice(*, extra_metadata, **kwargs):
+        if failure == "write" and extra_metadata["chat_change_kind"] == "root_agent":
+            raise RuntimeError("temporary root-agent notice write failure")
+        notices.append(extra_metadata)
+        return None
+
+    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", resolve)
+    monkeypatch.setattr(execution_module, "_switch_conversation_agent_for_turn", switch)
+    monkeypatch.setattr(_StubAgent, "icon", "agent", raising=False)
+    monkeypatch.setattr(_StubAgent.config, "label", "New Agent", raising=False)
+    monkeypatch.setattr(_StubAgent.config, "icon_color", None, raising=False)
+    monkeypatch.setattr(chat_configuration_events, "get_agent_display_name_overrides", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "get_agent_by_id",
+        AsyncMock(return_value=SimpleNamespace(name="PreviousAgent", config=SimpleNamespace(label="Previous Agent"))),
+    )
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(save_notice))
+    if failure == "lookup":
+        monkeypatch.setattr(
+            chat_configuration_events, "get_agent_by_id", AsyncMock(side_effect=RuntimeError("lookup failed"))
+        )
+    response = client.post(
+        f"/api/v1/agent/{_AGENT_ID}/chat",
+        json={
+            "message": "Switch both",
+            "conversation_id": "conv-regen-1",
+            "message_id": "msg-both",
+            "stream": False,
+            "model": "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+            "chat_configuration_changes": [
+                {"kind": "root_agent", "from_id": "previous-agent", "to_id": _AGENT_ID},
+                {
+                    "kind": "model",
+                    "from_id": "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                    "to_id": "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+                    "from_reasoning": {"mode": "omitted"},
+                    "to_reasoning": {"mode": "omitted"},
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert len(notices) == 1, "Root-agent notice failure also discarded the independent model notice"
+    assert notices[0]["chat_change_kind"] == "model"

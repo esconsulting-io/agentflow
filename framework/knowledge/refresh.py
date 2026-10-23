@@ -631,6 +631,9 @@ async def process_kb_reindex_job(
             raise ValueError(f"Knowledge base '{kb_id}' not found")
         if kb.source_type in {"url", "website"}:
             raise ValueError("Durable reindex supports file-based knowledge bases only")
+        # Resolve the tenant model for the fingerprint without initializing
+        # the index: cache repair must wait until ownership is validated.
+        await kb._prepare_embedding_model()
         records = await begin_source_processing(
             kb_id=UUID(kb_id),
             versions=versions,

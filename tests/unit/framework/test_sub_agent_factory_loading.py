@@ -17,6 +17,8 @@ from framework.integrations.availability import (
 )
 from framework.models.agent_models import AgentConfig
 from framework.registry import tool_registry
+from framework.services.agent_build_snapshot import AgentBuildSnapshot
+from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = pytest.mark.unit
@@ -41,10 +43,19 @@ def _canonical_assignment_reader(monkeypatch):
             if agent_id in requested_ids and agent.is_active
         }
 
-    monkeypatch.setattr(
-        "framework.agents.agent_factory.get_active_agent_tool_assignments",
-        _get_active_agent_tool_assignments,
-    )
+    async def snapshot(db, _root_id, **_kwargs):
+        ids = list(db.agents)
+        return AgentBuildSnapshot(
+            configs=db.agents,
+            assignments=await _get_active_agent_tool_assignments(db, ids),
+            relationships=await get_active_sub_agent_relationships(db, ids),
+            knowledge_bases={agent_id: await db.get_knowledge_bases(agent_id) for agent_id in ids},
+            tools={},
+            catalog_policies={agent_id: [] for agent_id in ids},
+            assignment_policies={agent_id: await db.get_agent_tool_configs(agent_id) for agent_id in ids},
+        )
+
+    monkeypatch.setattr("framework.agents.agent_factory.load_agent_build_snapshot", snapshot)
 
 
 class _Result:
