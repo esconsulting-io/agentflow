@@ -1145,7 +1145,7 @@ class _HistoryRebuilder:
                 tool_parts, i = self._collect_tool_request_parts(parts, i, n)
                 tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
                 seq_hint = _min_seq(tool_seqs)
-                self._append_assistant_tool_turn(tool_parts, force_empty_content=True, seq_hint=seq_hint)
+                self._append_assistant_tool_turn(tool_parts, seq_hint=seq_hint)
 
             elif is_execution_response_part_type(part.part_type):
                 i += 1
@@ -1183,10 +1183,6 @@ class _HistoryRebuilder:
             self._append_assistant_tool_turn(
                 tool_parts,
                 last.content if last is not None else None,
-                # A tool turn with no text body still carries an empty content
-                # string so its shape matches the sub-agent rebuild's seeded
-                # assistant message and the live path's assistant turn.
-                force_empty_content=last is None or not last.content,
                 seq_hint=seq_hint,
                 reasoning_content=reasoning_content,
                 thinking_blocks=last.thinking_blocks if last is not None else None,
@@ -1209,7 +1205,7 @@ class _HistoryRebuilder:
             # Reasoning-only turn with no text body and no tool calls (e.g. a
             # final turn that emitted only reasoning). Emit it so the reasoning
             # round-trips instead of vanishing.
-            msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": ""}
+            msg: dict[str, Any] = {"role": MessageRole.ASSISTANT}
             _attach_assistant_reasoning(
                 msg,
                 reasoning_content=reasoning_content,
@@ -1227,7 +1223,9 @@ class _HistoryRebuilder:
         """
         if not seg.content and not seg.reasoning and not seg.thinking_blocks and not seg.reasoning_items:
             return
-        msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": seg.content or ""}
+        msg: dict[str, Any] = {"role": MessageRole.ASSISTANT}
+        if seg.content and seg.content.strip():
+            msg["content"] = seg.content
         _attach_assistant_reasoning(
             msg,
             reasoning_content=seg.reasoning,
@@ -1549,7 +1547,6 @@ class _HistoryRebuilder:
         tool_parts: list[Any],
         content: str | None = None,
         *,
-        force_empty_content: bool = False,
         seq_hint: int | None = None,
         reasoning_content: str | None = None,
         thinking_blocks: list[dict[str, Any]] | None = None,
@@ -1579,8 +1576,6 @@ class _HistoryRebuilder:
         }
         if content:
             msg["content"] = content
-        elif force_empty_content:
-            msg["content"] = ""
         _attach_assistant_reasoning(
             msg,
             reasoning_content=reasoning_content,
@@ -1922,7 +1917,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
         if pending_assistant is None and not pending_tool_calls:
             return
         assistant_msg: dict[str, Any] = (
-            dict(pending_assistant) if pending_assistant is not None else {"role": "assistant", "content": ""}
+            dict(pending_assistant) if pending_assistant is not None else {"role": "assistant"}
         )
         if pending_tool_calls:
             # Within-turn call-id dedup is scope-specific to the sub-agent
@@ -2024,7 +2019,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             # New iteration starts here — flush the previous iteration's
             # assistant + tool messages.
             _flush_assistant()
-            pending_assistant = {"role": "assistant", "content": part.content or ""}
+            pending_assistant = {"role": "assistant"}
+            if part.content and part.content.strip():
+                pending_assistant["content"] = part.content
             part_seq = getattr(part, "seq", None)
             pending_assistant_seq = part_seq if isinstance(part_seq, int) else None
             # Reasoning rows persisted before this agent_text belong to this
@@ -2049,7 +2046,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             # reasoning attaches here (matching the root rebuild and the live
             # path in tool_executor.py:546-547) instead of leaking forward.
             if pending_assistant is None and pending_reasoning:
-                pending_assistant = {"role": "assistant", "content": ""}
+                pending_assistant = {"role": "assistant"}
                 _attach_assistant_reasoning(
                     pending_assistant,
                     reasoning_content=pending_reasoning,
@@ -2075,7 +2072,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
     # reasoning-only final turn.
     if pending_reasoning:
         _flush_assistant()
-        pending_assistant = {"role": "assistant", "content": ""}
+        pending_assistant = {"role": "assistant"}
         _attach_assistant_reasoning(
             pending_assistant,
             reasoning_content=pending_reasoning,

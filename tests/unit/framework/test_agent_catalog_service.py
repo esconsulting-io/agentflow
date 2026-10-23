@@ -1,17 +1,21 @@
 """Metadata catalog reads keep the registry's tenant-readiness and error contracts."""
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.endpoints import subagents
+from app.endpoints.management import _build_agent_config_response
 import framework.agents.database_registry as registry_module
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
+from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_catalog_service as catalog
 from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
@@ -92,6 +96,41 @@ async def test_first_listing_bootstraps_the_tenant_once_before_its_lease(monkeyp
     await catalog.list_agent_catalog(registry)
     assert bootstraps == [1]
     assert db.sessions == sessions_after_first + 1
+
+
+@pytest.mark.asyncio
+async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch):
+    _wire_unconverged_tenant(monkeypatch)
+    assignments = ActiveAgentToolAssignments(
+        agent_id=MAIN_ID,
+        agent_name="MainAgent",
+        tool_ids=("00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"),
+        tool_fingerprints=(("visible_tool", "visible"), ("hidden_tool", "hidden")),
+    )
+
+    async def load_assignments(_db, _agent_ids, **_kwargs):
+        return {MAIN_ID: assignments}
+
+    monkeypatch.setattr(catalog, "get_active_agent_tool_assignments", load_assignments)
+    monkeypatch.setattr(
+        extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"hidden_tool"})
+    )
+
+    listed = await catalog.list_agent_catalog(DatabaseBackedRegistry())
+
+    assert [(entry.name, payload["tool_count"]) for entry, payload in listed] == [("MainAgent", 1)]
+    entry = listed[0][0]
+    agent = SimpleNamespace(
+        name=entry.name,
+        description="Main agent",
+        icon="sparkles",
+        config=entry.config,
+        list_sub_agents=lambda: [],
+    )
+    config = _build_agent_config_response(agent, [], [], [], [], assignments)
+    assert config.tool_count == listed[0][1]["tool_count"]
+    assert config.tool_ids == [assignments.tool_ids[0]]
+    assert assignments.tool_names == ("visible_tool", "hidden_tool")
 
 
 @pytest.mark.asyncio
@@ -244,3 +283,69 @@ async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(mo
     # metadata, so the row neither hides the agent nor fails its lookup.
     assert (await catalog.get_active_agent_config(MAIN_ID, session=object())).id == MAIN_ID
     assert [entry.name for entry, _payload in await catalog.list_agent_catalog(_ReadyRegistry())] == ["MainAgent"]
+
+
+@pytest.mark.asyncio
+async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkeypatch):
+    """The settings read routes resolve their agent through this entry lookup."""
+    db, _ = _wire_unconverged_tenant(monkeypatch)
+
+    async def pool_exhausted(_agent_id, **_kwargs):
+        raise PoolTimeout("QueuePool limit reached")
+
+    monkeypatch.setattr(db, "get_agent", pool_exhausted, raising=False)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert (raised.value.operation, raised.value.agent_id) == ("get_agent_by_id", MAIN_ID)
+
+    async def unreadable_row(_agent_id, **_kwargs):
+        raise ValueError("AgentConfig rejected the persisted row")
+
+    monkeypatch.setattr(db, "get_agent", unreadable_row, raising=False)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert raised.value.operation == "get_agent_by_id"
+
+    async def invalid_user_agent(agent_id, **_kwargs):
+        return AgentConfig(
+            id=agent_id, name="custom_parent", is_system_agent=False, metadata={"require_approval": "yes"}
+        )
+
+    monkeypatch.setattr(db, "get_agent", invalid_user_agent, raising=False)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert isinstance(raised.value.__cause__, ValueError)
+
+    async def system_agent(agent_id, **_kwargs):
+        return AgentConfig(id=agent_id, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
+
+    monkeypatch.setattr(db, "get_agent", system_agent, raising=False)
+    entry = await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert entry.name == "MainAgent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_at", ["checkout", "read"])
+async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_session(failure_at):
+    """A failed snapshot checkout/read stays retryable and always releases its owner."""
+    closed = []
+    session = SimpleNamespace(connection=AsyncMock())
+    if failure_at == "checkout":
+        session.connection.side_effect = PoolTimeout("QueuePool limit reached")
+
+    @asynccontextmanager
+    async def factory():
+        try:
+            yield session
+        finally:
+            closed.append(True)
+
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        async with catalog.agent_metadata_read_session(
+            SimpleNamespace(async_session_factory=factory), agent_id=MAIN_ID
+        ):
+            raise PoolTimeout("Database read timed out")
+    assert (raised.value.operation, raised.value.agent_id) == ("get_agent_by_id", MAIN_ID)
+    assert isinstance(raised.value.__cause__, PoolTimeout)
+    assert closed == [True]
