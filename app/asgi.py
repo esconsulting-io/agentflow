@@ -87,6 +87,7 @@ from framework.llm.litellm_service import (
 )
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
+from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_RETRY_AFTER_SECONDS,
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
@@ -370,6 +371,26 @@ def _structured_error_response(
         headers=headers,
     )
     return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(ScopeDirectoryLoadingError)
+async def scope_directory_loading_handler(request: Request, exc: ScopeDirectoryLoadingError):
+    """Expose background directory hydration as an expected, retryable condition."""
+    retry_after_seconds = max(1, math.ceil(exc.retry_after_seconds))
+    logger.info(
+        f"Scope directory loading at {request.url.path}",
+        event="scope.directory.loading",
+        data={"path": request.url.path, "retry_after_seconds": retry_after_seconds},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="scope_directory_loading",
+        category="scope_directory",
+        message="Scope directory options are still loading. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=retry_after_seconds,
+    )
 
 
 @app.exception_handler(DatabaseBusyError)

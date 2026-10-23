@@ -152,7 +152,6 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
         },
         {
             "role": MessageRole.ASSISTANT,
-            "content": "",
             "tool_calls": [
                 {
                     "id": tool_call_id,

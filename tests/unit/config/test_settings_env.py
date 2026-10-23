@@ -36,6 +36,54 @@ def test_chat_budget_enforcement_requires_explicit_opt_in(value, expected):
         assert result.stdout.strip().splitlines()[-1] == expected
 
 
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "None"), ("", "None"), ("0", "None"), ("15", "15.0"), ("-1", None), ("nan", None), ("soon", None)],
+)
+def test_usage_metrics_deadline_is_opt_in(value, expected):
+    environment = os.environ.copy()
+    name = "USAGE_METRICS_DEADLINE_SECONDS"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert "ValueError" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "False"), ("", "False"), ("false", "False"), ("0", "False"), ("true", "True"), (" On ", "True")],
+)
+def test_usage_metrics_shared_gate_is_opt_in(value, expected):
+    environment = os.environ.copy()
+    name = "USAGE_METRICS_SHARED_GATE"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == expected
+
+
 def _read_sleep_time_settings(**overrides: str) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     for setting_name in _SLEEP_TIME_SETTINGS:

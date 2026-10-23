@@ -99,6 +99,18 @@ def _positive_finite_float_env(name: str, default: str) -> float:
     return value
 
 
+def _optional_deadline_seconds_env(name: str) -> float | None:
+    """Read an opt-in deadline in seconds; unset, empty, or ``0`` means no deadline.
+
+    A negative or non-finite value is a typo rather than a choice, so it fails
+    fast instead of silently becoming "no deadline" or "expire immediately".
+    """
+    value = float(os.getenv(name) or "0")
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{name} must be a finite number of seconds, or 0 to disable")
+    return value or None
+
+
 # ============ LLM CONFIG DATACLASS ============
 @dataclass(frozen=True)
 class LLMConfig:
@@ -322,6 +334,21 @@ AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED = _chat_budget_enforcement == "true"
 LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
 LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
 LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+# Opt-in deadline for GET /admin/usage/metrics, covering the wait for the
+# reporting gate, the pool wait, and the queries. Disabled by default: a slow
+# or overlapping report completes. When set, a report still unfinished after
+# this many seconds is cancelled and returns 504 with Retry-After.
+USAGE_METRICS_DEADLINE_SECONDS = _optional_deadline_seconds_env("USAGE_METRICS_DEADLINE_SECONDS")
+# Opt-in: overlapping metrics reports for one tenant database share one gate of
+# four sessions in this process, so R dashboards take 4 connections instead of
+# 4R. Disabled by default: each report has its own four sessions, so a fast
+# report is not queued behind a slow one.
+USAGE_METRICS_SHARED_GATE = os.getenv("USAGE_METRICS_SHARED_GATE", "false").strip().lower() in {
     "1",
     "true",
     "yes",
@@ -867,6 +894,8 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
+    "USAGE_METRICS_DEADLINE_SECONDS",
+    "USAGE_METRICS_SHARED_GATE",
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
     "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
