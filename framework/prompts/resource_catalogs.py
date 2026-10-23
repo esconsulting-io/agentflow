@@ -23,6 +23,13 @@ _ARTIFACT_INSTRUCTION = (
     "Before emitting any authored-XML type for the first time in a conversation, you MUST call "
     'load_artifact_spec(artifact_type="<name>") with the exact catalog name; '
     "never infer its tag body from the summary. "
+    "When the user names a saved artifact type, match its <label> to the corresponding <name>, "
+    "load that type's spec, and emit its required runtime data in that exact tag. "
+    "A generic canvas generator cannot instantiate a saved artifact renderer. "
+    "For revisions, use update_artifact when available after reading the complete saved content; "
+    "pass its returned content_hash and wait for saved=true before claiming an edit. "
+    "An artifact reference only presents existing content and cannot save changes. "
+    "If the requested type is unavailable, explain that instead of substituting another type. "
     "These authored-XML types (drafts, report, tables, canvases, magazine) have exact contracts "
     "and malformed tags are rejected. "
     "Types you surface with a self-closing ref tag after a tool returns a cache_id, and tool-driven "
@@ -77,6 +84,7 @@ def render_artifact_catalog(artifacts: Sequence[Artifact]) -> str:
             (
                 "  <artifact>",
                 f"    <name>{escape(artifact.name)}</name>",
+                f"    <label>{escape(artifact.label)}</label>",
                 f"    <description>{escape(artifact.description)}</description>",
                 "  </artifact>",
             )

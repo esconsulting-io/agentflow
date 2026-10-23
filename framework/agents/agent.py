@@ -169,6 +169,7 @@ from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.local_ttl_cache import TtlLruCache
 from framework.vision.content_parts import extract_text_from_content
+from framework.vision.tool_images import with_tool_images
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
@@ -1685,7 +1686,7 @@ class Agent(PromptMixin, Executable):
         if system_messages is None:
             system_messages = self._build_system_messages(request_context=request_context)
 
-        def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        async def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             """Prepend system messages (when absent) and inject runtime context.
 
             Injection is copy-on-write (see ``PromptMixin`` runtime context
@@ -1730,13 +1731,14 @@ class Agent(PromptMixin, Executable):
                         ),
                     },
                 )
-            return self._inject_runtime_context_into_messages(
+            finalized = self._inject_runtime_context_into_messages(
                 messages=finalized,
                 request_context=request_context,
                 invariants=injection_invariants,
             )
-
-        working_messages = _finalize_llm_messages(working_messages)
+            return await with_tool_images(
+                finalized, model=effective_model, tenant=context.tenant_id, conversation_id=context.conversation_id
+            )
 
         llm_config = self.config.llm_config.copy()
         if params.model is not None:
@@ -1762,6 +1764,7 @@ class Agent(PromptMixin, Executable):
             raise ValueError("Agent LLM config must include a non-empty model")
         requested_model = target_model
         effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
+        working_messages = await _finalize_llm_messages(working_messages)
 
         chain = response_chain or ResponseChainManager(
             context=context,
@@ -1881,7 +1884,7 @@ class Agent(PromptMixin, Executable):
                 root_call_id=context.root_call_id,
             )
             context.conversation_history = recovered_history
-            working_messages = _finalize_llm_messages(recovered_history)
+            working_messages = await _finalize_llm_messages(recovered_history)
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 
@@ -1914,7 +1917,7 @@ class Agent(PromptMixin, Executable):
                 trigger_reason="outbound_context_guard",
             )
             context.conversation_history = compacted_history
-            working_messages = _finalize_llm_messages(compacted_history)
+            working_messages = await _finalize_llm_messages(compacted_history)
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 

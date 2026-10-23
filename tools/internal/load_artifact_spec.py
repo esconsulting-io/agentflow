@@ -94,14 +94,14 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
         )
 
     if spec.mdx_source is not None and spec.example_data is not None:
-        return build_custom_artifact_mdx_teaching_prompt(
+        body = build_custom_artifact_mdx_teaching_prompt(
             name=spec.name,
             label=spec.label,
             description=spec.description,
             example_data=spec.example_data,
             mdx_source=spec.mdx_source,
         )
-    if not spec.body.strip():
+    elif not spec.body.strip():
         raise ToolError(
             message=f"Artifact type '{artifact_type}' has an empty teaching body.",
             tool_name="load_artifact_spec",
@@ -109,4 +109,17 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             is_retryable=False,
             inputs=inputs,
         )
-    return spec.body
+    else:
+        body = spec.body
+    return (
+        body
+        + """
+
+When read_artifact and update_artifact are available, edit a saved instance by its exact ID.
+read_artifact supports a JSON pointer path to select a field.
+Use the returned whole-content hash with update_artifact. Its patch accepts format=text (operations: path,
+unique old_text, new_text) or format=json_patch (RFC 6902 operations). Read exact relevant text, preserve
+unrelated data, and reread on ambiguity or conflict. For a deliberate full rewrite, read every page and
+supply content instead of patch. Editing this instance does not change the artifact type or publish a draft.
+"""
+    )

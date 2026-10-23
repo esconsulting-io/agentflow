@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 import json
 import math
 import re
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
 
-from framework.artifacts.a2mdx_components import validate_component_values
+from framework.artifacts.a2mdx_components import (
+    FormInput,
+    form_input_definition,
+    resolve_component_value,
+    validate_component_values,
+)
 from framework.artifacts.state_models import ArtifactStreamStatus
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
@@ -36,6 +42,10 @@ _KNOWN_COMPONENTS = frozenset(
         "Markdown",
         "Divider",
         "Image",
+        "Audio",
+        "Video",
+        "Document",
+        "File",
         "Button",
         "List",
         "BarChart",
@@ -59,12 +69,30 @@ _KNOWN_COMPONENTS = frozenset(
         "Status",
         "Progress",
         "Timeline",
+        "Kanban",
+        "Calendar",
+        "Diagram",
         "Filter",
         "Form",
         "Input",
     }
 )
-_LEAF_COMPONENTS = frozenset({"Image", "Input", "Progress", "Status", "Timeline"})
+_LEAF_COMPONENTS = frozenset(
+    {
+        "Audio",
+        "Calendar",
+        "Diagram",
+        "Document",
+        "File",
+        "Image",
+        "Input",
+        "Kanban",
+        "Progress",
+        "Status",
+        "Timeline",
+        "Video",
+    }
+)
 _MAX_COMPONENTS = 128
 _MAX_COMPONENT_DEPTH = 32
 _MISSING = object()
@@ -82,6 +110,19 @@ class _MdxBlocks:
     data: dict[str, JsonValue]
     root: str
     forms: dict[str, _FormNodes]
+
+
+@dataclass(frozen=True, slots=True)
+class CustomArtifactForm:
+    id: str
+    title: str
+    inputs: tuple[FormInput, ...]
+
+    def validate_values(self, values: dict[str, JsonValue]) -> None:
+        if set(values) != {item.id for item in self.inputs}:
+            raise ValueError("Form responses must contain exactly the declared input IDs")
+        for item in self.inputs:
+            item.validate_value(values[item.id], submitting=True)
 
 
 def _reject_surrounding_whitespace(value: str) -> str:
@@ -188,11 +229,12 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             text
             and stack
             and (
-                stack[-1][0] in _LEAF_COMPONENTS or (stack[-1][0] == "Button" and stack[-1][1].get("action") == "copy")
+                stack[-1][0] in _LEAF_COMPONENTS
+                or (stack[-1][0] == "Button" and (stack[-1][1].get("action") == "copy" or "call" in stack[-1][1]))
             )
         ):
             raise ValueError(f"{stack[-1][0]} cannot contain child components or text")
-        if text and (not stack or stack[-1][0] in {"Tabs", "Tab", "Steps", "Step", "Filter", "Form"}):
+        if text and (not stack or stack[-1][0] in {"Tabs", "Tab", "Steps", "Step", "Filter", "Form", "Map"}):
             raise ValueError("A2MDX text must be inside a content component")
         cursor = match.end()
         closing, component, raw_attributes, self_closing = match.groups()
@@ -221,8 +263,12 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             raise ValueError(f"A2MDX component id '{component_id}' is duplicated")
         ids.add(component_id)
         parent = stack[-1][0] if stack else None
-        if parent in _LEAF_COMPONENTS or (parent == "Button" and stack[-1][1].get("action") == "copy"):
+        if parent in _LEAF_COMPONENTS or (
+            parent == "Button" and (stack[-1][1].get("action") == "copy" or "call" in stack[-1][1])
+        ):
             raise ValueError(f"{parent} cannot contain child components or text")
+        if component == "Map" and any(item[0] == "Map" for item in stack):
+            raise ValueError("Map cannot be nested inside another Map")
         required_parent = {"Tab": "Tabs", "Step": "Steps"}.get(component)
         if required_parent is not None and parent != required_parent:
             raise ValueError(f"{component} must be a direct child of {required_parent}")
@@ -286,25 +332,229 @@ def validate_custom_artifact_mdx_definition(
         raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
     document = _parse_a2mdx_blocks(source)
     merged_data = {**document.data, **example_data}
-    interpolation_paths = {match.group(1).strip() for match in _INTERPOLATION_RE.finditer(source)}
-    missing_paths = sorted(path for path in interpolation_paths if _lookup_data_path(merged_data, path) is _MISSING)
-    if missing_paths:
-        raise ValueError(f"A2MDX interpolation paths are missing example data: {', '.join(missing_paths)}")
-    _validate_component_values(document.root, merged_data)
+    for match in _TAG_RE.finditer(document.root):
+        if match[1] or match[2] != "Map" or match[4]:
+            continue
+        closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
+        if document.root[match.end() : closing.start()].strip():
+            binding = _INTERPOLATION_RE.fullmatch(_parse_attributes(match[3])["markers"])
+            if binding and not merged_data.get(binding[1].strip()[1:]):
+                raise ValueError("Map detail layout requires at least one representative example marker")
+    _validate_component_values(document.root, merged_data, content=example_data)
 
 
-def _validate_component_values(root: str, data: dict[str, JsonValue]) -> None:
+_ComponentPaths = dict[str, tuple[str | int, ...]]
+_ComponentScope = tuple[dict[str, JsonValue], _ComponentPaths, tuple[str | int, ...]]
+
+
+def _component_contexts(
+    root: str, data: dict[str, JsonValue], content: dict[str, JsonValue]
+) -> Iterator[tuple[str, dict[str, str], dict[str, JsonValue], _ComponentPaths, tuple[str | int, ...]]]:
+    """Yield component bindings and canonical content paths, including each map detail instance."""
+    contexts: list[_ComponentScope] = [(data, {key: (key,) for key in content}, ())]
+    stack: list[list[_ComponentScope]] = []
+    cursor = 0
     for match in _TAG_RE.finditer(root):
-        closing, component, raw_attributes, _self_closing = match.groups()
-        if not closing:
-            attributes = _parse_attributes(raw_attributes)
-            validate_component_values(component, attributes, data)
+        text = root[cursor : match.start()]
+        for scope, _paths, _scope_path in contexts:
+            for binding in _INTERPOLATION_RE.finditer(text):
+                if _lookup_data_path(scope, binding[1].strip()) is _MISSING:
+                    raise ValueError(f"A2MDX interpolation paths are missing example data: {binding[1].strip()}")
+        cursor = match.end()
+        closing, component, raw_attributes, self_closing = match.groups()
+        if closing:
+            contexts = stack.pop()
+            continue
+        attributes = _parse_attributes(raw_attributes)
+        for scope, paths, scope_path in contexts:
+            yield component, attributes, scope, paths, scope_path
+        if self_closing:
+            continue
+        stack.append(contexts)
+        if component == "Map":
+            binding = _INTERPOLATION_RE.fullmatch(attributes["markers"])
+            # A template with no children retains the existing inline-marker contract.
+            closing_map = next(tag for tag in _TAG_RE.finditer(root, match.end()) if tag[1] and tag[2] == "Map")
+            tail = root[match.end() : closing_map.start()]
+            if not tail.strip():
+                continue
+            if binding is None or binding[1].strip()[1:] not in content:
+                raise ValueError("Map with details must bind markers from example_data and runtime content")
+            key = binding[1].strip()[1:]
+            markers = cast(list[dict[str, JsonValue]], content[key])
+            contexts = []
+            for index, marker in enumerate(markers):
+                details = marker.get("details")
+                if not isinstance(details, dict):
+                    raise ValueError("Map with detail components requires details on every marker")
+                scope = {**data, **{f"point.{field}": value for field, value in details.items()}}
+                paths: _ComponentPaths = {key: (key,) for key in content}
+                paths.update({f"point.{field}": (key, index, "details", field) for field in details})
+                contexts.append((scope, paths, (key, index, "details")))
+
+
+def _validate_component_values(root: str, data: dict[str, JsonValue], *, content: dict[str, JsonValue]) -> None:
+    for component, attributes, scope, paths, _scope_path in _component_contexts(root, data, content):
+        validate_component_values(component, attributes, scope)
+        if component == "Button" and "call" in attributes:
+            for attribute in ("input", "result"):
+                binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+                if binding is None or binding[1].strip()[1:] not in paths:
+                    raise ValueError(f"Button.{attribute} must bind data from example_data and runtime content")
+        if component in {"Audio", "Video", "Image", "Document", "File"}:
+            for attribute in ("file", "captions"):
+                if attribute not in attributes:
+                    continue
+                binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+                if binding is None or binding[1].strip()[1:] not in paths:
+                    raise ValueError(f"{component}.{attribute} must bind data from example_data and runtime content")
 
 
 def validate_custom_artifact_component_data(source: str, content: dict[str, JsonValue]) -> None:
     """Validate the saved layout against a runtime payload, including component value types."""
     document = _parse_a2mdx_blocks(source)
-    _validate_component_values(document.root, {**document.data, **content})
+    _validate_component_values(document.root, {**document.data, **content}, content=content)
+
+
+@dataclass(frozen=True)
+class A2mdxAssetReference:
+    component: Literal["Image", "Audio", "Video", "Caption", "Document", "File"]
+    file_id: str
+    path: tuple[str | int, ...]
+
+
+def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A2mdxAssetReference]:
+    """Collect attachment uses from an already validated component tree and payload."""
+    document = _parse_a2mdx_blocks(source)
+    references = []
+    for component, attributes, scope, paths, _scope_path in _component_contexts(
+        document.root, {**document.data, **content}, content
+    ):
+        if component not in {"Image", "Audio", "Video", "Document", "File"}:
+            continue
+        for attribute in ("file", "captions"):
+            if attribute not in attributes:
+                continue
+            binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+            assert binding is not None  # Component validation owns the binding contract.
+            key = binding[1].strip()[1:]
+            if attribute == "file":
+                value = cast(dict[str, str], scope[key])
+                references.append(
+                    A2mdxAssetReference(
+                        cast(Literal["Image", "Audio", "Video", "Document", "File"], component),
+                        value["file_id"],
+                        (*paths[key], "file_id"),
+                    )
+                )
+            else:
+                for index, track in enumerate(cast(list[dict[str, JsonValue]], scope[key])):
+                    references.append(
+                        A2mdxAssetReference(
+                            "Caption",
+                            cast(str, track["file_id"]),
+                            (*paths[key], index, "file_id"),
+                        )
+                    )
+    return references
+
+
+def custom_artifact_maps(
+    source: str, content: dict[str, JsonValue]
+) -> dict[str, tuple[str, list[dict[str, JsonValue]]]]:
+    """Resolve map identities and markers using the saved A2MDX binding rules."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    _validate_component_values(document.root, data, content=content)
+    return {
+        attributes["id"]: (
+            attributes.get("title", "Locations"),
+            cast(
+                list[dict[str, JsonValue]],
+                (
+                    _lookup_data_path(scope, attributes["markers"][2:-2].strip())
+                    if _INTERPOLATION_RE.fullmatch(attributes["markers"])
+                    else json.loads(attributes["markers"])
+                ),
+            ),
+        )
+        for component, attributes, scope, _paths, _scope_path in _component_contexts(document.root, data, content)
+        if component == "Map"
+    }
+
+
+def custom_artifact_visuals(source: str, content: dict[str, JsonValue]) -> dict[str, tuple[str, str]]:
+    """Resolve declared visual identities using the same component scopes as rendering."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    return {
+        attributes["id"]: (
+            "Image" if component == "Image" else "Chart",
+            attributes.get("alt", attributes.get("title", component)),
+        )
+        for component, attributes, _scope, _paths, _scope_path in _component_contexts(document.root, data, content)
+        if component in {"Image", "BarChart", "LineChart", "DonutChart", "ScatterChart", "HeatmapChart"}
+    }
+
+
+def custom_artifact_component(
+    source: str,
+    content: dict[str, JsonValue],
+    component_name: str,
+    component_id: str,
+    context_path: tuple[str | int, ...],
+) -> tuple[dict[str, JsonValue], _ComponentPaths]:
+    """Resolve one saved component in its exact data context for authorized user actions."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    _validate_component_values(document.root, data, content=content)
+    for component, attributes, scope, paths, path in _component_contexts(document.root, data, content):
+        if component == component_name and attributes["id"] == component_id and path == context_path:
+            resolved = {name: resolve_component_value(value, scope) for name, value in attributes.items()}
+            bindings = {}
+            for name, value in attributes.items():
+                binding = _INTERPOLATION_RE.fullmatch(value)
+                if binding and binding[1].strip()[1:] in paths:
+                    bindings[name] = paths[binding[1].strip()[1:]]
+            return resolved, bindings
+    raise ValueError("This artifact does not declare the component in the selected context")
+
+
+def custom_artifact_forms(
+    source: str, content: dict[str, JsonValue], context_path: tuple[str | int, ...] = ()
+) -> dict[str, CustomArtifactForm]:
+    """Resolve only forms actually declared by the validated saved definition."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    _validate_component_values(document.root, data, content=content)
+    return {
+        attributes["id"]: CustomArtifactForm(
+            id=attributes["id"],
+            title=str(resolve_component_value(attributes["title"], scope)),
+            inputs=tuple(form_input_definition(item, scope) for item in document.forms[attributes["id"]].inputs),
+        )
+        for component, attributes, scope, _paths, path in _component_contexts(document.root, data, content)
+        if component == "Form" and path == context_path
+    }
+
+
+def custom_artifact_button_form(
+    source: str, content: dict[str, JsonValue], button_id: str, context_path: tuple[str | int, ...]
+) -> CustomArtifactForm | None:
+    """Use the containing Form's existing input contract for a button call."""
+    document = _parse_a2mdx_blocks(source)
+    stack: list[tuple[str, dict[str, str]]] = []
+    for closing, component, raw, self_closing in _TAG_RE.findall(document.root):
+        if closing:
+            stack.pop()
+            continue
+        attributes = _parse_attributes(raw)
+        if component == "Button" and attributes["id"] == button_id:
+            form = next((attrs["id"] for name, attrs in reversed(stack) if name == "Form"), None)
+            return custom_artifact_forms(source, content, context_path)[form] if form else None
+        if not self_closing:
+            stack.append((component, attributes))
+    raise ValueError("This artifact does not declare the button")
 
 
 class CustomArtifactMdxDocument(BaseModel):
@@ -375,13 +625,21 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
     for match in _TAG_RE.finditer(_parse_a2mdx_blocks(mdx_source).root):
         closing, component, raw_attributes, _ = match.groups()
         attribute = {
+            "Calendar": "rows",
             "Timeline": "rows",
+            "Kanban": "rows",
+            "Map": "markers",
+            "Diagram": "graph",
+            "Video": "captions",
         }.get(component)
         if closing or attribute is None:
             continue
-        binding = _INTERPOLATION_RE.fullmatch(_parse_attributes(raw_attributes).get(attribute, ""))
-        if binding and binding[1].strip().startswith("/"):
-            contracts.setdefault(component, set()).add(binding[1].strip()[1:])
+        attributes = _parse_attributes(raw_attributes)
+        for attribute_name in ("markers", "regions") if component == "Map" else (attribute,):
+            binding = _INTERPOLATION_RE.fullmatch(attributes.get(attribute_name, ""))
+            if binding and binding[1].strip().startswith("/"):
+                owner = "Map.regions" if component == "Map" and attribute_name == "regions" else component
+                contracts.setdefault(owner, set()).add(binding[1].strip()[1:])
     return contracts
 
 
@@ -443,6 +701,7 @@ def _validate_runtime_value(
 
 
 __all__ = [
+    "A2mdxAssetReference",
     "CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY",
     "CUSTOM_ARTIFACT_DATA_MAX_BYTES",
     "CUSTOM_ARTIFACT_DEFAULT_CATALOG",
@@ -457,4 +716,5 @@ __all__ = [
     "validate_custom_artifact_mdx_definition",
     "validate_custom_artifact_runtime_data",
     "component_data_contracts",
+    "a2mdx_asset_references",
 ]

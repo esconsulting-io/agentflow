@@ -157,6 +157,7 @@ def attachments_harness(monkeypatch):
         file_id: str,
         tenant: str | None = None,
         *,
+        source_text: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         return state["attachment_contents"].get(file_id)
@@ -164,6 +165,8 @@ def attachments_harness(monkeypatch):
     async def _get_authorized_attachment_metadata(
         file_id: str,
         _current_user: AuthenticatedPrincipal,
+        *,
+        artifact_id: str | None = None,
     ) -> dict[str, Any]:
         metadata = state["attachment_metadata"].get(file_id)
         if metadata is None and file_id in state["attachment_contents"]:

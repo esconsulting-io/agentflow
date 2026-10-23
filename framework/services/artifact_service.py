@@ -14,19 +14,23 @@ import json
 from typing import Any, Sequence
 import uuid
 
-from framework.artifacts import get_artifact
+from framework.artifacts import Artifact, get_artifact
+from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
     build_artifact_summary_event_payload,
 )
 from framework.artifacts.custom_renderer import (
+    CUSTOM_ARTIFACT_DRAFT_TYPE,
+    a2mdx_asset_references,
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.defaults import (
     artifact_server_managed_content_keys,
     artifact_server_managed_state_keys,
     get_artifact_default,
+    is_llm_authored_artifact_type,
 )
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.json_contract import json_values_equal
@@ -45,12 +49,13 @@ from framework.artifacts.specs import (
 from framework.artifacts.summarizers import artifact_title
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
+    ArtifactCatalogChangedError,
     ArtifactData,
     ArtifactPersistenceProjection,
     ConversationMarkerData,
     InternalArtifactPersistenceProjection,
 )
-from framework.database.connection import get_database
+from framework.database.connection import get_async_session, get_database
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
@@ -223,9 +228,37 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
     return normalized
 
 
-async def _validate_content_for_persistence(db: Any, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+async def _validate_a2mdx_assets_for_content(
+    artifact_type: str,
+    content: dict[str, Any],
+    *,
+    conversation_id: str,
+    mdx_source: str | None = None,
+) -> None:
+    if artifact_type == CUSTOM_ARTIFACT_DRAFT_TYPE:
+        source = content["mdx"]["source"]
+        data = content["example_data"]
+        owner = None  # Reusable examples are not runtime attachments of the authoring chat.
+        prefix = "example_data"
+    elif mdx_source is not None:
+        source, data, owner, prefix = mdx_source, content, conversation_id, "content"
+    else:
+        return
+    references = a2mdx_asset_references(source, data)
+    if references:
+        async with get_async_session() as session:
+            await validate_a2mdx_assets(
+                session, references, artifact_type=artifact_type, conversation_id=owner, path_prefix=prefix
+            )
+
+
+async def _validate_content_for_persistence(
+    db: Any, artifact_type: str, content: dict[str, Any], *, conversation_id: str
+) -> dict[str, Any]:
     if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
-        return _normalize_content_for_persistence(artifact_type, content)
+        normalized = _normalize_content_for_persistence(artifact_type, content)
+        await _validate_a2mdx_assets_for_content(artifact_type, normalized, conversation_id=conversation_id)
+        return normalized
     spec = await get_artifact(
         db,
         artifact_type,
@@ -234,6 +267,14 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
     )
     if spec is None:
         return content
+    normalized = _validate_custom_content(spec, content)
+    await _validate_a2mdx_assets_for_content(
+        artifact_type, normalized, conversation_id=conversation_id, mdx_source=spec.mdx_source
+    )
+    return normalized
+
+
+def _validate_custom_content(spec: Artifact, content: dict[str, Any]) -> dict[str, Any]:
     try:
         if spec.mdx_source is not None and spec.example_data is not None:
             validate_custom_artifact_runtime_data(spec.example_data, content, mdx_source=spec.mdx_source)
@@ -241,7 +282,7 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
             validate_legacy_custom_artifact_content(spec.render_spec, content)
     except ValueError as exc:
         raise ArtifactContentValidationError(
-            artifact_type,
+            spec.name,
             [
                 {
                     "loc": ("content",),
@@ -541,7 +582,9 @@ class ArtifactService:
         """
         db = await get_database()
         normalized_content = (
-            await _validate_content_for_persistence(db, artifact_type, content) if validate_content else content
+            await _validate_content_for_persistence(db, artifact_type, content, conversation_id=conversation_id)
+            if validate_content
+            else content
         )
         normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
         artifact = _new_artifact_data(
@@ -575,7 +618,9 @@ class ArtifactService:
         """Create a new artifact and persist its replay summary in the same transaction."""
         db = await get_database()
         normalized_content = (
-            await _validate_content_for_persistence(db, artifact_type, content) if validate_content else content
+            await _validate_content_for_persistence(db, artifact_type, content, conversation_id=conversation_id)
+            if validate_content
+            else content
         )
         normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
         artifact = _new_artifact_data(
@@ -943,7 +988,9 @@ class ArtifactService:
         if current is None:
             return None
         if validate_content:
-            content = await _validate_content_for_persistence(db, current.artifact_type, content)
+            content = await _validate_content_for_persistence(
+                db, current.artifact_type, content, conversation_id=current.conversation_id
+            )
         return await db.update_artifact_content(
             artifact_id,
             content,
@@ -997,6 +1044,7 @@ class ArtifactService:
         *,
         validate_content: bool = True,
         write_context: bool = True,
+        expected_content_hash: str | None = None,
     ) -> ArtifactData | None:
         """Replace content, merge state, and persist summary context atomically."""
         db = await get_database()
@@ -1004,8 +1052,15 @@ class ArtifactService:
         if current is None:
             return None
 
+        protect_action_content = is_llm_authored_artifact_type(current.artifact_type)
+        if protect_action_content:
+            content = _preserve_server_managed_content(current.artifact_type, current.content, content, current.state)
         normalized_content = (
-            await _validate_content_for_persistence(db, current.artifact_type, content) if validate_content else content
+            await _validate_content_for_persistence(
+                db, current.artifact_type, content, conversation_id=current.conversation_id
+            )
+            if validate_content
+            else content
         )
         spec, summarizer = (
             await _load_artifact_context_spec(db, current.artifact_type) if write_context else (None, None)
@@ -1022,11 +1077,18 @@ class ArtifactService:
                 updated_state,
             )
 
+        def _protect_locked_content(locked: ArtifactData) -> dict[str, Any]:
+            return _preserve_server_managed_content(
+                locked.artifact_type, locked.content, normalized_content, locked.state
+            )
+
         artifact = await db.update_artifact_content_state_with_system_events(
             artifact_id,
             normalized_content,
             state,
             updated_by_part_id,
+            expected_content_hash=expected_content_hash,
+            content_transformer=_protect_locked_content if protect_action_content else None,
             system_event_builder=_build_locked_summary_events if write_context else None,
             review_marker_projection=await ArtifactService._build_review_marker_projection(
                 db,
@@ -1217,6 +1279,7 @@ class ArtifactService:
         updated_by_part_id: str,
         user_id: str,
         expected_version: int | None = None,
+        expected_updated_at: str | None = None,
     ) -> ArtifactData | None:
         """Update artifact content only when artifact is accessible to user.
 
@@ -1245,9 +1308,24 @@ class ArtifactService:
             content,
             current_state,
         )
-        normalized_content = await _validate_content_for_persistence(db, artifact.artifact_type, safe_content)
         server_managed_content_keys = tuple(artifact_server_managed_content_keys(artifact.artifact_type))
         spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
+        if spec is None:
+            raise ArtifactCatalogChangedError("This artifact type is no longer available.")
+        normalized_content = (
+            _normalize_content_for_persistence(artifact.artifact_type, safe_content)
+            if get_content_schema(artifact.artifact_type) is not None
+            or get_artifact_default(artifact.artifact_type) is not None
+            else _validate_custom_content(spec, safe_content)
+        )
+        await _validate_a2mdx_assets_for_content(
+            artifact.artifact_type,
+            normalized_content,
+            conversation_id=artifact.conversation_id,
+            mdx_source=spec.mdx_source,
+        )
+
+        from framework.services.artifact_review_markers import artifact_review_marker_projection
 
         async def _build_locked_system_events(
             updated_artifact: ArtifactData,
@@ -1274,10 +1352,8 @@ class ArtifactService:
             preserve_content_keys=server_managed_content_keys,
             system_event_builder=_build_locked_system_events,
             expected_version=expected_version,
-            review_marker_projection=await ArtifactService._build_review_marker_projection(
-                db,
-                artifact.artifact_type,
-            ),
+            expected_updated_at=expected_updated_at,
+            review_marker_projection=artifact_review_marker_projection(spec),
         )
         return artifact
 

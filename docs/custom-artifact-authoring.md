@@ -70,10 +70,15 @@ one `@root` component tree:
 </Column>
 ```
 
-Only the `basic` catalog is supported. Every component has a unique stable
-`id`, attributes are quoted strings, and the allowed components are:
-`Column`, `Row`, `Card`, `Text`, `Markdown`, `Divider`, `Image`, `Button`,
-`List`, `BarChart`, `Ticket`, `Map`, and `Slot`.
+Only the `basic` catalog is supported. Every component has a unique stable `id` and quoted string attributes.
+The maintained [authoring skill](../skills/artifact-authoring/SKILL.md#catalog-constraints) lists the supported
+components, and its [A2MDX grammar](../skills/artifact-authoring/references/a2mdx-grammar.md) defines their attributes
+and data contracts. Use these contracts for layout, charts, filters, indicators, supplied calendars/boards/maps/diagrams,
+forms, and authenticated media/document/file references.
+
+`Table searchable="true"` adds the shared table search input. It filters all rows by the formatted visible cells
+before pagination, ignoring case, and returns to the first page when the query changes. Clearing the query restores
+the original dataset. Search state is local to the rendered instance and never changes the persisted artifact data.
 
 Interpolation paths are slash-prefixed and resolve to flat exact keys without
 the leading slash. For example, `{{/ticket_code}}` reads `"ticket_code"`. Inline
@@ -82,8 +87,10 @@ the leading slash. For example, `{{/ticket_code}}` reads `"ticket_code"`. Inline
 same source; missing referenced keys surface as an unavailable preview. Map pins
 are data values; do not emit nested `Marker` tags.
 
-`example_data` is representative preview data. Runtime artifact data must supply
-the same keys and value shapes; unknown or missing keys are rejected.
+`example_data` is representative preview data. Runtime artifact data must supply the same root keys; unknown or
+missing keys are rejected. Component-bound datasets follow their explicit schemas from the grammar, including valid
+empty datasets and optional fields. Other values retain their representative recursive keys and JSON types;
+arrays may contain zero or more rows at runtime.
 
 ## Runtime ownership
 

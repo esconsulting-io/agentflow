@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -348,3 +349,42 @@ async def test_tool_error_inputs_omit_wiki_page_text() -> None:
     assert safe_inputs["content"] == "<omitted 14 chars>"
     assert safe_inputs["old_text"] == "<omitted 10 chars>"
     assert safe_inputs["new_text"] == "<omitted 10 chars>"
+
+
+async def test_exact_wiki_pages_survive_history_and_reject_mixed_versions():
+    from datetime import timedelta
+
+    from framework.tools.result_serialization import tool_result_to_json_string
+
+    page = _page("## 東京\n  Keep indentation.\n" * 700)
+    fragments = []
+    offset = 0
+    token = None
+    with patch.object(wiki_tools, "get_wiki_page", new=AsyncMock(return_value=page)):
+        while True:
+            result = await wiki_tools.load_wiki(offset=offset, expected_updated_at=token)
+
+            assert json.loads(tool_result_to_json_string(result)) == result
+            header, fragment = result.split("\n\n", 1)
+            fields = dict(line.split(": ", 1) for line in header.splitlines())
+            fragments.append(fragment)
+            token = fields["updated_at"]
+            if fields["next_offset"] == "null":
+                break
+            offset = int(fields["next_offset"])
+        assert "".join(fragments) == page.content
+        page.updated_at += timedelta(microseconds=1)
+        with pytest.raises(ToolError, match="Wiki page changed"):
+            await wiki_tools.load_wiki(offset=4096, expected_updated_at=token)
+
+
+async def test_wiki_read_rejects_a_page_that_history_would_truncate(monkeypatch):
+    from framework.tools import result_serialization
+
+    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 256)
+    with patch.object(wiki_tools, "get_wiki_page", new=AsyncMock(return_value=_page("東京" * 500))):
+        with pytest.raises(ToolError, match="smaller max_chars"):
+            await wiki_tools.load_wiki(max_chars=500)
+        result = await wiki_tools.load_wiki(max_chars=32)
+        assert "next_offset: 32" in result
+        assert result.split("\n\n", 1)[1] == ("東京" * 500)[:32]

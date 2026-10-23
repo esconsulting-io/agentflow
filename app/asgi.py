@@ -61,6 +61,7 @@ from app.endpoints import (
     wiki_router,
 )
 from app.endpoints.approval import router as approval_router
+from app.endpoints.artifact_views import router as artifact_views_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import router as knowledge_bases_router
@@ -745,6 +746,7 @@ _V1_ROUTERS = (
     approval_router,
     artifact_types_router,
     artifacts_router,
+    artifact_views_router,
     attachments_router,
     batches_router,
     brand_profile_router,

@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime
 import json
 import math
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
+from framework.artifacts.a2mdx_diagram import DiagramGraph
+from framework.attachments.policy import validate_attachment_file_id
+
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
 _ATTRIBUTES = {
-    "Button": {"id", "label", "variant", "action", "value"},
-    "Image": {"id", "src", "alt", "fit"},
+    "Audio": {"id", "label", "file"},
+    "Video": {"id", "label", "file", "captions"},
+    "Document": {"id", "label", "file"},
+    "File": {"id", "label", "file"},
+    "Button": {"id", "label", "variant", "action", "value", "call", "input", "result"},
+    "Image": {"id", "src", "file", "alt", "fit"},
     "Grid": {"id", "columns", "gap"},
     "Metric": {"id", "label", "value", "format", "currency", "tone", "rows", "aggregate", "field"},
     "Filter": {"id", "label", "rows", "field", "kind", "min", "max", "step"},
@@ -36,10 +46,25 @@ _ATTRIBUTES = {
     "Status": {"id", "label", "tone"},
     "Progress": {"id", "label", "value", "tone"},
     "Timeline": {"id", "label", "rows"},
+    "Kanban": {"id", "label", "columns", "rows"},
+    "Calendar": {"id", "label", "rows", "view", "date"},
+    "Diagram": {"id", "label", "graph", "direction"},
+    "Map": {
+        "id",
+        "title",
+        "markers",
+        "basemap",
+        "color_by",
+        "size_by",
+        "regions",
+        "region_label",
+        "value_label",
+        "category_label",
+    },
 }
 
 
-def _resolve(value: str, data: dict[str, JsonValue]) -> JsonValue:
+def resolve_component_value(value: str, data: dict[str, JsonValue]) -> JsonValue:
     def lookup(match: re.Match[str]) -> JsonValue:
         path = match[1].strip()
         if not path.startswith("/") or path[1:] not in data:
@@ -171,7 +196,7 @@ def form_input_definition(attributes: dict[str, str], data: dict[str, JsonValue]
         raise ValueError("Input.max_length requires a text or textarea input")
     initial: JsonValue = False if kind == "checkbox" else None if kind == "number" else ""
     if "initial" in attributes:
-        initial = _resolve(attributes["initial"], data)
+        initial = resolve_component_value(attributes["initial"], data)
         if kind in {"number", "checkbox"} and _BINDING.fullmatch(attributes["initial"]) is None:
             try:
                 initial = json.loads(attributes["initial"])
@@ -233,7 +258,7 @@ def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> N
             raise ValueError("Table column keys must be unique")
         keys.add(key)
         contracts.append((key, _format(column.get("format", "text"), column.get("currency"), "Table column")))
-    rows = _array(_resolve(attributes["rows"], data), "Table.rows")
+    rows = _array(resolve_component_value(attributes["rows"], data), "Table.rows")
     if len(rows) > 2000:
         raise ValueError("Table.rows cannot contain more than 2000 rows")
     row_key = attributes.get("row_key", "id")
@@ -267,7 +292,7 @@ def _numeric_rows(value: JsonValue, name: str) -> list[tuple[str, int | float]]:
 
 def _numeric_attribute(raw: str, data: dict[str, JsonValue], name: str) -> float:
     if _BINDING.fullmatch(raw):
-        value = _resolve(raw, data)
+        value = resolve_component_value(raw, data)
     else:
         try:
             value = json.loads(raw)
@@ -282,9 +307,9 @@ def _tone(value: JsonValue, name: str) -> None:
 
 
 def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
-    _string(_resolve(attributes["label"], data), "Timeline.label")
+    _string(resolve_component_value(attributes["label"], data), "Timeline.label")
     rows = _array(
-        _resolve(attributes["rows"], data),
+        resolve_component_value(attributes["rows"], data),
         "Timeline.rows",
         data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
     )
@@ -309,6 +334,187 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
             _tone(row["tone"], "Timeline row")
 
 
+def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if attributes.get("basemap", "overview") not in {"overview", "light", "streets"}:
+        raise ValueError("Map.basemap must be overview, light, or streets")
+    if "title" in attributes:
+        _string(resolve_component_value(attributes["title"], data), "Map.title")
+    if "region_label" in attributes:
+        if "regions" not in attributes:
+            raise ValueError("Map.region_label requires regions")
+        _string(resolve_component_value(attributes["region_label"], data), "Map.region_label")
+    if "regions" in attributes:
+        regions = _array(
+            resolve_component_value(attributes["regions"], data),
+            "Map.regions",
+            data_binding=_BINDING.fullmatch(attributes["regions"]) is not None,
+        )
+        if len(regions) > len(MAP_COUNTRY_IDS):
+            raise ValueError("Map.regions exceeds supported country coverage")
+        countries: set[str] = set()
+        for region in regions:
+            if not isinstance(region, dict) or region.keys() != {"country", "value"}:
+                raise ValueError("Map regions require exactly country and value")
+            country = _string(region["country"], "Map region country")
+            if country not in MAP_COUNTRY_IDS:
+                raise ValueError(f"Map region country is not supported by the bundled outlines: {country}")
+            if country in countries:
+                raise ValueError("Map region country IDs must be unique")
+            countries.add(country)
+            if region["value"] is not None:
+                _number(region["value"], "Map region value")
+    markers = _array(
+        resolve_component_value(attributes["markers"], data),
+        "Map.markers",
+        data_binding=_BINDING.fullmatch(attributes["markers"]) is not None,
+    )
+    if len(markers) > 200:
+        raise ValueError("Map.markers cannot contain more than 200 locations")
+    if "color_by" in attributes and attributes["color_by"] not in {"category", "value"}:
+        raise ValueError("Map.color_by must be category or value")
+    for label in ("value_label", "category_label"):
+        if label in attributes:
+            _string(resolve_component_value(attributes[label], data), f"Map.{label}")
+    if "size_by" in attributes and attributes["size_by"] != "value":
+        raise ValueError("Map.size_by must be value")
+    if "color_by" in attributes and "size_by" in attributes:
+        raise ValueError("Map supports color or numeric size, not both")
+    identities: set[str] = set()
+    categories: set[str] = set()
+    for marker in markers:
+        if not isinstance(marker, dict) or not {"lat", "lng"} <= marker.keys():
+            raise ValueError("Map markers require lat and lng")
+        if marker.keys() - {"lat", "lng", "label", "id", "details", "category", "value"}:
+            raise ValueError("Map marker contains unsupported fields")
+        if "category" in marker or attributes.get("color_by") == "category":
+            categories.add(_string(marker.get("category"), "Map marker category"))
+            if len(categories) > 8:
+                raise ValueError("Map supports at most 8 categories")
+        if ("value" in marker or "size_by" in attributes or attributes.get("color_by") == "value") and _number(
+            marker.get("value"), "Map marker value"
+        ) < 0:
+            raise ValueError("Map marker value must be nonnegative")
+        if "details" in marker:
+            details = marker["details"]
+            if not isinstance(details, dict) or len(details) > 32:
+                raise ValueError("Map marker details must be an object with at most 32 fields")
+            if any(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", key) is None for key in details):
+                raise ValueError("Map marker detail keys must be simple field names")
+        latitude = _number(marker["lat"], "Map marker lat")
+        longitude = _number(marker["lng"], "Map marker lng")
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            raise ValueError("Map coordinates require lat between -90 and 90 and lng between -180 and 180")
+        if "label" in marker:
+            _string(marker["label"], "Map marker label")
+        if "id" in marker:
+            identity = _string(marker["id"], "Map marker id")
+            if identity in identities:
+                raise ValueError("Map marker ids must be unique")
+            identities.add(identity)
+
+
+def _validate_calendar(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _string(resolve_component_value(attributes["label"], data), "Calendar.label")
+    if attributes.get("view", "month") not in {"month", "week", "day", "agenda"}:
+        raise ValueError("Calendar.view must be month, week, day, or agenda")
+    if "date" in attributes:
+        _calendar_date(resolve_component_value(attributes["date"], data))
+    rows = _array(
+        resolve_component_value(attributes["rows"], data),
+        "Calendar.rows",
+        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+    )
+    if len(rows) > 200:
+        raise ValueError("Calendar.rows cannot contain more than 200 events")
+    identities: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not {"id", "title", "start", "end"} <= row.keys():
+            raise ValueError("Calendar events require id, title, start, and end")
+        if row.keys() - {"id", "title", "start", "end", "all_day", "description", "location"}:
+            raise ValueError("Calendar event contains unsupported fields")
+        identity = _string(row["id"], "Calendar event id")
+        if identity in identities:
+            raise ValueError("Calendar event identities must be unique")
+        identities.add(identity)
+        _string(row["title"], "Calendar event title")
+        for key in ("description", "location"):
+            if key in row:
+                _string(row[key], f"Calendar event {key}")
+        all_day = row.get("all_day", False)
+        if not isinstance(all_day, bool):
+            raise ValueError("Calendar event all_day must be a boolean")
+        if all_day:
+            start, end = (_calendar_date(row[key]) for key in ("start", "end"))
+        else:
+            start, end = (_calendar_timestamp(row[key]) for key in ("start", "end"))
+        if end <= start:
+            raise ValueError("Calendar event end must be after start; all-day end is exclusive")
+
+
+def _calendar_date(value: JsonValue) -> date:
+    if not isinstance(value, str) or re.fullmatch(r"[1-9]\d{3}-\d{2}-\d{2}", value) is None:
+        raise ValueError("Calendar date must be YYYY-MM-DD")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("Calendar date must be a valid calendar date") from exc
+
+
+def _calendar_timestamp(value: JsonValue) -> datetime:
+    if (
+        not isinstance(value, str)
+        or re.fullmatch(
+            r"[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)",
+            value,
+        )
+        is None
+    ):
+        raise ValueError("Calendar timed events require ISO timestamps with explicit timezone offsets")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("Calendar timed events require valid ISO timestamps") from exc
+
+
+def _validate_kanban(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _string(resolve_component_value(attributes["label"], data), "Kanban.label")
+    if "{{" in attributes["columns"]:
+        raise ValueError("Kanban.columns must be literal JSON")
+    columns = _array(attributes["columns"], "Kanban.columns")
+    if not 1 <= len(columns) <= 8:
+        raise ValueError("Kanban.columns requires between 1 and 8 columns")
+    column_ids: set[str] = set()
+    for column in columns:
+        if not isinstance(column, dict) or set(column) != {"id", "title"}:
+            raise ValueError("Kanban columns require exactly id and title")
+        identity = _string(column["id"], "Kanban column id")
+        _string(column["title"], "Kanban column title")
+        if identity in column_ids:
+            raise ValueError("Kanban column identities must be unique")
+        column_ids.add(identity)
+    rows = _array(
+        resolve_component_value(attributes["rows"], data),
+        "Kanban.rows",
+        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+    )
+    if len(rows) > 200:
+        raise ValueError("Kanban.rows cannot contain more than 200 cards")
+    ids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not {"id", "title", "column"} <= row.keys():
+            raise ValueError("Kanban cards require id, title, and column")
+        if set(row) - {"id", "title", "column", "description", "owner", "priority", "due"}:
+            raise ValueError("Kanban card contains unsupported fields")
+        for key, value in row.items():
+            _string(value, f"Kanban card {key}")
+        identity = _string(row["id"], "Kanban card id")
+        if identity in ids:
+            raise ValueError("Kanban card identities must be unique")
+        ids.add(identity)
+        if _string(row["column"], "Kanban card column") not in column_ids:
+            raise ValueError("Kanban card column must match a declared column")
+
+
 def _record_rows(value: JsonValue, name: str) -> list[dict[str, JsonValue]]:
     rows = _array(value, f"{name}.rows")
     if len(rows) > 2000:
@@ -329,14 +535,14 @@ def _field(attributes: dict[str, str], name: str) -> str:
 
 
 def _validate_filter(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
-    _string(_resolve(attributes["label"], data), "Filter.label")
+    _string(resolve_component_value(attributes["label"], data), "Filter.label")
     if re.fullmatch(r"\{\{\s*/[^{}]+\s*\}\}", attributes["rows"]) is None:
         raise ValueError("Filter.rows must be a whole data binding")
     kind = attributes["kind"]
     if kind not in {"select", "search", "checkbox", "minimum"}:
         raise ValueError("Filter.kind must be select, search, checkbox, or minimum")
     field = _field(attributes, "Filter")
-    for row in _record_rows(_resolve(attributes["rows"], data), "Filter"):
+    for row in _record_rows(resolve_component_value(attributes["rows"], data), "Filter"):
         if field not in row:
             raise ValueError(f"Filter row is missing field {field}")
         value = row[field]
@@ -372,7 +578,7 @@ def _validate_metric_aggregate(attributes: dict[str, str], data: dict[str, JsonV
     operation = attributes.get("aggregate")
     if operation not in {"count", "sum", "average", "min", "max"}:
         raise ValueError("Metric.aggregate must be count, sum, average, min, or max")
-    rows = _record_rows(_resolve(attributes["rows"], data), "Metric")
+    rows = _record_rows(resolve_component_value(attributes["rows"], data), "Metric")
     if operation == "count":
         if "field" in attributes:
             raise ValueError("Metric count does not accept field")
@@ -405,7 +611,7 @@ def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str
             raise ValueError(f"{name} series keys and labels must be unique and separate from label_key")
         keys.add(key)
         labels.add(label)
-    for row in _record_rows(_resolve(attributes["rows"], data), name):
+    for row in _record_rows(resolve_component_value(attributes["rows"], data), name):
         if label_key not in row:
             raise ValueError(f"{name} row is missing label_key {label_key}")
         if name == "ScatterChart":
@@ -418,19 +624,63 @@ def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str
             _number(row[key], f"{name} series {key}")
 
 
+def _validate_video_captions(value: JsonValue) -> None:
+    if not isinstance(value, list) or len(value) > 8:
+        raise ValueError("Video.captions must be an array of at most 8 tracks")
+    files: set[str] = set()
+    labels: set[str] = set()
+    defaults = 0
+    for track in value:
+        if (
+            not isinstance(track, dict)
+            or not {"file_id", "language", "label"} <= track.keys()
+            or track.keys() - {"file_id", "language", "label", "default"}
+        ):
+            raise ValueError("Video caption tracks require file_id, language, label, and optional default only")
+        file_id = validate_attachment_file_id(_string(track["file_id"], "Video caption file_id"))
+        label = _string(track["label"], "Video caption label")
+        language = _string(track["language"], "Video caption language")
+        if not re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", language):
+            raise ValueError(
+                "Video caption language must use a 2-3 letter language code with optional hyphenated subtags"
+            )
+        default = track.get("default", False)
+        if not isinstance(default, bool):
+            raise ValueError("Video caption default must be a boolean")
+        defaults += default
+        if file_id in files or label in labels:
+            raise ValueError("Video caption file IDs and labels must be unique")
+        files.add(file_id)
+        labels.add(label)
+    if defaults > 1:
+        raise ValueError("Video captions may have at most one default track")
+
+
+def _validate_attachment_binding(name: str, binding: str, data: dict[str, JsonValue]) -> None:
+    if not _BINDING.fullmatch(binding):
+        raise ValueError(f"{name}.file must bind an attachment object from example_data")
+    value = resolve_component_value(binding, data)
+    if not isinstance(value, dict) or set(value) != {"file_id"}:
+        raise ValueError(f"{name}.file must contain exactly file_id")
+    validate_attachment_file_id(_string(value["file_id"], f"{name}.file.file_id"))
+
+
 def validate_component_values(name: str, attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
     """Reject invalid bindings before a definition or runtime instance is persisted."""
     allowed = _ATTRIBUTES.get(name)
     if allowed is None:
         return
     rows = attributes.get("rows")
-    if rows is not None and _BINDING.fullmatch(rows) and not isinstance(_resolve(rows, data), list):
+    if rows is not None and _BINDING.fullmatch(rows) and not isinstance(resolve_component_value(rows, data), list):
         raise ValueError(f"{name}.rows binding must resolve to an array")
     unknown = set(attributes) - allowed
     if unknown:
         raise ValueError(f"{name} has unsupported attributes: {', '.join(sorted(unknown))}")
     required = {
-        "Image": {"src"},
+        "Audio": {"label", "file"},
+        "Video": {"label", "file"},
+        "Document": {"label", "file"},
+        "File": {"label", "file"},
         "Metric": {"label"},
         "Filter": {"label", "rows", "field", "kind"},
         "Form": {"title"},
@@ -451,29 +701,61 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         "Status": {"label"},
         "Progress": {"label", "value"},
         "Timeline": {"label", "rows"},
+        "Kanban": {"label", "columns", "rows"},
+        "Calendar": {"label", "rows"},
+        "Diagram": {"label", "graph"},
+        "Map": {"markers"},
     }.get(name, set())
     missing = required - attributes.keys()
     if missing:
         raise ValueError(f"{name} requires attributes: {', '.join(sorted(missing))}")
-    if name == "Button":
+    if name in {"Audio", "Video", "Document", "File"}:
+        _string(resolve_component_value(attributes["label"], data), f"{name}.label")
+        _validate_attachment_binding(name, attributes["file"], data)
+        if "captions" in attributes:
+            if not _BINDING.fullmatch(attributes["captions"]):
+                raise ValueError("Video.captions must bind an array from example_data")
+            _validate_video_captions(resolve_component_value(attributes["captions"], data))
+    elif name == "Button":
         if "label" in attributes:
-            _string(_resolve(attributes["label"], data), "Button.label")
+            _string(resolve_component_value(attributes["label"], data), "Button.label")
         if attributes.get("variant", "secondary") not in {"primary", "secondary", "ghost"}:
             raise ValueError("Button.variant must be primary, secondary, or ghost")
-        if "action" in attributes:
+        if "call" in attributes:
+            if "action" in attributes or "value" in attributes:
+                raise ValueError("Button.call cannot be combined with action or value")
+            _string(resolve_component_value(attributes.get("label", ""), data), "Button.label")
+            if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9/_-]*/\{artifact_id\}(?:/[A-Za-z0-9_-]+)*", attributes["call"]):
+                raise ValueError("Button.call must be a relative API path containing {artifact_id}")
+            if not _BINDING.fullmatch(attributes.get("input", "")) or not isinstance(
+                resolve_component_value(attributes["input"], data), dict
+            ):
+                raise ValueError("Button.input must bind an object")
+            if not _BINDING.fullmatch(attributes.get("result", "")):
+                raise ValueError("Button.result must bind artifact data")
+        elif "action" in attributes:
             if attributes["action"] != "copy":
-                raise ValueError("Button.action must be the literal copy")
+                raise ValueError("Button.action must be copy")
             if "label" not in attributes:
-                raise ValueError("Button.label is required for copy")
-            if "value" not in attributes or not isinstance(_resolve(attributes["value"], data), str):
+                raise ValueError("Button.label is required for action=copy")
+            if "value" not in attributes or not isinstance(resolve_component_value(attributes["value"], data), str):
                 raise ValueError("Button.value must be a string")
         elif "value" in attributes:
             raise ValueError("Button.value requires action=copy")
+        if "call" not in attributes and any(key in attributes for key in ("input", "result")):
+            raise ValueError("Button.input and result require call")
     elif name == "Image":
-        _string(_resolve(attributes["src"], data), "Image.src")
-        if "alt" in attributes and not isinstance(_resolve(attributes["alt"], data), str):
+        if ("src" in attributes) == ("file" in attributes):
+            raise ValueError("Image requires exactly one of src or file")
+        if "file" in attributes:
+            _validate_attachment_binding(name, attributes["file"], data)
+            if "alt" not in attributes:
+                raise ValueError("Image.file requires alt text; use an empty string only for decorative images")
+        else:
+            _string(resolve_component_value(attributes["src"], data), "Image.src")
+        if "alt" in attributes and not isinstance(resolve_component_value(attributes["alt"], data), str):
             raise ValueError("Image.alt must be a string")
-        fit = _resolve(attributes.get("fit", "contain"), data)
+        fit = resolve_component_value(attributes.get("fit", "contain"), data)
         if not isinstance(fit, str) or fit not in {"contain", "cover"}:
             raise ValueError("Image.fit must be contain or cover")
     elif name == "Grid":
@@ -482,7 +764,7 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         if attributes.get("gap", "md") not in {"none", "xs", "sm", "md", "lg"}:
             raise ValueError("Grid.gap must be none, xs, sm, md, or lg")
     elif name == "Metric":
-        _string(_resolve(attributes["label"], data), "Metric.label")
+        _string(resolve_component_value(attributes["label"], data), "Metric.label")
         format_name = attributes.get("format", "text")
         _format(format_name, attributes.get("currency"), "Metric")
         if "rows" in attributes:
@@ -490,7 +772,7 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         else:
             if "value" not in attributes or {"aggregate", "field"} & attributes.keys():
                 raise ValueError("Metric requires value or rows with aggregate")
-            _scalar(_resolve(attributes["value"], data), format_name, "Metric.value")
+            _scalar(resolve_component_value(attributes["value"], data), format_name, "Metric.value")
         if attributes.get("tone", "neutral") not in {"neutral", "positive", "warning", "critical"}:
             raise ValueError("Metric.tone must be neutral, positive, warning, or critical")
     elif name == "Filter":
@@ -510,8 +792,8 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
             raise ValueError("Table.searchable must be true or false")
         _validate_table(attributes, data)
     elif name == "Link":
-        _string(_resolve(attributes["label"], data), "Link.label")
-        href = _string(_resolve(attributes["href"], data), "Link.href")
+        _string(resolve_component_value(attributes["label"], data), "Link.label")
+        href = _string(resolve_component_value(attributes["href"], data), "Link.href")
         if "\\" in href or re.search(r"[\x00-\x20]", href):
             raise ValueError("Link.href cannot contain whitespace, control characters, or backslashes")
         parsed = urlsplit(href)
@@ -528,21 +810,32 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         ):
             raise ValueError("Link.href must be HTTPS or a same-origin absolute path")
     elif name == "Accordion":
-        _string(_resolve(attributes["title"], data), "Accordion.title")
+        _string(resolve_component_value(attributes["title"], data), "Accordion.title")
         if attributes.get("open", "false") not in {"true", "false"}:
             raise ValueError("Accordion.open must be true or false")
     elif name in {"Tabs", "Tab", "Steps", "Step"}:
         key = "label" if name in {"Tabs", "Steps"} else "title"
-        _string(_resolve(attributes[key], data), f"{name}.{key}")
+        _string(resolve_component_value(attributes[key], data), f"{name}.{key}")
     elif name in {"Status", "Progress"}:
-        _string(_resolve(attributes["label"], data), f"{name}.label")
-        _tone(_resolve(attributes.get("tone", "neutral"), data), name)
+        _string(resolve_component_value(attributes["label"], data), f"{name}.label")
+        _tone(resolve_component_value(attributes.get("tone", "neutral"), data), name)
         if name == "Progress":
             value = _numeric_attribute(attributes["value"], data, "Progress.value")
             if not 0 <= value <= 1:
                 raise ValueError("Progress.value must be a ratio between 0 and 1")
     elif name == "Timeline":
         _validate_timeline(attributes, data)
+    elif name == "Kanban":
+        _validate_kanban(attributes, data)
+    elif name == "Calendar":
+        _validate_calendar(attributes, data)
+    elif name == "Diagram":
+        _string(resolve_component_value(attributes["label"], data), "Diagram.label")
+        if attributes.get("direction", "LR") not in {"LR", "TB"}:
+            raise ValueError("Diagram.direction must be LR or TB")
+        DiagramGraph.model_validate(resolve_component_value(attributes["graph"], data))
+    elif name == "Map":
+        _validate_map(attributes, data)
     elif name in {"BarChart", "LineChart", "ScatterChart", "HeatmapChart"} and "series" in attributes:
         if attributes.get("stacked", "false") not in {"true", "false"}:
             raise ValueError("BarChart.stacked must be true or false")
@@ -550,14 +843,14 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
     elif name in {"BarChart", "LineChart", "DonutChart"}:
         if {"label_key", "stacked"} & attributes.keys():
             raise ValueError(f"{name} label_key and stacked require series metadata")
-        rows = _numeric_rows(_resolve(attributes["rows"], data), name)
+        rows = _numeric_rows(resolve_component_value(attributes["rows"], data), name)
         if name == "DonutChart":
             values = [value for _, value in rows]
             if any(value < 0 for value in values) or not values or not 0 < sum(values) < math.inf:
                 raise ValueError("DonutChart requires nonnegative values and a positive finite total")
     elif name == "Threshold":
-        _string(_resolve(attributes["label"], data), "Threshold.label")
-        _numeric_rows(_resolve(attributes["rows"], data), name)
+        _string(resolve_component_value(attributes["label"], data), "Threshold.label")
+        _numeric_rows(resolve_component_value(attributes["rows"], data), name)
         format_name = _format(attributes.get("format", "number"), attributes.get("currency"), name)
         if format_name == "text":
             raise ValueError("Threshold.format must be number, currency, or percent")

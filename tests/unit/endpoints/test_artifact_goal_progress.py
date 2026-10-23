@@ -5,11 +5,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
+from app.endpoints import _artifact_action_helpers as action_helpers
 from framework.artifacts import follow_up
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.outbox_handlers import (
-    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
 )
 
@@ -141,39 +140,5 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
             "artifact_action_part_id": "ctx_action_art_1_sent",
-        },
-    )
-
-
-async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    enqueue_outbox = AsyncMock(return_value="outbox_1")
-    monkeypatch.setattr(artifacts, "enqueue_outbox", enqueue_outbox)
-
-    seed_part_id = await artifacts._queue_artifact_action_follow_up(
-        conversation_id="conv_1",
-        user_id="auth0|user_1",
-        artifact_id="art_1",
-        artifact_type="draft_email",
-        label="Email draft",
-        action_name="email_sent",
-        event_id="evt_1",
-        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
-        summary={"subject": "Hello"},
-    )
-
-    assert seed_part_id == "msg_art_art_1_email_sent_evt_1"
-    enqueue_outbox.assert_awaited_once_with(
-        HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
-        {
-            "conversation_id": "conv_1",
-            "user_id": "auth0|user_1",
-            "artifact_id": "art_1",
-            "artifact_type": "draft_email",
-            "label": "Email draft",
-            "action_name": "email_sent",
-            "event_id": "evt_1",
-            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
-            "summary": {"subject": "Hello"},
-            "seed_part_id": "msg_art_art_1_email_sent_evt_1",
         },
     )

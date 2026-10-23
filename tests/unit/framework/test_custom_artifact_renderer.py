@@ -18,6 +18,134 @@ from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_ar
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def test_audio_definition_and_runtime_preserve_downloadable_attachment_references() -> None:
+    from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
+
+    source = '@surface media catalog=basic\n@root\n<Audio id="clip" label="{{/label}}" file="{{/recording}}" />'
+    example = {"label": "Café, Québec & 東京", "recording": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    runtime = {"label": "Revised recording", "recording": {"file_id": "2b92f7cf-89c3-4884-a771-d5b35cb7fca7"}}
+    validate_custom_artifact_runtime_data(example, runtime, mdx_source=source)
+    assert collect_file_ids_from_artifact_content(runtime) == {"2b92f7cf-89c3-4884-a771-d5b35cb7fca7"}
+
+
+def test_uploaded_image_preserves_authorized_reference_and_exact_alt_on_revision() -> None:
+    from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
+
+    source = '@surface image catalog=basic\n@root\n<Image id="evidence" file="{{/photo}}" alt="{{/alt}}" />'
+    example = {"photo": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}, "alt": "Café, Québec & 東京"}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    revised = {"photo": {"file_id": "2b92f7cf-89c3-4884-a771-d5b35cb7fca7"}, "alt": ""}
+    validate_custom_artifact_runtime_data(example, revised, mdx_source=source)
+    assert collect_file_ids_from_artifact_content(revised) == {"2b92f7cf-89c3-4884-a771-d5b35cb7fca7"}
+
+
+@pytest.mark.parametrize(
+    ("attributes", "data", "message"),
+    [
+        (
+            'src="/photo.png" file="{{/photo}}" alt="Photo"',
+            {"photo": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}},
+            "exactly one",
+        ),
+        ('file="{{/photo}}"', {"photo": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}}, "requires alt"),
+        ('file="{{/photo}}" alt="Photo"', {"photo": {"file_id": "invalid"}}, "canonical UUID"),
+        (
+            'file="{{/photo}}" alt="Photo"',
+            {"photo": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c", "url": "x"}},
+            "exactly file_id",
+        ),
+        ('file="photo" alt="Photo"', {}, "must bind"),
+    ],
+)
+def test_uploaded_image_rejects_ambiguous_or_unusable_sources_before_persistence(
+    attributes: str, data: dict[str, JsonValue], message: str
+) -> None:
+    source = f'@surface image catalog=basic\n@root\n<Image id="photo" {attributes} />'
+    with pytest.raises(ValueError, match=message):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": data}
+        )
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(source, data)
+
+
+def test_uploaded_image_requires_reference_in_persisted_content() -> None:
+    source = (
+        "@surface image catalog=basic\n@data\n"
+        '{"photo":{"file_id":"ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}}\n@root\n'
+        '<Image id="photo" file="{{/photo}}" alt="Photo" />'
+    )
+    with pytest.raises(ValueError, match="Image.file must bind data from example_data and runtime content"):
+        validate_custom_artifact_component_data(source, {})
+
+
+@pytest.mark.parametrize(
+    ("attributes", "data", "message"),
+    [
+        ('label="Recording" file="{{/clip}}"', {"clip": "https://example.com/audio.mp3"}, "exactly file_id"),
+        ('label="Recording" file="{{/clip}}"', {"clip": {"file_id": "not-a-file"}}, "canonical UUID"),
+        ('label="Recording" file="{{/clip}}"', {"clip": {"file_id": 42}}, "nonempty string"),
+        (
+            'label="Recording" file="{{/clip}}"',
+            {"clip": {"file_id": "AD2CDFEA-52C1-4C08-9D4C-DBFB0B446A6C"}},
+            "canonical UUID",
+        ),
+        (
+            'label="Recording" file="{{/clip}}"',
+            {"clip": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c", "url": "https://example.com"}},
+            "exactly file_id",
+        ),
+        ('label="Recording" file="attachment"', {}, "must bind"),
+        ('label=" " file="{{/clip}}"', {}, "nonempty string"),
+        ('label="Recording" autoplay="true" file="{{/clip}}"', {}, "unsupported attributes: autoplay"),
+    ],
+)
+def test_audio_rejects_invalid_authored_media_before_persistence(
+    attributes: str, data: dict[str, JsonValue], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(
+            f'@surface media catalog=basic\n@root\n<Audio id="clip" {attributes} />', data
+        )
+
+
+@pytest.mark.parametrize("child", ["Unrendered text", '<Text id="nested">Hidden content</Text>'])
+def test_audio_rejects_children_instead_of_silently_losing_authored_content(child: str) -> None:
+    with pytest.raises(ValueError, match="Audio cannot contain child components or text"):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {
+                    "source": (
+                        "@surface media catalog=basic\n@root\n"
+                        f'<Audio id="clip" label="Recording" file="{{{{/clip}}}}">{child}</Audio>'
+                    ),
+                    "catalog_id": "basic",
+                },
+                "example_data": {},
+            }
+        )
+
+
+def test_audio_requires_reference_in_persisted_data_instead_of_source_only_defaults() -> None:
+    source = (
+        "@surface media catalog=basic\n@data\n"
+        '{"clip":{"file_id":"ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}}\n@root\n'
+        '<Audio id="clip" label="Recording" file="{{/clip}}" />'
+    )
+    with pytest.raises(ValueError, match="example_data and runtime content"):
+        CustomArtifactDefinition.model_validate({"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}})
+    with pytest.raises(ValueError, match="example_data and runtime content"):
+        validate_custom_artifact_component_data(source, {})
+
+
+_VIDEO_FILE = "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"
 _CAPTION_EN = {
     "file_id": "2b92f7cf-89c3-4884-a771-d5b35cb7fca7",
     "language": "en-US",
@@ -25,6 +153,65 @@ _CAPTION_EN = {
     "default": True,
 }
 _CAPTION_JA = {"file_id": "eb12717c-d14e-4da3-91a6-805cd3b5c17a", "language": "ja", "label": "日本語"}
+_VIDEO_SOURCE = (
+    "@surface media catalog=basic\n@root\n"
+    '<Video id="review" label="Café, Québec & 東京" file="{{/clip}}" captions="{{/captions}}" />'
+)
+
+
+def test_video_caption_datasets_accept_empty_and_multiple_tracks_and_retain_authorizable_refs() -> None:
+    from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
+
+    example = {"clip": {"file_id": _VIDEO_FILE}, "captions": []}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": _VIDEO_SOURCE, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    content = {**example, "captions": [_CAPTION_EN, _CAPTION_JA]}
+    validate_custom_artifact_runtime_data(example, content, mdx_source=_VIDEO_SOURCE)
+    assert collect_file_ids_from_artifact_content(content) == {
+        _VIDEO_FILE,
+        _CAPTION_EN["file_id"],
+        _CAPTION_JA["file_id"],
+    }
+    validate_custom_artifact_runtime_data(content, example, mdx_source=_VIDEO_SOURCE)
+    validate_custom_artifact_component_data(
+        _VIDEO_SOURCE.replace(' captions="{{/captions}}"', ""), {"clip": {"file_id": _VIDEO_FILE}}
+    )
+
+
+@pytest.mark.parametrize(
+    ("tracks", "message"),
+    [
+        ({}, "array of at most 8"),
+        ([_CAPTION_EN] * 9, "array of at most 8"),
+        ([{"file_id": _CAPTION_EN["file_id"], "language": "en"}], "require file_id, language, label"),
+        ([{**_CAPTION_EN, "src": "https://example.com/captions.vtt"}], "require file_id, language, label"),
+        ([{**_CAPTION_EN, "file_id": "not-a-file"}], "canonical UUID"),
+        ([{**_CAPTION_EN, "label": " "}], "nonempty string"),
+        ([{**_CAPTION_EN, "language": "en_US"}], "hyphenated subtags"),
+        ([{**_CAPTION_EN, "default": "false"}], "default must be a boolean"),
+        ([_CAPTION_EN, {**_CAPTION_JA, "default": True}], "at most one default"),
+        ([_CAPTION_EN, {**_CAPTION_JA, "file_id": _CAPTION_EN["file_id"]}], "must be unique"),
+        ([_CAPTION_EN, {**_CAPTION_JA, "label": "English"}], "must be unique"),
+    ],
+)
+def test_video_rejects_ambiguous_or_malformed_caption_contracts(tracks: JsonValue, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(_VIDEO_SOURCE, {"clip": {"file_id": _VIDEO_FILE}, "captions": tracks})
+
+
+def test_video_caption_refs_cannot_be_hidden_in_source_only_defaults_or_children() -> None:
+    source = _VIDEO_SOURCE.replace("@root", '@data\n{"captions": []}\n@root')
+    with pytest.raises(ValueError, match="Video.captions must bind data from example_data and runtime content"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"clip": {"file_id": _VIDEO_FILE}}}
+        )
+    for child in ["Lost transcript", '<Text id="hidden">Lost transcript</Text>']:
+        with pytest.raises(ValueError, match="Video cannot contain child components or text"):
+            validate_custom_artifact_component_data(
+                _VIDEO_SOURCE.replace(" />", f">{child}</Video>"), {"clip": {"file_id": _VIDEO_FILE}, "captions": []}
+            )
 
 
 @pytest.mark.parametrize("empty_example", [False, True])
@@ -242,7 +429,7 @@ def test_steps_reject_unreachable_content_and_conflicting_navigation(tree: str, 
         )
 
 
-@pytest.mark.parametrize("component", ["LineChart", "DonutChart"])
+@pytest.mark.parametrize("component", ["BarChart", "LineChart", "DonutChart"])
 def test_native_chart_definition_and_runtime_enforce_structured_bounded_rows(component: str) -> None:
     source = f'@surface charts catalog=basic\n@root\n<{component} id="chart" rows="{{{{/rows}}}}" />'
     example = {"rows": [{"label": "September, 2026", "value": 68}]}
@@ -790,6 +977,34 @@ def test_chart_series_reject_ambiguous_or_unbounded_metadata(metadata: str, mess
         validate_custom_artifact_component_data(source, {"rows": []})
 
 
+@pytest.mark.parametrize(
+    ("component", "attribute", "row"),
+    [
+        ("Map", "markers", {"lat": 0, "lng": 0}),
+        ("Kanban", "rows", {"id": "one", "title": "Review", "column": "todo"}),
+        (
+            "Calendar",
+            "rows",
+            {"id": "one", "title": "Review", "start": "2026-10-15T09:00:00Z", "end": "2026-10-15T10:00:00Z"},
+        ),
+    ],
+)
+def test_bound_component_arrays_require_array_data_and_accept_literal_attributes(
+    component: str, attribute: str, row: dict
+) -> None:
+    label = ' label="Schedule"' if component != "Map" else ""
+    columns = ' columns=\'[{"id":"todo","title":"To do"}]\'' if component == "Kanban" else ""
+    source = (
+        f"@surface bound-array catalog=basic\n@root\n"
+        f"<{component} id=\"root\"{label}{columns} {attribute}='{{{{/rows}}}}' />"
+    )
+    validate_custom_artifact_component_data(source, {"rows": [row]})
+    with pytest.raises(ValueError, match="binding must resolve to an array"):
+        validate_custom_artifact_component_data(source, {"rows": json.dumps([row])})
+    literal = source.replace("{{/rows}}", json.dumps([row]))
+    CustomArtifactDefinition.model_validate({"mdx": {"source": literal, "catalog_id": "basic"}, "example_data": {}})
+
+
 @pytest.mark.parametrize("fit", ["contain", "cover"])
 def test_image_fit_preserves_supplied_source_alt_and_explicit_mode(fit: str) -> None:
     source = (
@@ -843,6 +1058,33 @@ def test_image_rejects_missing_source_and_unsupported_or_discarded_content(node:
                 "example_data": {},
             }
         )
+
+
+@pytest.mark.parametrize("component", ["Document", "File"])
+def test_document_file_definitions_preserve_references_and_validate_revisions(component: str) -> None:
+    from framework.artifacts.custom_renderer import a2mdx_asset_references
+
+    source = (
+        f'@surface document catalog=basic\n@root\n<{component} id="file" label="{{{{/label}}}}" file="{{{{/file}}}}" />'
+    )
+    example = {"label": "Café, Québec & 東京", "file": {"file_id": "11111111-1111-4111-8111-111111111111"}}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    references = a2mdx_asset_references(source, example)
+    assert [(ref.component, ref.file_id, ref.path) for ref in references] == [
+        (component, example["file"]["file_id"], ("file", "file_id"))
+    ]
+    for revised, message in [
+        ({**example, "label": " "}, f"{component}.label"),
+        ({**example, "file": {"file_id": "invented"}}, "canonical UUID"),
+        ({**example, "file": {**example["file"], "url": "https://example.com"}}, "keys must match example_data"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_runtime_data(example, revised, mdx_source=source)
+    with pytest.raises(ValueError, match="cannot contain"):
+        validate_custom_artifact_component_data(source.replace(" />", ">Hidden text</" + component + ">"), example)
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, Self
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import (
@@ -25,7 +25,9 @@ from app.endpoints.request_context import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
-from framework.artifacts.context_writer import write_artifact_action_part
+from framework.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
+from framework.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
+from framework.artifacts.custom_requests import BUTTON_CLICKED_ACTION, ArtifactComponentCall, prepare_agent_call
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
 from framework.artifacts.specs import (
@@ -35,7 +37,7 @@ from framework.artifacts.specs import (
     get_event_actions,
     get_event_schema,
 )
-from framework.database.base import ArtifactData
+from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict, ArtifactData
 from framework.database.connection import get_database
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -52,7 +54,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
 )
-from framework.services.outbox_service import enqueue_outbox
 from tools.internal.plan_update import (
     MAX_PLAN_UPDATES,
     PlanStepNotFoundError,
@@ -119,8 +120,12 @@ class ArtifactContentUpdate(BaseModel):
 
     ``expected_version`` is the optimistic-lock token for the ``content`` path only. The
     ``ops`` path re-reads fresh state and re-applies, so it is not version-gated (a 409
-    surfaces only when an op targets a concurrently-removed step); any ``expectedVersion``
-    sent alongside ``ops`` is ignored.
+    surfaces only when an op targets a concurrently-removed step). Lock tokens alongside
+    ``ops`` are rejected.
+
+    ``expected_updated_at`` instead echoes the API's opaque ``updated_at`` string for
+    data without an embedded version. It is checked under the same row lock; clients
+    may send only one lock token and must refresh after a conflict.
     """
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
@@ -128,13 +133,16 @@ class ArtifactContentUpdate(BaseModel):
     content: dict[str, Any] | None = None
     ops: list[PlanStepOp] | None = Field(default=None, min_length=1, max_length=MAX_PLAN_UPDATES)
     expected_version: StrictInt | None = None
+    expected_updated_at: StrictStr | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _exactly_one_body(self) -> Self:
         if (self.content is None) == (self.ops is None):
             raise ValueError("Provide exactly one of 'content' or 'ops'")
-        if self.ops is not None and self.expected_version is not None:
-            raise ValueError("'expectedVersion' is only valid with 'content'")
+        if self.ops is not None and (self.expected_version is not None or self.expected_updated_at is not None):
+            raise ValueError("Optimistic lock tokens are only valid with 'content'")
+        if self.expected_version is not None and self.expected_updated_at is not None:
+            raise ValueError("Provide only one of 'expectedVersion' or 'expectedUpdatedAt'")
         return self
 
 
@@ -211,42 +219,6 @@ def _serialize_action_summary(summary: dict[str, Any]) -> str:
 def _tool_error_message(exc: ToolError) -> str:
     raw = getattr(exc, "message", None) or str(exc)
     return redact_text(raw, max_chars=500)
-
-
-async def _queue_artifact_action_follow_up(
-    *,
-    conversation_id: str,
-    user_id: str,
-    artifact_id: str,
-    artifact_type: str,
-    label: str,
-    action_name: str,
-    event_id: str,
-    artifact_action_part_id: str,
-    summary: dict[str, Any],
-) -> str:
-    """Queue a background agent response for an action that asks for one."""
-    seed_part_id = artifact_action_follow_up_part_id(
-        artifact_id=artifact_id,
-        action_name=action_name,
-        event_id=event_id,
-    )
-    await enqueue_outbox(
-        HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
-        {
-            "conversation_id": conversation_id,
-            "user_id": user_id,
-            "artifact_id": artifact_id,
-            "artifact_type": artifact_type,
-            "label": label,
-            "action_name": action_name,
-            "event_id": event_id,
-            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-            "summary": summary,
-            "seed_part_id": seed_part_id,
-        },
-    )
-    return seed_part_id
 
 
 class ArtifactListResponse(BaseModel):
@@ -440,6 +412,26 @@ async def update_artifact_state(
     )
 
 
+@router.post("/{artifact_id}/call-agent", response_model=ArtifactActionResponse, response_model_exclude_none=True)
+async def call_agent_from_artifact(
+    artifact_id: Annotated[str, Path(description="Artifact ID")],
+    body: ArtifactComponentCall,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> ArtifactActionResponse:
+    """Use the existing durable action/outbox flow for an authored button call."""
+    return await record_artifact_action(
+        artifact_id=artifact_id,
+        body=ArtifactActionRequest(
+            action_name=BUTTON_CLICKED_ACTION,
+            event_id=body.event_id,
+            summary=body.model_dump(by_alias=True),
+        ),
+        current_user=current_user,
+        credentials=credentials,
+    )
+
+
 @router.post("/{artifact_id}/action", response_model=ArtifactActionResponse, response_model_exclude_none=True)
 async def record_artifact_action(
     artifact_id: str = Path(..., description="Artifact ID"),
@@ -457,9 +449,10 @@ async def record_artifact_action(
     a client-generated ``eventId`` so its system-event part is
     independently addressable and re-delivery is idempotent.
 
-    ``actionName`` must be declared as an event action for the artifact type —
-    otherwise the agent prompt never taught the event and replay metadata won't
-    route it. State actions belong in ``PATCH /state`` so the artifact state
+    ``actionName`` must be declared as an event action for the artifact type.
+    A saved A2MDX Form declares ``form_submitted`` through its validated source;
+    its typed answers and reviewed revision are checked before persistence.
+    State actions belong in ``PATCH /state`` so the artifact state
     and replay ledger update atomically. ``summary`` is JSON-serialized into
     the ``<artifact_action>`` body the agent sees on the next turn.
     """
@@ -486,7 +479,8 @@ async def record_artifact_action(
             detail=f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
         )
     declared_events = get_event_actions(artifact.artifact_type)
-    if body.action_name not in declared_events:
+    form_source = spec.mdx_source if body.action_name in {FORM_SUBMITTED_ACTION, BUTTON_CLICKED_ACTION} else None
+    if form_source is None and body.action_name not in declared_events:
         declared = ", ".join(sorted(declared_events)) or "(none)"
         raise HTTPException(
             status_code=400,
@@ -498,13 +492,71 @@ async def record_artifact_action(
 
     summary = body.summary
     _serialize_action_summary(summary)
-    summary = _validate_action_summary(
-        artifact_type=artifact.artifact_type,
-        action_name=body.action_name,
-        summary=summary,
-    )
+    expected_updated_at = None
+    action_part_id = artifact_action_part_id(artifact.id, body.action_name, body.event_id)
+    if form_source is not None:
+        # Accepted client intents remain receipts even after form edits or history rewrites.
+        existing = await db.get_conversation_part(action_part_id, conversation_id=artifact.conversation_id)
+        if existing is not None:
+            return ArtifactActionResponse(
+                ok=True,
+                part_id=action_part_id,
+                triggers_follow_up=True,
+                follow_up_part_id=artifact_action_follow_up_part_id(
+                    artifact_id=artifact.id, action_name=body.action_name, event_id=body.event_id
+                ),
+            )
+        try:
+            if body.action_name == BUTTON_CLICKED_ACTION:
+                summary, expected_updated_at = prepare_agent_call(form_source, artifact.content, summary)
+            else:
+                prepared = prepare_form_submission(form_source, artifact.content, summary)
+                summary = prepared.summary
+                expected_updated_at = prepared.expected_updated_at
+        except ArtifactContentConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "Form response is invalid",
+                    "errors": exc.errors(include_input=False, include_context=False),
+                },
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        summary = _validate_action_summary(
+            artifact_type=artifact.artifact_type,
+            action_name=body.action_name,
+            summary=summary,
+        )
     summary_text = _serialize_action_summary(summary)
-    triggers_follow_up = get_event_action_triggers_follow_up(artifact.artifact_type, body.action_name)
+    triggers_follow_up = form_source is not None or get_event_action_triggers_follow_up(
+        artifact.artifact_type, body.action_name
+    )
+    follow_up_part_id = None
+    outbox_intent = None
+    if triggers_follow_up:
+        await _set_request_tool_context(current_user=current_user, credentials=credentials)
+        follow_up_part_id = artifact_action_follow_up_part_id(
+            artifact_id=artifact.id, action_name=body.action_name, event_id=body.event_id
+        )
+        outbox_intent = (
+            HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
+            {
+                "conversation_id": artifact.conversation_id,
+                "user_id": current_user.user_id,
+                "artifact_id": artifact.id,
+                "artifact_type": artifact.artifact_type,
+                "label": spec.label,
+                "action_name": body.action_name,
+                "event_id": body.event_id,
+                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: action_part_id,
+                "summary": summary,
+                "seed_part_id": follow_up_part_id,
+            },
+        )
     try:
         part_id, is_new_action = await write_artifact_action_part(
             conversation_id=artifact.conversation_id,
@@ -517,19 +569,12 @@ async def record_artifact_action(
             event_limit=_MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION,
             review_marker_projection=artifact_review_marker_projection(spec),
             unique_suffix=body.event_id,
+            expected_updated_at=expected_updated_at,
+            outbox_intent=outbox_intent,
         )
-    except ArtifactActionEventLimitError as exc:
+    except (ArtifactActionEventLimitError, ArtifactContentConflict, ArtifactCatalogChangedError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not is_new_action:
-        follow_up_part_id = (
-            artifact_action_follow_up_part_id(
-                artifact_id=artifact.id,
-                action_name=body.action_name,
-                event_id=body.event_id,
-            )
-            if triggers_follow_up
-            else None
-        )
         return ArtifactActionResponse(
             ok=True,
             part_id=part_id,
@@ -537,21 +582,7 @@ async def record_artifact_action(
             follow_up_part_id=follow_up_part_id,
         )
 
-    follow_up_part_id = None
-    if triggers_follow_up:
-        await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        follow_up_part_id = await _queue_artifact_action_follow_up(
-            conversation_id=artifact.conversation_id,
-            user_id=current_user.user_id,
-            artifact_id=artifact.id,
-            artifact_type=artifact.artifact_type,
-            label=spec.label,
-            action_name=body.action_name,
-            event_id=body.event_id,
-            artifact_action_part_id=part_id,
-            summary=summary,
-        )
-    else:
+    if not triggers_follow_up:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
         await _try_queue_goal_progress_after_artifact_action(
             conversation_id=artifact.conversation_id,
@@ -619,6 +650,7 @@ async def update_artifact_content(
             updated_by_part_id=current_user.user_id,
             user_id=current_user.user_id,
             expected_version=body.expected_version,
+            expected_updated_at=body.expected_updated_at,
         )
     except ArtifactContentPermissionError as exc:
         raise HTTPException(
@@ -638,6 +670,8 @@ async def update_artifact_content(
         ) from exc
     except OptimisticLockError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ArtifactCatalogChangedError as exc:
+        raise HTTPException(status_code=409, detail="This artifact type changed. Reload it before editing.") from exc
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 

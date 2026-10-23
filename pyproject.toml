@@ -87,6 +87,8 @@ dependencies = [
     "xlrd>=2.0.1",
     "xmltodict>=0.13.0",
     "youtube-transcript-api>=1.2.4,<2",
+    "jsonpatch==1.33",
+    "jsonpointer>=3.1.1,<4",
 ]
 
 [project.urls]
@@ -151,7 +153,7 @@ exclude = ["tests*", "scripts*"]
 [tool.setuptools.package-data]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
-framework = ["mcp/catalog_manifests/*.yaml", "llm/catalog/*.json", "llm/catalog/*.md", "llm/catalog/PI_LICENSE"]
+framework = ["artifacts/map_country_ids.json", "mcp/catalog_manifests/*.yaml", "llm/catalog/*.json", "llm/catalog/*.md", "llm/catalog/PI_LICENSE"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]

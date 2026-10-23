@@ -531,15 +531,36 @@ class ImageParser:
             return {"text": summary, "structured": {}, "summary": summary}
 
 
+class MediaParser:
+    """Keep playable binaries out of text context; preserve originals without invented transcripts."""
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
+        path = Path(file_path)
+        kind = "video" if path.suffix.lower() in {".mp4", ".webm"} else "audio"
+        summary = f"{kind.capitalize()} file: {path.name}. Stored for playback; no transcript has been extracted."
+        return {"text": summary, "summary": summary, "structured": {"media_type": kind, "transcript_available": False}}
+
+    async def parse_full(self, file_path: str) -> dict[str, Any]:
+        return await self.parse(file_path)
+
+
 # Parser Registry — image parsers share a single instance so they share the
 # one VisionAnalyzer (which holds the LLM service handle).
 _image_parser = ImageParser()
 
 _text_parser = TextParser()
+_media_parser = MediaParser()
 
 PARSER_REGISTRY: dict[FileType, FileParser] = {
     FileType.TXT: _text_parser,
     FileType.MD: _text_parser,
+    FileType.VTT: _text_parser,
+    FileType.MP4: _media_parser,
+    FileType.WEBM: _media_parser,
+    FileType.MP3: _media_parser,
+    FileType.WAV: _media_parser,
+    FileType.OGG: _media_parser,
+    FileType.M4A: _media_parser,
     FileType.PDF: PDFParser(),
     FileType.CSV: CSVParser(),
     FileType.DOCX: DocxParser(),
