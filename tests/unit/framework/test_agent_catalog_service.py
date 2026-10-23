@@ -349,3 +349,35 @@ async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_ses
     assert (raised.value.operation, raised.value.agent_id) == ("get_agent_by_id", MAIN_ID)
     assert isinstance(raised.value.__cause__, PoolTimeout)
     assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_lookup_keeps_the_registry_error_contract(monkeypatch):
+    """The sub-agent prompt reads resolve their target through this lookup."""
+    db, _ = _wire_unconverged_tenant(monkeypatch)
+    child_id = "00000000-0000-0000-0000-000000000002"
+
+    async def rows(agent_id, **_kwargs):
+        if agent_id == MAIN_ID:
+            return AgentConfig(id=agent_id, name="MainAgent", is_system_agent=True)
+        return AgentConfig(
+            id=agent_id, name="custom_child", is_system_agent=False, metadata={"require_approval": "yes"}
+        )
+
+    async def assigned(child_ids, **_kwargs):
+        return {child_ids[0]: [MAIN_ID]}
+
+    monkeypatch.setattr(db, "get_agent", rows, raising=False)
+    monkeypatch.setattr(catalog.SubAgentService, "list_active_parent_ids_by_child", assigned)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_sub_agent_catalog_entry(MAIN_ID, child_id, session=object())
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert raised.value.agent_id == child_id
+
+    async def pool_exhausted(_child_ids, **_kwargs):
+        raise PoolTimeout("QueuePool limit reached")
+
+    monkeypatch.setattr(catalog.SubAgentService, "list_active_parent_ids_by_child", pool_exhausted)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_sub_agent_catalog_entry(MAIN_ID, child_id, session=object())
+    assert isinstance(raised.value.__cause__, PoolTimeout)
