@@ -92,6 +92,8 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
+from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
@@ -3416,7 +3418,9 @@ async def _chat_with_agent_impl(
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
         await _cancel_and_drain_tasks(chat_setup_tasks)
-        logger.exception("Error chatting with agent")
+        retryable_registry_error = isinstance(e, (TenantBootstrapDeferred, AgentRegistryUnavailable))
+        if not retryable_registry_error:
+            logger.exception("Error chatting with agent")
         internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()
         await lifecycle.fail(status="failed", error_info=internal_error_info)
@@ -3428,4 +3432,7 @@ async def _chat_with_agent_impl(
                 error_info=internal_error_info,
                 root_call_id=lifecycle.runtime_call_id,
             )
+        if retryable_registry_error:
+            # Keep the app's retryable 503 contract after releasing execution resources.
+            raise
         raise HTTPException(status_code=500, detail="Internal error") from e

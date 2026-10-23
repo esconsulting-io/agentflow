@@ -40,7 +40,7 @@ import hashlib
 import io
 from itertools import islice
 import json
-from typing import Any, Literal, ParamSpec, TypeVar
+from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 import uuid
 from weakref import WeakKeyDictionary
 
@@ -60,7 +60,9 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER, USAGE_METRICS_DEADLINE_SECONDS, USAGE_METRICS_SHARED_GATE
 from framework.billing.monthly_spend import month_spend_by_principal
+from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
+from framework.budget.providers import tenant_budget_context
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
@@ -1997,13 +1999,17 @@ async def get_usage_summary(
 
 @router.get("/metrics", response_model=UsageMetricsResponse)
 async def get_usage_metrics(
-    range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
-    top_limit: int = Query(100, ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup."),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_resolve_scoped_budget_principal)],
+    range_: Annotated[RangeLiteral, Query(alias="range", description="Time window: 7d|30d|90d|all")] = "7d",
+    top_limit: Annotated[
+        int, Query(ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup.")
+    ] = 100,
 ) -> UsageMetricsResponse:
-    """Aggregate non-cost operational usage metrics for tenant admins."""
+    """Aggregate operational usage within the verified reporting selection."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
     tenant = current_user.tenant_name
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
+    entitlement = await _reporting_entitlement(current_user, context)
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
     params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
@@ -2596,36 +2602,40 @@ async def get_usage_metrics(
     try:
         metric_rows = await _execute_usage_metric_query_batch(
             db,
-            [
-                ("usage_totals", usage_totals_sql, params, "one"),
-                ("active_users", active_users_sql, params, "one"),
-                ("conversations_total", conversations_total_sql, params, "one"),
-                ("tool_totals", tool_totals_sql, params, "one"),
-                ("latency_totals", latency_totals_sql, params, "one"),
-                ("feedback_totals", feedback_totals_sql, params, "one"),
-                ("usage_by_day", usage_by_day_sql, params, "all"),
-                ("conversations_by_day", conversations_by_day_sql, params, "all"),
-                ("active_users_by_day", active_users_by_day_sql, params, "all"),
-                ("tools_by_day", tools_by_day_sql, params, "all"),
-                ("sub_agents_by_day", sub_agents_by_day_sql, params, "all"),
-                ("feedback_by_day", feedback_by_day_sql, params, "all"),
-                ("by_model", by_model_sql, params, "all"),
-                ("by_tool", by_tool_sql, params, "all"),
-                ("by_sub_agent", by_sub_agent_sql, params, "all"),
-                ("usage_by_user", usage_by_user_sql, params, "all"),
-                ("conversations_by_user", conversations_by_user_sql, params, "all"),
-                ("tools_by_user", tools_by_user_sql, params, "all"),
-                ("sub_agents_by_user", sub_agents_by_user_sql, params, "all"),
-                ("feedback_by_user", feedback_by_user_sql, params, "all"),
-                ("usage_by_agent", usage_by_agent_sql, params, "all"),
-                ("conversations_by_agent", conversations_by_agent_sql, params, "all"),
-                ("tools_by_agent", tools_by_agent_sql, params, "all"),
-                ("sub_agents_by_agent", sub_agents_by_agent_sql, params, "all"),
-                ("feedback_by_agent", feedback_by_agent_sql, params, "all"),
-                ("usage_heatmap", usage_heatmap_sql, params, "all"),
-                ("tool_heatmap", tool_heatmap_sql, params, "all"),
-                ("sub_agent_heatmap", sub_agent_heatmap_sql, params, "all"),
-            ],
+            scope_usage_metrics_queries(
+                [
+                    ("usage_totals", usage_totals_sql, params, "one"),
+                    ("active_users", active_users_sql, params, "one"),
+                    ("conversations_total", conversations_total_sql, params, "one"),
+                    ("tool_totals", tool_totals_sql, params, "one"),
+                    ("latency_totals", latency_totals_sql, params, "one"),
+                    ("feedback_totals", feedback_totals_sql, params, "one"),
+                    ("usage_by_day", usage_by_day_sql, params, "all"),
+                    ("conversations_by_day", conversations_by_day_sql, params, "all"),
+                    ("active_users_by_day", active_users_by_day_sql, params, "all"),
+                    ("tools_by_day", tools_by_day_sql, params, "all"),
+                    ("sub_agents_by_day", sub_agents_by_day_sql, params, "all"),
+                    ("feedback_by_day", feedback_by_day_sql, params, "all"),
+                    ("by_model", by_model_sql, params, "all"),
+                    ("by_tool", by_tool_sql, params, "all"),
+                    ("by_sub_agent", by_sub_agent_sql, params, "all"),
+                    ("usage_by_user", usage_by_user_sql, params, "all"),
+                    ("conversations_by_user", conversations_by_user_sql, params, "all"),
+                    ("tools_by_user", tools_by_user_sql, params, "all"),
+                    ("sub_agents_by_user", sub_agents_by_user_sql, params, "all"),
+                    ("feedback_by_user", feedback_by_user_sql, params, "all"),
+                    ("usage_by_agent", usage_by_agent_sql, params, "all"),
+                    ("conversations_by_agent", conversations_by_agent_sql, params, "all"),
+                    ("tools_by_agent", tools_by_agent_sql, params, "all"),
+                    ("sub_agents_by_agent", sub_agents_by_agent_sql, params, "all"),
+                    ("feedback_by_agent", feedback_by_agent_sql, params, "all"),
+                    ("usage_heatmap", usage_heatmap_sql, params, "all"),
+                    ("tool_heatmap", tool_heatmap_sql, params, "all"),
+                    ("sub_agent_heatmap", sub_agent_heatmap_sql, params, "all"),
+                ],
+                entitlement,
+                context,
+            ),
         )
     except RuntimeError as exc:
         logger.error(
