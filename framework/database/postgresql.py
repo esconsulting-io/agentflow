@@ -122,6 +122,7 @@ from framework.memory.recall import (
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -1216,10 +1217,11 @@ class PostgreSQLDatabase(
         created_from: date | None = None,
         created_before: date | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(Conversation).where(
                     *self._conversation_list_filters(
                         user_id=user_id,
@@ -1245,11 +1247,11 @@ class PostgreSQLDatabase(
                 )
 
                 stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit).offset(offset)
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 conversations = result.scalars().all()
 
                 return await self._list_conversation_data_with_run_flags(
-                    session,
+                    scoped_session,
                     conversations,
                     attention_user_id=attention_user_id,
                 )
@@ -1279,10 +1281,11 @@ class PostgreSQLDatabase(
         created_from: date | None = None,
         created_before: date | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(func.count())
                     .select_from(Conversation)
@@ -1310,7 +1313,7 @@ class PostgreSQLDatabase(
                         )
                     )
                 )
-                return int((await session.scalar(stmt)) or 0)
+                return int((await scoped_session.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
             logger.error(
                 "Failed to count conversations",
@@ -1344,6 +1347,7 @@ class PostgreSQLDatabase(
         viewer_user_id: str | None = None,
         allow_tenant_scope: bool = False,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationInboxCountsData:
         """Count every inbox badge bucket for a user-scoped or explicit tenant-scoped snapshot."""
         if user_id is None and not allow_tenant_scope:
@@ -1352,7 +1356,7 @@ class PostgreSQLDatabase(
             raise ValueError("conversation inbox counts require a viewer user id")
         if attention_user_id is not None and attention_user_id != viewer_user_id:
             raise ValueError("conversation inbox counts require attention_user_id and viewer_user_id to match")
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped_session:
             base_filters = self._conversation_list_filters(
                 user_id=user_id,
                 agent_id=agent_id,
@@ -1404,7 +1408,7 @@ class PostgreSQLDatabase(
             )
 
             try:
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 row = result.mappings().one_or_none()
                 if row is None:
                     raise InvalidRequestError("conversation inbox count query returned no row")
@@ -4001,16 +4005,18 @@ class PostgreSQLDatabase(
             raise
 
     # Prompt config operations
-    async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
+    async def get_prompt_config(
+        self, agent_id: str, user_id: str | None, *, session: AsyncSession | None = None
+    ) -> PromptConfigData | None:
         """Get a prompt config row for an agent/user scope."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
                 if user_id is None:
                     stmt = stmt.where(PromptConfig.user_id.is_(None))
                 else:
                     stmt = stmt.where(PromptConfig.user_id == user_id)
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 db_config = result.scalar_one_or_none()
                 return self._prompt_config_to_data(db_config) if db_config else None
         except SQLAlchemyError as e:
@@ -4453,9 +4459,10 @@ class PostgreSQLDatabase(
         include_all_owned: bool = False,
         include_body: bool = True,
         include_previous: bool = True,
+        session: AsyncSession | None = None,
     ) -> list[PromptBlockData]:
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(PromptBlock)
                     .where(PromptBlock.is_active.is_(True))
@@ -4483,7 +4490,7 @@ class PostgreSQLDatabase(
                         stmt = stmt.where(shared_target)
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 return [
                     self._prompt_block_to_data(row, include_body=include_body, include_previous=include_previous)
                     for row in result.scalars().all()

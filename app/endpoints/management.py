@@ -11,6 +11,7 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import copy
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,8 +21,12 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.endpoints.catalog_exposure import exposed_artifact_assignment_ids, exposed_tool_assignment_ids
+from app.endpoints.catalog_exposure import (
+    exposed_artifact_assignment_ids_by_agent,
+    exposed_tool_assignment_ids,
+)
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
@@ -48,13 +53,16 @@ from app.endpoints.shared import (
 )
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
 from framework.agents.identity import is_main_agent
+from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import (
+    agent_available_for_integrations,
     build_tool_integration_availability_snapshot,
     get_tool_integration_availability,
 )
@@ -75,11 +83,17 @@ from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_catalog_service import agent_metadata_lease, get_active_agent_catalog_entry
+from framework.services.agent_relationship_authority_service import (
+    ActiveSubAgentRelationship,
+    get_active_sub_agent_relationships,
+)
 from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
+    session_scope,
 )
 from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
@@ -93,7 +107,7 @@ from framework.services.subagent_service import (
     validate_tool_approval_overrides,
     validate_tool_ids,
 )
-from framework.services.tenant_config_service import get_agent_display_name_override
+from framework.services.tenant_config_service import get_agent_display_name_override, get_agent_display_name_overrides
 from framework.services.tool_service import (
     _UNSET,
     TOOL_INACTIVE_REASON_DELETED,
@@ -406,6 +420,8 @@ def _build_agent_config_response(
     artifact_ids: list[str],
     guardrail_ids: list[str],
     tool_assignments: ActiveAgentToolAssignments,
+    *,
+    sub_agent_count: int | None = None,
 ) -> AgentConfigResponse:
     """Build an AgentConfigResponse from an agent and its resource junctions."""
     config = agent.config
@@ -441,25 +457,27 @@ def _build_agent_config_response(
         guardrail_ids=guardrail_ids,
         mention_type_keys=mention_type_keys,
         tool_count=len(visible_tool_ids),
-        sub_agent_count=len(agent.list_sub_agents()),
+        sub_agent_count=len(agent.list_sub_agents()) if sub_agent_count is None else sub_agent_count,
     )
 
 
 async def _load_agent_resource_assignments(
     db: Any,
     agent_id: str,
+    *,
+    session: AsyncSession | None = None,
 ) -> tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]:
-    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_snapshots = await asyncio.gather(
-        db.get_knowledge_bases(agent_id),
-        db.get_skills(agent_id),
-        db.get_artifacts(agent_id),
-        db.get_guardrails(agent_id),
-        get_active_agent_tool_assignments(db, [agent_id]),
-    )
-    artifact_ids = await exposed_artifact_assignment_ids(db, artifact_ids)
-    kb_ids = runtime_visible_knowledge_base_ids(kb_ids)
+    async with session_scope(db, session) as scoped:
+        kb_ids = (await db.get_knowledge_bases_by_agent_ids([agent_id], session=scoped))[agent_id]
+        skill_ids = (await db.get_skills_by_agent_ids([agent_id], session=scoped))[agent_id]
+        artifact_ids = (await db.get_artifacts_by_agent_ids([agent_id], session=scoped))[agent_id]
+        guardrail_ids = (await db.get_guardrails_by_agent_ids([agent_id], session=scoped))[agent_id]
+        tool_snapshots = await get_active_agent_tool_assignments(db, [agent_id], session=scoped)
+        artifact_ids = (await exposed_artifact_assignment_ids_by_agent(db, {agent_id: artifact_ids}, session=scoped))[
+            agent_id
+        ]
     return (
-        kb_ids,
+        runtime_visible_knowledge_base_ids(kb_ids),
         skill_ids,
         artifact_ids,
         guardrail_ids,
@@ -482,6 +500,7 @@ async def _build_agent_info(
     tool_assignments: ActiveAgentToolAssignments,
     *,
     tenant_override: str | None | _MissingOverride = _OVERRIDE_UNSET,
+    sub_agent_count: int | None = None,
 ) -> AgentInfo:
     """Build an AgentInfo response from an agent instance.
 
@@ -518,7 +537,7 @@ async def _build_agent_info(
         icon_display=icon_metadata.get("display"),
         icon_color=icon_color,
         tool_count=tool_assignments.tool_count,
-        sub_agent_count=len(agent.list_sub_agents()),
+        sub_agent_count=len(agent.list_sub_agents()) if sub_agent_count is None else sub_agent_count,
         capabilities={
             "reflection": agent.config.enable_reflection,
         },
@@ -1418,19 +1437,47 @@ async def delete_catalog_tool(
     return MessageResponse(message=f"Tool '{persisted.name}' deleted")
 
 
+async def _available_child_count(
+    agent_id: str, parent_name: str, children: Sequence[ActiveSubAgentRelationship]
+) -> int:
+    if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
+        return len(children)
+    try:
+        count = 0
+        for child in children:
+            if await agent_available_for_integrations(child.child_name, parent_agent_name=parent_name):
+                count += 1
+        return count
+    except (*DATABASE_UNAVAILABLE_ERRORS, ValueError) as exc:
+        # Availability ran inside the registry build before metadata reads were
+        # split out. Preserve its retryable error after returning the lease.
+        reason = "build" if isinstance(exc, ValueError) else "load"
+        raise AgentRegistryUnavailable(
+            f"Agent registry could not {reason} the requested agent.",
+            operation="get_agent_by_id",
+            agent_id=agent_id,
+        ) from exc
+
+
 @router.get("/{id}", response_model=AgentInfo)
 async def get_agent_info(
     id: str = Path(..., description="The agent ID"), current_user: AuthenticatedPrincipal = Depends(get_current_user)
 ):
     """Get basic information about an agent."""
-    agent = await get_agent_by_id(id)
-    agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(db, [agent_id])
+    async with agent_metadata_lease(db, id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        assert agent.config.id is not None
+        agent_id = agent.config.id
+        assignments = await get_active_agent_tool_assignments(db, [agent_id], session=session)
+        children = (await get_active_sub_agent_relationships(db, [agent_id], session=session))[agent_id]
+        overrides = await get_agent_display_name_overrides(session=session)
     return await _build_agent_info(
         agent,
         agent_id,
-        require_active_agent_tool_assignments(assignments_by_agent_id, agent_id),
+        require_active_agent_tool_assignments(assignments, agent_id),
+        tenant_override=overrides.get(agent.name),
+        sub_agent_count=await _available_child_count(agent_id, agent.name, children),
     )
 
 
@@ -1475,11 +1522,14 @@ async def get_agent_config(
 ) -> AgentConfigResponse:
     """Get complete agent configuration."""
     db = await get_database()
-    agent = await get_agent_by_id(id)
-    agent_id = _resolve_agent_db_id(agent, id)
-    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_agent_resource_assignments(
-        db, agent_id
-    )
+    async with agent_metadata_lease(db, id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        assert agent.config.id is not None
+        agent_id = agent.config.id
+        kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_agent_resource_assignments(
+            db, agent_id, session=session
+        )
+        children = (await get_active_sub_agent_relationships(db, [agent_id], session=session))[agent_id]
     return _build_agent_config_response(
         agent,
         kb_ids,
@@ -1487,6 +1537,7 @@ async def get_agent_config(
         artifact_ids,
         guardrail_ids,
         tool_assignments,
+        sub_agent_count=await _available_child_count(agent_id, agent.name, children),
     )
 
 
