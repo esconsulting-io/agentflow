@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import text
 
 from agents.resource_author_agent import ResourceAuthorAgent
-from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, prompts, skills
+from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, management, prompts, skills
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import current_auth_principal, set_auth_principal
@@ -64,7 +64,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
     app = FastAPI()
-    for module in (skills, artifact_types, knowledge_bases_catalog, agent_guardrails):
+    for module in (skills, artifact_types, knowledge_bases_catalog, agent_guardrails, management):
         app.include_router(module.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = verified_principal
     token = current_auth_principal.set(None)
@@ -78,8 +78,12 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                 assert private.status_code == 200, private.text
                 assert [item["id"] for item in private.json()] == [skill_id]
             else:
-                for suffix in ("skills", "artifacts", "knowledge-bases", "guardrails"):
-                    private = await client.get(f"/api/v1/agents/{private_id}/{suffix}")
+                paths = [
+                    f"/api/v1/agents/{private_id}/{suffix}"
+                    for suffix in ("skills", "artifacts", "knowledge-bases", "guardrails")
+                ] + [f"/api/v1/agent/{private_id}", f"/api/v1/agent/{private_id}/config"]
+                for path in paths:
+                    private = await client.get(path)
                     assert private.status_code == 403, private.text
                     assert private.json() == {"detail": "Tenant admin permission required for this agent."}
     finally:

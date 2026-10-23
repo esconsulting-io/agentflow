@@ -48,6 +48,22 @@ class AgentCatalogEntry:
         return self.config.name
 
     @property
+    def description(self) -> str:
+        return self.config.description or getattr(self.implementation, "description", f"Executable: {self.name}")
+
+    @property
+    def label(self) -> str | None:
+        return self.config.label or getattr(self.implementation, "label", None)
+
+    @property
+    def icon(self) -> str | None:
+        return self.config.icon or getattr(self.implementation, "_default_icon", None)
+
+    @property
+    def icon_type(self) -> str:
+        return getattr(self.implementation, "icon_type", "heroicon")
+
+    @property
     def _db_agent_id(self) -> str | None:
         return self.config.id
 
@@ -180,6 +196,27 @@ async def get_active_sub_agent_catalog_entry(
 
 async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
     return (await get_active_agent_catalog_entry(agent_id, session=session)).config
+
+
+@asynccontextmanager
+async def agent_metadata_lease(db: Any, agent_id: str) -> AsyncIterator[AsyncSession]:
+    """Hold one metadata lease and report its failures as the registry lookup did.
+
+    The reads that follow the identity lookup on the same lease (assignments,
+    relationships, overrides) used to run inside the registry build, which
+    reported database and invariant failures as a retryable 503.
+    """
+    try:
+        async with agent_metadata_read_session(db, agent_id=agent_id) as session:
+            yield session
+    except AgentRegistryUnavailable:
+        raise
+    except ValueError as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not build the requested agent.",
+            operation="get_agent_by_id",
+            agent_id=agent_id,
+        ) from exc
 
 
 async def _authority_by_agent(read: Any, db: Any, agent_ids: list[str], session: AsyncSession) -> dict[str, Any]:
