@@ -1,0 +1,119 @@
+"""Exercise scoped integration authorization through the real Deno worker RPC."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+
+from framework.context.tool_context import current_tenant_id, get_auth_principal, set_auth_principal
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.models.executable import EventType
+from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+
+pytestmark = pytest.mark.component
+
+
+@pytest.mark.parametrize("use_slug", [True, False])
+@pytest.mark.parametrize("auth_type", ["none", "api_key"])
+async def test_secure_tool_keeps_selected_integration_scope_in_worker(monkeypatch, use_slug, auth_type):
+    integration_id = str(uuid4())
+    reference = "qa_custom_api" if use_slug else integration_id
+    tenant_id = f"qa-sandbox-{uuid4()}"
+    definition = SimpleNamespace(
+        id=integration_id,
+        is_active=True,
+        base_url="https://api.example.com",
+        auth_type=auth_type,
+        auth_header_name="X-API-Key" if auth_type == "api_key" else None,
+        auth_query_param=None,
+    )
+    service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
+    keys = SimpleNamespace(resolve_stored_credential=AsyncMock(return_value="synthetic-test-key"))
+    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr(
+        "framework.integrations.custom_api_connection.get_tenant_external_api_key_service", lambda: keys
+    )
+    source = f"""
+import {{ integration }} from '@agentflow/sandbox';
+export async function scoped_read() {{
+  try {{
+    const connection = await integration.credential('{reference}');
+    return {{ available: true, base_url: connection.base_url }};
+  }} catch (error) {{
+    return {{ available: false, error: error.message }};
+  }}
+}}
+"""
+    tool = tool_runtime_from_data(
+        ToolData(
+            id=str(uuid4()),
+            name="scoped_read",
+            description="Resolve a synthetic saved integration without sending HTTP.",
+            function_code=source,
+            source="toolkit",
+            configuration={
+                "secure_execution": True,
+                "sandbox_mode": "deno",
+                "export_name": "scoped_read",
+                "args_schema": {"type": "object", "properties": {}},
+                "integration_dependencies": [{"integration_id": reference, "mode": "required"}],
+            },
+        )
+    )
+    previous_principal = get_auth_principal()
+    tenant_token = current_tenant_id.set(tenant_id)
+    try:
+        # Reuse the same tool and warm Deno worker across sibling scopes.
+        for scope_type, enabled in [("hq", False), ("account", True), ("account", False)]:
+            scope_id = str(uuid4())
+            principal = AuthenticatedPrincipal(
+                identity=PrincipalRef(
+                    provider="test", issuer="https://qa.example.com", subject=str(uuid4()), kind="human"
+                ),
+                tenant_name=tenant_id,
+                token_use=None,
+                runtime_provider="external",
+                runtime_scope_path=({"scopeType": scope_type, "scopeId": scope_id},),
+                runtime_context={
+                    "effectiveConfigDetail": {
+                        "resourceDecisions": [
+                            {
+                                "version": "v1",
+                                "registered": True,
+                                "resource_type": "integration",
+                                "resource_id": integration_id,
+                                "strategy": "enablement",
+                                "binding_action": "add" if enabled else "remove",
+                                "enabled": enabled,
+                                "scope_type": scope_type,
+                                "scope_id": scope_id,
+                            }
+                        ]
+                    }
+                },
+            )
+            set_auth_principal(principal)
+            runtime = build_tool_runtime_context(call_id=str(uuid4()), tenant_id=tenant_id)
+            events = [event async for event in tool.run(input={}, runtime=runtime, stream=False)]
+            errors = [event.content for event in events if event.type == EventType.ERROR]
+            assert not errors, errors
+            result = events[-1].content["result"]
+            if enabled:
+                assert result == {"available": True, "base_url": definition.base_url}
+            else:
+                assert result == {
+                    "available": False,
+                    "error": (
+                        "ToolError(Tool: scoped_read): Custom API integration is not available in this execution scope."
+                    ),
+                }
+            assert keys.resolve_stored_credential.await_count == (
+                1 if auth_type == "api_key" and scope_type == "account" else 0
+            )
+    finally:
+        set_auth_principal(previous_principal)
+        current_tenant_id.reset(tenant_token)
+        await shutdown_sandbox_worker_pool()

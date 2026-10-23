@@ -1488,7 +1488,11 @@ class Tool(Executable):
             )
 
         try:
+            # Host RPC returns from this worker to the request loop. Preserve
+            # its authenticated principal for scoped credential checks.
+            execution_context = contextvars.copy_context()
             result = await run_with_timeout(
+                execution_context.run,
                 execute_sync,
                 timeout=execution_timeout,
                 timeout_type="general",

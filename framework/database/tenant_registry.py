@@ -195,6 +195,23 @@ class _ManagedSessionFactory:
     def __call__(self) -> AbstractAsyncContextManager[AsyncSession]:
         return self._registry.session(self._entry)
 
+    @property
+    def admission_enabled(self) -> bool:
+        return self._registry.settings.enabled
+
+
+def sessions_are_admission_leases(database: object) -> bool:
+    """True when ``database`` admits every session through the managed registry.
+
+    With ``DB_TENANT_REGISTRY_ENABLED=true`` a session waits for admission for
+    at most ``DB_ADMISSION_TIMEOUT_SECONDS`` and then fails with
+    ``DatabaseBusyError``, so the time a caller holds one session is what other
+    waiters on the same tenant have to outlast. With the registry disabled
+    sessions come straight from the pool and no such wait exists.
+    """
+    factory = getattr(database, "async_session_factory", None)
+    return isinstance(factory, _ManagedSessionFactory) and factory.admission_enabled
+
 
 class TenantDatabaseRegistry:
     """Own one engine per active tenant and one managed lease per session context."""

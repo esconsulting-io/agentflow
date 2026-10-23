@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -32,6 +33,34 @@ from framework.tools.integration_dependencies import (
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("status", ["unavailable", "needs_review"])
+def test_removed_mcp_assignment_cannot_reappear_from_warm_registry(monkeypatch, status):
+    persisted = ToolData(
+        id=str(uuid4()),
+        name="mcp_qa_lookup",
+        description="Lookup",
+        function_code=None,
+        source="mcp_server",
+        configuration={
+            "mcp": {
+                "server_id": str(uuid4()),
+                "remote_tool_name": "lookup",
+                "input_schema": {"type": "object", "properties": {}},
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "tenant_required",
+                "catalog_status": status,
+            }
+        },
+    )
+    registry_read = Mock(return_value=_runtime_tool(persisted.name))
+    monkeypatch.setattr(management.tool_registry, "get_tool", registry_read)
+    assignment = management.ToolAssignmentState(
+        enabled=True, config={}, assignment_enabled=True, persisted_tool=persisted
+    )
+    assert management._runtime_tools_for_unloaded_assignments({persisted.name: assignment}) == []
+    registry_read.assert_not_called()
 
 
 @pytest.mark.asyncio

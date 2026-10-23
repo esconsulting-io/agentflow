@@ -1412,6 +1412,7 @@ class Agent(PromptMixin, Executable):
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
         from framework.extensions.contributions import extension_contribution_registry
+        from framework.mcp.connection_prompt import McpConnectionPromptTool
 
         fixture_set = request_context.eval_fixture_set if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
@@ -1439,6 +1440,10 @@ class Agent(PromptMixin, Executable):
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
             tool = self.tool_manager.get_tool(tool_name)
+            # Connection prompts are rebuilt from this request's authorized
+            # selection, never carried forward from a previous user's run.
+            if isinstance(tool, McpConnectionPromptTool):
+                continue
             if (tool is None or tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)) and not (
                 extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
@@ -3809,10 +3814,20 @@ class Agent(PromptMixin, Executable):
                 cached_tools,
                 user_id=get_user_id(),
             )
+            from framework.mcp.connection_prompt import add_mcp_connection_prompts
+
+            connection_prompts = await add_mcp_connection_prompts(
+                manager=self.tool_manager,
+                selected_definitions=cached_tools,
+                visible_names=visible_mcp_tool_names,
+                user_id=get_user_id(),
+                request_context=request_context,
+            )
             cached_tools = self._filter_mcp_tool_definitions_by_name(
                 cached_tools,
                 visible_mcp_tool_names=visible_mcp_tool_names,
             )
+            cached_tools = [*cached_tools, *connection_prompts]
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
