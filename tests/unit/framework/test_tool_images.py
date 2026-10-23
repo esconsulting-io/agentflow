@@ -1,5 +1,6 @@
 """Inspection must deliver authorized pixels, without persisting base64 or reading other turns' images."""
 
+import asyncio
 import copy
 import json
 from unittest.mock import AsyncMock
@@ -65,7 +66,16 @@ async def test_new_user_turn_does_not_automatically_resend_previous_inspection(m
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reason",
-    ["other-conversation", "unrequested-upload", "oversize", "missing-pixels", "empty-pixels", "unready-image"],
+    [
+        "other-conversation",
+        "unrequested-upload",
+        "oversize",
+        "missing-pixels",
+        "empty-pixels",
+        "unready-image",
+        "metadata-failure",
+        "read-failure",
+    ],
 )
 async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_to_model(monkeypatch, reason):
     metadata = {"conversation_id": "conv_visual", "source": "artifact_image", "file_size": 100, "file_type": ".png"}
@@ -75,7 +85,10 @@ async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_
         metadata["source"] = "user_upload"
     if reason == "oversize":
         metadata["file_size"] = 5_000_001
-    monkeypatch.setattr(media, "get_attachment_metadata", AsyncMock(return_value=metadata))
+    fetch = AsyncMock(return_value=metadata)
+    if reason == "metadata-failure":
+        fetch.side_effect = RuntimeError("Private storage diagnostic")
+    monkeypatch.setattr(media, "get_attachment_metadata", fetch)
     content = None
     if reason in {"empty-pixels", "unready-image"}:
         content = {"metadata": metadata, "vision_image": {}}
@@ -83,14 +96,17 @@ async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_
             metadata["processing_status"] = "unavailable"
             content["vision_image"] = {"url": "data:image/png;base64,aW1hZ2U="}
     load = AsyncMock(return_value=content)
+    if reason == "read-failure":
+        load.side_effect = OSError("Private object-store diagnostic")
     monkeypatch.setattr(media, "get_attachment_content", load)
     result = await media.with_tool_images(
         [tool_image(str(uuid4()))], model="openai/gpt-5.4", tenant="tenant", conversation_id="conv_visual"
     )
     assert isinstance(result[-1]["content"], str)
     assert result[-1]["content"].startswith("Visual inspection ")
+    assert "Private" not in json.dumps(result)
     assert "image_url" not in json.dumps(result)
-    if reason not in {"missing-pixels", "empty-pixels", "unready-image"}:
+    if reason not in {"missing-pixels", "empty-pixels", "unready-image", "read-failure"}:
         load.assert_not_called()
 
 
@@ -139,3 +155,13 @@ async def test_malformed_inspection_is_explicit_and_a_fresh_capture_can_recover(
     assert "invalid image references" in recovered[-1]["content"][0]["text"]
     fetch.assert_awaited_once_with(fresh, tenant="tenant")
     assert messages == before
+
+
+async def test_inspection_storage_cancellation_propagates(monkeypatch):
+    metadata = {"conversation_id": "conv_visual", "source": "artifact_image", "file_size": 100, "file_type": ".png"}
+    monkeypatch.setattr(media, "get_attachment_metadata", AsyncMock(return_value=metadata))
+    monkeypatch.setattr(media, "get_attachment_content", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await media.with_tool_images(
+            [tool_image(str(uuid4()))], model="openai/gpt-5.4", tenant="tenant", conversation_id="conv_visual"
+        )
