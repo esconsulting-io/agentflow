@@ -559,3 +559,48 @@ def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
     assert service.endpoint_url == "http://localhost:4569"
     assert service._get_s3_client() is fake_client
     assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://localhost:4569"}]
+
+
+@pytest.mark.asyncio
+async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeypatch):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.delenv("BEDROCK_API_KEY_SECRET_ID", raising=False)
+    service = module.SecretsManagerService()
+    client = _FakeSecretsClient()
+    monkeypatch.setattr(service, "_get_client", lambda: client)
+
+    assert await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service) is None
+    assert client.secret_ids == []
+
+
+@pytest.mark.asyncio
+async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv("BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
+    service = module.SecretsManagerService()
+    client = _FakeSecretsClient()
+    monkeypatch.setattr(service, "_get_client", lambda: client)
+
+    assert await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service) == "sk-test"
+    assert client.secret_ids == ["installation/bedrock-api-key"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch, caplog):
+    from botocore.exceptions import ClientError
+
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv("BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
+    service = module.SecretsManagerService()
+
+    class DeniedClient:
+        def get_secret_value(self, *, SecretId):
+            raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetSecretValue")
+
+    monkeypatch.setattr(service, "_get_client", DeniedClient)
+
+    assert await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service) is None
+    assert "Access denied to configured secret" in caplog.text

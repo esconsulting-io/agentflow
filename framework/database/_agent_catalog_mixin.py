@@ -1376,11 +1376,13 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to list assigned guardrails for agent {agent_id}: {e}")
             raise
 
-    async def list_agent_guardrail_instances(self, agent_id: str) -> list[dict[str, Any]]:
+    async def list_agent_guardrail_instances(
+        self, agent_id: str, *, session: AsyncSession | None = None
+    ) -> list[dict[str, Any]]:
         """Return active, agent-owned guardrail instance rows for the settings UI."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(
                         f"""
                         SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
@@ -1617,8 +1619,10 @@ class _AgentCatalogMixin:
     async def get_agent_names_by_kb(self, kb_ids: list[str]) -> dict[str, list[str]]:
         return await self._get_agent_names_by_resource("agent_knowledge_bases", "knowledge_base_id", kb_ids)
 
-    async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
-        return await self._get_agent_names_by_resource("agent_skills", "skill_id", skill_ids)
+    async def get_agent_names_by_skill(
+        self, skill_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
+        return await self._get_agent_names_by_resource("agent_skills", "skill_id", skill_ids, session=session)
 
     async def get_agent_ids_by_skill(self, skill_ids: list[str]) -> list[str]:
         """Distinct active agent DB ids holding any of ``skill_ids``.
@@ -1645,14 +1649,18 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to get agent ids for skills {skill_ids!r}: {e}")
             raise
 
-    async def get_agent_names_by_artifact(self, artifact_ids: list[str]) -> dict[str, list[str]]:
-        return await self._get_agent_names_by_resource("agent_artifacts", "artifact_id", artifact_ids)
+    async def get_agent_names_by_artifact(
+        self, artifact_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
+        return await self._get_agent_names_by_resource("agent_artifacts", "artifact_id", artifact_ids, session=session)
 
     async def _get_agent_names_by_resource(
         self,
         table: str,
         resource_col: str,
         resource_ids: list[str],
+        *,
+        session: AsyncSession | None = None,
     ) -> dict[str, list[str]]:
         """``{resource_id: [agent_name, ...]}`` for the given junction table.
 
@@ -1665,8 +1673,8 @@ class _AgentCatalogMixin:
         if not resource_ids:
             return mapping
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(
                         f"SELECT j.{resource_col}::text, a.name "
                         f"FROM {table} j JOIN agents a ON a.id = j.agent_id "

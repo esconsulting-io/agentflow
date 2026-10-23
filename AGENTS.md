@@ -35,7 +35,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
-- **uv**: CI and Docker pin `uv==0.11.7`; keep local uv aligned before regenerating `uv.lock`.
+- **uv**: CI and Docker pin `uv==0.13.4`; keep local uv aligned before regenerating `uv.lock`.
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
 - **Datadog LLM Observability**: Keep `ddtrace>=4.8.2` for the W3C baggage-header DoS fix as well as `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.

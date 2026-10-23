@@ -1403,6 +1403,7 @@ async def test_attach_artifact_rejects_globally_unavailable_type(monkeypatch: py
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
 
@@ -1433,6 +1434,7 @@ async def test_attach_artifact_rejects_policy_hidden_type_before_assignment(monk
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", AsyncMock(return_value=None))
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
@@ -1474,6 +1476,7 @@ async def test_attach_artifact_allows_assignment_to_main_agent(monkeypatch: pyte
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     transaction = AsyncMock()
@@ -1522,6 +1525,7 @@ async def test_attach_artifact_409_leaves_assignment_unpersisted(monkeypatch: py
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(
@@ -1572,6 +1576,7 @@ async def test_detach_artifact_resolves_name_before_updating_junction(monkeypatc
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)

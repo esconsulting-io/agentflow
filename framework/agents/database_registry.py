@@ -25,6 +25,7 @@ from framework.agents.registry_errors import (
     AgentRegistryUnavailable,
     TenantRegistryUnavailable,
 )
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
@@ -220,14 +221,10 @@ class DatabaseBackedRegistry:
         if monotonic() >= self._bootstrap_retry_after.get(tenant_key, 0.0):
             return
 
-        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-
         raise TenantBootstrapDeferred(tenant_key)
 
     def _defer_tenant_bootstrap(self, tenant_key: str) -> None:
         """Record one tenant's catalog contention and start its retry cooldown."""
-        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-
         self._bootstrap_deferred_tenants.add(tenant_key)
         self._bootstrap_retry_after[tenant_key] = monotonic() + TenantBootstrapDeferred.retry_after_seconds
 
@@ -291,7 +288,6 @@ class DatabaseBackedRegistry:
 
             if tenant_key not in self._bootstrapped_tenants:
                 from framework.bootstrap.tenant_bootstrap import (
-                    TenantBootstrapDeferred,
                     TenantBootstrapError,
                     bootstrap_tenant,
                 )
@@ -604,7 +600,9 @@ class DatabaseBackedRegistry:
                     )
                     tenant_cache.pop(agent_id, None)
 
-            await self._ensure_tenant_initialized()
+            # Bootstrap and load names once per tenant before building runtimes.
+            if tenant_key not in self._name_to_id_cache:
+                await self._ensure_tenant_initialized()
             await self._require_database(
                 operation="get_agent_by_id",
                 message="Agent registry could not load the requested agent.",
@@ -640,6 +638,8 @@ class DatabaseBackedRegistry:
                 operation="get_agent_by_id",
                 agent_id=agent_id,
             ) from exc
+        except TenantBootstrapDeferred:
+            raise
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             logger.error(f"Error loading agent {agent_id}: {exc}")
             raise AgentRegistryUnavailable(
