@@ -2253,6 +2253,15 @@ class PromptBlocksResponse(BaseModel):
     available_inputs: list[PromptTemplateInput]
 
 
+class PromptEditorStateResponse(BaseModel):
+    """One consistent catalog and saved configuration for Prompt Builder."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    catalog: PromptBlocksResponse
+    configuration: PromptConfigurationResponse
+
+
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================

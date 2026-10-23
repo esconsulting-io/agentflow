@@ -122,6 +122,7 @@ from framework.memory.recall import (
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -4001,16 +4002,18 @@ class PostgreSQLDatabase(
             raise
 
     # Prompt config operations
-    async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
+    async def get_prompt_config(
+        self, agent_id: str, user_id: str | None, *, session: AsyncSession | None = None
+    ) -> PromptConfigData | None:
         """Get a prompt config row for an agent/user scope."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
                 if user_id is None:
                     stmt = stmt.where(PromptConfig.user_id.is_(None))
                 else:
                     stmt = stmt.where(PromptConfig.user_id == user_id)
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 db_config = result.scalar_one_or_none()
                 return self._prompt_config_to_data(db_config) if db_config else None
         except SQLAlchemyError as e:
@@ -4453,9 +4456,10 @@ class PostgreSQLDatabase(
         include_all_owned: bool = False,
         include_body: bool = True,
         include_previous: bool = True,
+        session: AsyncSession | None = None,
     ) -> list[PromptBlockData]:
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(PromptBlock)
                     .where(PromptBlock.is_active.is_(True))
@@ -4483,7 +4487,7 @@ class PostgreSQLDatabase(
                         stmt = stmt.where(shared_target)
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 return [
                     self._prompt_block_to_data(row, include_body=include_body, include_previous=include_previous)
                     for row in result.scalars().all()
