@@ -1,7 +1,6 @@
 """Attached cards share source/index counts and file policy with the linked overview."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 from fastapi import Request
@@ -24,7 +23,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 
 @pytest.fixture
-async def owned_count_kb(requires_database, monkeypatch):
+async def owned_count_kb(requires_database):
     """Own only test rows in the existing migrated database; never provision infrastructure."""
     tenant = get_current_tenant()
     kb = KnowledgeBase(
@@ -42,7 +41,6 @@ async def owned_count_kb(requires_database, monkeypatch):
         await session.flush()
         session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=UUID(kb.id)))
         await session.commit()
-    monkeypatch.setattr(catalog, "get_agent_by_id", AsyncMock(return_value=SimpleNamespace(_db_agent_id=agent_id)))
     yield SimpleNamespace(kb=kb, database=kb.vector_db, owner=owner, agent_id=agent_id)
     await kb.close()
     async with get_async_session() as session:
@@ -97,7 +95,7 @@ async def test_attached_cards_match_catalog_and_overview_for_failed_empty_and_de
             "chunk_count": 1,
         }
     ]
-    assert len(statements) == 2, statements
+    assert len(statements) == 3, statements
 
 
 @pytest.mark.parametrize("kb_count", [0, 1, 8])
@@ -133,7 +131,6 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
                         )
                     )
             await session.commit()
-        monkeypatch.setattr(catalog, "get_agent_by_id", AsyncMock(return_value=SimpleNamespace(_db_agent_id=agent_id)))
         statements = []
 
         def record(_conn, _cursor, statement, _parameters, _context, _executemany):
@@ -152,7 +149,7 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
         assert [(item["file_count"], item["chunk_count"]) for item in result] == (
             [(2, 3)] + [(0, 0)] * (kb_count - 1) if kb_count else []
         )
-        assert len(statements) == (2 if kb_count else 1), statements
+        assert len(statements) == (3 if kb_count else 2), statements
         if kb_count:
             async with get_async_session() as session:
                 await session.execute(
@@ -174,7 +171,7 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
                 sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
             assert [item["id"] for item in denied] == [str(key) for key in ids[1:kb_count]]
             assert [(item["file_count"], item["chunk_count"]) for item in denied] == [(0, 0)] * (kb_count - 1)
-            assert len(statements) == (2 if kb_count > 1 else 1), statements
+            assert len(statements) == (3 if kb_count > 1 else 2), statements
     finally:
         async with get_async_session() as session:
             await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
