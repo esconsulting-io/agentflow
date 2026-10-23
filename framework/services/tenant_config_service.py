@@ -30,6 +30,7 @@ import json
 from typing import Any, cast
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
@@ -159,8 +160,8 @@ def _validate_guardrail_model(value: object, available_models: tuple[str, ...]) 
     return value
 
 
-async def _get_available_guardrail_models(tenant: str) -> tuple[str, ...]:
-    policy = await get_tenant_llm_service().get_model_policy(tenant)
+async def _get_available_guardrail_models(tenant: str, *, session: AsyncSession | None = None) -> tuple[str, ...]:
+    policy = await get_tenant_llm_service().get_model_policy(tenant, session=session)
     return tuple(sorted(get_available_guardrail_model_ids(policy)))
 
 
@@ -687,10 +688,10 @@ async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
     return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
-async def get_guardrail_settings() -> list[dict[str, object]]:
+async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list[dict[str, object]]:
     """Return complete tenant guardrail settings in code-declared order."""
     db = await get_database()
-    rows_by_slug = _guardrail_rows_by_slug(await db.list_active_db_guardrails())
+    rows_by_slug = _guardrail_rows_by_slug(await db.list_active_db_guardrails(session=session))
     definitions_by_slug = _guardrail_definitions_by_slug()
     missing = definitions_by_slug.keys() - rows_by_slug.keys()
     unknown = rows_by_slug.keys() - definitions_by_slug.keys()
@@ -701,7 +702,7 @@ async def get_guardrail_settings() -> list[dict[str, object]]:
     tenant = get_current_tenant()
     if not tenant:
         raise RuntimeError("Tenant ContextVar is not set — cannot resolve available guardrail models")
-    available_models = await _get_available_guardrail_models(tenant)
+    available_models = await _get_available_guardrail_models(tenant, session=session)
     payloads = []
     for slug in definitions_by_slug:
         payloads.append(
