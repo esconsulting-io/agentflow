@@ -652,6 +652,9 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
     allowed = _ATTRIBUTES.get(name)
     if allowed is None:
         return
+    rows = attributes.get("rows")
+    if rows is not None and _BINDING.fullmatch(rows) and not isinstance(_resolve(rows, data), list):
+        raise ValueError(f"{name}.rows binding must resolve to an array")
     unknown = set(attributes) - allowed
     if unknown:
         raise ValueError(f"{name} has unsupported attributes: {', '.join(sorted(unknown))}")

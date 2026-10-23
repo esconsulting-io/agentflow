@@ -1076,3 +1076,31 @@ def test_document_file_definitions_preserve_references_and_validate_revisions(co
             validate_custom_artifact_runtime_data(example, revised, mdx_source=source)
     with pytest.raises(ValueError, match="cannot contain"):
         validate_custom_artifact_component_data(source.replace(" />", ">Hidden text</" + component + ">"), example)
+
+
+@pytest.mark.parametrize(
+    ("component", "rows"),
+    [
+        ('<Table id="table" rows="{{/rows}}" columns=\'[{"key":"id","label":"ID"}]\' />', [{"id": "one"}]),
+        ('<Metric id="count" label="Count" rows="{{/rows}}" aggregate="count" />', [{"id": "one"}]),
+        (
+            '<Filter id="filter" label="Region" rows="{{/rows}}" field="region" kind="select">'
+            '<Text id="result">Result</Text></Filter>',
+            [{"region": "North"}],
+        ),
+        ('<LineChart id="line" rows="{{/rows}}" />', [{"label": "Mon", "value": 1}]),
+        (
+            '<ScatterChart id="scatter" rows="{{/rows}}" series=\'[{"key":"value","label":"Value"}]\' />',
+            [{"label": 1, "value": 2}],
+        ),
+    ],
+)
+def test_row_bindings_require_arrays_instead_of_json_encoded_strings(component, rows):
+    source = f"@surface rows catalog=basic\n@root\n{component}"
+    CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": rows}}
+    )
+    with pytest.raises(ValueError, match="rows binding must resolve to an array"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": json.dumps(rows)}}
+        )
