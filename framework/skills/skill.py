@@ -21,7 +21,9 @@ import uuid
 
 from pydantic import JsonValue
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_tools
 
@@ -123,7 +125,9 @@ class Skill:
         return [{"path": path, "size": size} for path, size in await self._list_file_rows(db)]
 
 
-async def list_skill_file_entries(db, skill_ids: Sequence[str]) -> dict[str, list[dict]]:
+async def list_skill_file_entries(
+    db, skill_ids: Sequence[str], *, session: AsyncSession | None = None
+) -> dict[str, list[dict]]:
     """Return support-file metadata grouped by skill id in one tenant DB query.
 
     Every requested skill id is present in the result, including skills without
@@ -134,8 +138,8 @@ async def list_skill_file_entries(db, skill_ids: Sequence[str]) -> dict[str, lis
     if not entries_by_skill:
         return entries_by_skill
 
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
+    async with session_scope(db, session) as scoped_session:
+        rows = await scoped_session.execute(
             sa_text(
                 "SELECT skill_id::text, path, octet_length(content) "
                 "FROM skill_files "
@@ -196,8 +200,6 @@ async def count_skills_by_agent_ids(db, agent_ids: Sequence[str], *, session=Non
     if not counts:
         return counts
 
-    from framework.services.agent_tool_assignment_service import session_scope
-
     async with session_scope(db, session) as scoped_session:
         rows = await scoped_session.execute(
             sa_text(
@@ -220,6 +222,7 @@ async def list_skills(
     agent_id: str | None = None,
     scope: list[str] | None = None,
     include_disabled: bool = False,
+    session: AsyncSession | None = None,
 ) -> list[Skill]:
     """Skills visible to an agent, sorted by name.
 
@@ -228,10 +231,10 @@ async def list_skills(
       it can't grant skills the agent isn't already entitled to via the
       ``agent_skills`` junction.
     """
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped_session:
         if agent_id:
             disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, "
                     "s.enabled AS is_available_in_catalog, "
@@ -247,7 +250,7 @@ async def list_skills(
             )
         else:
             disabled_filter = "" if include_disabled else "AND enabled = true"
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT id, name, description, '' AS body, tags, required_tools, "
                     "enabled AS is_available_in_catalog, "

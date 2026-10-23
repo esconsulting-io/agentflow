@@ -210,6 +210,52 @@ async def _drain_background_warm() -> None:
 
 
 @pytest.mark.asyncio
+async def test_prewarm_bounds_backend_preparation_and_returns_capacity_on_cancel(monkeypatch):
+    agent = _FakeAgent("anthropic/claude-sonnet-4-5")
+    _patch_prewarm_dependencies(monkeypatch, agent)
+    first_wave, replacement, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started, active, peak = [], 0, 0
+
+    async def blocked_init(*, current_user, credentials, agent_id):
+        nonlocal active, peak
+        started.append(agent_id)
+        active += 1
+        peak = max(peak, active)
+        if len(started) == 2:
+            first_wave.set()
+        if len(started) == 3:
+            replacement.set()
+        try:
+            await release.wait()
+            raise HTTPException(status_code=400, detail="Invalid fixture configuration")
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(execution, "_init_authenticated_request", blocked_init)
+    tasks = [
+        asyncio.create_task(prewarm_agent_cache(id=str(index), current_user=_fake_user(), credentials=None))
+        for index in range(5)
+    ]
+    try:
+        await asyncio.wait_for(first_wave.wait(), timeout=2)
+        assert len(started) == 2
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        await asyncio.wait_for(replacement.wait(), timeout=2)
+        release.set()
+        errors = await asyncio.gather(*tasks[1:], return_exceptions=True)
+        assert peak == 2 and active == 0
+        assert all(isinstance(error, HTTPException) and error.status_code == 400 for error in errors)
+        assert all(error.detail == "Invalid fixture configuration" for error in errors)
+    finally:
+        release.set()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_prewarm_returns_without_awaiting_the_warm_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

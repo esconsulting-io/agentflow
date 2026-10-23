@@ -350,7 +350,7 @@ async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(
         mock_litellm.get_supported_openai_params.return_value = ["temperature", "stream", "max_tokens"]
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
-            messages=[assistant_message],
+            messages=[{"role": "user", "content": "Continue"}, assistant_message],
             model="anthropic/claude-sonnet-4-20250514",
             temperature=0.7,
             stream=False,
@@ -363,7 +363,9 @@ async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(
             response_metadata=response_metadata,
         )
 
-    dispatched = mock_litellm.acompletion.call_args.kwargs["messages"][0]
+    dispatched_messages = mock_litellm.acompletion.call_args.kwargs["messages"]
+    assert len(dispatched_messages) == (2 if expect_blocks else 1)
+    dispatched = dispatched_messages[-1]
     assert ("thinking_blocks" in dispatched) is expect_blocks
     assert "reasoning_provenance" not in dispatched
     assert response_metadata.get("reasoning_blocks_replay_suppressed", 0) == expected_suppressed
@@ -1119,6 +1121,16 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
     assert dispatched_messages[3]["content"][0]["text"] == "small result"
     assert dispatched_messages[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
     assert isinstance(dispatched_messages[4]["content"], str)
+    assert "content" not in dispatched_messages[2]
+    from litellm.litellm_core_utils.prompt_templates.factory import anthropic_messages_pt
+
+    wire_messages = anthropic_messages_pt(
+        [message for message in dispatched_messages if message["role"] != "system"],
+        model=model,
+        llm_provider="anthropic",
+    )
+    assert wire_messages[1]["content"] == [{"type": "tool_use", "id": "call_1", "name": "lookup", "input": {}}]
+    assert messages[2]["content"] == ""
 
 
 # ---------------------------------------------------------------------------
@@ -1270,7 +1282,16 @@ async def test_missing_role_raises(service):
 
 
 @pytest.mark.asyncio
-async def test_invalid_chat_message_does_not_reserve_budget(service):
+@pytest.mark.parametrize(
+    "messages,error",
+    [
+        ([{"content": "no role"}], "missing required 'role' field"),
+        ([{"role": "user", "content": "  "}], "message has no content"),
+        ([{"role": "assistant", "content": [{"type": "text", "text": ""}]}], "message has no content"),
+        ([], "no messages with a provider payload"),
+    ],
+)
+async def test_invalid_chat_message_does_not_reserve_budget(service, messages, error):
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
@@ -1280,10 +1301,10 @@ async def test_invalid_chat_message_does_not_reserve_budget(service):
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ) as reserve,
-        pytest.raises(ValueError, match="missing required 'role' field"),
+        pytest.raises(ValueError, match=error),
     ):
         await service.create_chat_completion(
-            messages=[{"content": "no role"}],
+            messages=messages,
             model="openai/gpt-5.4",
             tenant_id="tenant-a",
             temperature=0.7,
@@ -1293,7 +1314,16 @@ async def test_invalid_chat_message_does_not_reserve_budget(service):
 
 
 @pytest.mark.asyncio
-async def test_invalid_responses_message_does_not_reserve_budget(service):
+@pytest.mark.parametrize(
+    "messages,error",
+    [
+        ([{"content": "no role"}], "missing required 'role' field"),
+        ([{"role": "user", "content": "  "}], "message has no content"),
+        ([{"role": "assistant", "content": [{"type": "text", "text": ""}]}], "message has no content"),
+        ([], "no messages with a provider payload"),
+    ],
+)
+async def test_invalid_responses_message_does_not_reserve_budget(service, messages, error):
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
@@ -1304,10 +1334,10 @@ async def test_invalid_responses_message_does_not_reserve_budget(service):
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ) as reserve,
-        pytest.raises(ValueError, match="missing required 'role' field"),
+        pytest.raises(ValueError, match=error),
     ):
         await service.create_response(
-            messages=[{"content": "no role"}],
+            messages=messages,
             model="openai/gpt-5.4",
             tenant_id="tenant-a",
             temperature=0.7,
