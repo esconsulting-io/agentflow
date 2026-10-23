@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,9 +14,38 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 from scripts import sync_system_catalog
 
 
-def test_register_runtime_catalog_modules_imports_resolve() -> None:
-    """Pin the deploy script's deferred imports so a renamed discovery symbol fails here, not in production."""
-    sync_system_catalog.register_runtime_catalog_modules()
+def test_maintenance_discovers_extension_tools_in_a_fresh_process(tmp_path) -> None:
+    """A maintenance process must converge extension contributions as well as core."""
+    (tmp_path / "catalog_probe.py").write_text(
+        "from framework.extensions.contracts import AgentFlowExtension\n"
+        "from framework.registry import tool_registry\n"
+        "from framework.tools.tool import Tool\n"
+        "def register():\n"
+        "    tool_registry.register_tool(Tool(name='catalog_probe', description='Probe', func=lambda: None))\n"
+        "extension = AgentFlowExtension(id='catalog-probe', version='1.0.0', register=register)\n"
+    )
+    root = Path(__file__).resolve().parents[3]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from scripts.sync_system_catalog import register_runtime_catalog_modules\n"
+            "register_runtime_catalog_modules()\n"
+            "from framework.registry import tool_registry\n"
+            "assert tool_registry.get_tool('catalog_probe').name == 'catalog_probe'\n",
+        ],
+        cwd=root,
+        env={
+            **os.environ,
+            "AGENTFLOW_EXTENSION_MODULES": "catalog_probe",
+            "PYTHONPATH": os.pathsep.join([str(root), str(tmp_path)]),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
 
 
 def test_resolve_tenant_name_prefers_tenant_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -76,5 +109,18 @@ async def test_sync_system_catalog_main_handles_sync_errors(
         raise error
 
     monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", sync_system_catalog_failure)
+
+    assert await sync_system_catalog.main() == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_system_catalog_main_fails_on_deferred_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
+
+    async def deferred(_database_url: str):
+        return BootstrapResult(deferred=True)
+
+    monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", deferred)
 
     assert await sync_system_catalog.main() == 1
