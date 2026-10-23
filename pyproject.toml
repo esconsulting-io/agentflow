@@ -25,7 +25,7 @@ dependencies = [
     "beautifulsoup4>=4.0.0",
     "boto3>=1.28.0",
     "botocore",
-    "brotli",
+    "brotli>=1.2.1",
     "croniter>=1.3.0",
     "cryptography>=50.0.0",
     "datadog>=0.49.0",
@@ -54,14 +54,14 @@ dependencies = [
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
-    "pillow>=12.3.0",
+    "pillow>=13.0.0",
     "psycopg[binary]>=3.1",
     "pydub>=0.25.1",
     "pydantic>=2",
     "pydantic-settings>=2.0.0",
     "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.19.0",
+    "pypdf>=6.21.1",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -98,12 +98,17 @@ Source = "https://github.com/esconsulting-io/agentflow"
 
 [tool.uv]
 default-groups = ["dev"]
-required-version = "==0.11.7"
+required-version = "==0.13.4"
 package = true
 # Security floors for transitive dependencies. These are not direct imports;
 # they are pinned here so a re-lock cannot quietly drop back to a version with a
 # known advisory.
 constraint-dependencies = [
+    # GHSA-6q48-6c7w-9gw2: remove the emSign root whose intermediate CA
+    # keys were compromised. Reaches us through HTTP clients.
+    "certifi>=2026.10.19",
+    # pip vendors its own CA bundle; updating certifi does not update it.
+    "pip>=26.2.2",
     # CVE-2026-7246: click.edit() command injection. Reaches us through
     # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
     "click>=8.3.3",
@@ -116,6 +121,8 @@ constraint-dependencies = [
     # CVE-2026-104874: Items-view set operations leak references in the C
     # extension. Reaches us through aiohttp.
     "multidict>=6.9.1",
+    # CVE-2026-114603: bound W3C tracestate parsing reached through ddtrace.
+    "opentelemetry-api>=1.45.1",
     # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.

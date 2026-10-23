@@ -170,6 +170,7 @@ class ArtifactDefault:
 # decorator in ``framework.artifacts.specs``. Keyed by name for O(1) dedup
 # and lookup.
 _DEFAULTS: dict[str, ArtifactDefault] = {}
+_DISCOVERED_ROOTS: tuple[tuple[Path, str], ...] | None = None
 
 
 def _default_artifacts_root() -> Path:
@@ -219,6 +220,14 @@ def _import_artifact_module(type_name: str, path: Path) -> None:
         raise
 
 
+def _artifact_discovery_roots() -> tuple[tuple[Path, str], ...]:
+    return (
+        *((root, "base") for root in base_artifact_roots()),
+        (_default_artifacts_root(), "framework"),
+        *((root, "extension") for root in extension_artifact_roots()),
+    )
+
+
 def load_artifact_defaults(
     root: Path | None = None,
     *,
@@ -239,15 +248,18 @@ def load_artifact_defaults(
     default logs and skips so a single broken file can't take down the
     tenant bootstrap.
     """
+    global _DISCOVERED_ROOTS
+
     if root is not None:
         _scan_artifact_root(root, strict=strict)
         return list(_DEFAULTS.values())
 
-    for base_root in base_artifact_roots():
-        _scan_artifact_root(base_root, strict=strict, layer="base")
-    _scan_artifact_root(_default_artifacts_root(), strict=strict, layer="framework")
-    for extension_root in extension_artifact_roots():
-        _scan_artifact_root(extension_root, strict=strict, layer="extension")
+    roots = _artifact_discovery_roots()
+    import_skipped = False
+    for artifact_root, layer in roots:
+        import_skipped = bool(_scan_artifact_root(artifact_root, strict=strict, layer=layer)) or import_skipped
+    # A skipped import may succeed on retry, so only a complete scan is remembered.
+    _DISCOVERED_ROOTS = None if import_skipped else roots
     return list(_DEFAULTS.values())
 
 
@@ -265,8 +277,13 @@ def default_artifact_ids_for_new_agents() -> list[str]:
 
 
 def get_artifact_default(name: str) -> ArtifactDefault | None:
-    """Return the code-owned default for an artifact type, loading discoveries if needed."""
-    if name not in _DEFAULTS:
+    """Discover each configured root set once for lookups, including unknown tenant types.
+
+    Explicit discovery still rescans, including strict startup validation. A
+    changed base/extension root set is discovered on the next missing lookup,
+    and so is a root set whose last non-strict scan skipped a failing import.
+    """
+    if name not in _DEFAULTS and _artifact_discovery_roots() != _DISCOVERED_ROOTS:
         load_artifact_defaults()
     return _DEFAULTS.get(name)
 
@@ -305,7 +322,7 @@ def is_llm_authored_artifact_type(name: str) -> bool:
     return default.llm_authored if default else True
 
 
-def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -> None:
+def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -> bool:
     """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
 
     Underscore-prefixed folders are treated as templates and skipped. This
@@ -317,9 +334,14 @@ def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -
     with an earlier one is silently dropped twice over: ``sys.modules``
     short-circuits ``_import_artifact_module`` (same canonical module name),
     and ``register_default`` uses setdefault if the import ever did run.
+
+    Returns True when a non-strict scan skipped an ``ARTIFACT.py`` whose import
+    raised. ``_import_artifact_module`` rolls that import back so it can be
+    retried; the caller must not treat such a scan as complete.
     """
+    import_skipped = False
     if not base.is_dir():
-        return
+        return import_skipped
     for type_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
         artifact_py = type_dir / "ARTIFACT.py"
         if not artifact_py.is_file():
@@ -352,6 +374,7 @@ def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -
                 event="artifact.discovery.import_failed",
                 data={"dir": str(type_dir), "error": str(exc)},
             )
+            import_skipped = True
             continue
         # Folder-name ↔ ``@artifact(artifact_type=...)`` kwarg must match. Catches
         # the common copy-the-template-and-forget-to-rename-type bug where
@@ -369,6 +392,7 @@ def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -
                 event="artifact.discovery.name_mismatch",
                 data={"dir": str(type_dir)},
             )
+    return import_skipped
 
 
 def register_default(default: ArtifactDefault) -> None:

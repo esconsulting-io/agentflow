@@ -1,8 +1,10 @@
 import asyncio
 from datetime import datetime
+from types import SimpleNamespace
 from typing import cast
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
@@ -25,6 +27,7 @@ from app.endpoints.usage import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database import DatabaseInterface
 from framework.database.migration_models import ConversationPart
+from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
@@ -54,10 +57,10 @@ class _FakeMetricSession:
         return self
 
     async def __aexit__(self, *_args: object) -> None:
-        return None
+        self.db.sessions_closed += 1
 
     async def execute(self, _statement: sa.TextClause, params: dict[str, object]) -> _FakeMetricRows:
-        name = str(params["name"])
+        name = str(params.get("name", "blocked"))
         self.db.active += 1
         self.db.peak = max(self.db.peak, self.db.active)
         try:
@@ -77,8 +80,9 @@ class _FakeMetricDb:
         self.active = 0
         self.peak = 0
         self.sessions_opened = 0
+        self.sessions_closed = 0
         self.payloads: dict[str, object] = {}
-        self.failures: dict[str, SQLAlchemyError] = {}
+        self.failures: dict[str, Exception] = {}
         self.wait_for_release = False
         self.at_concurrency_limit = asyncio.Event()
         self.release_queries = asyncio.Event()
@@ -150,7 +154,11 @@ def test_tool_call_rows_cte_uses_duration_fallback() -> None:
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_query_batch_runs_with_bounded_concurrency() -> None:
+@pytest.mark.parametrize("request_count", [1, 5])
+async def test_usage_metrics_overlapping_requests_share_database_capacity(
+    monkeypatch: pytest.MonkeyPatch, request_count: int
+) -> None:
+    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
     fake_db = _FakeMetricDb()
     fake_db.wait_for_release = True
     specs = []
@@ -159,32 +167,302 @@ async def test_usage_metrics_query_batch_runs_with_bounded_concurrency() -> None
         fake_db.payloads[name] = {"name": name} if idx % 2 == 0 else [{"name": name}]
         specs.append((name, sa.text("SELECT 1"), {"name": name}, "one" if idx % 2 == 0 else "all"))
 
-    batch_task = asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
-    await fake_db.at_concurrency_limit.wait()
+    batches = [
+        asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+        for _ in range(request_count)
+    ]
+    try:
+        await asyncio.wait_for(fake_db.at_concurrency_limit.wait(), timeout=5)
+        assert fake_db.peak == _USAGE_METRICS_QUERY_CONCURRENCY
+        assert fake_db.sessions_opened == _USAGE_METRICS_QUERY_CONCURRENCY
+    finally:
+        fake_db.release_queries.set()
+        results = await asyncio.gather(*batches)
 
-    assert fake_db.active == _USAGE_METRICS_QUERY_CONCURRENCY
+    for rows in results:
+        assert rows["metric_0"] == {"name": "metric_0"}
+        assert rows["metric_1"] == [{"name": "metric_1"}]
     assert fake_db.peak == _USAGE_METRICS_QUERY_CONCURRENCY
-    assert fake_db.sessions_opened == _USAGE_METRICS_QUERY_CONCURRENCY
+    assert fake_db.sessions_opened == fake_db.sessions_closed == _USAGE_METRICS_QUERY_CONCURRENCY * request_count
 
-    fake_db.release_queries.set()
-    rows = await batch_task
 
-    assert rows["metric_0"] == {"name": "metric_0"}
-    assert rows["metric_1"] == [{"name": "metric_1"}]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_gate", [False, True], ids=["default", "shared_gate"])
+async def test_usage_metrics_report_is_not_queued_behind_another_report_by_default(
+    monkeypatch: pytest.MonkeyPatch, shared_gate: bool
+) -> None:
+    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", shared_gate)
+    fake_db = _FakeMetricDb()
+    fake_db.wait_for_release = True
+    specs = []
+    for idx in range(_USAGE_METRICS_QUERY_CONCURRENCY * 2):
+        name = f"metric_{idx}"
+        fake_db.payloads[name] = {"name": name}
+        specs.append((name, sa.text("SELECT 1"), {"name": name}, "one"))
+
+    async def queries_running(count: int) -> None:
+        while fake_db.active != count:
+            await asyncio.sleep(0)
+
+    slow = asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+    try:
+        await asyncio.wait_for(fake_db.at_concurrency_limit.wait(), timeout=5)
+        # The first report holds four queries that do not finish.
+        second = asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+        try:
+            if shared_gate:
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(queries_running(_USAGE_METRICS_QUERY_CONCURRENCY * 2), timeout=0.2)
+                assert fake_db.active == _USAGE_METRICS_QUERY_CONCURRENCY
+            else:
+                # As before the gate existed, the second report runs its own queries.
+                await asyncio.wait_for(queries_running(_USAGE_METRICS_QUERY_CONCURRENCY * 2), timeout=5)
+        finally:
+            fake_db.release_queries.set()
+            results = await asyncio.wait_for(asyncio.gather(slow, second), timeout=5)
+    finally:
+        fake_db.release_queries.set()
+        await asyncio.gather(slow, return_exceptions=True)
+
+    assert results == [{name: {"name": name} for name, *_ in specs}] * 2
+    assert fake_db.peak == _USAGE_METRICS_QUERY_CONCURRENCY * (1 if shared_gate else 2)
+    assert fake_db.sessions_opened == fake_db.sessions_closed == _USAGE_METRICS_QUERY_CONCURRENCY * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured_deadline", [None, 15])
+async def test_usage_metrics_slow_overlapping_reports_fail_only_with_a_configured_deadline(
+    monkeypatch: pytest.MonkeyPatch, configured_deadline: float | None
+) -> None:
+    # With the shared gate four of the five reports are queued behind it.
+    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    fake_db = _FakeMetricDb()
+    fake_db.wait_for_release = True
+    specs = []
+    for idx in range(_USAGE_METRICS_QUERY_CONCURRENCY * 2):
+        name = f"metric_{idx}"
+        fake_db.payloads[name] = {"name": name}
+        specs.append((name, sa.text("SELECT 1"), {"name": name}, "one"))
+
+    # Any configured deadline expires at once, so every report here is "too
+    # slow" for it. No deadline (the default) must leave the reports alone.
+    def expiring_timeout(seconds: float | None) -> asyncio.Timeout:
+        return asyncio.timeout(None if seconds is None else 0)
+
+    monkeypatch.setattr(usage_endpoint, "asyncio", SimpleNamespace(**(vars(asyncio) | {"timeout": expiring_timeout})))
+    if configured_deadline is not None:
+        monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", configured_deadline)
+
+    batches = [
+        asyncio.create_task(_execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs))
+        for _ in range(5)
+    ]
+    try:
+        await asyncio.wait_for(fake_db.at_concurrency_limit.wait(), timeout=5)
+        # Four reports are still queued behind the gate; let a deadline fire.
+        await asyncio.sleep(0.05)
+    finally:
+        fake_db.release_queries.set()
+        results = await asyncio.wait_for(asyncio.gather(*batches, return_exceptions=True), timeout=5)
+
+    if configured_deadline is None:
+        assert results == [{name: {"name": name} for name, *_ in specs}] * 5
+        assert fake_db.sessions_opened == _USAGE_METRICS_QUERY_CONCURRENCY * 5
+    else:
+        assert [(type(result), getattr(result, "status_code", None)) for result in results] == [
+            (HTTPException, 504)
+        ] * 5
+        assert all(result.headers == {"Retry-After": "30"} for result in results)
+    assert fake_db.active == 0
     assert fake_db.peak == _USAGE_METRICS_QUERY_CONCURRENCY
-    assert fake_db.sessions_opened == len(specs)
+    assert fake_db.sessions_opened == fake_db.sessions_closed
+
+
+class _FakeTenantDatabase(_FakeMetricDb):
+    """A ``_FakeMetricDb`` the tenant registry can own."""
+
+    engine = None
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._factory = self._raw_session
+        self.queries_per_session: list[int] = []
+
+    @property
+    def async_session_factory(self):  # type: ignore[override]
+        return self._factory
+
+    def install_session_factory(self, factory) -> None:
+        self._factory = factory
+
+    def _raw_session(self) -> _FakeMetricSession:
+        self.sessions_opened += 1
+        self.queries_per_session.append(0)
+        session = _FakeMetricSession(self)
+        index = len(self.queries_per_session) - 1
+        execute = session.execute
+
+        async def counted(statement: sa.TextClause, params: dict[str, object]) -> _FakeMetricRows:
+            self.queries_per_session[index] += 1
+            return await execute(statement, params)
+
+        session.execute = counted  # type: ignore[method-assign]
+        return session
+
+    async def initialize(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [True, False], ids=["managed_registry", "plain_pool"])
+async def test_usage_metrics_report_holds_a_managed_lease_for_one_query_and_a_pool_session_for_two(
+    managed: bool,
+) -> None:
+    registry = TenantDatabaseRegistry(
+        create_database=lambda _tenant: _FakeTenantDatabase(),
+        max_instances=1,
+        settings=TenantDatabaseRegistrySettings(enabled=managed, tenant_admission_limit=12),
+    )
+    fake_db = cast(_FakeTenantDatabase, await registry.get_or_create("tenant"))
+    specs = []
+    for idx in range(28):
+        name = f"metric_{idx}"
+        fake_db.payloads[name] = {"name": name}
+        specs.append((name, sa.text("SELECT 1"), {"name": name}, "one"))
+
+    try:
+        rows = await _execute_usage_metric_query_batch(cast(DatabaseInterface, fake_db), specs)
+    finally:
+        await registry.shutdown()
+
+    assert rows == {name: {"name": name} for name, *_ in specs}
+    assert fake_db.sessions_opened == fake_db.sessions_closed
+    assert fake_db.peak <= _USAGE_METRICS_QUERY_CONCURRENCY
+    if managed:
+        # A managed lease is what other sessions wait on for admission (and
+        # fail after the admission timeout): one query per lease, 28 leases,
+        # as before queries shared a session.
+        assert fake_db.queries_per_session == [1] * 28
+    else:
+        assert fake_db.queries_per_session == [2] * 14
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_busy_tenant_does_not_block_another_database() -> None:
+    databases = [_FakeMetricDb(), _FakeMetricDb()]
+    batches = []
+    for db in databases:
+        db.wait_for_release = True
+        db.payloads["metric"] = {"requests": 123}
+        batches.append(
+            asyncio.create_task(
+                _execute_usage_metric_query_batch(
+                    cast(DatabaseInterface, db),
+                    [("metric", sa.text("SELECT 1"), {"name": "metric"}, "one")] * _USAGE_METRICS_QUERY_CONCURRENCY,
+                )
+            )
+        )
+    try:
+        await asyncio.wait_for(asyncio.gather(*(db.at_concurrency_limit.wait() for db in databases)), timeout=5)
+        assert [db.active for db in databases] == [4, 4]
+    finally:
+        for db in databases:
+            db.release_queries.set()
+        results = await asyncio.gather(*batches)
+    assert results == [{"metric": {"requests": 123}}] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["deadline", "cancel"])
+async def test_usage_metrics_http_request_releases_sessions_when_stopped(
+    monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    db = _FakeMetricDb()
+    db.wait_for_release = True
+    deadline = asyncio.timeout(None)
+
+    def controlled_timeout(seconds: float | None) -> asyncio.Timeout:
+        # The deadline is opt-in; a disconnect must clean up without one.
+        assert seconds == (15 if stop == "deadline" else None)
+        return deadline
+
+    if stop == "deadline":
+        monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", 15)
+    monkeypatch.setattr(usage_endpoint, "asyncio", SimpleNamespace(**(vars(asyncio) | {"timeout": controlled_timeout})))
+
+    async def allow_admin(_user: AuthenticatedPrincipal, *, detail: str) -> None:
+        pass
+
+    async def get_db() -> DatabaseInterface:
+        return cast(DatabaseInterface, db)
+
+    monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
+    monkeypatch.setattr(usage_endpoint, "get_database", get_db)
+    app = FastAPI()
+    app.include_router(usage_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[usage_endpoint._resolve_scoped_budget_principal] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|admin"), email="admin@example.com", tenant_name="tenant"
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        request = asyncio.create_task(client.get("/api/v1/admin/usage/metrics?range=30d"))
+        try:
+            await asyncio.wait_for(db.at_concurrency_limit.wait(), timeout=5)
+            if stop == "deadline":
+                deadline.reschedule(0)
+                response = await asyncio.wait_for(request, timeout=5)
+                assert response.status_code == 504
+                assert response.json() == {"detail": "Usage reporting is taking too long. Please retry."}
+                assert response.headers["Retry-After"] == "30"
+            else:
+                request.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await request
+            assert db.active == 0
+            assert db.sessions_opened == db.sessions_closed == _USAGE_METRICS_QUERY_CONCURRENCY
+        finally:
+            request.cancel()
+            db.release_queries.set()
+            await asyncio.gather(request, return_exceptions=True)
 
 
 @pytest.mark.asyncio
 async def test_usage_metrics_query_batch_includes_query_name_on_sql_errors() -> None:
     fake_db = _FakeMetricDb()
     fake_db.failures["broken_metric"] = SQLAlchemyError("boom")
+    fake_db.wait_for_release = True
 
     with pytest.raises(RuntimeError, match="Usage metric query 'broken_metric' failed"):
         await _execute_usage_metric_query_batch(
             cast(DatabaseInterface, fake_db),
-            [("broken_metric", sa.text("SELECT 1"), {"name": "broken_metric"}, "one")],
+            [
+                ("broken_metric", sa.text("SELECT 1"), {"name": "broken_metric"}, "one"),
+                ("waiting_metric", sa.text("SELECT 1"), {"name": "waiting_metric"}, "one"),
+            ],
         )
+    assert fake_db.active == 0
+    assert fake_db.sessions_opened == fake_db.sessions_closed
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_query_batch_does_not_report_driver_timeout_as_reporting_deadline() -> None:
+    fake_db = _FakeMetricDb()
+    fake_db.failures["unreachable_metric"] = TimeoutError("driver connect timed out")
+    fake_db.wait_for_release = True
+
+    # Not HTTPException(504): no reporting deadline has expired.
+    with pytest.raises(TimeoutError, match="driver connect timed out"):
+        await _execute_usage_metric_query_batch(
+            cast(DatabaseInterface, fake_db),
+            [
+                ("unreachable_metric", sa.text("SELECT 1"), {"name": "unreachable_metric"}, "one"),
+                ("waiting_metric", sa.text("SELECT 1"), {"name": "waiting_metric"}, "one"),
+            ],
+        )
+    assert fake_db.active == 0
+    assert fake_db.sessions_opened == fake_db.sessions_closed
 
 
 @pytest.mark.asyncio
