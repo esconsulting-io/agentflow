@@ -540,6 +540,7 @@ async def test_agent_skill_availability_rejects_globally_disabled_skill(monkeypa
 
     monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
 
@@ -581,6 +582,7 @@ async def test_detach_skill_resolves_name_before_updating_junction(monkeypatch: 
 
     monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)

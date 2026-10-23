@@ -30,6 +30,14 @@ def _resolve_tenant_name(database_url: str) -> str | None:
 
 def register_runtime_catalog_modules() -> None:
     """Import code-defined runtime modules needed by bootstrap catalog sync."""
+    from framework.extensions import load_configured_extensions
+
+    load_configured_extensions()
+
+    from framework.prompts.blocks import discover_extension_prompts
+
+    discover_extension_prompts()
+
     from agents import register_agent_implementations
 
     register_agent_implementations()
@@ -38,6 +46,14 @@ def register_runtime_catalog_modules() -> None:
 
     import_internal_tool_modules()
     import_tool_modules("tools")
+
+    from framework.toolkits.discovery import import_toolkit_modules
+
+    import_toolkit_modules()
+
+    from framework.extensions.contributions import extension_contribution_registry
+
+    extension_contribution_registry.apply_client_overrides()
 
     # The model catalog gate fails closed so a server that never ran the ASGI
     # lifespan cannot serve an unloaded catalog. This entrypoint validates
@@ -87,6 +103,21 @@ async def main() -> int:
         result = await _sync_system_catalog(database_url)
     except (RuntimeError, ValueError, OSError, TenantBootstrapError, SQLAlchemyError, AsyncPGDataError) as exc:
         logger.error(f"System catalog sync failed: {exc}")
+        return 1
+    finally:
+        from framework.database.connection import close_database
+        from framework.utils.redis_pool import close_shared_redis
+        from framework.utils.shared_cache import close_shared_cache_clients
+
+        cleanup = await asyncio.gather(
+            close_database(), close_shared_redis(), close_shared_cache_clients(), return_exceptions=True
+        )
+        for failure in cleanup:
+            if isinstance(failure, BaseException):
+                logger.warning(f"System catalog sync cleanup failed: {type(failure).__name__}")
+
+    if result.deferred:
+        logger.error("System catalog sync deferred: another owner is converging this tenant; retry after it finishes")
         return 1
 
     logger.info(

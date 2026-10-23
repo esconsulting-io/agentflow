@@ -2,7 +2,7 @@
 # Production-grade Dockerfile for AgentFlow with uv-managed dependencies
 # =============================================================================
 
-FROM python:3.11-slim AS base
+FROM python:3.11-slim-trixie AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -10,6 +10,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=100 \
     DEBIAN_FRONTEND=noninteractive \
+    DENO_TLS_CA_STORE=system \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
@@ -18,19 +19,28 @@ ENV PYTHONUNBUFFERED=1 \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    ca-certificates \
     curl \
     ffmpeg \
     git \
     libffi-dev \
     libssl-dev \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419+deb13u1 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.7 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /bin/
+
+# Bootstrap pip through the patched verifier, including the system Python.
+RUN uv pip install --python /usr/local/bin/python "pip==26.2.2"
 
 WORKDIR /app
 
 FROM denoland/deno:2.8.3 AS sandbox-builder
+
+# Deno otherwise uses its independent, bundled Mozilla CA store.
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ENV DENO_TLS_CA_STORE=system
 
 WORKDIR /build
 COPY sandbox/agentflow-sandbox/ ./

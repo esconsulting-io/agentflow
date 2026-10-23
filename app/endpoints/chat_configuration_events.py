@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 
@@ -14,6 +14,7 @@ from app.endpoints.shared import (
     logger,
 )
 from framework.agents.display_name import resolve_agent_display_name
+from framework.database.base import ConversationPartData
 from framework.llm.model_registry import (
     ReasoningConfig,
     get_model_spec,
@@ -23,9 +24,11 @@ from framework.llm.model_registry import (
 from framework.llm.utils import extract_provider
 from framework.security.redaction import redact_value
 from framework.services.chat_configuration_events import (
+    chat_configuration_event_part_id,
     write_model_chat_configuration_change_event,
     write_root_agent_chat_configuration_change_event,
 )
+from framework.services.conversation_service import ConversationService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 
 
@@ -155,6 +158,38 @@ def validate_applied_chat_configuration_changes(
         ) from exc
 
 
+async def load_regenerated_root_agent_event_best_effort(
+    *, source_user: ConversationPartData, target_agent_id: str
+) -> ConversationPartData | None:
+    """Capture the source turn's notice before regeneration replaces its rows."""
+    try:
+        event = await ConversationService.get_conversation_part(
+            chat_configuration_event_part_id(source_user.id, "root_agent"),
+            conversation_id=source_user.conversation_id,
+        )
+        if (
+            event is not None
+            and event.conversation_id == source_user.conversation_id
+            and event.part_type == "system_event"
+            and event.replaced_at is None
+            and event.content is not None
+            and event.seq >= source_user.seq
+            and event.parent_call_id is None
+            and event.extra_metadata.get("trigger_type") == "chat_configuration_changed"
+            and event.extra_metadata.get("chat_change_kind") == "root_agent"
+            and event.extra_metadata.get("chat_change_to_id") == target_agent_id
+        ):
+            return event
+    except Exception as exc:  # noqa: BLE001 - notice recovery must not fail regeneration
+        logger.warning(
+            "Failed to load regenerated root-agent timeline event",
+            event="chat.configuration_event_read_failed",
+            data={"conversation_id": source_user.conversation_id, "error": redact_value(str(exc))},
+            exc_info=True,
+        )
+    return None
+
+
 async def persist_applied_chat_configuration_changes_best_effort(
     *,
     request: BaseAgentRequest,
@@ -163,6 +198,7 @@ async def persist_applied_chat_configuration_changes_best_effort(
     target_agent: Any,
     persist_root_agent: bool,
     persist_model: bool,
+    regenerated_root_agent_event: ConversationPartData | None = None,
 ) -> None:
     """Persist timeline-only selector events without failing the chat turn."""
     try:
@@ -180,7 +216,19 @@ async def persist_applied_chat_configuration_changes_best_effort(
                 icon=target_agent.icon,
                 icon_color=target_agent.config.icon_color,
             )
+        elif regenerated_root_agent_event is not None and regenerated_root_agent_event.content is not None:
+            # Keep the accepted historical wording/identity, but bind it to the
+            # replacement user. A newly requested switch above supersedes it.
+            await ConversationService.add_system_event_part(
+                conversation_id=conversation_id,
+                part_id=chat_configuration_event_part_id(message_id, "root_agent"),
+                content=regenerated_root_agent_event.content,
+                extra_metadata=dict(regenerated_root_agent_event.extra_metadata),
+            )
+    except Exception as exc:  # noqa: BLE001 - each notice is independently best effort
+        _log_configuration_event_write_failure(conversation_id, message_id, "root_agent", exc)
 
+    try:
         if not persist_model:
             return
         model_change = _model_change(request)
@@ -206,13 +254,20 @@ async def persist_applied_chat_configuration_changes_best_effort(
             to_reasoning_effort=reasoning_config_label(applied_reasoning),
         )
     except Exception as exc:  # noqa: BLE001 - timeline provenance must not break the chat turn
-        logger.warning(
-            "Failed to persist chat configuration timeline event",
-            event="chat.configuration_event_write_failed",
-            data={
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "error": redact_value(str(exc)),
-            },
-            exc_info=True,
-        )
+        _log_configuration_event_write_failure(conversation_id, message_id, "model", exc)
+
+
+def _log_configuration_event_write_failure(
+    conversation_id: str, message_id: str, change_kind: Literal["root_agent", "model"], exc: Exception
+) -> None:
+    logger.warning(
+        "Failed to persist chat configuration timeline event",
+        event="chat.configuration_event_write_failed",
+        data={
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "change_kind": change_kind,
+            "error": redact_value(str(exc)),
+        },
+        exc_info=True,
+    )
