@@ -28,7 +28,7 @@ on:
       - "uv.lock"
       - ".github/workflows/load-profiles.yml"
   pull_request:
-    branches: [ main, "codex/kb-*" ]
+    branches: [ main, "codex/kb-*", "codex/**" ]
     paths:
       - "app/**"
       - "framework/**"
