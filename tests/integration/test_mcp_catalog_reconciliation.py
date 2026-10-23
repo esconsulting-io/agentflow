@@ -523,7 +523,6 @@ async def test_oauth_title_repair_preserves_captured_execution_authority(monkeyp
     get_encryption_service.cache_clear()
     suffix = uuid.uuid4().hex[:12]
     agent_id = f"title-repair-{suffix}"
-    monkeypatch.setattr("framework.mcp.projection_refresh.MAIN_AGENT_NAME", agent_id)
     user_id = canonical_test_user_id(f"oauth-title-{suffix}")
     server = await McpService.create_server(
         name=f"oauth_title_{suffix}",
