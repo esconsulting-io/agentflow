@@ -109,48 +109,64 @@ def test_chat_configuration_system_event_preserves_renderer_metadata() -> None:
     }
 
 
-def test_chat_configuration_system_event_stays_before_its_completed_turn() -> None:
+@pytest.mark.parametrize("kind", ["root_agent", "model"])
+@pytest.mark.parametrize("event_seq", [3, 65537])
+@pytest.mark.parametrize("target_present", [True, False])
+def test_chat_configuration_event_anchors_to_its_own_turn_across_exchanges(
+    kind: str, event_seq: int, target_present: bool
+) -> None:
+    # Root switches persist before the new user row; model changes can persist
+    # after its response. Neither may move the notice onto the previous turn.
     parts = [
         ConversationPartData(
-            id="msg_1",
-            conversation_id="conv_goal",
-            part_type="user",
-            seq=1,
-            content="Hi",
-            started_at=datetime(2026, 6, 22, 12, 0, tzinfo=timezone.utc),
+            id="msg_previous", conversation_id="conv_goal", part_type="user", seq=1, content="Hi, how are you?"
         ),
         ConversationPartData(
-            id="agent_1",
+            id="agent_previous",
             conversation_id="conv_goal",
             part_type="agent_text",
             seq=2,
-            content="Hello!",
-            call_id="call_1",
-            root_call_id="call_1",
-            started_at=datetime(2026, 6, 22, 12, 0, 1, tzinfo=timezone.utc),
+            content="Doing well!",
+            call_id="call_previous",
+            root_call_id="call_previous",
         ),
         _system_event_part(
-            part_id="ctx_chat_configuration_msg_1_model",
+            part_id=f"ctx_chat_configuration_msg_target_{kind}",
             trigger_type="chat_configuration_changed",
-            trigger_display="Model changed from GPT-5.5 to Claude Sonnet 4.5.",
-            seq=65537,
-            extra_metadata={
-                "show_in_history": False,
-                "chat_change_kind": "model",
-                "chat_change_from_id": "openai/gpt-5.5",
-                "chat_change_to_id": "anthropic/claude-sonnet-4.5",
-                "chat_change_from": "GPT-5.5",
-                "chat_change_to": "Claude Sonnet 4.5",
-            },
+            trigger_display="Configuration changed.",
+            seq=event_seq,
+            extra_metadata={"chat_change_kind": kind},
+        ),
+        ConversationPartData(
+            id="msg_target", conversation_id="conv_goal", part_type="user", seq=4, content="Can you tell me a joke?"
+        ),
+        ConversationPartData(
+            id="agent_target",
+            conversation_id="conv_goal",
+            part_type="agent_text",
+            seq=5,
+            content="A joke",
+            call_id="call_target",
+            root_call_id="call_target",
+        ),
+        ConversationPartData(
+            id="msg_next", conversation_id="conv_goal", part_type="user", seq=131073, content="Thanks"
         ),
     ]
+
+    if not target_present:
+        # A switch may be persisted while preparation of its user row is still
+        # in flight. An unrelated turn must never become its anchor.
+        parts = [part for part in parts if part.id not in {"msg_target", "agent_target"}]
 
     messages = TimelineBuilder(parts, metrics=[]).build()
 
     assert [message["id"] for message in messages] == [
-        "ctx_chat_configuration_msg_1_model",
-        "msg_1",
-        "agent_1",
+        "msg_previous",
+        "agent_previous",
+        f"ctx_chat_configuration_msg_target_{kind}",
+        *(["msg_target", "agent_target"] if target_present else []),
+        "msg_next",
     ]
 
 
@@ -177,7 +193,7 @@ def test_chat_configuration_system_events_keep_their_relative_order_before_turn(
         _system_event_part(
             part_id="ctx_chat_configuration_msg_1_root_agent",
             trigger_type="chat_configuration_changed",
-            trigger_display="Root agent changed from Sales Agent to Syncly Agent.",
+            trigger_display="Switched from Sales Agent to Syncly Agent",
             seq=65537,
             extra_metadata={"chat_change_kind": "root_agent"},
         ),
