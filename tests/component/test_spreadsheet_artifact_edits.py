@@ -36,6 +36,9 @@ def workbook():
                     "A2": {"value": "Price"},
                     "B2": {"value": 25},
                     "A3": {"value": "=literal data"},
+                    "C4": {"value": None, "number_format": "$#,##0.00"},
+                    "D1": {"value": 0},
+                    "D2": {"value": False},
                 },
             },
             {
@@ -59,6 +62,8 @@ async def test_dependent_values_and_spills_are_the_same_in_preview_and_formula_p
     assert sheets[1]["cells"]["B3"]["value"] == 6
     assert sheets[0]["cells"]["A3"]["value"] == "=literal data"
     assert sheets[1]["row_count"] == 5
+    assert saved["sheets"][0]["cells"]["C4"]["value"] is None
+    assert sheets[0]["row_count"] == 4
     file = BytesIO(base64.b64decode(saved["calculation"]["xlsx_base64"]))
     values = load_workbook(file, data_only=True)
     file.seek(0)
@@ -68,6 +73,10 @@ async def test_dependent_values_and_spills_are_the_same_in_preview_and_formula_p
     assert formulas["Forecast"]["B1"].value == "=Inputs!B1*Inputs!B2"
     assert formulas["Inputs"]["A3"].data_type == "s"
     assert values["Forecast"]["A5"].value == 3
+    assert values["Inputs"]["C4"].value is None
+    assert values["Inputs"]["C4"].number_format == "$#,##0.00"
+    assert values["Inputs"]["D1"].value == 0
+    assert values["Inputs"]["D2"].value is False
     assert "calculation" not in editable_artifact_content("spreadsheet", saved)
 
 
@@ -92,6 +101,7 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     )
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(editor, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(
         editor, "list_artifacts", AsyncMock(return_value=[SimpleNamespace(id="sheet", name="spreadsheet")])
     )
