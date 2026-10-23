@@ -153,7 +153,7 @@ class TestExplicitAgentCacheInvalidation:
 
         build_calls: list[str] = []
 
-        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             build_calls.append(agent_id)
             return _SentinelAgent(db._config)
 
@@ -245,7 +245,7 @@ class TestExplicitAgentCacheInvalidation:
         registry._cache["tenant_a"] = OrderedDict({"agent-x": cached})
         build_calls: list[str] = []
 
-        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             build_calls.append(agent_id)
             return _SentinelAgent(config)
 
@@ -272,7 +272,7 @@ class TestExplicitAgentCacheInvalidation:
 
         db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
 
-        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             return _SentinelAgent(_make_config("agent-other", datetime(2026, 5, 16, 12, 0, 0)))
 
         async def fake_get_database():
@@ -347,7 +347,7 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             return _SentinelAgent(_make_config(agent_id, datetime(2026, 5, 16, 12, 0, 0), name="OtherAgent"))
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
@@ -363,7 +363,7 @@ class TestExplicitAgentCacheInvalidation:
         db = _FakeDB(config)
         build_calls = 0
 
-        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             nonlocal build_calls
             build_calls += 1
             return _SentinelAgent(config)
@@ -392,7 +392,7 @@ class TestExplicitAgentCacheInvalidation:
         config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0))
         db = _FakeDB(config)
 
-        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             from framework.agents.agent_factory import AgentNotFoundError
 
             if agent_id != db._config.id:
@@ -448,7 +448,7 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        async def missing_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def missing_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             raise AgentNotFoundError(f"Agent {agent_id} not found in database")
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
@@ -470,7 +470,7 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        async def broken_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def broken_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             raise ValueError("Invariant violation: missing implementation")
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
@@ -550,7 +550,7 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        async def missing_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def missing_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             raise AgentNotFoundError(f"Agent {agent_id} not found in database")
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
