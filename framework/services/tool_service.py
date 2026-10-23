@@ -1009,12 +1009,15 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
-    async def list_tools_by_names(tool_names: list[str]) -> list[ToolData]:
+    async def list_tools_by_names(tool_names: list[str], *, session: AsyncSession | None = None) -> list[ToolData]:
         """Return active catalog tools in requested order using one tenant session."""
         if not tool_names:
             return []
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
+        from framework.services.agent_tool_assignment_service import session_scope
+
+        db = None if session is not None else await get_database()
+        async with session_scope(db, session) as scoped:
+            result = await scoped.execute(
                 sa.text("SELECT * FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) AND is_active = true"),
                 {"tool_names": tool_names},
             )

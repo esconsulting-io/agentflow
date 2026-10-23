@@ -184,6 +184,7 @@ class FakeSession:
                         "chunk_count": record.chunk_count,
                         "document_count": record.document_count,
                         "file_count": record.document_count,
+                        "source_processing_status": "completed",
                         "total_characters": 0,
                         "total_words": 0,
                         "average_chunk_size": 0,
