@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database._postgresql_helpers import _validate_agent_name
-from framework.database.migration_models import Agent
+from framework.database.migration_models import Agent, AgentSubagents
 from framework.guardrails.plan_cache import current_guardrail_cache_tenant, invalidate_agent_guardrail_cache
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_CONFIG_KEY
 from framework.logging.enhanced_logger import get_logger
@@ -151,6 +151,31 @@ class _AgentCatalogMixin:
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to get agent {agent_id}: {e}")
+            raise
+
+    async def get_active_child_agent_by_name(
+        self, parent_id: str, name: str, *, session: AsyncSession | None = None
+    ) -> AgentConfig | None:
+        """Get an active agent by exact name among the active children assigned to ``parent_id``."""
+        try:
+            async with session_scope(self, session) as scoped_session:
+                stmt = (
+                    select(Agent)
+                    .join(AgentSubagents, AgentSubagents.child_id == Agent.id)
+                    .where(
+                        AgentSubagents.parent_id == parent_id,
+                        AgentSubagents.is_active.is_(True),
+                        Agent.name == name,
+                        Agent.is_active,
+                    )
+                    .order_by(Agent.id)
+                    .limit(1)
+                )
+                db_agent = (await scoped_session.execute(stmt)).scalars().first()
+                return self._agent_to_data(db_agent) if db_agent else None
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get child agent {name} of {parent_id}: {e}")
             raise
 
     async def get_agent_by_name(self, name: str) -> AgentConfig | None:
