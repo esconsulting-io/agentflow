@@ -1,5 +1,7 @@
 """Read-only agent metadata; executable graphs belong to execution loading."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -8,11 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
 from framework.agent_request_options import validate_exact_non_empty_string
+from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
+from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
@@ -71,7 +75,29 @@ def agent_catalog_entry(config: AgentConfig) -> AgentCatalogEntry:
     )
 
 
-async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
+def _require_agent_access(entry: AgentCatalogEntry) -> AgentCatalogEntry:
+    """Keep API admission independent of executable construction."""
+    if not agent_is_accessible(entry.name, get_auth_principal()):
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
+    return entry
+
+
+@asynccontextmanager
+async def agent_metadata_read_session(db: Any, *, agent_id: str) -> AsyncIterator[AsyncSession]:
+    """Own a short, consistent metadata read without catalog-revision admission."""
+    try:
+        async with db.async_session_factory() as session:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            yield session
+    except DATABASE_UNAVAILABLE_ERRORS as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not load the requested agent.",
+            operation="get_agent_by_id",
+            agent_id=agent_id,
+        ) from exc
+
+
+async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession | None = None) -> AgentCatalogEntry:
     """Validate an active metadata identity without bootstrap or runtime hydration."""
     try:
         validated_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
@@ -80,7 +106,14 @@ async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None
     assert validated_id is not None
     try:
         db = await get_database()
-        config = await db.get_agent(validated_id, session=session)
+        try:
+            config = await db.get_agent(validated_id, session=session)
+        except ValueError as exc:
+            raise AgentRegistryUnavailable(
+                "Agent registry could not build the requested agent.",
+                operation="get_agent_by_id",
+                agent_id=validated_id,
+            ) from exc
     except AgentRegistryUnavailable:
         raise
     except DATABASE_UNAVAILABLE_ERRORS as exc:
@@ -92,13 +125,17 @@ async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None
     if config is None or not config.is_active:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_id}' not found")
     try:
-        return agent_catalog_entry(config).config
+        return _require_agent_access(agent_catalog_entry(config))
     except ValueError as exc:
         raise AgentRegistryUnavailable(
             "Agent registry could not build the requested agent.",
             operation="get_agent_by_id",
             agent_id=validated_id,
         ) from exc
+
+
+async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
+    return (await get_active_agent_catalog_entry(agent_id, session=session)).config
 
 
 async def _authority_by_agent(read: Any, db: Any, agent_ids: list[str], session: AsyncSession) -> dict[str, Any]:

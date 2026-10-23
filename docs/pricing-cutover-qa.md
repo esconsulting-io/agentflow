@@ -34,7 +34,7 @@ list size. Credential/access validation remains independent.
 
 The implementation starts at merged core PR #1531, commit
 `71998f036b552c12dd07f5306b82be5d54305756`. Tests use the locked environment with
-`uv==0.11.7`, Python 3.11.15 and LiteLLM 1.84.10. The delivery report records the final
+`uv==0.13.4`, Python 3.11.15 and LiteLLM 1.84.10. The delivery report records the final
 tested candidate commit. The broad unit/component command is:
 
 ```bash

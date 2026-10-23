@@ -7,10 +7,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.access_policy import read_policy_sql_predicate
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.plugins.contracts import ScopeRef
+from framework.services.agent_tool_assignment_service import session_scope
 
 
 @dataclass(slots=True, frozen=True)
@@ -32,6 +34,7 @@ async def list_knowledge_bases(
     user_id: str | None = None,
     include_private: bool = False,
     enforce_read_policy: bool = False,
+    session: AsyncSession | None = None,
 ) -> list[KnowledgeBase]:
     """KBs visible to an agent, sorted by name.
 
@@ -58,9 +61,9 @@ async def list_knowledge_bases(
             is_tenant_admin=include_private,
         )
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped_session:
         if agent_id:
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT kb.id::text, kb.name, kb.description, kb.available, "
                     "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
@@ -74,7 +77,7 @@ async def list_knowledge_bases(
                 {"agent_id": agent_id, **access_params},
             )
         else:
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT kb.id::text, kb.name, kb.description, kb.available, "
                     "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
