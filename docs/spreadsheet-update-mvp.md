@@ -83,7 +83,7 @@ parallel document store, or new agent tool is required.
 Two calculation processes may run per API process. Each has a 15-second parent deadline, cancellation cleanup, no
 inherited provider/tenant credentials, and bounded input/output. Linux adds CPU and address-space limits. The process
 boundary is resource containment, not a complete OS security sandbox. The input is validated cell JSON, never Python,
-macros, or arbitrary uploaded binaries. Production network isolation remains an infrastructure responsibility.
+macros, or arbitrary uploaded binaries. Formula validation uses the existing openpyxl tokenizer to reject external workbook/DDE references and external-content or macro functions, including in inactive conditional branches. Failed candidates never replace the saved workbook or its download. Production network isolation remains an infrastructure responsibility.
 
 MVP bounds: 16 sheets; 1,000 rows and 50 columns per sheet; 5,000 supplied cells per sheet; 20,000 supplied/visible
 cells total; 2 MB input, calculated text budget and encoded XLSX limits. Formula ranges can still be expensive;

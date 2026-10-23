@@ -153,7 +153,16 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     result = await read_artifact(current.id, path="/calculation/sheets/1/cells/B1", runtime=runtime)
     assert json.loads(result["content_fragment"])["value"] == 500
     snapshot = canonical_json_hash(current.content)
-    for formula in ("=1/0", "=UNKNOWN_FUNCTION(1)", "=B1"):
+    for formula in (
+        "=1/0",
+        "=UNKNOWN_FUNCTION(1)",
+        "=B1",
+        '=IF(FALSE,WEBSERVICE("https://example.invalid"),1)',
+        '=IF(FALSE,_xlfn.WEBSERVICE("https://example.invalid"),1)',
+        '=HYPERLINK("https://example.invalid","Open")',
+        "=IF(FALSE,'[remote.xlsx]Sheet1'!A1,1)",
+        "=cmd|' /C calc'!A1",
+    ):
         with pytest.raises(ToolError, match="Calculation rejected"):
             async for _ in update_artifact(
                 current.id,

@@ -1,8 +1,20 @@
 """Explicit workbook inputs, separate from the server-calculated snapshot."""
 
+import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
+from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 MAX_ROWS = 1000
 MAX_COLUMNS = 50
@@ -26,6 +38,41 @@ class ValueCell(CellPresentation):
 
 class FormulaCell(CellPresentation):
     formula: str = Field(min_length=2, max_length=4096, pattern=r"^=")
+
+    @field_validator("formula")
+    @classmethod
+    def local_formula(cls, formula: str) -> str:
+        # Inspect every branch, including formulas the calculation engine short-circuits.
+        try:
+            tokens = Tokenizer(formula).items
+        except TokenizerError as exc:
+            raise ValueError("Calculation rejected: formula syntax is not supported.") from exc
+        for token in tokens:
+            if token.type == "FUNC" and token.subtype == "OPEN":
+                function = token.value[:-1].upper().removeprefix("_XLFN.").removeprefix("_XLWS.")
+                if function in {
+                    "WEBSERVICE",
+                    "FILTERXML",
+                    "HYPERLINK",
+                    "IMAGE",
+                    "RTD",
+                    "STOCKHISTORY",
+                    "SQL.REQUEST",
+                    "CALL",
+                    "REGISTER",
+                    "REGISTER.ID",
+                    "EXEC",
+                    "RUN",
+                    "EVALUATE",
+                }:
+                    raise ValueError("Calculation rejected: external content and macro functions are not supported.")
+            if (
+                token.type == "OPERAND"
+                and token.subtype == "RANGE"
+                and ("[" in token.value or "]" in token.value or "|" in re.sub(r"'(?:[^']|'')*'", "", token.value))
+            ):
+                raise ValueError("Calculation rejected: external workbook and DDE references are not supported.")
+        return formula
 
 
 class Worksheet(_Model):
