@@ -209,17 +209,6 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     assert end.content["result"]["view_operations"]["artifact.inspect"]["type"] == "object"
     assert artifact.content == original
     file_id = str(uuid4())
-    monkeypatch.setattr(
-        module,
-        "get_attachment_metadata",
-        AsyncMock(
-            return_value={
-                "conversation_id": artifact.conversation_id,
-                "source": "artifact_image",
-                "file_size": 100,
-            }
-        ),
-    )
     inspected = []
     async for result in module.interact_artifact(artifact.id, "offices", "artifact.inspect", {}, runtime=runtime):
         inspected.append(result)

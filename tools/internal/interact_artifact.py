@@ -10,8 +10,6 @@ from framework import ToolRuntimeContext, tool
 from framework.artifacts.inspection import INSPECT_OPERATION
 from framework.artifacts.view_controls import VIEW_CONTROLLERS, artifact_view_targets, view_capabilities
 from framework.artifacts.view_models import ViewTarget
-from framework.attachments import get_attachment_metadata
-from framework.attachments.metadata import metadata_conversation_id
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
@@ -105,16 +103,6 @@ async def interact_artifact(
         if result.status == "applied" and operation != INSPECT_OPERATION:
             output.update(view_capabilities(await artifact_view_targets(artifact, runtime)))
         if operation == INSPECT_OPERATION and result.status == "applied":
-            metadata = await get_attachment_metadata(result.observed["file_id"], tenant=tenant)
-            if (
-                not metadata
-                or metadata_conversation_id(metadata) != conversation
-                or metadata.get("source") != "artifact_image"
-                or metadata.get("file_size", 0) > 5_000_000
-            ):
-                raise ToolError(
-                    "Inspection image is not available in this conversation.", tool_name="interact_artifact"
-                )
             output.update(
                 type="tool_images",
                 images=[{"file_id": result.observed["file_id"], "caption": result.observed["caption"]}],
