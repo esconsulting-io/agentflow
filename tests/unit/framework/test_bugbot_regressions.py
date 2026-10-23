@@ -506,12 +506,15 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         ),
         update_agent_configuration_in_session=AsyncMock(return_value=SimpleNamespace(id="agent-1")),
         async_session_factory=lambda: _FakeSessionFactory(),
-        get_knowledge_bases=AsyncMock(return_value=[kb_id]),
-        get_skills=AsyncMock(return_value=[skill_id]),
-        get_artifacts=AsyncMock(return_value=[artifact_id]),
-        get_guardrails=AsyncMock(return_value=[]),
+        get_knowledge_bases_by_agent_ids=AsyncMock(return_value={"agent-1": [kb_id]}),
+        get_skills_by_agent_ids=AsyncMock(return_value={"agent-1": [skill_id]}),
+        get_artifacts_by_agent_ids=AsyncMock(return_value={"agent-1": [artifact_id]}),
+        get_guardrails_by_agent_ids=AsyncMock(return_value={"agent-1": []}),
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(
+        management, "exposed_artifact_assignment_ids_by_agent", AsyncMock(return_value={"agent-1": [artifact_id]})
+    )
     monkeypatch.setattr(management, "validate_tool_ids", AsyncMock(return_value=[tool_id]))
     monkeypatch.setattr(management, "validate_knowledge_base_ids", AsyncMock(return_value=[kb_id]))
     monkeypatch.setattr(management, "validate_skill_ids", AsyncMock(return_value=[skill_id]))
