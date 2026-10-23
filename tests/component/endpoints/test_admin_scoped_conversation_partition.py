@@ -9,7 +9,8 @@ a sibling account must never see or continue it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -101,6 +102,10 @@ class _PartitionedConversationStore:
             is not None
         )
 
+    @asynccontextmanager
+    async def async_session_factory(self) -> AsyncIterator[Any]:
+        yield AsyncMock()
+
     def _listed(self, kwargs: dict[str, Any]) -> list[ConversationData]:
         return [
             row
@@ -119,6 +124,7 @@ class _PartitionedConversationStore:
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationStore]:
     store = _PartitionedConversationStore()
     monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=store))
+    monkeypatch.setattr(conversations, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock())
