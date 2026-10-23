@@ -11,11 +11,15 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.conversation_memory import HistoryBudgetExceeded
-from framework.agents.history_rebuilder import REASONING_PROVENANCE_KEY, get_sub_agent_scoped_history_cached
+from framework.agents.history_rebuilder import (
+    REASONING_PROVENANCE_KEY,
+    get_sub_agent_scoped_history_cached,
+    serialize_tool_call_arguments,
+)
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
@@ -240,6 +244,19 @@ def _should_forward_runner_event(
 ) -> bool:
     if context_verbose or is_user_interaction_event or _is_live_stream_event(event):
         return True
+    # User OAuth failures require an inline connection action even when the
+    # caller omits diagnostic tool events. Preserve the child call identity.
+    if event.type == EventType.ERROR and isinstance(event.content, dict):
+        content = event.content
+        error_info = content.get("error_info")
+        details = error_info.get("details") if isinstance(error_info, dict) else content.get("details")
+        if (
+            content.get("error_type") in {"MCP_AUTH_REQUIRED", "MCP_REAUTH_REQUIRED"}
+            and isinstance(details, dict)
+            and details.get("auth_type") == "oauth"
+            and details.get("credential_scope") == "user"
+        ):
+            return True
     return is_sub_agent and _is_nested_reasoning_event(event)
 
 
@@ -1205,6 +1222,55 @@ def _is_well_formed_tool_call(tool_call: dict[str, Any]) -> bool:
     return isinstance(raw_id, str) and bool(raw_id.strip()) and isinstance(name, str) and bool(name.strip())
 
 
+def _with_replay_stable_arguments(
+    tool_call: dict[str, Any],
+    *,
+    sub_agent_args_schema: type[BaseModel] | None,
+) -> dict[str, Any]:
+    """Return ``tool_call`` with its arguments rendered as history replay renders them.
+
+    The assistant message appended here is resent on every later request of
+    this run, and the next turn resends the same call rebuilt from persisted
+    ``input_data``. Both must be the same bytes for the provider prompt cache to
+    read this turn back. A sub-agent call persists its schema-validated
+    arguments (defaults included), so pass that sub-agent's
+    ``sub_agent_args_schema`` to render the same validated arguments here; plain
+    tools persist the model's arguments as emitted and pass ``None``. Arguments
+    that are not a JSON object, or that fail sub-agent validation, are left
+    exactly as the model emitted them so dispatch reports the model's own input.
+    """
+    function = tool_call["function"]
+    raw_arguments = function.get("arguments")
+    if not isinstance(raw_arguments, str):
+        return tool_call
+    try:
+        parsed_arguments = json.loads(raw_arguments)
+    except json.JSONDecodeError:
+        return tool_call
+    if not isinstance(parsed_arguments, dict):
+        return tool_call
+    if sub_agent_args_schema is not None:
+        try:
+            parsed_arguments = validate_pydantic_arguments_preserving_explicit_nulls(
+                sub_agent_args_schema, parsed_arguments
+            )
+        except ValidationError:
+            return tool_call
+    return {**tool_call, "function": {**function, "arguments": serialize_tool_call_arguments(parsed_arguments)}}
+
+
+def _background_child_context(child_context: RuntimeContext) -> RuntimeContext:
+    """The run context a background (non-blocking) delegated child runs with.
+
+    A background child runs in a worker after its parent's turn has moved on;
+    no client is waiting on it to answer a question or an approval, so it runs
+    as a non-interactive child and is not offered user-prompting tools.
+    """
+    background_context = child_context.copy()
+    background_context.interactive_client = False
+    return background_context
+
+
 def _message_role(message: dict[str, Any]) -> str:
     role = message.get("role")
     if hasattr(role, "value"):
@@ -1445,16 +1511,30 @@ class ToolExecutor:
             )
         return str(child_id)
 
+    def _tool_authorization_name(self, tool_name: str) -> str:
+        """Connection-only capabilities retain their selected provider's authority."""
+        from framework.mcp.connection_prompt import McpConnectionPromptTool
+        from framework.mcp.runtime_tool import McpTool
+
+        tool = self.tool_manager.get_tool(tool_name)
+        if isinstance(tool, McpConnectionPromptTool):
+            assigned = self.tool_manager.get_tool(tool.assigned_tool_name)
+            if not isinstance(assigned, McpTool) or assigned.mcp_config.server_id != tool.server_id:
+                raise ValueError(f"Connection capability '{tool_name}' has no assigned MCP tool")
+            return assigned.name
+        return tool_name
+
     def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
         """Callback that revalidates one plain tool after an approval wait."""
         if self.agent_id is None:
             return None
         agent_id = self.agent_id
         expected = self.expected_tool_fingerprints
+        authorization_name = self._tool_authorization_name(tool_name)
 
         async def _recheck() -> None:
             db = await get_database()
-            await require_active_agent_tools(db, agent_id, {tool_name}, expected)
+            await require_active_agent_tools(db, agent_id, {authorization_name}, expected)
 
         return _recheck
 
@@ -1477,7 +1557,7 @@ class ToolExecutor:
             return None
         return execution_guard(
             agent_id=self.agent_id,
-            tool_names={tool_name},
+            tool_names={self._tool_authorization_name(tool_name)},
             expected_tool_fingerprints=self.expected_tool_fingerprints,
         )
 
@@ -1508,17 +1588,19 @@ class ToolExecutor:
             runtime_resource_decisions,
         )
 
+        authorization_name = self._tool_authorization_name(tool_name)
+        authorization_tool = self.tool_manager.get_tool(authorization_name)
         if not executable_is_enabled_by_runtime_decisions(
             runtime_resource_decisions(get_auth_principal()),
-            executable=tool_obj,
-            resource_name=tool_obj.name,
+            executable=authorization_tool,
+            resource_name=authorization_name,
         ):
             raise ValueError(f"Executable '{tool_name}' is not available in this execution scope")
 
         if tool_obj.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
             from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 
-            require_tool_runtime_enabled(tool_obj.name)
+            require_tool_runtime_enabled(authorization_name)
 
         tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
         return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)
@@ -1606,7 +1688,7 @@ class ToolExecutor:
             if tool_obj.role == ExecutionType.SUB_AGENT:
                 requested_sub_agent_ids.add(self._require_sub_agent_id(tool_obj, name))
             else:
-                requested_tool_names.add(tool_obj.name)
+                requested_tool_names.add(self._tool_authorization_name(tool_obj.name))
 
         recheck_tools = self.agent_id is not None and bool(requested_tool_names)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
@@ -1659,15 +1741,23 @@ class ToolExecutor:
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
 
+        tool_calls = [
+            _with_replay_stable_arguments(
+                tool_call,
+                sub_agent_args_schema=self._sub_agent_args_schema(tool_call["function"]["name"]),
+            )
+            for tool_call in tool_calls
+        ]
         # ``thinking_blocks`` are Anthropic extended-thinking blocks with
         # cryptographic signatures — Anthropic REJECTS the next request
         # unless they're replayed verbatim. ``reasoning_content`` is the
         # text concatenation kept for UI/transcript rendering only.
         assistant_msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
-            "content": content,
             "tool_calls": tool_calls,
         }
+        if content and content.strip():
+            assistant_msg["content"] = content
         if reasoning_content:
             assistant_msg["reasoning_content"] = reasoning_content
         if thinking_blocks:
@@ -2671,6 +2761,17 @@ class ToolExecutor:
             ),
         )
 
+    def _sub_agent_args_schema(self, provider_tool_name: str) -> type[BaseModel] | None:
+        """Return the schema a sub-agent call is validated against before it is persisted.
+
+        ``None`` for a plain tool, whose arguments persist as the model emitted
+        them, and for an unknown name, which dispatch rejects.
+        """
+        tool_obj = self.tool_manager.get_tool(self.tool_manager.resolve_tool_name(provider_tool_name))
+        if tool_obj is None or tool_obj.role != ExecutionType.SUB_AGENT:
+            return None
+        return tool_obj.args_schema
+
     def _prepare_tool_call(self, tool_call: dict[str, Any]) -> _PreparedToolCall:
         if not _is_well_formed_tool_call(tool_call):
             raise ValueError("Malformed tool call (missing id or function.name)")
@@ -2884,7 +2985,7 @@ class ToolExecutor:
             "depth": context.depth + 1,
         }
         dispatch_extra_config = {
-            "request_context": child_context.to_payload() if child_context is not None else None,
+            "request_context": _background_child_context(child_context).to_payload(),
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "model": sa_model_override,

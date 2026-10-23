@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
+from starlette.requests import Request
 
 from app.endpoints import skills as skills_endpoint
 from framework.skills import Skill
@@ -76,6 +77,7 @@ def _current_user() -> SimpleNamespace:
         user_id="auth0|admin",
         tenant_name="tenant-a",
         principal_type="user",
+        token_scopes=("agentflow:admin",),
     )
 
 
@@ -163,7 +165,6 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
 @pytest.mark.asyncio
 async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = (
-        "artifact-authoring",
         "brand",
         "goal-management",
         "html-canvas",
@@ -171,8 +172,6 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
         "motion-html-canvas",
         "podcast-production",
         "report-preparation",
-        "skill-authoring",
-        "tool-authoring",
     )
     assert expected == DEFAULT_NEW_AGENT_SKILL_NAMES
     assert default_skill_ids_for_new_agents() == [skill_id_for(name) for name in expected]
@@ -452,6 +451,7 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
             "body": None,
             "tags": None,
             "required_tools": None,
+            "frontmatter": None,
             "upsert_files": {"references/new.md": "new content"},
             "delete_file_paths": ["references/old.md"],
             "expected_revision": None,
@@ -486,6 +486,7 @@ async def test_create_skill_returns_conflict_when_name_is_reserved_by_deleted_ro
         await skills_endpoint.create_skill(
             skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
             current_user=_non_admin_user(),
+            http_request=Request({"type": "http", "headers": []}),
         )
 
     assert exc.value.status_code == 409
@@ -516,6 +517,7 @@ async def test_create_skill_reraises_non_unique_integrity_error(monkeypatch: pyt
         await skills_endpoint.create_skill(
             skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
             current_user=SimpleNamespace(user_id="auth0|user"),
+            http_request=Request({"type": "http", "headers": []}),
         )
 
 
@@ -538,6 +540,7 @@ async def test_agent_skill_availability_rejects_globally_disabled_skill(monkeypa
 
     monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
 
@@ -579,6 +582,7 @@ async def test_detach_skill_resolves_name_before_updating_junction(monkeypatch: 
 
     monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
@@ -765,6 +769,7 @@ async def test_create_skill_forwards_required_tools(monkeypatch: pytest.MonkeyPa
             required_tools=["a_tool"],
         ),
         current_user=_current_user(),
+        http_request=Request({"type": "http", "headers": []}),
     )
 
     assert create_calls[0]["required_tools"] == ["a_tool"]
@@ -967,7 +972,7 @@ async def test_update_required_tools_invalidates_caches_when_convergence_conflic
 
 
 @pytest.mark.asyncio
-async def test_list_marks_editable_for_owner_and_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_marks_editable_only_for_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     owned = _skill(
         id="cccccccc-dddd-eeee-ffff-000000000001",
         name="owned-skill",
@@ -987,7 +992,7 @@ async def test_list_marks_editable_for_owner_and_admin(monkeypatch: pytest.Monke
 
     _patch_admin_lookup(monkeypatch, is_admin=False)
     owner_list = await skills_endpoint.get_skills(current_user=_non_admin_user(user_id="auth0|owner"))
-    assert owner_list[0]["editable"] is True
+    assert owner_list[0]["editable"] is False
     assert owner_list[1]["editable"] is False
 
     _patch_admin_lookup(monkeypatch, is_admin=True)
@@ -1006,7 +1011,7 @@ async def test_list_marks_editable_for_owner_and_admin(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
-async def test_creator_can_update_and_delete_own_skill(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_creator_cannot_update_or_delete_own_skill_without_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     skill = _skill(
         id="dddddddd-eeee-ffff-0000-111111111112",
         name="owned-skill",
@@ -1054,29 +1059,19 @@ async def test_creator_can_update_and_delete_own_skill(monkeypatch: pytest.Monke
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
 
     owner = _non_admin_user(user_id="auth0|owner")
-    updated = await skills_endpoint.update_skill(
-        skills_endpoint.SkillUpdateRequest(description="updated by owner"),
-        id_or_name=skill.name,
-        current_user=owner,
-    )
-    assert update_calls and updated["editable"] is True
-    assert update_calls[0]["description"] == "updated by owner"
-
-    async def _require_skill_admin(_current_user) -> None:
-        raise HTTPException(status_code=403, detail="Tenant admin permission required for skill changes.")
-
-    monkeypatch.setattr(skills_endpoint, "_require_skill_admin", _require_skill_admin)
     with pytest.raises(HTTPException) as exc:
         await skills_endpoint.update_skill(
-            skills_endpoint.SkillUpdateRequest(required_tools=[]),
+            skills_endpoint.SkillUpdateRequest(description="updated by owner"),
             id_or_name=skill.name,
             current_user=owner,
         )
     assert exc.value.status_code == 403
 
-    deleted = await skills_endpoint.delete_skill(id_or_name=skill.name, current_user=owner)
-    assert delete_calls == [skill.id]
-    assert "deleted" in deleted.message
+    with pytest.raises(HTTPException) as exc:
+        await skills_endpoint.delete_skill(id_or_name=skill.name, current_user=owner)
+    assert exc.value.status_code == 403
+    assert update_calls == []
+    assert delete_calls == []
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,7 @@ from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
 from app.endpoints.context_blocks import router as context_blocks_router
+from app.endpoints.conversation_topics import router as conversation_topics_router
 from app.endpoints.conversations import (
     agent_conversations_router,
     router as conversations_router,
@@ -101,6 +102,7 @@ __all__ = [
     "document_viewer_router",
     "brand_profile_router",
     "tenant_settings_router",
+    "conversation_topics_router",
     "toolkits_router",
     "wiki_router",
 ]

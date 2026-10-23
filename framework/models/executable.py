@@ -582,6 +582,15 @@ class Executable(ABC):
             return class_role
         raise NotImplementedError(f"{self.__class__.__name__} must define a 'role' property or '_role' class attribute")
 
+    def _resolve_display_name(self, label: str | None) -> str:
+        if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
+            # The agents package imports Executable, so load its resolver only
+            # after module initialization to avoid an import cycle.
+            from framework.agents.display_name import resolve_tool_display_name
+
+            return resolve_tool_display_name(name=self.name, decorator_label=label)
+        return label or self.name
+
     def get_display_metadata(self) -> dict[str, Any]:
         """Return display metadata for timeline/event rendering.
 
@@ -589,19 +598,14 @@ class Executable(ABC):
         cannot mutate shared state across concurrent tool executions.
         """
         if not hasattr(self, "_display_metadata_cache"):
-            name = self.name
             self._display_metadata_cache = {
                 "icon": self.icon,
                 "icon_color": getattr(self, "icon_color", None),
                 "animation_type": getattr(self, "animation_type", None),
                 "content_type": getattr(self, "inferred_content_type", None),
-                # ``display_name`` here is the runtime, internal-cache value
-                # consumed by event metadata builders. Tenant-override
-                # resolution happens at the response boundary (HTTP/SSE)
-                # not at executable-init time — events stamped here may
-                # outlive a tenant rename, so we keep the decorator value
-                # only and let the response layer override.
-                "display_name": self.label or name,
+                # Tool labels have no tenant override. Agent labels remain
+                # unresolved here so the response boundary can apply overrides.
+                "display_name": self._resolve_display_name(self.label),
                 "description": self.description,
                 "source_type": getattr(self, "source_type", None),
                 "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
@@ -633,6 +637,12 @@ class Executable(ABC):
                 "executable_name": self.name,
             }
         )
+        if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
+            return replace(
+                base,
+                additional_data=additional_data,
+                display_name=self._resolve_display_name(base.display_name or self.label),
+            )
         return replace(base, additional_data=additional_data)
 
     def _event_with_contract_metadata(self, event: Event) -> Event:
@@ -718,7 +728,7 @@ class Executable(ABC):
                 icon=self.icon,
                 # ``label`` is the decorator-time default; the response/SSE
                 # boundary may further refine via the tenant override map.
-                display_name=self.label or self.name,
+                display_name=self._resolve_display_name(self.label),
                 description=self.description,
             ),
             conversation_id=conversation_id,
@@ -1037,6 +1047,11 @@ class Executable(ABC):
                     )
                     is_reasoning_delta = is_reasoning_content_type(content_type)
                     if is_this_call and event.type == EventType.DELTA and event.content is not None:
+                        if event_additional_data.get("guardrail_block") is True:
+                            full_result.clear()
+                            full_result_segments.clear()
+                            current_result_segment = None
+                            saw_non_string_result_delta = False
                         if is_reasoning_delta:
                             if not is_tool_called_sub_agent:
                                 full_reasoning_result.append(event.content)
@@ -1408,7 +1423,12 @@ class Executable(ABC):
                 pass
 
             # Failed/cancelled root agent runs: clear stale response chain and persist terminal metrics.
-            if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
+            if (
+                not success
+                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+                and parent_call_id is None
+                and context.conversation_id
+            ):
                 context.custom_metrics.pop("last_response_id", None)
                 context.custom_metrics.pop("last_response_provider", None)
                 context.custom_metrics.pop("last_response_model", None)
@@ -1633,18 +1653,15 @@ class Executable(ABC):
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for API responses.
 
-        ``display_name`` uses the decorator label as the unresolved
-        default; HTTP layers that have a tenant context should call
-        :func:`framework.agents.display_name.resolve_agent_display_name` /
-        ``resolve_tool_display_name`` instead of this dict to apply
-        tenant overrides and default agent-label suffixing.
+        Tool display names use the shared resolver. Agent labels remain
+        unresolved; HTTP layers apply tenant overrides and agent suffixing.
         """
         # Resolve icon metadata
         icon_metadata = get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))
 
         return {
             "name": self.name,
-            "display_name": self.label or self.name,
+            "display_name": self._resolve_display_name(self.label),
             "description": self.description,
             "icon": icon_metadata.get("icon"),
             "icon_type": icon_metadata.get("type"),

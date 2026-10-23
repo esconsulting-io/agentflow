@@ -12,12 +12,12 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 def test_platform_scope_survives_rotation_while_credential_version_changes() -> None:
     first = platform_billing_identity(
-        installation_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
+        tenant_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
         provider="openai",
         credential_components={"api_key": "sk-one"},
     )
     same_scope_rotated = platform_billing_identity(
-        installation_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
+        tenant_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
         provider="openai",
         credential_components={"api_key": "sk-two"},
     )
@@ -26,25 +26,25 @@ def test_platform_scope_survives_rotation_while_credential_version_changes() -> 
     assert first.credential_version_id != same_scope_rotated.credential_version_id
 
 
-def test_platform_scope_changes_for_a_different_installation_or_provider() -> None:
+def test_platform_scope_changes_for_a_different_tenant_or_provider() -> None:
     common = {"credential_components": {"api_key": "same-key"}}
     first = platform_billing_identity(
-        installation_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
+        tenant_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
         provider="openai",
         **common,
     )
-    other_installation = platform_billing_identity(
-        installation_id="d10f7fb6-ce81-4cc1-a447-d4b6e6c517ae",
+    other_tenant = platform_billing_identity(
+        tenant_id="d10f7fb6-ce81-4cc1-a447-d4b6e6c517ae",
         provider="openai",
         **common,
     )
     other_provider = platform_billing_identity(
-        installation_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
+        tenant_id="a7c25862-630b-48d7-9af8-ed83afbcfb51",
         provider="anthropic",
         **common,
     )
 
-    assert len({first.billing_scope_id, other_installation.billing_scope_id, other_provider.billing_scope_id}) == 3
+    assert len({first.billing_scope_id, other_tenant.billing_scope_id, other_provider.billing_scope_id}) == 3
 
 
 def test_byo_scope_changes_for_a_different_tenant_or_configuration() -> None:
@@ -98,10 +98,10 @@ def test_identifiers_do_not_expose_identity_inputs_or_secrets() -> None:
         assert raw_value not in combined
 
 
-def test_platform_identity_requires_an_installation_id() -> None:
-    with pytest.raises(RuntimeError, match="AGENTFLOW_INSTALLATION_ID"):
+def test_platform_identity_requires_a_tenant_id() -> None:
+    with pytest.raises(ValueError, match="Tenant"):
         platform_billing_identity(
-            installation_id="",
+            tenant_id="",
             provider="openai",
             credential_components={"api_key": "sk-key"},
         )

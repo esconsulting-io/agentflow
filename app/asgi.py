@@ -25,6 +25,7 @@ from app.endpoints import (
     cancellation_router,
     capabilities_router,
     context_blocks_router,
+    conversation_topics_router,
     document_viewer_router,
     execution_router,
     files_router,
@@ -74,6 +75,7 @@ from app.schemas.errors import ApiError
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.database.errors import DatabaseBusyError
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
@@ -84,12 +86,13 @@ from framework.llm.litellm_service import (
 )
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
+from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_RETRY_AFTER_SECONDS,
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
 )
 from framework.services.prompt_config_service import PromptConfigReadTimeout
-from framework.services.s3_service import TenantStorageNotProvisioned
+from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.request_dedup import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
@@ -369,6 +372,26 @@ def _structured_error_response(
     return _attach_cors_headers(request, response)
 
 
+@app.exception_handler(ScopeDirectoryLoadingError)
+async def scope_directory_loading_handler(request: Request, exc: ScopeDirectoryLoadingError):
+    """Expose background directory hydration as an expected, retryable condition."""
+    retry_after_seconds = max(1, math.ceil(exc.retry_after_seconds))
+    logger.info(
+        f"Scope directory loading at {request.url.path}",
+        event="scope.directory.loading",
+        data={"path": request.url.path, "retry_after_seconds": retry_after_seconds},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="scope_directory_loading",
+        category="scope_directory",
+        message="Scope directory options are still loading. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=retry_after_seconds,
+    )
+
+
 @app.exception_handler(DatabaseBusyError)
 async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
     """Map opt-in database admission saturation to a bounded retryable response."""
@@ -390,6 +413,25 @@ async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
         retryable=True,
         retry_after_seconds=exc.retry_after_seconds,
         extra_fields={"scope": exc.scope},
+    )
+
+
+@app.exception_handler(TenantBootstrapDeferred)
+async def tenant_bootstrap_deferred_handler(request: Request, exc: TenantBootstrapDeferred):
+    """Expose transient catalog contention during explicit provisioning."""
+    logger.warning(
+        f"Tenant bootstrap deferred at {request.url.path}",
+        event="tenant.bootstrap.deferred",
+        data={"tenant": exc.tenant, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_bootstrap_deferred",
+        category="tenant_bootstrap",
+        message="Tenant catalog convergence is already in progress. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
     )
 
 
@@ -449,8 +491,31 @@ async def tenant_storage_not_provisioned_handler(request: Request, exc: TenantSt
         status_code=503,
         code="tenant_storage_not_provisioned",
         category="tenant_storage",
-        message=str(exc),
+        message="Tenant storage is not configured for durable knowledge-base uploads. Contact an administrator.",
         retryable=False,
+    )
+
+
+@app.exception_handler(TenantStorageUnavailable)
+async def tenant_storage_unavailable_handler(request: Request, exc: TenantStorageUnavailable):
+    """Map storage-policy validation failures to an actionable 503."""
+    logger.error(
+        f"Tenant storage unavailable at {request.url.path}: {exc}",
+        event="tenant_storage.unavailable",
+        data={"tenant": exc.tenant, "bucket_name": exc.bucket_name, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_storage_unavailable",
+        category="tenant_storage",
+        message=(
+            "Tenant storage is temporarily unavailable. Try again shortly."
+            if exc.retryable
+            else "Tenant storage configuration requires administrator attention."
+        ),
+        retryable=exc.retryable,
+        retry_after_seconds=30 if exc.retryable else None,
     )
 
 
@@ -714,6 +779,7 @@ _V1_ROUTERS = (
     subagents_router,
     tenant_provisioning_router,
     tenant_settings_router,
+    conversation_topics_router,
     toolkits_router,
     universal_attachments_router,
     usage_router,
@@ -822,33 +888,10 @@ async def readiness_check():
     if not migrations_ok:
         return _unready({"ready": False, "reason": "pending migrations"})
 
-    from framework.llm.model_catalog import get_model_catalog_service
-    from framework.llm.model_catalog_store import (
-        ModelCatalogStoreError,
-        database_catalog_persistence_configured,
-        load_model_catalog_head,
-    )
+    from framework.llm.model_registry import is_model_catalog_ready
 
-    if database_catalog_persistence_configured():
-        from framework.control_database import health_check_control_database
-
-        if not await health_check_control_database():
-            return _unready({"ready": False, "reason": "control database unavailable"})
-        catalog_status = get_model_catalog_service().status()
-        try:
-            catalog_head = await load_model_catalog_head()
-        except ModelCatalogStoreError:
-            return _unready({"ready": False, "reason": "model catalog unavailable"})
-        if (
-            catalog_status.get("catalog_ready") is not True
-            or catalog_status.get("snapshot_active") is not True
-            or catalog_status.get("snapshot_stale") is not False
-            or not isinstance(catalog_status.get("snapshot_id"), str)
-            or catalog_head is None
-            or catalog_status.get("snapshot_id") != catalog_head.snapshot_id
-            or catalog_status.get("database_revision") != catalog_head.revision
-        ):
-            return _unready({"ready": False, "reason": "model catalog unavailable"})
+    if not is_model_catalog_ready():
+        return _unready({"ready": False, "reason": "model catalog unavailable"})
 
     from framework.tools.sandbox.probe import customer_sandbox_required
 

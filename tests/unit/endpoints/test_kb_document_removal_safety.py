@@ -6,8 +6,7 @@ from fastapi import HTTPException, UploadFile
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.knowledge_bases import documents as documents_module, update as update_module
-from app.endpoints.knowledge_bases.documents import _remove_deleted_document_source_path
+from app.endpoints.knowledge_bases import update as update_module
 from app.endpoints.knowledge_bases.update import (
     UpdateKnowledgeBaseFilesJsonRequest,
     _parse_remove_filenames_form,
@@ -15,9 +14,19 @@ from app.endpoints.knowledge_bases.update import (
     _resolve_remove_targets,
     _validate_kb_update_file_paths,
 )
+from framework.utils.file_utils import resolve_kb_upload_dir
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_KB_ID = "11111111-1111-1111-1111-111111111111"
+_SIBLING_KB_ID = "22222222-2222-2222-2222-222222222222"
+
+
+@pytest.fixture(autouse=True)
+def untracked_legacy_index(monkeypatch):
+    """These legacy path tests own no retained registry; the integration suite verifies its gate."""
+    monkeypatch.setattr(update_module, "source_custody_exists", AsyncMock(return_value=False))
 
 
 class _FakeVectorDB:
@@ -38,8 +47,8 @@ class _FakeKB:
 
 def test_validate_kb_update_file_paths_rejects_sibling_kb_escape(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    allowed_dir = tmp_path / "uploads" / "knowledge_bases" / "kb-a"
-    sibling_dir = tmp_path / "uploads" / "knowledge_bases" / "kb-b"
+    allowed_dir = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID)
+    sibling_dir = resolve_kb_upload_dir(tenant="test", kb_id=_SIBLING_KB_ID)
     allowed_dir.mkdir(parents=True)
     sibling_dir.mkdir(parents=True)
     allowed = allowed_dir / "own.txt"
@@ -47,9 +56,9 @@ def test_validate_kb_update_file_paths_rejects_sibling_kb_escape(tmp_path, monke
     allowed.write_text("own")
     sibling.write_text("stale")
 
-    assert _validate_kb_update_file_paths([str(allowed)], kb_name="kb-a") == [str(allowed)]
+    assert _validate_kb_update_file_paths([str(allowed)], tenant="test", kb_id=_KB_ID) == [str(allowed)]
     with pytest.raises(HTTPException) as exc:
-        _validate_kb_update_file_paths([str(sibling)], kb_name="kb-a")
+        _validate_kb_update_file_paths([str(sibling)], tenant="test", kb_id=_KB_ID)
 
     assert exc.value.status_code == 400
     assert exc.value.detail == "Path not allowed for this KB"
@@ -57,10 +66,14 @@ def test_validate_kb_update_file_paths_rejects_sibling_kb_escape(tmp_path, monke
 
 def test_validate_kb_update_file_paths_rejects_home_expansion(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "uploads" / "knowledge_bases" / "kb-a").mkdir(parents=True)
+    resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID).mkdir(parents=True)
 
     with pytest.raises(HTTPException) as exc:
-        _validate_kb_update_file_paths(["~/uploads/knowledge_bases/kb-a/own.txt"], kb_name="kb-a")
+        _validate_kb_update_file_paths(
+            ["~/uploads/knowledge_bases/kb-a/own.txt"],
+            tenant="test",
+            kb_id=_KB_ID,
+        )
 
     assert exc.value.status_code == 400
     assert exc.value.detail == "Path not allowed for this KB"
@@ -109,6 +122,7 @@ def test_append_content_result_must_report_success() -> None:
 
 class _FailingAppendKB:
     name = "kb-a"
+    id = _KB_ID
     vector_db_type = "pgvector"
 
     def __init__(self) -> None:
@@ -145,6 +159,7 @@ async def test_multipart_append_endpoint_rejects_failed_content_update(
 
     with pytest.raises(HTTPException) as exc:
         await update_module.update_kb_files(
+            request=object(),
             id="kb-a",
             action="append",
             files=[
@@ -158,8 +173,9 @@ async def test_multipart_append_endpoint_rejects_failed_content_update(
     assert exc.value.status_code == 422
     assert exc.value.detail == "Failed to append 'empty.txt': No chunks extracted from file"
     saved_path = kb.add_content.await_args.kwargs["path"]
-    assert Path(saved_path).is_relative_to(tmp_path / "uploads" / "knowledge_bases" / "kb-a")
-    assert list((tmp_path / "uploads" / "knowledge_bases" / "kb-a").iterdir()) == []
+    kb_dir = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID)
+    assert Path(saved_path).is_relative_to(kb_dir)
+    assert list(kb_dir.iterdir()) == []
     kb.get_stats.assert_not_awaited()
 
 
@@ -174,15 +190,50 @@ async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
 
     paths = await file_utils.save_uploaded_files(
         [UploadFile(file=io.BytesIO(b"staged content"), filename="../../../../escaped.txt")],
-        "kb-a",
+        tenant="test",
+        kb_id=_KB_ID,
     )
 
-    kb_directory = (tmp_path / "uploads" / "knowledge_bases" / "kb-a").resolve()
+    kb_directory = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID)
     saved_path = Path(paths[0]).resolve()
     assert saved_path.is_relative_to(kb_directory)
     assert saved_path.name.endswith("_escaped.txt")
     assert saved_path.read_bytes() == b"staged content"
     assert not (tmp_path / "escaped.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing_inputs(tmp_path, monkeypatch):
+    from framework.utils import file_utils
+
+    monkeypatch.chdir(tmp_path)
+    directory = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID)
+    directory.mkdir(parents=True)
+    retained = directory / "retained.txt"
+    retained.write_bytes(b"Existing input")
+    copy = file_utils.shutil.copyfileobj
+    copied = 0
+
+    def fail_second_copy(source, destination, length):
+        nonlocal copied
+        copied += 1
+        if copied == 2:
+            destination.write(b"Incomplete upload")
+            raise OSError("Disk write failed")
+        copy(source, destination, length)
+
+    monkeypatch.setattr(file_utils.shutil, "copyfileobj", fail_second_copy)
+    with pytest.raises(OSError, match="Disk write failed"):
+        await file_utils.save_uploaded_files(
+            [
+                UploadFile(file=io.BytesIO(b"first"), filename="first.txt"),
+                UploadFile(file=io.BytesIO(b"second"), filename="second.txt"),
+            ],
+            tenant="test",
+            kb_id=_KB_ID,
+        )
+    assert list(directory.iterdir()) == [retained]
+    assert retained.read_bytes() == b"Existing input"
 
 
 @pytest.mark.asyncio
@@ -205,6 +256,7 @@ async def test_multipart_replace_cleans_request_staging_after_indexing_failure(
 
     with pytest.raises(RuntimeError, match="replacement indexing failed"):
         await update_module.update_kb_files(
+            request=object(),
             id="kb-a",
             action="replace",
             files=[UploadFile(file=io.BytesIO(b"replacement"), filename="replacement.txt")],
@@ -212,7 +264,7 @@ async def test_multipart_replace_cleans_request_staging_after_indexing_failure(
             current_user=_principal(),
         )
 
-    assert list((tmp_path / "uploads" / "knowledge_bases" / "kb-a").iterdir()) == []
+    assert list(resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID).iterdir()) == []
     kb.get_stats.assert_not_awaited()
 
 
@@ -223,13 +275,16 @@ async def test_json_append_endpoint_rejects_failed_content_update(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     kb = _FailingAppendKB()
-    relative_path = "uploads/knowledge_bases/kb-a/empty.txt"
-    expected_path = str((tmp_path / relative_path).resolve())
+    expected_path_obj = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID) / "empty.txt"
+    expected_path_obj.parent.mkdir(parents=True)
+    expected_path_obj.write_text("empty")
+    expected_path = str(expected_path_obj)
     monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
 
     with pytest.raises(HTTPException) as exc:
         await update_module.update_kb_files_json(
-            request=UpdateKnowledgeBaseFilesJsonRequest(action="append", file_paths=[relative_path]),
+            http_request=object(),
+            request=UpdateKnowledgeBaseFilesJsonRequest(action="append", file_paths=[expected_path]),
             id="kb-a",
             current_user=_principal(),
         )
@@ -410,59 +465,3 @@ async def test_resolve_remove_targets_round_trip_actually_removes_doc(monkeypatc
 
     assert "drop" in deleted_doc_ids, "drop.pdf's chunks must be deleted from PGVector"
     assert kb.source_paths == ["/uploads/keep.pdf"], "drop.pdf must be removed from source_paths"
-
-
-def test_remove_deleted_document_source_path_removes_only_exact_duplicate_basename_match():
-    source_paths = ["folder-a/report.pdf", "folder-b/report.pdf"]
-    doc_info = {"source_file": "folder-a/report.pdf", "s3_key": "kb/folder-a/report.pdf"}
-
-    assert _remove_deleted_document_source_path(source_paths, doc_info, "doc-a") == ["folder-b/report.pdf"]
-
-
-def test_remove_deleted_document_source_path_keeps_ambiguous_basename_only_matches():
-    source_paths = ["folder-a/report.pdf", "folder-b/report.pdf"]
-    doc_info = {"source_file": "report.pdf", "s3_key": None}
-
-    assert _remove_deleted_document_source_path(source_paths, doc_info, "doc-a") == source_paths
-
-
-@pytest.mark.asyncio
-async def test_delete_kb_document_denies_scoped_managed_file_before_mutation(monkeypatch):
-    vector_db = type(
-        "VectorDB",
-        (),
-        {
-            "get_document_info": AsyncMock(return_value={"document_id": "doc-blocked", "source_file": "blocked.pdf"}),
-            "delete_document_chunks": AsyncMock(side_effect=AssertionError("must not delete scoped-off file")),
-        },
-    )()
-    kb = type(
-        "KB",
-        (),
-        {
-            "id": "kb-1",
-            "vector_db_type": "pgvector",
-            "_initialized": True,
-            "vector_db": vector_db,
-            "source_paths": ["blocked.pdf"],
-            "_db_backed": False,
-        },
-    )()
-    principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|managed-file-owner"),
-        email="owner@example.com",
-        tenant_name="tenant-a",
-    )
-
-    monkeypatch.setattr(documents_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
-    monkeypatch.setattr(documents_module, "runtime_managed_file_is_enabled", lambda *_args, **_kwargs: False)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await documents_module.delete_kb_document(
-            id="kb-1",
-            document_id="doc-blocked",
-            current_user=principal,
-        )
-
-    assert exc_info.value.status_code == 404
-    vector_db.delete_document_chunks.assert_not_awaited()

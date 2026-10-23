@@ -1,0 +1,180 @@
+"""Settings reads must not build executable graphs or depend on runtime tool availability."""
+
+from uuid import uuid4
+
+from fastapi import HTTPException, Request
+import pytest
+from sqlalchemy import event, text
+
+from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, management, prompts, skills
+from framework.agents.agent_factory import AgentFactory
+from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import (
+    Agent,
+    AgentArtifacts,
+    AgentKnowledgeBases,
+    AgentSkills,
+    AgentSubagents,
+    ArtifactModel,
+    KnowledgeBaseModel,
+    PromptConfig,
+    SkillFile,
+    SkillModel,
+)
+from tests.fixtures.principals import authenticated_principal_fixture
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.mark.parametrize("size", [1, 50])
+async def test_settings_reads_are_independent_of_execution_graph(processing_tenant, monkeypatch, size):
+    db = await get_database()
+    ids = [str(uuid4()) for _ in range(size)]
+    resource_ids = [uuid4() for _ in range(size)]
+    user = authenticated_principal_fixture(
+        user_id="settings-reader",
+        tenant_name=get_current_tenant(),
+        token_scopes=("agentflow:admin",),
+    )
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [Agent(id=id, name=f"SettingsRead{ids[0][:8]}{i}", is_system_agent=False) for i, id in enumerate(ids)]
+        )
+        session.add_all(
+            [
+                SkillModel(id=id, name=f"settings-skill-{ids[0][:8]}-{i}", description="Assigned", is_system_skill=True)
+                for i, id in enumerate(resource_ids)
+            ]
+        )
+        session.add_all(
+            [
+                ArtifactModel(
+                    id=id, name=f"settings_artifact_{ids[0][:8]}_{i}", label="Fixture", description="Assigned"
+                )
+                for i, id in enumerate(resource_ids)
+            ]
+        )
+        session.add_all(
+            [
+                KnowledgeBaseModel(id=id, name=f"settings-kb-{ids[0][:8]}-{i}", config={}, is_public=True)
+                for i, id in enumerate(resource_ids)
+            ]
+        )
+        await session.flush()
+        session.add(PromptConfig(agent_id=ids[0], block_ids=[]))
+        session.add_all([AgentSubagents(parent_id=ids[0], child_id=id) for id in ids[1:]])
+        session.add_all([AgentSkills(agent_id=ids[0], skill_id=id) for id in resource_ids])
+        session.add_all([AgentArtifacts(agent_id=ids[0], artifact_id=id) for id in resource_ids])
+        session.add_all([AgentKnowledgeBases(agent_id=ids[0], knowledge_base_id=id) for id in resource_ids])
+        session.add_all([SkillFile(skill_id=id, path="references/guide.md", content="guide") for id in resource_ids])
+        await session.commit()
+    await _sync_guardrail_catalog(db)
+    from framework.guardrails.definitions import load_guardrail_definitions
+
+    definition = load_guardrail_definitions()[0]
+    async with db.async_session_factory() as session:
+        await db.assign_guardrails_if_absent_in_session(session, [ids[0]], [definition.id])
+        await session.commit()
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("A settings read constructed an execution graph")
+
+    monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
+    for module in (artifact_types, skills, knowledge_bases_catalog, agent_guardrails, prompts, management):
+        monkeypatch.setattr(module, "get_agent_by_id", forbidden)
+    engine = db.engine.sync_engine
+    sql, leases = [], []
+
+    def query(_connection, _cursor, statement, *_args):
+        sql.append(statement)
+
+    def checkout(*_args):
+        leases.append(1)
+
+    event.listen(engine, "before_cursor_execute", query)
+    event.listen(engine, "checkout", checkout)
+    try:
+
+        async def measure(call, max_sql, max_leases):
+            sql.clear()
+            leases.clear()
+            result = await call()
+            assert len(sql) <= max_sql
+            assert len(leases) <= max_leases
+            assert all(
+                statement.lstrip().upper().startswith(("SELECT", "WITH CATALOG AS MATERIALIZED")) for statement in sql
+            )
+            assert all("system_catalog_state" not in statement for statement in sql)
+            assert engine.pool.checkedout() == 0
+            return result
+
+        info = await measure(lambda: management.get_agent_info(id=ids[0], current_user=user), 5, 1)
+        assert info.id == ids[0] and info.name == f"SettingsRead{ids[0][:8]}0"
+        assert info.tool_count == 0 and info.sub_agent_count == size - 1
+        detail = await measure(lambda: management.get_agent_config(id=ids[0], current_user=user), 8, 1)
+        assert detail.name == info.name and detail.sub_agent_count == info.sub_agent_count
+        assert detail.tool_ids == [] and detail.tool_count == 0
+        assert set(detail.kb_ids) == {str(id) for id in resource_ids}
+        assert set(detail.skill_ids) == {str(id) for id in resource_ids}
+        assert set(detail.artifact_ids) == {str(id) for id in resource_ids}
+        assert detail.guardrail_ids == [definition.slug]
+
+        if size > 1:
+
+            async def available_child(child_name, *, parent_agent_name):
+                assert parent_agent_name == info.name
+                assert engine.pool.checkedout() == 0
+                return child_name != f"SettingsRead{ids[0][:8]}{size - 1}"
+
+            with monkeypatch.context() as gating:
+                gating.setattr(management, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+                gating.setattr(management, "agent_available_for_integrations", available_child)
+                gated = await management.get_agent_info(id=ids[0], current_user=user)
+                assert gated.sub_agent_count == size - 2
+
+        artifacts = await measure(lambda: artifact_types.get_agent_artifacts(id=ids[0], current_user=user), 4, 1)
+        assert {item["id"] for item in artifacts} == {str(id) for id in resource_ids}
+        assigned_skills = await measure(lambda: skills.get_agent_skills(id=ids[0], current_user=user), 5, 1)
+        assert {item["id"] for item in assigned_skills} == {str(id) for id in resource_ids}
+        assert all(item["files"] == [{"path": "references/guide.md", "size": 5}] for item in assigned_skills)
+        kbs = await measure(
+            lambda: knowledge_bases_catalog.get_agent_knowledge_bases(
+                request=Request({"type": "http", "headers": []}), id=ids[0], current_user=user
+            ),
+            3,
+            2,  # Current KB custody counts follow scope authorization on a separate short lease.
+        )
+        assert {item["id"] for item in kbs} == {str(id) for id in resource_ids}
+        guardrails = await measure(lambda: agent_guardrails.get_agent_guardrails(id=ids[0], current_user=user), 5, 1)
+        assert guardrails and any(item.assigned for item in guardrails)
+        blocks = await measure(lambda: prompts.get_prompt_blocks(id=ids[0], _current_user=user), 3, 2)
+        config = await measure(lambda: prompts.get_prompt_configuration(id=ids[0], current_user=user), 4, 3)
+        assert config.block_ids == [] and config.revision == 1
+        assert config.catalog_revision == blocks.catalog_revision
+
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE agent_skills SET is_active=false WHERE agent_id=:agent AND skill_id=:skill"),
+                {"agent": ids[0], "skill": resource_ids[-1]},
+            )
+            await session.commit()
+        enabled = await skills.get_agent_skills(id=ids[0], current_user=user)
+        assert {item["id"] for item in enabled} == {str(id) for id in resource_ids[:-1]}
+        disabled = await skills.get_agent_skills(id=ids[0], include_disabled=True, current_user=user)
+        assert {item["id"] for item in disabled} == {str(id) for id in resource_ids}
+        assert next(item for item in disabled if item["id"] == str(resource_ids[-1]))["registered_to_agent"] is False
+        async with db.async_session_factory() as session:
+            await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": ids[0]})
+            await session.commit()
+        with pytest.raises(HTTPException) as error:
+            await skills.get_agent_skills(id=ids[0], current_user=user)
+        assert error.value.status_code == 404
+        for call in (management.get_agent_info, management.get_agent_config):
+            with pytest.raises(HTTPException) as detail_error:
+                await call(id=ids[0], current_user=user)
+            assert detail_error.value.status_code == 404
+        assert engine.pool.checkedout() == 0
+    finally:
+        event.remove(engine, "before_cursor_execute", query)
+        event.remove(engine, "checkout", checkout)

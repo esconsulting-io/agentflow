@@ -11,6 +11,7 @@ pin both halves of that: what it drops, and what it must never touch.
 
 from __future__ import annotations
 
+from jsonschema import Draft202012Validator
 import pytest
 
 from framework.tools.clean_validation import compact_tool_schema
@@ -48,6 +49,20 @@ def test_constraints_survive_the_collapse():
     }
 
     assert compact_tool_schema(schema) == {"type": ["string", "null"], "maxLength": 4000, "minLength": 1}
+
+
+@pytest.mark.parametrize("constraint", [{"enum": ["before", "after"]}, {"const": "after"}])
+def test_nullable_value_constraints_keep_null_valid(constraint):
+    schema = {"anyOf": [{"type": "string", **constraint}, {"type": "null"}]}
+
+    compacted = compact_tool_schema(schema)
+    validator = Draft202012Validator(compacted)
+
+    assert validator.is_valid(None)
+    assert validator.is_valid("after")
+    assert not validator.is_valid("during")
+    assert not validator.is_valid(1)
+    assert compacted == schema
 
 
 def test_real_unions_are_left_alone():

@@ -52,20 +52,18 @@ def test_litellm_unit_pricing_ignores_boolean_and_string_rates(monkeypatch) -> N
     assert rerank_input_pricing("boolean-rerank") is None
 
 
-def test_projected_litellm_rates_keep_agentflow_snapshot_provenance(monkeypatch) -> None:
+def test_litellm_projection_cannot_override_json_prices(monkeypatch) -> None:
+    from decimal import Decimal
+
+    from framework.llm.operation_catalog import OPERATION_CATALOG_DIGEST
+
     monkeypatch.setitem(
         litellm.model_cost,
-        "provider/projected-embedding",
-        {
-            "input_cost_per_token": 0.000002,
-            "agentflow_cost_source": "published_rate",
-            "agentflow_pricing_version": "catalog:snapshot-123",
-        },
+        "openai/text-embedding-3-small",
+        {"input_cost_per_token": 99, "agentflow_pricing_version": "untrusted"},
     )
-
-    pricing = embedding_input_pricing("provider/projected-embedding")
-
-    assert pricing is not None
-    assert pricing["pricing_source"] == "litellm.model_cost"
-    assert pricing["cost_source"] == "published_rate"
-    assert pricing["pricing_version"] == "catalog:snapshot-123"
+    price = embedding_input_pricing("openai/text-embedding-3-small")
+    assert price["rate"] == Decimal("0.00000002")
+    assert price["pricing_version"] == OPERATION_CATALOG_DIGEST
+    assert price["cost_source"] == "code_model_catalog"
+    assert rerank_input_pricing("provider/projected-rerank") is None

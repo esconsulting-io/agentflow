@@ -3,7 +3,7 @@
 import copy
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -84,8 +84,10 @@ async def emit(content, *, artifact_id=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["wrapper", "required", "syntax", "schema"])
-async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, storage, failure):
+@pytest.mark.parametrize("failure", ["wrapper", "required", "syntax", "schema", "unsafe_name"])
+async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, storage, failure, monkeypatch):
+    warning = Mock()
+    monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", warning)
     rows, created, updated = storage
     if failure == "wrapper":
         calculator["function_code"] = "export function calculate_discount(args) { return args; }"
@@ -93,8 +95,11 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
         calculator["args_schema"]["required"] = ["price"]
     elif failure == "syntax":
         calculator["function_code"] = "export function calculate_discount(price, discount_percent) { return ( ; }"
-    else:
+    elif failure == "schema":
         calculator["args_schema"]["properties"]["price"]["minimum"] = "zero"
+    else:
+        calculator["args_schema"]["properties"]["/private/token=do-not-expose"] = {"type": "string"}
+        calculator["args_schema"]["properties"]["ghp_" + "x" * 30] = {"type": "string"}
 
     output, middleware = await emit(calculator)
 
@@ -106,6 +111,27 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
     assert rows == {}
     created.assert_not_awaited()
     updated.assert_not_awaited()
+    diagnostic = warning.call_args.kwargs["data"]
+    assert diagnostic["conversation_id"] == "conv_discount"
+    assert diagnostic["message_id"] == "msg_discount"
+    if failure == "wrapper":
+        assert 'Declared inputs: ["discount_percent", "price"]' in output
+        assert 'Function parameters: ["args"]' in output
+        assert diagnostic["failure_code"] == "parameter_names_mismatch"
+    elif failure == "required":
+        assert 'Input rules require: ["price"]' in output
+        assert 'Function requires: ["discount_percent", "price"]' in output
+        assert diagnostic["failure_code"] == "required_inputs_mismatch"
+    elif failure == "unsafe_name":
+        assert "non-identifier" in output
+        assert "/private/" not in output + str(diagnostic)
+        assert "do-not-expose" not in output + str(diagnostic)
+        assert "ghp_" not in output + str(diagnostic)
+        assert "[REDACTED]" in output
+    else:
+        assert diagnostic["failure_code"] in {"invalid_schema", "registration_failed"}
+    assert diagnostic["reason"] in output
+    assert "export function" not in str(diagnostic)
 
 
 @pytest.mark.asyncio
@@ -191,3 +217,46 @@ async def test_reviewed_calculator_runs_with_registration_parameter_order(calcul
                 invoke(args)
     finally:
         worker.close()
+
+
+@pytest.mark.asyncio
+async def test_defaulted_parameters_survive_draft_registration_and_invocation(calculator, storage, tmp_path):
+    calculator["function_code"] = (
+        "export function calculate_discount(price, discount_percent = 20) { "
+        "return {final_price: price * (1 - discount_percent / 100)}; }"
+    )
+    calculator["args_schema"]["required"] = ["price"]
+    output, _ = await emit(calculator)
+    assert 'id="art_discount"' in output
+    draft = storage[0]["art_discount"].content
+    resolved = resolve_deno_tool_registration(
+        name=draft["name"],
+        description=draft["description"],
+        function_code=draft["function_code"],
+        args_schema=draft["args_schema"],
+    )
+    assert resolved.param_names == ["price", "discount_percent"]
+    materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
+    worker = SandboxWorker(bundle_dir=str(tmp_path), network_allowlist=())
+    try:
+        for args, expected in [
+            ({"price": 100}, 80),
+            ({"price": 100, "discount_percent": 0}, 100),
+            ({"price": 100, "discount_percent": 50}, 50),
+        ]:
+            assert worker.invoke(
+                export_name=resolved.export_name,
+                args=args,
+                param_names=resolved.param_names,
+                network_allowlist=(),
+                timeout=5,
+            ) == {"final_price": expected}
+    finally:
+        worker.close()
+
+    invalid = copy.deepcopy(calculator)
+    invalid["args_schema"]["required"] = ["price", "discount_percent"]
+    output, _ = await emit(invalid, artifact_id="art_discount")
+    assert 'Input rules require: ["discount_percent", "price"]' in output
+    assert 'Function requires: ["price"]' in output
+    assert storage[0]["art_discount"].content == calculator

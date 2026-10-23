@@ -56,7 +56,14 @@ async def expand_final_results(
     winners = {doc.id: (doc, score) for doc, score in scored}
     expanded = [winners.get(doc.id, (doc, score)) for doc, score in expanded]
     expanded = enrich_context_source_metadata(expanded)
-    expanded.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
+    # Reranking and MMR can change order without replacing the fused scores.
+    # Preserve the final winners' order; context follows those primary hits.
+    winner_ranks = {doc.id: rank for rank, doc in enumerate(documents)}
+    expanded.sort(
+        key=lambda item: (
+            (0, winner_ranks[item[0].id], "") if item[0].id in winner_ranks else (1, -item[1], str(item[0].id))
+        )
+    )
 
     results: list[Document] = []
     for doc, score in expanded:

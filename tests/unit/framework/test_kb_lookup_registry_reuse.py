@@ -158,7 +158,7 @@ def _real_kb(
 
 
 @pytest.fixture()
-def _mock_embedding_io():
+def _mock_embedding_io(admitted_budget_context):
     """Stub only the provider + budget boundaries of LiteLLMEmbedder.
 
     Returns the ``aembedding`` call list so a test can assert the query hit
@@ -274,6 +274,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         updated_at=updated_at,
         enrichment_completed_at=None,
         available=True,
+        source_index_empty=False,
         owner_provider="xplor",
         owner_scope_type="account",
         owner_scope_id="downtown",
@@ -595,6 +596,23 @@ async def test_registry_replace_removes_stale_name_alias():
     assert kb_registry.get_by_id("kb-1") is fresh
     assert kb_registry.get_by_name("New Name") is fresh
     assert kb_registry.get_by_name("Old Name") is None
+
+
+@pytest.mark.asyncio
+async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
+    first = _real_kb("kb-1", "Parking Policy", datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc))
+    second = _real_kb("kb-2", "Parking Policy", datetime(2026, 5, 16, 12, 1, 0, tzinfo=timezone.utc))
+
+    await kb_registry.register(first, auto_initialize=False)
+    await kb_registry.register(second, auto_initialize=False)
+
+    assert kb_registry.get_by_id("kb-1") is first
+    assert kb_registry.get_by_id("kb-2") is second
+    assert kb_registry.get_by_name("Parking Policy") is None
+
+    kb_registry.unregister_if_current(second)
+
+    assert kb_registry.get_by_name("Parking Policy") is first
 
 
 @pytest.mark.asyncio

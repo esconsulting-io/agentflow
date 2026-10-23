@@ -687,6 +687,9 @@ def _collapse_nullable_any_of(branches: list[Any]) -> dict[str, Any] | None:
     only = others[0]
     if not isinstance(only, dict) or not isinstance(only.get("type"), str):
         return None
+    # Value constraints also apply to null; keep the separate branch that permits it.
+    if "enum" in only or "const" in only:
+        return None
     return {**only, "type": [only["type"], "null"]}
 
 

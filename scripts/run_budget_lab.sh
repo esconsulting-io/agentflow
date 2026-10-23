@@ -43,8 +43,7 @@ if [[ "${PROFILE}" == "integration" ]]; then
     tests/integration/test_budget_reporting_postgres.py \
     tests/integration/test_runtime_session_generations_postgres.py \
     tests/integration/test_scoped_budget_override_postgres.py \
-    tests/integration/test_outbox_llm_usage.py \
-    tests/integration/test_budget_schema_activation_postgres.py
+    tests/integration/test_outbox_llm_usage.py
 elif [[ "${PROFILE}" == "release" ]]; then
   if [[ "${PHASE}" == "all" || "${PHASE}" == "burst" ]]; then
     BUDGET_SCALE_PROFILE=release BUDGET_SCALE_PHASE=burst \

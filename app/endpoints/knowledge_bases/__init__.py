@@ -24,6 +24,8 @@ _submodules = [
     "files",
     "filter",
     "search",
+    "source_actions",
+    "source_inventory",
     "templates",
     "list_get",
     "preview",

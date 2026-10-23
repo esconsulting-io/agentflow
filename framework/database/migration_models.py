@@ -371,6 +371,12 @@ class Conversation(Base):
         ),
         Index("idx_conversations_agent_id", "agent_id"),
         Index("idx_conversations_created_at", "created_at"),
+        Index(
+            "conversation_topic_eligible_idx",
+            "last_message_at",
+            "id",
+            postgresql_where=sa.text("is_active AND owner_user_id IS NOT NULL AND scope_partition_key IS NULL"),
+        ),
         Index("idx_conversations_is_active", "is_active"),
         Index("idx_conversations_owner_user_id", "owner_user_id"),
         Index("idx_conversations_owner_updated", "owner_user_id", "updated_at"),
@@ -628,6 +634,7 @@ class ConversationMaintenanceProgress(Base):
     completed_seq = Column(BigInteger, nullable=False, server_default="-1")
     claim_token = Column(postgresql.UUID(as_uuid=True))
     claimed_through_seq = Column(BigInteger)
+    claim_scope_partition_key = Column(Text)
     review_digest = Column(String(64))
     application_outcome = Column(Text)
     last_outcome = Column(Text)
@@ -639,6 +646,10 @@ class ConversationMaintenanceProgress(Base):
         CheckConstraint("operation IN ('memory', 'wiki')", name="maintenance_operation_check"),
         CheckConstraint("completed_seq >= -1", name="maintenance_completed_seq_check"),
         CheckConstraint("(claim_token IS NULL) = (claimed_through_seq IS NULL)", name="maintenance_claim_pair_check"),
+        CheckConstraint(
+            "claim_token IS NOT NULL OR claim_scope_partition_key IS NULL",
+            name="maintenance_claim_scope_check",
+        ),
         CheckConstraint(
             "claimed_through_seq IS NULL OR claimed_through_seq > completed_seq", name="maintenance_claim_range_check"
         ),
@@ -915,6 +926,28 @@ class SlackThreadBinding(Base):
     )
 
 
+class ConversationRootTurnLease(Base):
+    """Tenant-local authority for protected root-turn transactions."""
+
+    __tablename__ = "conversation_root_turn_leases"
+
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    generation = Column(BigInteger, nullable=False, server_default="0")
+    owner_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    attempt_id = Column(String(255), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("generation >= 0", name="check_root_turn_generation_nonnegative"),
+        CheckConstraint(
+            "(owner_id IS NULL AND attempt_id IS NULL AND expires_at IS NULL) OR "
+            "(owner_id IS NOT NULL AND attempt_id IS NOT NULL AND expires_at IS NOT NULL AND generation >= 1)",
+            name="check_root_turn_owner_complete",
+        ),
+        CheckConstraint("attempt_id IS NULL OR btrim(attempt_id) <> ''", name="check_root_turn_attempt_nonempty"),
+    )
+
+
 class ConversationRun(Base):
     """Root execution lifecycle for a conversation turn."""
 
@@ -925,6 +958,8 @@ class ConversationRun(Base):
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
     message_id = Column(String(255), nullable=True)
     root_call_id = Column(String(255), nullable=True)
+    root_turn_generation = Column(BigInteger, nullable=True)
+    admission_expires_at = Column(DateTime(timezone=True), nullable=True)
     user_id = Column(String(255), nullable=True)
     status = Column(String(50), default="running", nullable=False)
     started_at = Column(DateTime, default=func.now(), nullable=False)
@@ -936,6 +971,10 @@ class ConversationRun(Base):
     conversation = orm_relationship("Conversation", back_populates="conversation_runs")
 
     __table_args__ = (
+        CheckConstraint(
+            "root_turn_generation IS NULL OR root_turn_generation >= 1",
+            name="check_conversation_run_root_turn_generation",
+        ),
         CheckConstraint(
             "jsonb_typeof(extra_metadata) = 'object'",
             name="check_conversation_runs_extra_metadata_object",
@@ -1323,6 +1362,7 @@ class SkillModel(Base):
     body = Column(Text, nullable=False, server_default="")
     tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1332,6 +1372,7 @@ class SkillModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
+        sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
         Index("idx_skills_tags", "tags", postgresql_using="gin"),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
@@ -1366,6 +1407,7 @@ class WikiPage(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     owner_user_id = Column(String(255), primary_key=True)
+    scope_partition_key = Column(Text, primary_key=True, default="wiki:unpartitioned:v1", nullable=False)
     path = Column(String(500), primary_key=True)
     content = Column(Text, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -1590,7 +1632,7 @@ class KnowledgeBaseModel(Base):
     __tablename__ = "knowledge_bases"
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    name = Column(String(255), unique=True, nullable=False)
+    name = Column(String(255), nullable=False)
     is_public = Column(Boolean, default=False, nullable=False)
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     description = Column(Text)
@@ -1602,6 +1644,7 @@ class KnowledgeBaseModel(Base):
     enrichment_completed_at = Column(DateTime(timezone=True), nullable=True)
     available = Column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
+    source_index_empty = Column(Boolean, nullable=False, server_default=sa.text("false"))
     extra_metadata = Column(postgresql.JSONB)
     owner_provider = Column(String(64), nullable=True)
     owner_scope_type = Column(String(64), nullable=True)
@@ -1614,6 +1657,7 @@ class KnowledgeBaseModel(Base):
 
     # Indexes
     __table_args__ = (
+        CheckConstraint("NOT (source_index_empty AND is_active)", name="ck_knowledge_bases_empty_index_inactive"),
         Index("idx_knowledge_bases_is_active", "is_active"),
         Index("idx_knowledge_bases_available_active", "available", "is_active"),
         Index("idx_knowledge_bases_created_at", "created_at"),
@@ -1625,6 +1669,21 @@ class KnowledgeBaseModel(Base):
             "owner_scope_type",
             "owner_scope_id",
             "is_active",
+        ),
+        Index(
+            "uq_knowledge_bases_scoped_name",
+            "owner_provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "name",
+            unique=True,
+            postgresql_where=sa.text("owner_provider IS NOT NULL"),
+        ),
+        Index(
+            "uq_knowledge_bases_legacy_name",
+            "name",
+            unique=True,
+            postgresql_where=sa.text("owner_provider IS NULL"),
         ),
         CheckConstraint(
             "(owner_provider IS NULL AND owner_scope_type IS NULL AND owner_scope_id IS NULL) OR "
@@ -1697,11 +1756,25 @@ class KBCreationOperationModel(Base):
             "updated_at",
         ),
         Index(
-            "uq_kb_creation_operations_active_name",
+            "uq_kb_creation_operations_active_scoped_name",
+            "tenant_id",
+            "owner_provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "normalized_name",
+            unique=True,
+            postgresql_where=sa.text(
+                "owner_provider IS NOT NULL AND dismissed_at IS NULL AND status NOT IN ('ready', 'expired')"
+            ),
+        ),
+        Index(
+            "uq_kb_creation_operations_active_legacy_name",
             "tenant_id",
             "normalized_name",
             unique=True,
-            postgresql_where=sa.text("dismissed_at IS NULL AND status NOT IN ('ready', 'expired')"),
+            postgresql_where=sa.text(
+                "owner_provider IS NULL AND dismissed_at IS NULL AND status NOT IN ('ready', 'expired')"
+            ),
         ),
     )
 
@@ -1839,6 +1912,8 @@ class KBCreationResourceLedgerModel(Base):
     resource_key = Column(String(1000), nullable=False)
     ownership = Column(String(16), nullable=False, server_default="generated")
     status = Column(String(32), nullable=False, server_default="intended")
+    upload_lease_token = Column(String(64), nullable=True)
+    upload_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     cleanup_attempts = Column(Integer, nullable=False, server_default="0")
     last_error_category = Column(String(64), nullable=True)
     verified_at = Column(DateTime(timezone=True), nullable=True)
@@ -1849,10 +1924,54 @@ class KBCreationResourceLedgerModel(Base):
         UniqueConstraint("operation_id", "resource_type", "resource_key", name="uq_kb_creation_resource"),
         CheckConstraint("ownership IN ('input','generated')", name="ck_kb_creation_resource_ownership"),
         CheckConstraint(
-            "status IN ('intended','present','cleanup_pending','deleted','absent','failed')",
+            "status IN ('intended','uploading','present','cleanup_pending','deleted','absent','failed')",
             name="ck_kb_creation_resource_status",
         ),
         Index("idx_kb_creation_resource_cleanup", "status", "updated_at"),
+    )
+
+
+class KBSourceFileModel(Base):
+    """Durable source custody and publication fence, independent of extracted chunks."""
+
+    __tablename__ = "kb_source_files"
+
+    kb_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id = Column(String(255), primary_key=True)
+    object_key = Column(String(1000), nullable=False)
+    source_file = Column(String(500), nullable=False)
+    original_filename = Column(String(255), nullable=True)
+    media_type = Column(String(255), nullable=True)
+    size_bytes = Column(BigInteger, nullable=True)
+    checksum_sha256 = Column(String(64), nullable=True)
+    state = Column(String(32), nullable=False)
+    generation = Column(postgresql.UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
+    processing_fingerprint = Column(String(64), nullable=False)
+    published_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    error_message = Column(String(1000), nullable=True)
+    replaces_document_id = Column(String(255), nullable=True)
+    replaces_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("kb_id", "object_key", name="uq_kb_source_files_object_key"),
+        CheckConstraint(
+            "state IN ('uploaded', 'queued', 'processing', 'indexed', 'empty', 'failed', 'removed')",
+            name="ck_kb_source_files_state",
+        ),
+        CheckConstraint("size_bytes IS NULL OR size_bytes >= 0", name="ck_kb_source_files_size"),
+        CheckConstraint(
+            "checksum_sha256 IS NULL OR checksum_sha256 ~ '^[0-9a-f]{64}$'", name="ck_kb_source_files_checksum"
+        ),
+        CheckConstraint("processing_fingerprint ~ '^[0-9a-f]{64}$'", name="ck_kb_source_files_processing_fingerprint"),
+        CheckConstraint(
+            "(replaces_document_id IS NULL) = (replaces_generation IS NULL) "
+            "AND (replaces_document_id IS NULL OR replaces_document_id <> document_id)",
+            name="ck_kb_source_files_replacement",
+        ),
     )
 
 
@@ -1969,6 +2088,7 @@ class TenantConfigModel(Base):
     logo_url = Column(String(2048), nullable=True)
     icon_url = Column(String(2048), nullable=True)
     agent_display_names = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    chat_settings = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     updated_by_user_id = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -2032,6 +2152,7 @@ class PromptBlock(Base):
     ttl = Column(Integer, nullable=True)
     agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     owner_agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True)
+    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     body = Column(Text, nullable=True)
     previous = Column(postgresql.JSONB, nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
@@ -2097,6 +2218,7 @@ class Memory(Base):
         )
     )
     content_embedding = deferred(Column(VECTOR(1536), nullable=True))
+    content_embedding_model = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     deleted_at = Column(DateTime, nullable=True)
@@ -2651,6 +2773,9 @@ class CustomApiIntegrationModel(Base):
     base_url = Column(Text, nullable=False)
     auth_type = Column(String(32), nullable=False)
     auth_header_name = Column(String(128), nullable=True)
+    auth_query_param = Column(String(128), nullable=True)
+    test_method = Column(String(8), nullable=False, server_default="GET")
+    test_path = Column(Text, nullable=True)
     revision = Column(Integer, nullable=False, server_default="1")
     is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id = Column(String(255), nullable=False)
@@ -2664,13 +2789,22 @@ class CustomApiIntegrationModel(Base):
         CheckConstraint("btrim(display_name) <> ''", name="check_custom_api_display_name"),
         CheckConstraint("btrim(description) <> ''", name="check_custom_api_description"),
         CheckConstraint("btrim(base_url) <> ''", name="check_custom_api_base_url"),
-        CheckConstraint("auth_type IN ('api_key', 'none')", name="check_custom_api_auth_type"),
         CheckConstraint(
-            "(auth_type = 'none' AND auth_header_name IS NULL) OR "
+            "auth_type IN ('api_key', 'bearer', 'api_key_query', 'none')", name="check_custom_api_auth_type"
+        ),
+        CheckConstraint(
+            "(auth_type IN ('none', 'api_key_query') AND auth_header_name IS NULL) OR "
+            "(auth_type = 'bearer' AND auth_header_name IS NOT NULL AND auth_header_name = 'Authorization') OR "
             "(auth_type = 'api_key' AND auth_header_name IS NOT NULL AND btrim(auth_header_name) <> '')",
             name="check_custom_api_auth_header",
         ),
         CheckConstraint("revision >= 1", name="check_custom_api_revision"),
+        CheckConstraint("test_method IN ('GET', 'HEAD')", name="check_custom_api_test_method"),
+        CheckConstraint(
+            "(auth_type = 'api_key_query' AND auth_query_param IS NOT NULL AND btrim(auth_query_param) "
+            "<> '') OR (auth_type <> 'api_key_query' AND auth_query_param IS NULL)",
+            name="check_custom_api_auth_query",
+        ),
         Index(
             "uq_custom_api_integrations_active_slug",
             "slug",
@@ -3835,9 +3969,9 @@ class LLMUsageEvent(Base):
                         AND charge_source_reference IS NOT NULL
                         AND charge_source_reference <> ''
                         AND charge_source_reference = btrim(charge_source_reference)
-                        AND installation_id IS NOT NULL
-                        AND installation_id <> ''
-                        AND installation_id = btrim(installation_id)
+                        AND (installation_id IS NULL OR (
+                            installation_id <> '' AND installation_id = btrim(installation_id)
+                        ))
                         AND billing_scope_id IS NOT NULL
                         AND billing_scope_id <> ''
                         AND billing_scope_id = btrim(billing_scope_id)
@@ -4184,3 +4318,70 @@ class ScheduledJobExecution(Base):
             postgresql_where=sa.text("status IN ('queued', 'running')"),
         ),
     )
+
+
+class ConversationTopicSettings(Base):
+    __tablename__ = "conversation_topic_settings"
+    singleton = Column(Boolean, primary_key=True, server_default=sa.true())
+    enabled = Column(Boolean, nullable=False, server_default=sa.false())
+    cadence = Column(Text, nullable=False, server_default="daily")
+    allow_creation = Column(Boolean, nullable=False, server_default=sa.true())
+    max_topics = Column(Integer, nullable=False, server_default="30")
+    revision = Column(BigInteger, nullable=False, server_default="0")
+    last_run_at = Column(DateTime(timezone=True))
+    last_error = Column(Text)
+    last_result = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    __table_args__ = (
+        CheckConstraint("singleton"),
+        CheckConstraint("cadence IN ('daily', 'weekly')"),
+        CheckConstraint("max_topics BETWEEN 1 AND 100"),
+    )
+
+
+class ConversationTopic(Base):
+    __tablename__ = "conversation_topics"
+    id = Column(Text, primary_key=True)
+    name = Column(Text, nullable=False, unique=True)
+    description = Column(Text, nullable=False)
+    active = Column(Boolean, nullable=False, server_default=sa.true())
+    color = Column(Text, nullable=False, server_default="#4285F4")
+    source = Column(Text, nullable=False)
+    __table_args__ = (
+        CheckConstraint("color ~ '^#[0-9A-Fa-f]{6}$'", name="conversation_topic_color_check"),
+        CheckConstraint("length(name) BETWEEN 1 AND 80"),
+        CheckConstraint("length(description) BETWEEN 1 AND 500"),
+        CheckConstraint("source IN ('system', 'admin', 'model')"),
+        CheckConstraint("id <> 'other' OR (name = 'Other' AND active AND source = 'system')"),
+    )
+
+
+class ConversationTopicProgress(Base):
+    __tablename__ = "conversation_topic_progress"
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    status = Column(Text, nullable=False)
+    claim_token = Column(postgresql.UUID, nullable=False)
+    failure_streak = Column(Integer, nullable=False, server_default="0")
+    retry_not_before = Column(DateTime(timezone=True))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+    source_digest = Column(Text)
+    source_ids = Column(JSONB)
+    model = Column(Text)
+    catalog_revision = Column(BigInteger)
+    prompt_version = Column(Integer, nullable=False, server_default="1")
+    error = Column(Text)
+    __table_args__ = (
+        CheckConstraint("status IN ('claimed','dispatching','succeeded','retry','failed','too_large')"),
+        CheckConstraint("failure_streak >= 0"),
+        Index(
+            "conversation_topic_retry_idx",
+            "retry_not_before",
+            "updated_at",
+            postgresql_where=sa.text("status = 'retry'"),
+        ),
+    )
+
+
+class ConversationTopicAssignment(Base):
+    __tablename__ = "conversation_topic_assignments"
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    topic_id = Column(Text, ForeignKey("conversation_topics.id"), primary_key=True)

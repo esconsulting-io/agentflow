@@ -31,10 +31,6 @@ logger = get_logger()
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
-def _unmanaged_session_factory() -> AbstractAsyncContextManager[AsyncSession]:
-    raise RuntimeError("Managed tenant sessions are disabled")
-
-
 class TenantDatabase(Protocol):
     """Database surface owned by the tenant registry."""
 
@@ -166,9 +162,10 @@ class _TenantEntry:
     pending_leases: int = 0
     active_leases: int = 0
     disposed: bool = False
+    closed_by_shutdown: bool = False
+    report_checked_out: bool = False
     _checkout_lock: threading.Lock = field(default_factory=threading.Lock)
     _checked_out: int = 0
-    _checkout_started: dict[int, float] = field(default_factory=dict)
 
     @property
     def checked_out(self) -> int:
@@ -178,21 +175,16 @@ class _TenantEntry:
     def on_checkout(self, dbapi_connection, connection_record, connection_proxy) -> None:  # noqa: ARG002
         with self._checkout_lock:
             self._checked_out += 1
-            self._checkout_started[id(connection_record)] = time.monotonic()
             checked_out = self._checked_out
-        safe_increment("database.pool.checkout", include_tenant=False)
-        safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
+        if self.report_checked_out:
+            safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
 
     def on_checkin(self, dbapi_connection, connection_record) -> None:  # noqa: ARG002
-        now = time.monotonic()
         with self._checkout_lock:
-            started = self._checkout_started.pop(id(connection_record), None)
             self._checked_out = max(0, self._checked_out - 1)
             checked_out = self._checked_out
-        safe_increment("database.pool.checkin", include_tenant=False)
-        safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
-        if started is not None:
-            safe_histogram("database.pool.connection_hold_seconds", now - started, include_tenant=False)
+        if self.report_checked_out:
+            safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
 
 
 class _ManagedSessionFactory:
@@ -202,6 +194,23 @@ class _ManagedSessionFactory:
 
     def __call__(self) -> AbstractAsyncContextManager[AsyncSession]:
         return self._registry.session(self._entry)
+
+    @property
+    def admission_enabled(self) -> bool:
+        return self._registry.settings.enabled
+
+
+def sessions_are_admission_leases(database: object) -> bool:
+    """True when ``database`` admits every session through the managed registry.
+
+    With ``DB_TENANT_REGISTRY_ENABLED=true`` a session waits for admission for
+    at most ``DB_ADMISSION_TIMEOUT_SECONDS`` and then fails with
+    ``DatabaseBusyError``, so the time a caller holds one session is what other
+    waiters on the same tenant have to outlast. With the registry disabled
+    sessions come straight from the pool and no such wait exists.
+    """
+    factory = getattr(database, "async_session_factory", None)
+    return isinstance(factory, _ManagedSessionFactory) and factory.admission_enabled
 
 
 class TenantDatabaseRegistry:
@@ -319,26 +328,28 @@ class TenantDatabaseRegistry:
         return evicted
 
     def _build_entry(self, tenant_name: str, database: TenantDatabase) -> _TenantEntry:
-        raw_session_factory = database.async_session_factory if self.settings.enabled else _unmanaged_session_factory
+        raw_session_factory = database.async_session_factory
         entry = _TenantEntry(
             tenant_name=tenant_name,
             database=database,
             raw_session_factory=raw_session_factory,
             tenant_gate=_AdmissionGate(self.settings.tenant_admission_limit, "tenant"),
             last_used_at=time.monotonic(),
+            report_checked_out=self.settings.enabled,
         )
-        if self.settings.enabled:
-            database.install_session_factory(_ManagedSessionFactory(self, entry))
-            engine = database.engine
-            if engine is not None and hasattr(engine, "sync_engine"):
-                event.listen(engine.sync_engine.pool, "checkout", entry.on_checkout)
-                event.listen(engine.sync_engine.pool, "checkin", entry.on_checkin)
+        database.install_session_factory(_ManagedSessionFactory(self, entry))
+        engine = database.engine
+        if engine is not None and hasattr(engine, "sync_engine"):
+            event.listen(engine.sync_engine.pool, "checkout", entry.on_checkout)
+            event.listen(engine.sync_engine.pool, "checkin", entry.on_checkin)
         return entry
 
     @contextlib.asynccontextmanager
     async def session(self, entry: _TenantEntry) -> AsyncIterator[AsyncSession]:
         while True:
             async with self._lock:
+                if entry.closed_by_shutdown:
+                    raise RuntimeError("Tenant database registry is shutting down")
                 current_entry = self._entries.get(entry.tenant_name)
                 if current_entry is entry:
                     if self._draining or entry.disposed:
@@ -359,17 +370,18 @@ class TenantDatabaseRegistry:
         started = time.monotonic()
         deadline = started + self.settings.admission_timeout_seconds
         try:
-            await self._process_gate.acquire(self.settings.admission_timeout_seconds)
-            process_acquired = True
-            remaining = max(0.001, deadline - time.monotonic())
-            try:
-                await entry.tenant_gate.acquire(remaining)
-            except DatabaseBusyError as exc:
-                raise DatabaseBusyError(
-                    scope=exc.scope,
-                    retry_after_seconds=self.settings.retry_after_seconds,
-                ) from exc
-            tenant_acquired = True
+            if self.settings.enabled:
+                await self._process_gate.acquire(self.settings.admission_timeout_seconds)
+                process_acquired = True
+                remaining = max(0.001, deadline - time.monotonic())
+                try:
+                    await entry.tenant_gate.acquire(remaining)
+                except DatabaseBusyError as exc:
+                    raise DatabaseBusyError(
+                        scope=exc.scope,
+                        retry_after_seconds=self.settings.retry_after_seconds,
+                    ) from exc
+                tenant_acquired = True
             async with self._lock:
                 entry.pending_leases -= 1
                 pending_lease_registered = False
@@ -483,8 +495,11 @@ class TenantDatabaseRegistry:
             async with self._lock:
                 pending_leases = sum(entry.pending_leases for entry in self._entries.values())
                 active_leases = sum(entry.active_leases for entry in self._entries.values())
+                checked_out = sum(entry.checked_out for entry in self._entries.values())
                 creating = len(self._creating)
-            if (pending_leases == 0 and active_leases == 0 and creating == 0) or time.monotonic() >= deadline:
+            if (
+                pending_leases == 0 and active_leases == 0 and checked_out == 0 and creating == 0
+            ) or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 
@@ -492,15 +507,17 @@ class TenantDatabaseRegistry:
             entries = list(self._entries.values())
             creation_tasks = [task for task in self._creation_tasks if not task.done()]
             for entry in entries:
+                entry.closed_by_shutdown = True
                 self._remove_entry_locked(entry)
             self._reaper_task = None
-        if pending_leases or active_leases or creating:
+        if pending_leases or active_leases or checked_out or creating:
             logger.warning(
                 "Tenant database registry shutdown drain timed out",
                 event="database.registry.shutdown_timeout",
                 data={
                     "pending_leases": pending_leases,
                     "active_leases": active_leases,
+                    "checked_out_connections": checked_out,
                     "initializations_in_progress": creating,
                 },
             )

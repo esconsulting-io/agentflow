@@ -94,11 +94,8 @@ from framework.billing.bedrock_billing_dimensions import (
     bedrock_billing_dimensions,
     bedrock_pricing_model_id,
 )
-from framework.billing.bedrock_price_list import (
-    AWS_BEDROCK_RATE_CARD_SOURCE,
-    is_exact_bedrock_source_version,
-)
 from framework.billing.budget_reservation_release import BUDGET_RESERVATION_METADATA_KEY
+from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.execution_charges import (
     BillableLineItem,
     ExecutionCharge,
@@ -106,8 +103,13 @@ from framework.billing.execution_charges import (
     canonical_decimal,
     request_ceiling_charge,
 )
+from framework.billing.extension_model_pricing_authority import (
+    ExtensionModelPricingNotEffectiveError,
+    ExtensionModelPricingProvenanceMismatchError,
+    build_extension_model_spec_rate_card,
+    select_extension_model_pricing_authority,
+)
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.openrouter_exact_receipt_adapter import install_openrouter_exact_receipt_adapter
 from framework.billing.pricing import (
     CacheBucket,
@@ -128,9 +130,7 @@ from framework.billing.provider_rate_cards import (
     ProviderRateCardMissingEntryError,
     ProviderRateCardModelResolutionError,
     ProviderRateCardPricingError,
-    ProviderRateEntry,
     canonical_provider_rate_card_model_id,
-    get_effective_rate_card,
     price_provider_rate_card,
 )
 from framework.billing.provider_receipts import (
@@ -177,6 +177,7 @@ from framework.llm.http_client import (
     install_shared_http_client,
     install_shared_responses_client,
 )
+from framework.llm.message_content import prepare_message_content
 from framework.llm.model_registry import (
     DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
@@ -185,16 +186,13 @@ from framework.llm.model_registry import (
     encode_openrouter_reasoning,
     encode_openrouter_reasoning_visibility,
     get_canonical_model_id,
-    get_code_catalog_digest,
-    get_code_catalog_metadata,
-    get_code_model_spec,
     get_model_context_window,
     get_model_provider,
     get_model_spec,
     map_text_verbosity_for_model,
     normalize_temperature_for_model,
     resolve_reasoning,
-    supports_json_schema_response_format,
+    validate_model_response_format,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import to_responses_text_format
@@ -202,7 +200,6 @@ from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
 from framework.llm.usage_helpers import (
     embedding_input_pricing,
-    rerank_input_pricing,
     usage_details,
     usage_field,
     usage_int,
@@ -241,6 +238,7 @@ from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_
 from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
     cached_tenant_litellm_credentials,
+    get_tenant_llm_service,
     resolve_tenant_litellm_credentials,
     resolve_tenant_model,
     store_tenant_litellm_credentials,
@@ -426,6 +424,7 @@ class ResponseMetadata(TypedDict, total=False):
     _provider_cost_receipt: ProviderCostReceipt
     _provider_generation_id: str
     _provider_request_id: str
+    _provider_response_metadata: dict[str, str]
     _provider_credential_reference: str
     _provider_credential_version_id: str
     _responses_terminal: dict[str, Any]
@@ -922,6 +921,9 @@ def _public_text_protocol_hold_start(text: str, enabled_tool_names: set[str]) ->
     return max(min(hold_starts), tail_start)
 
 
+_INTERNAL_EMPTY_MESSAGE_PREFIX = "[System: Empty message content sanitised"
+
+
 def _assert_public_text_delta(
     text: str,
     *,
@@ -930,6 +932,11 @@ def _assert_public_text_delta(
     operation: str,
     event: Any | None = None,
 ) -> None:
+    if _INTERNAL_EMPTY_MESSAGE_PREFIX in text:
+        raise LLMProtocolError(
+            "LLM provider returned an internal empty-message placeholder as public assistant text; "
+            f"model={model!r}, operation={operation!r}"
+        )
     leaked_target = _extract_tool_call_protocol_target(text, enabled_tool_names)
     if not leaked_target:
         return
@@ -953,7 +960,7 @@ def _assert_public_text_delta(
 
 
 class _PublicTextProtocolGate:
-    """Validate streamed public text before releasing text that could form leaked tool protocol."""
+    """Reject internal provider protocol before releasing streamed public text."""
 
     def __init__(self, *, enabled_tool_names: set[str], model: str, operation: str) -> None:
         self._enabled_tool_names = enabled_tool_names
@@ -962,8 +969,6 @@ class _PublicTextProtocolGate:
         self._pending = ""
 
     def push(self, text: str, *, event: Any | None = None) -> str:
-        if not self._enabled_tool_names:
-            return text
         candidate = f"{self._pending}{text}"
         _assert_public_text_delta(
             candidate,
@@ -972,7 +977,13 @@ class _PublicTextProtocolGate:
             operation=self._operation,
             event=event,
         )
-        hold_start = _public_text_protocol_hold_start(candidate, self._enabled_tool_names)
+        hold_start = (
+            _public_text_protocol_hold_start(candidate, self._enabled_tool_names) if self._enabled_tool_names else None
+        )
+        partial_length = _partial_marker_suffix_length(candidate, _INTERNAL_EMPTY_MESSAGE_PREFIX)
+        if partial_length:
+            marker_start = len(candidate) - partial_length
+            hold_start = marker_start if hold_start is None else min(hold_start, marker_start)
         if hold_start is None:
             self._pending = ""
             return candidate
@@ -990,10 +1001,15 @@ class _PublicTextProtocolGate:
     def flush(self) -> str:
         released = self._pending
         self._pending = ""
+        if released.startswith("[System: Empty"):
+            raise LLMProtocolError(
+                "LLM provider ended with an incomplete internal empty-message placeholder; "
+                f"model={self._model!r}, operation={self._operation!r}"
+            )
         return released
 
 
-def _thinking_tag_partial_suffix_length(text: str, tag: str) -> int:
+def _partial_marker_suffix_length(text: str, tag: str) -> int:
     max_suffix_length = min(len(tag) - 1, len(text))
     for suffix_length in range(max_suffix_length, 0, -1):
         if text.endswith(tag[:suffix_length]):
@@ -1065,6 +1081,16 @@ def _json_safe_provider_usage(value: Any) -> Any | None:
 def _provider_usage_metadata(value: Any) -> dict[str, Any]:
     usage = _json_safe_provider_usage(value)
     return {"provider_usage": usage} if usage is not None else {}
+
+
+def _provider_response_metadata(response: Any) -> dict[str, str]:
+    """Keep observed response identity separate from canonical billing model names."""
+    metadata: dict[str, str] = {}
+    for response_field in ("model", "id"):
+        value = usage_field(response, response_field)
+        if isinstance(value, str) and value:
+            metadata[f"provider_response_{response_field}"] = value
+    return metadata
 
 
 # Large enough that no real provider request is truncated, while still bounding
@@ -1143,7 +1169,7 @@ class _ThinkingTagSplitter:
             if self._inside_thinking:
                 close_index = candidate.find(self._CLOSE_TAG, cursor)
                 if close_index < 0:
-                    keep = _thinking_tag_partial_suffix_length(candidate[cursor:], self._CLOSE_TAG)
+                    keep = _partial_marker_suffix_length(candidate[cursor:], self._CLOSE_TAG)
                     emit_end = len(candidate) - keep
                     if emit_end > cursor:
                         reasoning_parts.append(candidate[cursor:emit_end])
@@ -1156,7 +1182,7 @@ class _ThinkingTagSplitter:
 
             open_index = candidate.find(self._OPEN_TAG, cursor)
             if open_index < 0:
-                keep = _thinking_tag_partial_suffix_length(candidate[cursor:], self._OPEN_TAG)
+                keep = _partial_marker_suffix_length(candidate[cursor:], self._OPEN_TAG)
                 emit_end = len(candidate) - keep
                 if emit_end > cursor:
                     public_parts.append(candidate[cursor:emit_end])
@@ -1452,6 +1478,10 @@ class _ManagedStream:
                     maybe_awaitable = self._on_unstarted_close()
                     if inspect.isawaitable(maybe_awaitable):
                         await maybe_awaitable
+                except OperationCancelled:
+                    # The metrics iterator transfers provider accounting to its
+                    # finalizer before propagating cooperative cancellation.
+                    pass
                 except Exception as exc:  # noqa: BLE001 - cleanup must continue.
                     logger.error(
                         f"Failed to run unstarted LLM stream cleanup callback: {exc}",
@@ -1691,7 +1721,7 @@ class _BudgetReservationBundle:
 class ProviderChargePlan:
     """Immutable billing identity and optional captured provider rate card."""
 
-    installation_id: str
+    installation_id: str | None
     billing_scope_id: str
     credential_version_id: str
     provider: str
@@ -1710,83 +1740,25 @@ class ProviderChargePlan:
     # of its own to price them against, so the conservative bound is the only
     # honest answer. Chat dispatch always passes its resolved TTL explicitly.
     requested_cache_write_ttl: str = "1h"
+    pricing_authority: Literal["provider_rate_card", "extension_model_spec"] = "provider_rate_card"
+    extension_pricing_digest: str | None = None
+    requires_price_snapshot: bool = False
 
     @property
     def rate_card_id(self) -> str | None:
         return self.rate_card.rate_card_id if self.rate_card is not None else None
 
 
-def _agentflow_execution_installation_id() -> str:
-    if config_settings.AGENTFLOW_INSTALLATION_ID:
-        return config_settings.AGENTFLOW_INSTALLATION_ID
-    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled():
-        return "local-development"
-    raise RuntimeError(
-        "AGENTFLOW_INSTALLATION_ID is required to attribute provider execution spend outside local development."
-    )
-
-
 def require_provider_execution_accounting(*, enabled: bool, tenant_id: str | None) -> None:
     """Reject paid production dispatches that cannot own durable execution spend."""
-    local_compatibility = (
-        not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled()
-    )
-    if local_compatibility:
-        return
     if not enabled:
-        raise LLMUsageAccountingError(
-            "Provider execution spend accounting cannot be disabled outside local development"
-        )
+        raise LLMUsageAccountingError("Provider execution spend accounting cannot be disabled")
     if not isinstance(tenant_id, str) or not tenant_id:
-        raise LLMUsageAccountingError("Paid provider execution requires a tenant_id outside local development")
+        raise LLMUsageAccountingError("Paid provider execution requires a tenant_id")
+    from framework.database.connection import get_current_tenant, validate_tenant_name
 
-
-def _local_development_rate_card(
-    *,
-    model: str,
-    provider: str,
-    operation: str,
-    effective_at: datetime,
-) -> ProviderRateCard:
-    """Snapshot local adapter pricing into an immutable, local-only card."""
-    canonical_model = get_canonical_model_id(model) or model
-    source_version = get_pricing_version()
-    if operation == "chat_completion":
-        spec = get_model_spec(canonical_model)
-        if spec is None or spec.cost_per_1k_tokens is None:
-            raise ModelPricingMissingError(model)
-        entries = model_spec_rate_card_entries(model=canonical_model, spec=spec)
-    else:
-        pricing = (
-            embedding_input_pricing(canonical_model)
-            if operation == "embedding"
-            else rerank_input_pricing(canonical_model)
-        )
-        if pricing is None:
-            raise ModelPricingMissingError(model)
-        source_version = pricing["pricing_version"]
-        meter = "input_tokens" if pricing["basis"] == "token" else "search_queries"
-        entries = (
-            ProviderRateEntry(
-                model=canonical_model,
-                operation=operation,
-                meter=meter,
-                unit="token" if pricing["basis"] == "token" else "query",
-                unit_size=Decimal(1),
-                unit_price=pricing["rate"],
-                dimensions={"service_tier": "default"},
-            ),
-        )
-    return ProviderRateCard(
-        rate_card_id=f"local-development:{source_version}:{provider}:{canonical_model}:{operation}",
-        billing_scope_id=None,
-        provider=provider,
-        source="local-development-compatibility",
-        source_version=source_version,
-        currency="USD",
-        effective_from=effective_at,
-        entries=entries,
-    )
+    if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() not in (None, tenant_id):
+        raise LLMUsageAccountingError("Provider accounting tenant differs from the active tenant context")
 
 
 def _preflight_provider_rate_card(
@@ -1795,6 +1767,7 @@ def _preflight_provider_rate_card(
     model: str,
     operation: str,
     request_dimensions: Mapping[str, str],
+    preserve_exact_bedrock_model: bool = False,
 ) -> dict[str, str]:
     """Prove every meter that must be exactly priceable is, before dispatch.
 
@@ -1808,7 +1781,7 @@ def _preflight_provider_rate_card(
     """
     priced_model = (
         bedrock_pricing_model_id(model)
-        if get_model_provider(model, default=None) == BEDROCK_PROVIDER_ID
+        if get_model_provider(model, default=None) == BEDROCK_PROVIDER_ID and not preserve_exact_bedrock_model
         else get_canonical_model_id(model) or model
     )
     operation_entries = rate_card.entries_for_model_operation(priced_model, operation)
@@ -1902,25 +1875,11 @@ def _preflight_provider_rate_card(
     return resolved_dimensions
 
 
-def _code_catalog_rate_card(*, model: str, provider: str) -> ProviderRateCard:
-    canonical_model = get_canonical_model_id(model) or model
+def _code_catalog_rate_card(*, model: str, provider: str, operation: str = "chat_completion") -> ProviderRateCard:
     try:
-        spec = get_code_model_spec(canonical_model)
-        pricing_model = bedrock_pricing_model_id(model) if provider == BEDROCK_PROVIDER_ID else canonical_model
-        entries = model_spec_rate_card_entries(model=pricing_model, spec=spec)
+        return code_catalog_rate_card(model=model, provider=provider, operation=operation)
     except (KeyError, ProviderRateCardPricingError) as exc:
         raise ModelPricingMissingError(model) from exc
-    catalog_version = get_code_catalog_digest()
-    return ProviderRateCard(
-        rate_card_id=f"code-catalog:{catalog_version}:{canonical_model}:chat_completion",
-        billing_scope_id=None,
-        provider=provider,
-        source="code_model_catalog",
-        source_version=catalog_version,
-        currency="USD",
-        effective_from=datetime.fromisoformat(get_code_catalog_metadata()["captured_at"]).replace(tzinfo=timezone.utc),
-        entries=entries,
-    )
 
 
 async def capture_provider_charge_plan(
@@ -1931,20 +1890,11 @@ async def capture_provider_charge_plan(
     effective_at: datetime,
     request_dimensions: Mapping[str, str] | None = None,
     requested_cache_write_ttl: str = "1h",
+    tenant_id: str | None = None,
 ) -> ProviderChargePlan:
     """Capture the immutable rate schedule in effect before provider dispatch."""
-    local_compatibility = (
-        not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled()
-    )
-    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not local_compatibility:
-        raise LLMUsageAccountingError(
-            "AGENTFLOW_CONTROL_DATABASE_URL is required for provider execution spend outside local development"
-        )
     billing_scope_id = getattr(credentials, "billing_scope_id", None)
     credential_version_id = getattr(credentials, "credential_version_id", None)
-    if local_compatibility and billing_scope_id is None and credential_version_id is None:
-        billing_scope_id = "local-development"
-        credential_version_id = "local-development"
     if not isinstance(billing_scope_id, str) or not billing_scope_id:
         raise LLMUsageAccountingError("Resolved provider credentials omitted billing_scope_id")
     if not isinstance(credential_version_id, str) or not credential_version_id:
@@ -1958,62 +1908,74 @@ async def capture_provider_charge_plan(
     if any(type(key) is not str or type(value) is not str or not key or not value for key, value in dimensions.items()):
         raise ValueError("Provider charge plan dimensions must be non-empty strings")
 
-    rate_card = None
-    catalog_pricing = (
-        operation == "chat_completion"
-        and (
-            getattr(credentials, "pricing_authorization", None) == "standard_list"
-            or (
-                getattr(credentials, "pricing_authorization", None) == "scope_bound"
-                and getattr(credentials, "billing_scope_kind", None) == "platform"
-                and config_settings.platform_provider_defaults_to_code_prices(provider)
-            )
-        )
-        and not requires_exact_provider_cost_receipt(model)
-    )
-    if catalog_pricing:
-        # Standard list prices are code-owned. The immutable in-memory schedule
-        # is copied into attempt evidence; it is not a control-DB rate-card row.
-        rate_card = _code_catalog_rate_card(model=model, provider=provider)
-    elif config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not requires_exact_provider_cost_receipt(model):
-        rate_card = await get_effective_rate_card(
-            provider=provider,
-            billing_scope_id=billing_scope_id,
-            effective_at=effective_at,
-        )
-        if rate_card is None:
-            raise ModelPricingMissingError(model)
-    elif not requires_exact_provider_cost_receipt(model):
-        rate_card = _local_development_rate_card(
-            model=model,
-            provider=provider,
+    canonical_model = get_canonical_model_id(model) or model
+    try:
+        extension_selection = select_extension_model_pricing_authority(
+            model_id=canonical_model,
             operation=operation,
             effective_at=effective_at,
         )
-    if rate_card is not None:
-        if (
-            provider == BEDROCK_PROVIDER_ID
-            and not catalog_pricing
-            and (
-                rate_card.source != AWS_BEDROCK_RATE_CARD_SOURCE
-                or not is_exact_bedrock_source_version(rate_card.source_version)
+    except ExtensionModelPricingNotEffectiveError as exc:
+        raise ModelPricingMissingError(model) from exc
+    extension_provenance = extension_selection.provenance if extension_selection is not None else None
+    extension_owned_bedrock_pricing = extension_selection is not None
+    use_extension_pricing = extension_selection is not None and extension_selection.authority == "extension_model_spec"
+    rate_card = None
+    if extension_owned_bedrock_pricing:
+        if not tenant_id:
+            raise LLMUsageAccountingError("Extension-owned Bedrock dispatch requires a tenant_id")
+        credential_mode = getattr(credentials, "billing_scope_kind", None)
+        if credential_mode not in {"platform", "byo"}:
+            raise LLMUsageAccountingError("Extension-owned Bedrock dispatch requires an exact credential mode")
+        # This control-plane probe proves that the exact inference profile is
+        # active and visible to the same credential version that will pay for
+        # the request. It is deliberately not described as InvokeModel
+        # authorization: AWS evaluates that separate permission only when the
+        # runtime request is made.
+        try:
+            accessible_ids = await get_tenant_llm_service().get_bedrock_accessible_model_ids(
+                tenant_id,
+                model_ids=[canonical_model],
+                credential_mode=credential_mode,
+                resolved_credentials=credentials,
             )
-        ):
+        except Exception as exc:
+            raise LLMUsageAccountingError(
+                f"Exact Bedrock inference-profile discovery could not be verified for {canonical_model!r}"
+            ) from exc
+        if canonical_model not in accessible_ids:
+            raise LLMUsageAccountingError(
+                f"Exact Bedrock inference profile is not active or visible for {canonical_model!r}"
+            )
+    if use_extension_pricing:
+        try:
+            rate_card = build_extension_model_spec_rate_card(
+                model_id=canonical_model,
+                operation=operation,
+                provenance=extension_provenance,
+            )
+        except ExtensionModelPricingProvenanceMismatchError as exc:
+            raise ModelPricingMissingError(model) from exc
+        if rate_card is None:
             raise ModelPricingMissingError(model)
+    elif not requires_exact_provider_cost_receipt(model):
+        rate_card = _code_catalog_rate_card(model=model, provider=provider, operation=operation)
+    if rate_card is not None:
         dimensions = _preflight_provider_rate_card(
             rate_card=rate_card,
             model=model,
             operation=operation,
             request_dimensions=dimensions,
+            preserve_exact_bedrock_model=use_extension_pricing,
         )
-    if provider == BEDROCK_PROVIDER_ID:
+    if provider == BEDROCK_PROVIDER_ID and operation == "chat_completion":
         if rate_card is None:
             raise ModelPricingMissingError(model)
         dispatch_spec = get_model_spec(model)
         if dispatch_spec is None:
             raise ModelPricingMissingError(model)
         try:
-            priced_model = bedrock_pricing_model_id(model)
+            priced_model = canonical_model if use_extension_pricing else bedrock_pricing_model_id(model)
             standard_dimensions = {**dimensions, "long_context_tier": "standard"}
             required_meters = [
                 ("input_tokens", standard_dimensions),
@@ -2035,8 +1997,8 @@ async def capture_provider_charge_plan(
         except (KeyError, BedrockBillingDimensionError, ProviderRateCardPricingError) as exc:
             raise ModelPricingMissingError(model) from exc
 
-    return ProviderChargePlan(
-        installation_id=_agentflow_execution_installation_id(),
+    charge_plan = ProviderChargePlan(
+        installation_id=None,
         billing_scope_id=billing_scope_id,
         credential_version_id=credential_version_id,
         provider=provider,
@@ -2045,7 +2007,11 @@ async def capture_provider_charge_plan(
         request_dimensions=dimensions,
         rate_card=rate_card,
         requested_cache_write_ttl=requested_cache_write_ttl,
+        pricing_authority="extension_model_spec" if use_extension_pricing else "provider_rate_card",
+        extension_pricing_digest=(extension_provenance.content_digest if use_extension_pricing else None),
+        requires_price_snapshot=extension_owned_bedrock_pricing,
     )
+    return charge_plan
 
 
 def _provider_request_rate_dimensions(
@@ -2229,6 +2195,8 @@ async def _recorded_monthly_usage_spends(tenant_id: str | None, user_id: str | N
 
     from framework.database.connection import get_current_tenant, tenant_context
 
+    if get_current_tenant() not in (None, tenant_id):
+        raise LLMUsageAccountingError("Usage tenant differs from the active tenant context")
     try:
         async with _accounting_db_semaphore(tenant_id):
             if get_current_tenant() == tenant_id:
@@ -2914,9 +2882,8 @@ async def _scoped_budget_cap(
     ``current_tenant_id`` ContextVar), while the DB read goes through
     :func:`framework.database.connection.get_database`, which keys on the
     sibling ``_current_tenant`` ContextVar. Auth middleware sets both together;
-    some background workers and ingestion flows only set one. When they diverge
-    we temporarily scope the read to ``tenant_id`` so configured caps are still
-    enforced instead of being read from the wrong tenant database.
+    background callers may supply their explicit tenant without request context.
+    A conflicting bound tenant is rejected before any database access.
     """
     # Import locally to avoid a module-load cycle: the config services import
     # from framework.database.connection, which (indirectly, via lifespan
@@ -2924,6 +2891,8 @@ async def _scoped_budget_cap(
     from framework.database.connection import get_current_tenant, tenant_context
 
     db_tenant = get_current_tenant()
+    if db_tenant is not None and db_tenant != tenant_id:
+        raise LLMUsageAccountingError("Budget tenant differs from the active tenant context")
     if db_tenant == tenant_id:
         return Decimal(str(await read_cap()))
     logger.warning(
@@ -3170,6 +3139,8 @@ def _rate_card_accounting_model_name(
         # Use the captured provider, not registry inference from response text.
         qualified_model = model if "/" in model else f"bedrock/{model}"
         candidate = bedrock_pricing_model_id(qualified_model)
+        if charge_plan.pricing_authority == "extension_model_spec":
+            candidate = get_canonical_model_id(qualified_model) or qualified_model
     try:
         return canonical_provider_rate_card_model_id(
             rate_card=charge_plan.rate_card,
@@ -3220,12 +3191,7 @@ def _require_rate_card_provider_usage(
     charge_plan: ProviderChargePlan | None,
     receipt: ProviderCostReceipt | None,
 ) -> None:
-    if (
-        receipt is not None
-        or charge_plan is None
-        or charge_plan.rate_card is None
-        or not config_settings.AGENTFLOW_CONTROL_DATABASE_URL
-    ):
+    if receipt is not None or charge_plan is None or charge_plan.rate_card is None:
         return
     input_count = usage_field(usage, "prompt_tokens")
     if input_count is None:
@@ -4149,7 +4115,6 @@ async def record_llm_usage_event(
         if not isinstance(execution_charge, ExecutionCharge):
             raise LLMUsageAccountingError("Billable LLM usage requires a complete ExecutionCharge")
         identities = {
-            "installation_id": installation_id,
             "billing_scope_id": billing_scope_id,
             "credential_version_id": credential_version_id,
         }
@@ -4164,6 +4129,33 @@ async def record_llm_usage_event(
             raise ValueError("record_llm_usage payload 'total_cost_usd' must be numeric") from exc
         if execution_charge.total != recorded_total:
             raise LLMUsageAccountingError("ExecutionCharge total must equal total_cost_usd")
+        if (
+            captured_snapshot is not None
+            and captured_snapshot.conservative
+            and execution_charge.total > captured_snapshot.ceiling_usd
+        ):
+            overage = execution_charge.total - captured_snapshot.ceiling_usd
+            pricing_basis = {
+                **(pricing_basis or {}),
+                "price_snapshot_ceiling_breached": True,
+                "price_snapshot_ceiling_usd": canonical_decimal(captured_snapshot.ceiling_usd),
+                "price_snapshot_actual_usd": canonical_decimal(execution_charge.total),
+                "price_snapshot_ceiling_overage_usd": canonical_decimal(overage),
+            }
+            logger.error(
+                "Provider execution charge exceeded its immutable pre-dispatch price ceiling; "
+                "recording the exact charge with breach evidence",
+                event="llm.cost_accounting.price_snapshot_ceiling_breached",
+                data={
+                    "tenant_id": tenant_id,
+                    "usage_event_key": usage_event_key,
+                    "model": model,
+                    "price_snapshot_digest": captured_snapshot.digest,
+                    "ceiling_usd": canonical_decimal(captured_snapshot.ceiling_usd),
+                    "actual_usd": canonical_decimal(execution_charge.total),
+                    "overage_usd": canonical_decimal(overage),
+                },
+            )
         if execution_charge.source == "rate_card" or (
             execution_charge.source == "estimated_ceiling" and rate_card_id is not None
         ):
@@ -4359,6 +4351,7 @@ async def arm_provider_dispatch_accounting(
 ) -> ProviderDispatchAttempt | None:
     if tenant_id is None:
         raise BudgetEnforcementUnavailable("Redis admission requires a tenant before provider dispatch")
+    require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
     principal = get_auth_principal()
     if principal is not None and principal.tenant_name != tenant_id:
         raise LLMUsageAccountingError("Provider dispatch tenant does not match the authenticated principal")
@@ -4387,29 +4380,31 @@ async def arm_provider_dispatch_accounting(
         event="chat_budget_admission_started",
         data=budget_log_data,
     )
-    from framework.budget.funder_admission import log_unenforced_budget
     from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_runtime import load_runtime_fence, recover_runtime_authority, runtime_authority
-    from framework.database.connection import get_async_session
+    from framework.budget.funder_first_use import ensure_runtime_fence
+    from framework.budget.funder_runtime import recover_runtime_authority, runtime_authority
+    from framework.database.connection import get_async_session, tenant_context
 
     try:
         admission_authority = runtime_authority() if enforce_budget else await recover_runtime_authority()
         if funding.context is None:
             raise AuthorityUnavailable("Redis admission requires a trusted funding context")
-        admission_fence = await load_runtime_fence(
-            get_async_session, context=funding.context, instant=funding.captured_at
-        )
-    except AuthorityUnavailable as exc:
-        if enforce_budget:
-            logger.warning(
-                "Provider budget admission blocked",
-                event="chat_budget_admission_blocked",
-                data={**budget_log_data, "reason": str(exc)},
+        async with tenant_context(tenant_id):
+            admission_fence = await ensure_runtime_fence(
+                get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
             )
-            raise BudgetEnforcementUnavailable(str(exc)) from exc
-        log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
+    except AuthorityUnavailable as exc:
+        # The rollout switch controls caps, not durable accounting. Without
+        # enrollment an uncertain provider outcome cannot retain a hold and
+        # would hard-stop recovery of every paid operation in this pool.
+        logger.warning(
+            "Provider budget admission blocked",
+            event="chat_budget_admission_blocked",
+            data={**budget_log_data, "reason": str(exc)},
+        )
+        raise BudgetEnforcementUnavailable(str(exc)) from exc
     reservations = _budget_reservation_identities(budget_reservations)
-    if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and charge_plan is None:
+    if charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
     canonical_model = get_canonical_model_id(model) or model
     canonical_requested_model = (
@@ -4419,17 +4414,46 @@ async def arm_provider_dispatch_accounting(
     )
     canonical_resolved_model = get_canonical_model_id(resolved_model_name or model) or resolved_model_name or model
     provider = charge_plan.provider if charge_plan is not None else get_model_provider(canonical_model)
-    billing_scope_id = charge_plan.billing_scope_id if charge_plan is not None else "local-development"
-    credential_version_id = charge_plan.credential_version_id if charge_plan is not None else "local-development"
+    billing_scope_id = charge_plan.billing_scope_id
+    credential_version_id = charge_plan.credential_version_id
     reservation_ceiling = _budget_reservation_ceiling(budget_reservations)
-    if price_snapshot is None and operation == "chat_completion" and requires_exact_provider_cost_receipt(model):
+    if charge_plan is not None and charge_plan.requires_price_snapshot:
+        if charge_plan.rate_card is None:
+            raise LLMUsageAccountingError("Extension-priced Bedrock dispatch requires a captured rate schedule")
+        if price_snapshot is None:
+            price_snapshot = snapshot_provider_rate_card(
+                rate_card=charge_plan.rate_card,
+                model_name=canonical_model,
+                operation=charge_plan.operation,
+                request_dimensions=charge_plan.request_dimensions,
+                ceiling_usd=Decimal(0),
+                conservative=False,
+                preserve_exact_bedrock_model=charge_plan.pricing_authority == "extension_model_spec",
+            )
+        if (
+            price_snapshot.source_reference != charge_plan.rate_card.rate_card_id
+            or price_snapshot.source_digest != charge_plan.rate_card.digest
+            or price_snapshot.source_version != charge_plan.rate_card.source_version
+            or price_snapshot.source_effective_at != charge_plan.rate_card.effective_from
+            or price_snapshot.request_dimensions != charge_plan.request_dimensions
+        ):
+            raise LLMUsageAccountingError("Attempt price snapshot does not match the captured charge plan")
+        if charge_plan.pricing_authority == "extension_model_spec" and (
+            charge_plan.extension_pricing_digest is None
+            or price_snapshot.source_reference != f"extension-model-spec:{charge_plan.extension_pricing_digest}"
+        ):
+            raise LLMUsageAccountingError("Attempt price snapshot does not match extension pricing provenance")
+    # A Responses API turn is priced as a chat completion (as for OpenAI's
+    # captured plan), so key off the charge plan's operation, not the transport.
+    priced_operation = charge_plan.operation if charge_plan is not None else operation
+    if price_snapshot is None and priced_operation == "chat_completion" and requires_exact_provider_cost_receipt(model):
         # Published catalog prices estimate the hold only. Keep the charge plan
         # receipt-authoritative: actual settlement still requires the provider's
         # receipt, including when it exceeds this request-sized estimate.
         price_snapshot = snapshot_provider_rate_card(
             rate_card=_code_catalog_rate_card(model=model, provider=provider),
             model_name=canonical_model,
-            operation=operation,
+            operation=priced_operation,
             request_dimensions=charge_plan.request_dimensions if charge_plan is not None else {},
             ceiling_usd=Decimal(0),
             conservative=False,
@@ -4453,55 +4477,53 @@ async def arm_provider_dispatch_accounting(
     ):
         raise LLMUsageAccountingError("Attempt price snapshot identity does not match provider dispatch")
     reservation_estimate = None
-    if admission_fence is not None:
-        from framework.billing.request_price_ceiling import price_request_reservation, request_output_limit
-        from framework.budget.funder_authority import AuthorityUnavailable
+    if price_snapshot is None:
+        raise LLMUsageAccountingError("Provider dispatch requires captured reservation prices")
+    from framework.billing.request_price_ceiling import price_request_reservation, request_output_limit
+    from framework.budget.funder_authority import AuthorityUnavailable
 
-        try:
-            if price_snapshot is None:
-                raise AuthorityUnavailable("Redis admission requires captured request prices")
-            params = request_params if request_params is not None else {}
-            input_tokens = None
-            if price_snapshot.operation == "chat_completion":
-                messages = params.get("messages")
-                if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
-                    raise AuthorityUnavailable("Chat admission requires the assembled request messages")
-                try:
-                    # Count after request assembly/compaction, off the event loop.
-                    # Image estimates must never fetch user URLs during admission.
-                    input_tokens = await asyncio.to_thread(
-                        _litellm_any.token_counter,
-                        model=canonical_model,
-                        messages=messages,
-                        tools=params.get("tools"),
-                        tool_choice=params.get("tool_choice"),
-                        use_default_image_token_count=True,
-                    )
-                except Exception as exc:
-                    raise AuthorityUnavailable("Chat admission could not estimate request input tokens") from exc
-                reservation_estimate = {
-                    "input_tokens": input_tokens,
-                    "output_tokens": request_output_limit(params),
-                }
-            # Always reprice the actual request; an earlier snapshot/hold is not
-            # permission to reuse a different request's estimate.
-            price_snapshot = price_request_reservation(
-                price_snapshot,
-                context_window=get_model_context_window(canonical_model),
-                request_params=params,
-                input_tokens=input_tokens,
-            )
-            reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
-        except AuthorityUnavailable as exc:
-            if enforce_budget:
-                logger.warning(
-                    "Provider budget admission blocked",
-                    event="chat_budget_admission_blocked",
-                    data={**budget_log_data, "reason": str(exc)},
+    try:
+        params = request_params if request_params is not None else {}
+        input_tokens = None
+        if price_snapshot.operation == "chat_completion":
+            messages = params.get("messages")
+            if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
+                raise AuthorityUnavailable("Chat admission requires the assembled request messages")
+            try:
+                # Count after request assembly/compaction, off the event loop.
+                # Image estimates must never fetch user URLs during admission.
+                input_tokens = await asyncio.to_thread(
+                    _litellm_any.token_counter,
+                    model=canonical_model,
+                    messages=messages,
+                    tools=params.get("tools"),
+                    tool_choice=params.get("tool_choice"),
+                    use_default_image_token_count=True,
                 )
-                raise BudgetEnforcementUnavailable(str(exc)) from exc
-            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
-            admission_fence = None
+            except Exception as exc:
+                raise AuthorityUnavailable("Chat admission could not estimate request input tokens") from exc
+            reservation_estimate = {
+                "input_tokens": input_tokens,
+                "output_tokens": request_output_limit(params),
+            }
+        # Always reprice the actual request; an earlier snapshot/hold is not
+        # permission to reuse a different request's estimate.
+        price_snapshot = price_request_reservation(
+            price_snapshot,
+            context_window=get_model_context_window(canonical_model),
+            request_params=params,
+            input_tokens=input_tokens,
+        )
+        reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
+    except AuthorityUnavailable as exc:
+        if admission_fence is not None:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "reason": str(exc)},
+            )
+            raise BudgetEnforcementUnavailable(str(exc)) from exc
+        raise LLMUsageAccountingError("Provider dispatch could not capture a spending estimate") from exc
     release_payload = (
         {
             "usage_event_key": usage_event_key,
@@ -4526,9 +4548,7 @@ async def arm_provider_dispatch_accounting(
             "resolved_model_name": canonical_resolved_model,
             "operation": operation,
             "pricing_operation": charge_plan.operation if charge_plan is not None else operation,
-            "installation_id": (
-                charge_plan.installation_id if charge_plan is not None else _agentflow_execution_installation_id()
-            ),
+            "installation_id": charge_plan.installation_id,
             "billing_scope_id": billing_scope_id,
             "credential_version_id": credential_version_id,
             "principal_type": get_usage_principal_type(),
@@ -4545,19 +4565,19 @@ async def arm_provider_dispatch_accounting(
     if admission_fence is not None:
         from framework.budget.funder_admission import admit_prepared_attempt
         from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-        from framework.database.connection import get_async_session
 
         if attempt is None or admission_authority is None:
             raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
         try:
-            if enforce_budget:
-                redis_reservation_recorded = await admit_prepared_attempt(
-                    get_async_session, admission_authority, attempt, admission_fence
-                )
-            else:
-                redis_reservation_recorded = await admit_prepared_attempt(
-                    get_async_session, admission_authority, attempt, admission_fence, enforce=False
-                )
+            async with tenant_context(tenant_id):
+                if enforce_budget:
+                    redis_reservation_recorded = await admit_prepared_attempt(
+                        get_async_session, admission_authority, attempt, admission_fence
+                    )
+                else:
+                    redis_reservation_recorded = await admit_prepared_attempt(
+                        get_async_session, admission_authority, attempt, admission_fence, enforce=False
+                    )
         except ReservationDenied as exc:
             logger.warning(
                 "Provider budget admission blocked",
@@ -4572,12 +4592,6 @@ async def arm_provider_dispatch_accounting(
                 data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
             )
             raise BudgetEnforcementUnavailable(str(exc)) from exc
-    elif not enforce_budget:
-        from framework.budget.funder_admission import claim_unenforced_attempt
-
-        if attempt is None:
-            raise LLMUsageAccountingError("Provider attempt was not durably prepared")
-        await claim_unenforced_attempt(get_async_session, attempt)
     logger.info(
         "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
         event="chat_budget_dispatch_permitted",
@@ -4602,8 +4616,10 @@ async def _enqueue_llm_usage_event_payload(
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
 ) -> bool:
     try:
-        from framework.database.connection import get_database, tenant_context
+        from framework.database.connection import get_current_tenant, get_database, tenant_context
 
+        if get_current_tenant() not in (None, tenant_id):
+            raise ValueError("Usage tenant differs from the active tenant context")
         if provider_dispatch_attempt is not None and provider_dispatch_attempt.tenant_id != tenant_id:
             raise ValueError("Provider dispatch attempt tenant does not match the usage event tenant")
         async with _accounting_db_semaphore(tenant_id), tenant_context(tenant_id):
@@ -5033,7 +5049,7 @@ async def record_raw_chat_completion_usage(
         duration_ms=duration_ms,
         success=success,
         error_type=error_type,
-        metadata={"operation": operation, "stream": False},
+        metadata={"operation": operation, "stream": False, **_provider_response_metadata(response)},
         provider_budget_attempt=provider_budget_attempt,
         budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
@@ -5078,7 +5094,12 @@ async def record_raw_embedding_usage(
     if tenant_id is not None and charge_plan is None:
         raise LLMUsageAccountingError("Successful raw embedding usage requires a captured provider charge plan")
     usage = getattr(response, "usage", None)
-    event_metadata = {"operation": "embedding", **(metadata or {}), **_provider_usage_metadata(usage)}
+    event_metadata = {
+        "operation": "embedding",
+        **(metadata or {}),
+        **_provider_usage_metadata(usage),
+        **_provider_response_metadata(response),
+    }
     usage_fields = ("prompt_tokens", "input_tokens", "total_tokens")
     input_tokens = usage_int(usage, *usage_fields)
     requested_model = requested_model_name or model
@@ -5519,22 +5540,14 @@ def fold_thinking_delta(
                 pending_text.clear()
 
 
+_JSON_OBJECT_INSTRUCTION = "Return exactly one JSON object."
+
+
 def _is_gemini_model(model_name: str | None) -> bool:
     """Return True when the model routes through LiteLLM's Gemini provider."""
     if not isinstance(model_name, str):
         return False
     return extract_provider(model_name, default=None) == "gemini"
-
-
-def _require_supported_response_format(response_format: dict[str, Any] | None, model_name: str) -> None:
-    if not response_format or response_format.get("type") != "json_schema":
-        return
-    if supports_json_schema_response_format(model_name):
-        return
-    raise ValueError(
-        f"Model '{model_name}' does not support strict json_schema response_format. "
-        "Choose a model with declared JSON-schema support or omit response_format."
-    )
 
 
 def _validate_tool_support(model_name: str, tools: list[dict[str, Any]] | None) -> None:
@@ -6457,12 +6470,7 @@ class LiteLLMService:
                     "cache_write_ttl_breakdown_present": tokens.cache_write_ttl_breakdown_present,
                 }
             if self.enable_cost_tracking and model and billable_final:
-                if (
-                    config_settings.AGENTFLOW_CONTROL_DATABASE_URL
-                    and charge_plan is not None
-                    and charge_plan.rate_card is not None
-                    and not tokens.provider_reported
-                ):
+                if charge_plan is not None and charge_plan.rate_card is not None and not tokens.provider_reported:
                     raise ProviderBillableUsageMissingError(model)
                 try:
                     accounting_model = _rate_card_accounting_model_name(observed_model, charge_plan=charge_plan)
@@ -6573,6 +6581,7 @@ class LiteLLMService:
                         "stream": True,
                         "reasoning_effort": reasoning_effort,
                         **_provider_usage_metadata(provider_usage),
+                        **response_metadata["_provider_response_metadata"],
                     },
                     budget_reservations=budget_reservations if charge_recorded else None,
                     provider_budget_attempt=provider_budget_attempt if charge_recorded else None,
@@ -6859,6 +6868,7 @@ class LiteLLMService:
         """
         if response_metadata is None:
             response_metadata = {}
+        provider_response_metadata = response_metadata.setdefault("_provider_response_metadata", {})
         first_token_time = None
         stream_start = request_start or time.perf_counter()
         stream_iteration_start = time.perf_counter()
@@ -6934,6 +6944,7 @@ class LiteLLMService:
         def _capture_billing_evidence(chunk: Any) -> None:
             nonlocal last_chunk_usage, observed_model, observed_service_tier
             nonlocal provider_reported_service_tier, provider_charge_final
+            provider_response_metadata.update(_provider_response_metadata(chunk))
             usage = usage_field(chunk, "usage")
             if usage:
                 last_chunk_usage = usage
@@ -7603,6 +7614,7 @@ class LiteLLMService:
         resolved_model = _resolved_model
         if resolved_model is None:
             requested_model = target_model
+            require_json_object = bool(response_format and response_format.get("type") == "json_object")
             require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
             with _diagnostic_span(
                 response_metadata,
@@ -7613,6 +7625,7 @@ class LiteLLMService:
                     "requested_model": requested_model,
                     "policy_remap_allowed": allow_model_policy_fallback,
                     "require_vision": require_vision_model,
+                    "require_json_object": require_json_object,
                     "require_json_schema": require_json_schema,
                 },
             ) as model_policy_span:
@@ -7622,6 +7635,7 @@ class LiteLLMService:
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
                     require_tools=bool(tools),
+                    require_json_object=require_json_object,
                     require_json_schema=require_json_schema,
                 )
                 if model_policy_span is not None:
@@ -7674,7 +7688,7 @@ class LiteLLMService:
                 if isinstance(message, dict) and message.get("role") in {"system", "developer"}:
                     insertion_index = index + 1
                     break
-            working_messages.insert(insertion_index, {"role": "system", "content": "Return ONLY valid JSON."})
+            working_messages.insert(insertion_index, {"role": "system", "content": _JSON_OBJECT_INSTRUCTION})
 
         target_is_gemini = _is_gemini_model(target_model)
         normalized_messages: list[dict[str, Any]] = []
@@ -7694,6 +7708,7 @@ class LiteLLMService:
             nm["role"] = role
             if role != "user":
                 nm.pop("name", None)
+            prepare_message_content(nm)
             _prepare_reasoning_blocks_for_dispatch(
                 nm,
                 target_model=target_model,
@@ -7716,7 +7731,14 @@ class LiteLLMService:
             # history rebuilt from a Gemini conversation still carries it.
             if not target_is_gemini and isinstance(nm.get("tool_calls"), list):
                 nm["tool_calls"] = _tool_calls_without_thought_signatures(nm["tool_calls"])
+            if role == "assistant" and not any(
+                nm.get(key) for key in ("content", "tool_calls", "thinking_blocks", "reasoning_content")
+            ):
+                continue
             normalized_messages.append(nm)
+
+        if not normalized_messages:
+            raise ValueError("LLM request contains no messages with a provider payload")
 
         # Anthropic prompt caching: split the system message at the agent-static
         # boundary and tag the agent-static prefix with an ephemeral
@@ -7759,7 +7781,7 @@ class LiteLLMService:
             litellm_params["tool_choice"] = tool_choice if tool_choice else "auto"
 
         if response_format:
-            _require_supported_response_format(response_format, target_model)
+            validate_model_response_format(target_model, response_format)
             litellm_params["response_format"] = response_format
 
         mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
@@ -7890,6 +7912,37 @@ class LiteLLMService:
             openrouter_reasoning.update(encode_openrouter_reasoning_visibility(include_reasoning, target_spec))
             if openrouter_reasoning:
                 litellm_params["reasoning"] = openrouter_reasoning
+        elif (
+            target_spec is not None
+            and target_spec.provider == "anthropic"
+            and target_spec.thinking_mechanism == "adaptive"
+        ):
+            # The reviewed registry owns this contract even before LiteLLM's
+            # model map recognizes a release. Send native controls unchanged;
+            # its legacy effort mapper can otherwise invent budget_tokens.
+            # Native thinking/output_config are still gated by its model map.
+            # Register only the reviewed execution capabilities, never prices.
+            native_capabilities = {
+                "litellm_provider": "anthropic",
+                "mode": "chat",
+                "supports_reasoning": True,
+                "supports_output_config": True,
+            }
+            if reasoning_decision.effective_effort is not None:
+                native_capabilities[f"supports_{reasoning_decision.effective_effort}_reasoning_effort"] = True
+            litellm.register_model({target_model: native_capabilities})
+            if reasoning_config.mode == "disabled":
+                litellm_params["thinking"] = {"type": "disabled"}
+            elif reasoning_decision.effective_effort is not None:
+                litellm_params["thinking"] = {"type": "adaptive"}
+                litellm_params["output_config"] = {"effort": reasoning_decision.effective_effort}
+            if response_format is not None and response_format.get("type") == "json_schema":
+                # Unknown Claude IDs otherwise fall through to LiteLLM's
+                # synthetic JSON tool. Current adaptive models require the
+                # native format, which also avoids unsupported forced tools.
+                native_format = AnthropicConfig().map_response_format_to_anthropic_output_format(response_format)
+                litellm_params.pop("response_format")
+                litellm_params.setdefault("output_config", {})["format"] = native_format
         elif thinking_budget is not None and reasoning_config.mode == "budget":
             # Anthropic/Bedrock is the one direct provider with a native token
             # budget; send the caller's exact budget instead of rounding it
@@ -7904,6 +7957,29 @@ class LiteLLMService:
             and target_spec.reasoning.state in {"supported", "mandatory"}
         ):
             litellm_params["reasoning_effort"] = "none"
+
+        if (
+            target_spec is not None
+            and target_spec.provider == "openai"
+            and target_spec.reasoning is not None
+            and target_spec.reasoning.state in {"supported", "mandatory"}
+        ):
+            # Reasoning models reject legacy max_tokens. Do not depend on
+            # LiteLLM recognizing the model name to rename it or preserve the
+            # reviewed reasoning control on a newly released model.
+            if "max_tokens" in litellm_params:
+                litellm_params["max_completion_tokens"] = litellm_params.pop("max_tokens")
+            if "verbosity" in litellm_params:
+                litellm_params.setdefault("extra_body", {})["verbosity"] = litellm_params.pop("verbosity")
+
+        if (
+            target_spec is not None
+            and target_spec.provider in {"openai", "google", "xai"}
+            and "reasoning_effort" in litellm_params
+        ):
+            # The reviewed capability owns reasoning support; LiteLLM's
+            # downloaded model map can lag or be unavailable at startup.
+            litellm_params["allowed_openai_params"] = ["reasoning_effort"]
 
         sampling_params_omission_reason = ",".join(sampling_omission_reasons) if sampling_omission_reasons else None
 
@@ -7924,15 +8000,17 @@ class LiteLLMService:
                 }
         budget_reservations = _BudgetReservationBundle()
         litellm_params.update(credential_params.params)
+        if response_format is not None and extract_provider(target_model, default=None) == OPENROUTER_PROVIDER_ID:
+            # OpenRouter otherwise permits routing to endpoints that ignore response_format.
+            extra_body = dict(litellm_params.get("extra_body", {}))
+            provider_preferences = dict(extra_body.get("provider", {}))
+            provider_preferences["require_parameters"] = True
+            litellm_params["extra_body"] = {**extra_body, "provider": provider_preferences}
         if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
             extra_headers = dict(litellm_params.get("extra_headers") or {})
             extra_headers["x-grok-conv-id"] = prompt_cache_key
             litellm_params["extra_headers"] = extra_headers
-        required_litellm_params = (
-            frozenset({"response_format"})
-            if response_format is not None and response_format.get("type") == "json_schema"
-            else frozenset()
-        )
+        required_litellm_params = frozenset({"response_format"}) if response_format is not None else frozenset()
         litellm_params = _preflight_litellm_params(
             litellm_params,
             model_name=target_model,
@@ -7958,6 +8036,7 @@ class LiteLLMService:
                 effective_at=datetime.now(timezone.utc),
                 request_dimensions=provider_request_rate_dimensions,
                 requested_cache_write_ttl=cache_ttls.most_expensive,
+                tenant_id=tenant_id,
             )
             if self.enable_cost_tracking
             else None
@@ -7977,6 +8056,11 @@ class LiteLLMService:
         request_start = time.perf_counter()
 
         sent_reasoning_effort = litellm_params.get("reasoning_effort")
+        native_thinking = litellm_params.get("thinking") or {}
+        if native_thinking.get("type") == "disabled":
+            sent_reasoning_effort = "none"
+        elif native_thinking.get("type") == "adaptive":
+            sent_reasoning_effort = litellm_params.get("output_config", {}).get("effort")
         sent_reasoning = litellm_params.get("reasoning")
         sent_thinking_mechanism = (
             target_spec.thinking_mechanism
@@ -8140,7 +8224,10 @@ class LiteLLMService:
                         attempt_budget_reservations = (
                             budget_reservations
                             if provider_attempt_number == 1
-                            else await reserve_tenant_budget_capacity(tenant_id, context)
+                            else await reserve_tenant_budget_capacity(
+                                tenant_id,
+                                context,
+                            )
                         )
                         attempt_params = dict(litellm_params)
                         provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
@@ -8576,6 +8663,7 @@ class LiteLLMService:
                                     "stream": False,
                                     "reasoning_effort": litellm_params.get("reasoning_effort"),
                                     **_provider_usage_metadata(usage),
+                                    **_provider_response_metadata(result),
                                 },
                                 budget_reservations=budget_reservations,
                                 provider_budget_attempt=provider_budget_attempt,
@@ -9010,6 +9098,8 @@ class LiteLLMService:
                         "name": func["name"],
                         "description": func.get("description", ""),
                         "parameters": copy.deepcopy(func.get("parameters", {})),
+                        # Responses otherwise attempts strict normalization, making optional fields required.
+                        "strict": func.get("strict", False),
                     }
                 )
             else:
@@ -9272,6 +9362,7 @@ class LiteLLMService:
         model: str,
     ) -> None:
         response_metadata["response_id"] = usage_field(response, "id")
+        response_metadata.setdefault("_provider_response_metadata", {}).update(_provider_response_metadata(response))
         generation_id = _openrouter_generation_id(response)
         if generation_id is not None:
             response_metadata["_provider_generation_id"] = generation_id
@@ -9401,6 +9492,11 @@ class LiteLLMService:
 
         async for event in stream:
             et = _event_type_value(event)
+            response = usage_field(event, "response")
+            if response is not None:
+                response_metadata.setdefault("_provider_response_metadata", {}).update(
+                    _provider_response_metadata(response)
+                )
             if responses_event_heartbeat is not None:
                 responses_event_heartbeat.mark_event_seen(et)
 
@@ -9712,6 +9808,7 @@ class LiteLLMService:
             requested_model = target_model
             resolved_model = _resolved_model
             if resolved_model is None:
+                require_json_object = bool(response_format and response_format.get("type") == "json_object")
                 require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
                 with _diagnostic_span(
                     response_metadata,
@@ -9722,6 +9819,7 @@ class LiteLLMService:
                         "requested_model": requested_model,
                         "policy_remap_allowed": allow_model_policy_fallback,
                         "require_vision": require_vision_model,
+                        "require_json_object": require_json_object,
                         "require_json_schema": require_json_schema,
                     },
                 ) as model_policy_span:
@@ -9731,6 +9829,7 @@ class LiteLLMService:
                         allow_fallback=allow_model_policy_fallback,
                         require_vision=require_vision_model,
                         require_tools=bool(tools),
+                        require_json_object=require_json_object,
                         require_json_schema=require_json_schema,
                     )
                     if model_policy_span is not None:
@@ -9850,13 +9949,22 @@ class LiteLLMService:
                 normalized_message["role"] = role
                 if role != "user" and "name" in normalized_message:
                     normalized_message.pop("name", None)
+                prepare_message_content(normalized_message)
                 _prepare_reasoning_blocks_for_dispatch(
                     normalized_message,
                     target_model=target_model,
                     response_metadata=response_metadata,
                 )
                 _strip_internal_message_keys(normalized_message, keep_runtime_context_marker=True)
+                if role == "assistant" and not any(
+                    normalized_message.get(key)
+                    for key in ("content", "tool_calls", "thinking_blocks", "reasoning_items")
+                ):
+                    continue
                 normalized_messages.append(normalized_message)
+
+            if not normalized_messages:
+                raise ValueError("LLM request contains no messages with a provider payload")
 
             # Build input: minimal continuation for server-side state, full history otherwise
             use_previous = previous_response_id and self._supports_previous_response_id(target_model)
@@ -9988,8 +10096,14 @@ class LiteLLMService:
 
             text_params: dict[str, Any] = {}
             if response_format is not None:
-                _require_supported_response_format(response_format, target_model)
+                validate_model_response_format(target_model, response_format)
                 text_params["format"] = to_responses_text_format(response_format)
+                if response_format["type"] == "json_object":
+                    # OpenAI checks the input messages, including on chained requests.
+                    params["input"] = [
+                        {"role": "developer", "content": _JSON_OBJECT_INSTRUCTION},
+                        *api_input,
+                    ]
             mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
             if mapped_verbosity is not None:
                 text_params["verbosity"] = mapped_verbosity
@@ -10116,6 +10230,7 @@ class LiteLLMService:
                 effective_at=datetime.now(timezone.utc),
                 request_dimensions=provider_request_rate_dimensions,
                 requested_cache_write_ttl=cache_ttls.most_expensive,
+                tenant_id=tenant_id,
             )
             if self.enable_cost_tracking
             else None
@@ -10423,6 +10538,7 @@ class LiteLLMService:
                                     "stream": False,
                                     "reasoning_effort": sent_reasoning_effort,
                                     **_provider_usage_metadata(usage),
+                                    **_provider_response_metadata(result),
                                 },
                                 budget_reservations=budget_reservations,
                                 provider_budget_attempt=provider_budget_attempt,
@@ -10675,7 +10791,10 @@ class LiteLLMService:
                     attempt_budget_reservations = (
                         budget_reservations
                         if provider_attempt_number == 1
-                        else await reserve_tenant_budget_capacity(tenant_id, context)
+                        else await reserve_tenant_budget_capacity(
+                            tenant_id,
+                            context,
+                        )
                     )
                     provider_started = False
                     provider_request_id: str | None = None

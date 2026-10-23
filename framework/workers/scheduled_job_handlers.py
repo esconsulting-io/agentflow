@@ -68,7 +68,9 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
 
 def _extension_scheduled_jobs() -> tuple[ExtensionScheduledJobContribution, ...]:
     """Return validated extension jobs, rejecting ownership collisions."""
-    builtin_job_types = {spec["job_type"] for spec in DEFAULT_SCHEDULED_JOBS}
+    # Topics settings own their optional job's lifecycle and cadence. It must
+    # not be seeded/repaired as a mandatory default, but its name stays reserved.
+    builtin_job_types = {spec["job_type"] for spec in DEFAULT_SCHEDULED_JOBS} | {"conversation_topics"}
     extension_jobs = extension_contribution_registry.scheduled_jobs()
     conflicts = sorted(job.job_type for job in extension_jobs if job.job_type in builtin_job_types)
     if conflicts:
@@ -251,6 +253,7 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
                 cleanup = await delete_kb_resources_by_identity(
                     kb_id=ingestion.kb_id,
                     kb_name=ingestion.kb_name,
+                    include_legacy_uploads=False,
                 )
             except Exception as exc:  # noqa: BLE001 - one stale ingestion must not block the tenant sweep.
                 logger.error(
@@ -580,6 +583,9 @@ async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: d
 
 
 def register_all_handlers() -> None:
+    from framework.conversation_topics.runner import run as run_conversation_topics
+
+    register_job_handler("conversation_topics", run_conversation_topics)
     from framework.workers.funder_recovery_worker import register_funder_handlers
 
     register_funder_handlers()

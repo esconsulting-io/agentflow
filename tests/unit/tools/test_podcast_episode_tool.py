@@ -3,9 +3,11 @@ import base64
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -110,25 +112,25 @@ def _stub_tts_provider_dispatch_accounting(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_xai_tts_capture_rejects_missing_billing_identity_before_rate_card_lookup(monkeypatch):
-    get_rate_card = AsyncMock()
+    get_rate_card = MagicMock()
     monkeypatch.setattr(
         xai_tts_service,
         "resolve_tenant_litellm_credentials",
         AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "xai-key"})),
     )
-    monkeypatch.setattr(xai_tts_service, "get_effective_rate_card", get_rate_card)
+    monkeypatch.setattr(xai_tts_service, "code_catalog_rate_card", get_rate_card)
 
     with pytest.raises(ToolError, match="billing identity"):
         await podcast_module._resolve_xai_tts_execution_plan("tenant-a")
 
-    get_rate_card.assert_not_awaited()
+    get_rate_card.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_request(monkeypatch):
     from framework.billing.provider_rate_cards import ProviderRateCardStoreError
 
-    get_rate_card = AsyncMock(side_effect=ProviderRateCardStoreError("xAI rate card could not be loaded"))
+    get_rate_card = MagicMock(side_effect=ProviderRateCardStoreError("xAI rate card could not be loaded"))
     monkeypatch.setattr(
         xai_tts_service,
         "resolve_tenant_litellm_credentials",
@@ -141,13 +143,12 @@ async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_requ
             )
         ),
     )
-    monkeypatch.setattr(xai_tts_service, "get_effective_rate_card", get_rate_card)
-    monkeypatch.setattr(xai_tts_service, "configured_installation_id", lambda: "installation-test")
+    monkeypatch.setattr(xai_tts_service, "code_catalog_rate_card", get_rate_card)
 
     with pytest.raises(ToolError, match="pricing is unavailable"):
         await xai_tts_service.resolve_xai_tts_execution_plan("tenant-a")
 
-    get_rate_card.assert_awaited_once()
+    get_rate_card.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -567,8 +568,6 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "audio_file_id": "file-podcast",
         "duration_seconds": 143.2,
     }
-    assert captured_generate["script_model"] == "xai/grok-4.3"
-    assert captured_generate["allow_model_policy_fallback"] is True
     assert captured_generate["duration_minutes"] == 2.0
     assert captured_generate["voice_a_id"] == "ara"
     assert captured_generate["voice_b_id"] == "rex"
@@ -645,64 +644,23 @@ def _schema_enum(schema: dict[str, object], field_name: str) -> list[str]:
     raise AssertionError(f"No enum found for {field_name}")
 
 
-def test_create_podcast_episode_exposes_model_and_voice_dropdown_enums():
+def test_create_podcast_episode_exposes_voice_dropdown_enums_and_no_model_choice():
     schema = podcast_module.create_podcast_episode.get().input_schema_openai
 
-    assert "xai/grok-4.3" in _schema_enum(schema, "script_model")
+    assert "script_model" not in schema["properties"]
     assert _schema_enum(schema, "voice_a_id") == ["eve", "ara", "rex", "sal", "leo"]
     assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
 
 
-async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch):
-    captured_generate: dict[str, object] = {}
+def test_podcast_skill_documents_only_parameters_the_tool_accepts():
+    """The skill's input list must not teach the model a parameter the tool rejects."""
+    skill = (Path(__file__).resolve().parents[3] / "skills/podcast-production/SKILL.md").read_text()
+    inputs = skill.split("## Inputs To Prepare", 1)[1].split("\n## ", 1)[0]
+    documented = set(re.findall(r"`([a-z_]+)`", "\n".join(line.split(":", 1)[0] for line in inputs.splitlines())))
+    schema = podcast_module.create_podcast_episode.get().input_schema_openai
 
-    async def generate_script(**kwargs):
-        captured_generate.update(kwargs)
-        return _script_content(script_model="openai/gpt-5.4-mini")
-
-    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
-    monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
-
-    with (
-        patch.object(
-            podcast_module.ArtifactService,
-            "create_artifact",
-            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
-        ),
-        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()),
-        patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()),
-        patch.object(podcast_module.ArtifactService, "merge_artifact_content", new=AsyncMock()),
-        patch.object(podcast_module, "_generate_script", new=generate_script),
-        patch.object(
-            podcast_module,
-            "_resolve_xai_tts_execution_plan",
-            new=AsyncMock(return_value=_tts_execution_plan()),
-        ),
-        patch.object(podcast_module, "_synthesize_segments", new=AsyncMock(return_value=[b"mp3-a", b"mp3-b"])),
-        patch.object(podcast_module, "_stitch_mp3_segments", return_value=(b"stitched-mp3", 122.0)),
-        patch.object(
-            podcast_module,
-            "ingest_bytes",
-            new=AsyncMock(
-                return_value={
-                    "file_id": "file-podcast",
-                    "name": "Renewal-Briefing.mp3",
-                    "size": 2048,
-                    "content_type": "audio/mpeg",
-                }
-            ),
-        ),
-    ):
-        await _collect(
-            podcast_module.create_podcast_episode(
-                brief="Make a podcast",
-                script_model="openai/gpt-5.4-mini",
-                runtime=_RUNTIME,
-            )
-        )
-
-    assert captured_generate["script_model"] == "openai/gpt-5.4-mini"
-    assert captured_generate["allow_model_policy_fallback"] is False
+    assert documented
+    assert documented <= set(schema["properties"])
 
 
 async def test_generate_script_uses_long_tool_request_timeout(monkeypatch):
@@ -735,7 +693,7 @@ async def test_generate_script_uses_long_tool_request_timeout(monkeypatch):
             podcast_module,
             "resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4.3")),
-        ),
+        ) as resolve_model,
     ):
         generated = await podcast_module._generate_script(
             brief="Make a podcast",
@@ -743,12 +701,11 @@ async def test_generate_script_uses_long_tool_request_timeout(monkeypatch):
             title=None,
             duration_minutes=2,
             style_instruction=None,
-            script_model="xai/grok-4.3",
-            allow_model_policy_fallback=False,
             voice_a_id="ara",
             voice_b_id="rex",
         )
 
+    resolve_model.assert_awaited_once_with("tenant-a", "xai/grok-4.3", use_case="tool", allow_fallback=True)
     assert generated["title"] == "Renewal Briefing"
     assert captured_kwargs["request_timeout"] == podcast_module.LLM_LONG_TOOL_REQUEST_TIMEOUT
 
@@ -815,20 +772,6 @@ async def test_create_podcast_episode_rejects_non_exact_voice_id(monkeypatch):
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 voice_a_id="EVE",
-                runtime=_RUNTIME,
-            )
-        )
-
-
-async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypatch):
-    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
-    monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
-
-    with pytest.raises(ToolError, match="Unsupported script_model"):
-        await _collect(
-            podcast_module.create_podcast_episode(
-                brief="Make a podcast",
-                script_model="grok-4.3",
                 runtime=_RUNTIME,
             )
         )

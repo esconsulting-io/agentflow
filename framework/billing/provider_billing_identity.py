@@ -1,7 +1,7 @@
 """Non-secret identities for provider billing ownership and credential versions.
 
 Billing scope identifies the durable owner of provider spend. Platform scopes
-belong to one AgentFlow installation and provider. BYO scopes belong to one
+identify the tenant provider configuration. BYO scopes belong to one
 tenant provider configuration. Credential rotation does not change the payer.
 
 Credential version identifies the exact credential material observable during
@@ -47,20 +47,20 @@ def _credential_version_id(*, billing_scope_id: str, components: Mapping[str, st
 
 def platform_billing_identity(
     *,
-    installation_id: str,
+    tenant_id: str | None,
     provider: str,
     credential_components: Mapping[str, str],
 ) -> ProviderBillingIdentity:
-    """Identify one installation-owned provider account and credential version."""
-    if not installation_id:
-        raise RuntimeError("AGENTFLOW_INSTALLATION_ID is required to identify platform provider spend.")
+    """Identify one tenant platform-provider configuration and credential version."""
+    if not tenant_id:
+        raise ValueError("Tenant is required for platform provider billing identity.")
     if not provider:
         raise ValueError("Provider is required for provider billing identity.")
     billing_scope_id = _canonical_id(
         "pbs",
         {
             "kind": "platform",
-            "installation_id": installation_id,
+            "tenant_id": tenant_id,
             "provider": provider,
         },
     )

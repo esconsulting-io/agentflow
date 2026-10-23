@@ -56,7 +56,8 @@ def dedupe_tenants(tenants: Iterable[str]) -> list[str]:
 def _control_database_name(env: Mapping[str, str]) -> str | None:
     raw_url = env.get("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
     if not raw_url:
-        return None
+        retired_name = env.get("AGENTFLOW_CONTROL_DATABASE_NAME", "").strip()
+        return normalize_tenant_name(retired_name) if retired_name else None
     parsed = urlparse(raw_url)
     database_name = unquote(parsed.path.removeprefix("/")).strip().lower()
     if not parsed.scheme or not database_name or "/" in database_name:
@@ -67,15 +68,17 @@ def _control_database_name(env: Mapping[str, str]) -> str | None:
 def reject_control_database_tenants(tenants: Iterable[str], env: Mapping[str, str]) -> None:
     """Fail when an explicit or derived tenant targets installation control data."""
     control_database = _control_database_name(env)
-    if control_database is None:
-        return
+    retired = set(parse_tenant_list(env.get("AGENTFLOW_RETIRED_DATABASE_NAMES", "agentflow_control")))
+    if control_database is not None:
+        retired.add(control_database)
     selected_tenants = {normalize_tenant_name(tenant) for tenant in tenants}
-    if control_database in selected_tenants:
-        raise ValueError(f"Control database '{control_database}' cannot be configured as a tenant database")
+    if retired & selected_tenants:
+        raise ValueError("Retired control database cannot be configured as a tenant database")
 
 
 def _excluded_database_names(env: Mapping[str, str]) -> set[str]:
     excluded = set(DEFAULT_EXCLUDED_DATABASES)
+    excluded.update(parse_tenant_list(env.get("AGENTFLOW_RETIRED_DATABASE_NAMES", "agentflow_control")))
     for env_var in ("POSTGRES_ADMIN_DB",):
         database_name = env.get(env_var, "").strip().lower()
         if database_name:

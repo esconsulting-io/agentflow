@@ -4,7 +4,7 @@ Conversation service for managing conversations, messages, and chat history.
 
 import asyncio
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import json
 from typing import Any
@@ -12,6 +12,7 @@ import uuid
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
@@ -539,6 +540,11 @@ class ConversationService:
         owner_user_id: str | None = None,
         owner_user_ids: Sequence[str] | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
         validate_conversation_origin_type_filter(origin_type)
@@ -585,6 +591,14 @@ class ConversationService:
         }
         if owner_user_ids is not None:
             list_kwargs["owner_user_ids"] = owner_user_ids
+        if topic_id is not None:
+            list_kwargs["topic_id"] = topic_id
+        if created_from is not None:
+            list_kwargs["created_from"] = created_from
+        if created_before is not None:
+            list_kwargs["created_before"] = created_before
+        if session is not None:
+            list_kwargs["session"] = session
         return await db.list_conversations(**list_kwargs)
 
     @staticmethod
@@ -604,6 +618,11 @@ class ConversationService:
         owner_user_id: str | None = None,
         owner_user_ids: Sequence[str] | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         validate_conversation_origin_type_filter(origin_type)
@@ -648,6 +667,14 @@ class ConversationService:
         }
         if owner_user_ids is not None:
             count_kwargs["owner_user_ids"] = owner_user_ids
+        if topic_id is not None:
+            count_kwargs["topic_id"] = topic_id
+        if created_from is not None:
+            count_kwargs["created_from"] = created_from
+        if created_before is not None:
+            count_kwargs["created_before"] = created_before
+        if session is not None:
+            count_kwargs["session"] = session
         return await db.count_conversations(**count_kwargs)
 
     @staticmethod
@@ -661,6 +688,8 @@ class ConversationService:
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationInboxCountsData:
         """Count conversation inbox badge buckets in one database query."""
         validate_conversation_origin_type_filter(origin_type)
@@ -691,6 +720,7 @@ class ConversationService:
             viewer_user_id=resolved_viewer_user_id,
             allow_tenant_scope=user_id is None,
             scope_partition_key=current_runtime_scope_partition(),
+            **({"session": session} if session is not None else {}),
         )
 
     @staticmethod
@@ -1062,7 +1092,7 @@ class ConversationService:
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List conversation runs, newest first."""
@@ -1712,6 +1742,25 @@ class ConversationService:
             root_call_id=root_call_id,
             extra_metadata_contains=extra_metadata_contains,
             include_replaced=include_replaced,
+        )
+
+    @staticmethod
+    async def get_first_conversation_part_contents(
+        conversation_ids: Collection[str],
+        *,
+        part_type: str,
+        extra_metadata_contains: dict[str, Any],
+        content_limit: int,
+    ) -> dict[str, str | None]:
+        """Return the earliest matching active part content for each conversation."""
+        if not conversation_ids:
+            return {}
+        db = await get_database()
+        return await db.get_first_conversation_part_contents(
+            conversation_ids,
+            part_type=part_type,
+            extra_metadata_contains=extra_metadata_contains,
+            content_limit=content_limit,
         )
 
     @staticmethod

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -32,6 +33,90 @@ from framework.tools.integration_dependencies import (
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("status", ["unavailable", "needs_review"])
+def test_removed_mcp_assignment_cannot_reappear_from_warm_registry(monkeypatch, status):
+    persisted = ToolData(
+        id=str(uuid4()),
+        name="mcp_qa_lookup",
+        description="Lookup",
+        function_code=None,
+        source="mcp_server",
+        configuration={
+            "mcp": {
+                "server_id": str(uuid4()),
+                "remote_tool_name": "lookup",
+                "input_schema": {"type": "object", "properties": {}},
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "tenant_required",
+                "catalog_status": status,
+            }
+        },
+    )
+    registry_read = Mock(return_value=_runtime_tool(persisted.name))
+    monkeypatch.setattr(management.tool_registry, "get_tool", registry_read)
+    assignment = management.ToolAssignmentState(
+        enabled=True, config={}, assignment_enabled=True, persisted_tool=persisted
+    )
+    assert management._runtime_tools_for_unloaded_assignments({persisted.name: assignment}) == []
+    registry_read.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assign_to_agent", [True, False])
+async def test_tool_creation_can_leave_catalog_tool_unassigned(monkeypatch, assign_to_agent):
+    db = SimpleNamespace(assign_tool_to_agent=AsyncMock())
+    agent = SimpleNamespace(tool_manager=SimpleNamespace(replace_tool=Mock()))
+    tool = SimpleNamespace(id="tool-new", name="new_tool")
+    row = SimpleNamespace(id=tool.id)
+    info = SimpleNamespace(model_dump=lambda **_: {"id": tool.id})
+    build_info = AsyncMock(return_value=info)
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
+    monkeypatch.setattr(management, "_resolve_persisted_agent_db_id", AsyncMock(return_value="agent-main"))
+    monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(management, "_resolve_tool_registration_runtime", lambda _: {"sandbox_mode": "deno"})
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    create = AsyncMock(return_value=row)
+    monkeypatch.setattr(ToolService, "create_tool", create)
+    monkeypatch.setattr(management, "tool_runtime_from_data", lambda _: tool)
+    monkeypatch.setattr(management, "_invalidate_runtime_caches", AsyncMock())
+    monkeypatch.setattr(management, "_build_tool_info", build_info)
+
+    result = await management.register_tool(
+        management.ToolRegistrationRequest(
+            name=tool.name,
+            description="New tool",
+            function_code="export function new_tool() { return {}; }",
+            assign_to_agent=assign_to_agent,
+        ),
+        id="MainAgent",
+        current_user=SimpleNamespace(user_id="user-1", principal_type="user", token_scopes=[]),
+    )
+
+    create.assert_awaited_once()
+    assert result["tool_id"] == tool.id
+    assert result["persisted"] is True
+    if assign_to_agent:
+        db.assign_tool_to_agent.assert_awaited_once_with("agent-main", tool.id)
+        agent.tool_manager.replace_tool.assert_called_once_with(tool)
+    else:
+        db.assign_tool_to_agent.assert_not_awaited()
+        agent.tool_manager.replace_tool.assert_not_called()
+        assert build_info.call_args.args[1:] == (None, None)
+        assert build_info.call_args.kwargs["assigned_agents"] == []
+
+
+def test_tool_creation_assignment_option_requires_a_boolean():
+    with pytest.raises(ValidationError):
+        management.ToolRegistrationRequest(
+            name="new_tool",
+            description="New tool",
+            function_code="export function new_tool() {}",
+            assign_to_agent="false",
+        )
+
+
 requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 

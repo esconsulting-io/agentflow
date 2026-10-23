@@ -14,6 +14,38 @@ schema in `args_schema`; do not duplicate the argument contract in JSDoc or expo
 or other variables from `function_code`. Do not use permission labels such as
 `read_only` or `workspace_write`.
 
+## Runtime dependencies
+
+Drafts run in a restricted Deno sandbox. External bare-package, `npm:`, `jsr:`, `node:`, `http:`, and `https:` imports
+are prohibited, including dynamic imports. The only bundled SDK is `@agentflow/sandbox`, exporting `integration`
+for saved API integrations. A chat draft has no supporting files, so do not use relative imports or invent SDK
+exports/subpaths. Keep other helpers inline and unexported; do not assume Node, browser DOM/Canvas, or image packages
+are available. Do not install packages or fetch/evaluate dependency code to bypass these limits.
+
+`integration` is an imported value, never a global. Every draft using it must include
+`import { integration } from "@agentflow/sandbox";` in `function_code` (not `import type`).
+Use the saved integration slug supplied by the user/catalog, declare it with
+`@integrationDependencies.<slug> required`, and declare its API host with `@allowNet`.
+For example, a saved `qa_api` integration at `https://api.example.com` can be used as:
+
+```typescript
+import { integration } from "@agentflow/sandbox";
+/**
+ * @integrationDependencies.qa_api required
+ * @allowNet {string[]} ["api.example.com"]
+ */
+export async function lookup_record(record_id) {
+  const api = integration.client("qa_api");
+  return await api.get(`/records/${encodeURIComponent(record_id)}`);
+}
+```
+
+Keep the actual API key in the saved integration; do not include it in source or inputs.
+
+Before emitting, check that the requested behavior can be implemented with these capabilities. If it cannot,
+explain the missing capability and ask for an acceptable alternative or a supported saved API integration instead
+of emitting an unusable draft. Preserve the requested output format unless the user agrees to change it.
+
 Emit one draft only. Revise the same artifact id when the user asks for changes. Never claim the tool has been saved;
 registration happens only when the user explicitly selects Save tool.
 

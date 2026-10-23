@@ -23,6 +23,7 @@ def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:
         "posthog",
         "snowflake",
         "unleash",
+        "x_api",
     }
     assert [item.catalog_id for item in list_mcp_catalog_manifests()] == sorted(MCP_CATALOG_MANIFESTS)
 

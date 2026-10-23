@@ -89,6 +89,7 @@ def _choice_artifact_spec() -> SimpleNamespace:
         name="choice_card",
         label="Choice",
         requires_review=False,
+        is_active=True,
         review_resolves_on=(),
         updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
@@ -672,3 +673,30 @@ def test_record_artifact_action_duplicate_follow_up_event_id_does_not_queue_arti
     assert payload["follow_up_part_id"] == "msg_art_art_choice_choice_selected_evt_1"
     write_action_mock.assert_awaited_once()
     queue_follow_up_mock.assert_not_awaited()
+
+
+def test_tenant_artifact_read_requires_admin_and_preserves_missing_conversation():
+    principal = _test_user()
+    app = _build_test_app(lambda: principal)
+    client = TestClient(app)
+    artifact = _artifact(artifact_id="art_review", content={"subject": "Review me"})
+    with (
+        patch.object(artifacts, "require_conversation_access", new=AsyncMock(side_effect=HTTPException(404))) as access,
+        patch.object(
+            artifacts.ConversationService, "get_conversation", new=AsyncMock(return_value=object())
+        ) as get_chat,
+        patch.object(
+            artifacts.ArtifactService, "get_artifacts_by_conversation", new=AsyncMock(return_value=[artifact])
+        ) as read,
+    ):
+        assert client.get("/artifacts/conversation/conv_123?scope=tenant").status_code == 403
+        read.assert_not_awaited()
+        principal = principal.model_copy(update={"token_scopes": ["agentflow:admin"]})
+        response = client.get("/artifacts/conversation/conv_123?scope=tenant")
+        assert response.status_code == 200
+        assert response.json()[0]["id"] == "art_review"
+        access.assert_not_awaited()
+        assert client.get("/artifacts/conversation/conv_123").status_code == 404
+        get_chat.return_value = None
+        assert client.get("/artifacts/conversation/missing?scope=tenant").status_code == 404
+        assert read.await_count == 1

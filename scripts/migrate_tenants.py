@@ -10,6 +10,7 @@ Tenant resolution order:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping, Sequence
 import logging
 import os
@@ -42,43 +43,78 @@ load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
+TenantStorageReconciler = Callable[[str, Mapping[str, str]], bool]
 
-def run_model_catalog_migration(
-    env: Mapping[str, str] | None = None,
-    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
-) -> bool:
-    """Apply the configured global catalog lineage once per rollout."""
-    child_env = dict(os.environ if env is None else env)
-    if not child_env.get("AGENTFLOW_CONTROL_DATABASE_URL", "").strip():
-        logger.info("AGENTFLOW_CONTROL_DATABASE_URL is not configured; skipping installation-control migration")
+
+def _strict_bool_env(name: str, env: Mapping[str, str], *, default: bool) -> bool:
+    raw_value = env.get(name)
+    if raw_value is None or not raw_value.strip():
+        return default
+    normalized = raw_value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
         return True
-    if not child_env.get("AGENTFLOW_INSTALLATION_ID", "").strip():
-        logger.error("AGENTFLOW_INSTALLATION_ID is required when AGENTFLOW_CONTROL_DATABASE_URL is configured")
+    if normalized in {"0", "false", "no", "off"}:
         return False
-    if child_env.get("SKIP_MIGRATIONS", "").lower() == "true":
-        logger.info("SKIP_MIGRATIONS=true, skipping global model-catalog migration")
+    raise ValueError(f"{name} must be a boolean")
+
+
+def _creation_storage_config(env: Mapping[str, str]) -> tuple[bool, int]:
+    enabled = _strict_bool_env("KB_CREATION_OPERATIONS_ENABLED", env, default=False)
+    raw_retention_days = env.get("KB_CREATION_RETENTION_DAYS")
+    if enabled and (raw_retention_days is None or not raw_retention_days.strip()):
+        raise ValueError("KB_CREATION_RETENTION_DAYS must be explicitly configured when durable KB creation is enabled")
+    try:
+        retention_days = int(raw_retention_days or "7")
+        if retention_days < 1:
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise ValueError("KB_CREATION_RETENTION_DAYS must be a positive integer") from exc
+    if enabled:
+        for name in ("ENVIRONMENT", "BUCKET_PREFIX", "AWS_REGION"):
+            if not env.get(name, "").strip():
+                raise ValueError(f"{name} must be explicitly configured when durable KB creation is enabled")
+    return enabled, retention_days
+
+
+def reconcile_tenant_storage(tenant: str, env: Mapping[str, str]) -> bool:
+    """Idempotently harden an existing tenant bucket for the release config."""
+    try:
+        durable_creation_enabled, retention_days = _creation_storage_config(env)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return False
+    if not durable_creation_enabled:
+        logger.info("Durable KB creation is disabled; skipping S3 reconciliation for tenant: %s", tenant)
         return True
 
-    logger.info("Running global model-catalog migration")
-    run = runner or subprocess.run
-    result = run(
-        [sys.executable, "scripts/migrate_model_catalog.py"],
-        cwd=str(PROJECT_ROOT),
-        env=child_env,
-        check=False,
-        text=True,
-    )
-    if result.returncode == 0:
-        logger.info("Global model-catalog migration succeeded")
-        return True
-    logger.error("Global model-catalog migration failed (exit_code=%s)", result.returncode)
-    return False
+    async def reconcile() -> None:
+        from framework.database.tenant_provisioning import TenantProvisioner
+
+        await TenantProvisioner().provision_s3_bucket(
+            tenant,
+            temp_object_retention_days=retention_days,
+            # A migration job must never invent a second bucket because its
+            # release identity differs from the API/workers. New tenants are
+            # provisioned before they enter this rollout.
+            create_if_missing=False,
+            reconcile_bucket_hardening=False,
+            configure_temp_lifecycle=True,
+        )
+
+    try:
+        asyncio.run(reconcile())
+    except Exception as exc:
+        logger.error("Failed to reconcile S3 storage for tenant '%s': %s", tenant, exc, exc_info=True)
+        return False
+    logger.info("Tenant S3 storage reconciled: %s", tenant)
+    return True
 
 
 def run_tenant_migration(
     tenant: str,
     env: Mapping[str, str] | None = None,
     database_ensurer: Callable[[str, Mapping[str, str]], bool] | None = None,
+    storage_reconciler: TenantStorageReconciler | None = None,
 ) -> bool:
     """Run db_migrate.py for a single tenant, creating the database if missing."""
     tenant = normalize_tenant_name(tenant)
@@ -111,7 +147,14 @@ def run_tenant_migration(
         logger.info("Tenant migration succeeded: %s", tenant)
     else:
         logger.error("Tenant migration failed: %s (exit_code=%s)", tenant, result.returncode)
-    return success
+    if not success:
+        return False
+
+    reconcile_storage = storage_reconciler or reconcile_tenant_storage
+    if not reconcile_storage(tenant, child_env):
+        logger.error("Tenant migration storage preflight failed after schema migration: %s", tenant)
+        return False
+    return True
 
 
 def run_all_tenant_migrations(
@@ -138,7 +181,10 @@ def main() -> int:
     logger.info("AgentFlow Tenant Migration Orchestrator")
     logger.info("=" * 60)
 
-    if not run_model_catalog_migration():
+    try:
+        _creation_storage_config(os.environ)
+    except ValueError as exc:
+        logger.error("%s", exc)
         return 1
 
     try:

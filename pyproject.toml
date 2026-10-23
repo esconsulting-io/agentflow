@@ -18,14 +18,14 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "aiohttp>=3.14.3",
+    "aiohttp>=3.14.4",
     "alembic>=1.13.0",
     "asyncpg>=0.29.0",
     "Babel>=2.18.0,<3",
     "beautifulsoup4>=4.0.0",
     "boto3>=1.28.0",
     "botocore",
-    "brotli",
+    "brotli>=1.2.1",
     "croniter>=1.3.0",
     "cryptography>=50.0.0",
     "datadog>=0.49.0",
@@ -44,23 +44,23 @@ dependencies = [
     "jiter>=0.14.0",
     "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
-    "litellm==1.84.10",
+    "litellm==1.88.6",
     "markdown>=3.5",
     "model2vec==0.8.2",
     "jsonschema[format-nongpl]>=4.23.0",
     "numpy>=2.0,<3.0",
-    "mcp>=1.28.1,<2",
+    "mcp>=1.30.0,<2",
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
-    "pillow>=12.3.0",
+    "pillow>=13.0.0",
     "psycopg[binary]>=3.1",
     "pydub>=0.25.1",
     "pydantic>=2",
     "pydantic-settings>=2.0.0",
-    "pyjwt>=2.13.0",
+    "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.15.0",
+    "pypdf>=6.21.1",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -94,18 +94,31 @@ Source = "https://github.com/esconsulting-io/agentflow"
 
 [tool.uv]
 default-groups = ["dev"]
-required-version = "==0.11.7"
+required-version = "==0.13.4"
 package = true
 # Security floors for transitive dependencies. These are not direct imports;
 # they are pinned here so a re-lock cannot quietly drop back to a version with a
 # known advisory.
 constraint-dependencies = [
+    # GHSA-6q48-6c7w-9gw2: remove the emSign root whose intermediate CA
+    # keys were compromised. Reaches us through HTTP clients.
+    "certifi>=2026.10.19",
+    # pip vendors its own CA bundle; updating certifi does not update it.
+    "pip>=26.2.2",
     # CVE-2026-7246: click.edit() command injection. Reaches us through
     # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
     "click>=8.3.3",
+    # CVE-2026-104851: ReferenceFileSystem renders untrusted templates without
+    # sandboxing. Reaches us through huggingface-hub.
+    "fsspec>=2026.6.0",
     # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
     # attributes. Reaches us via lxml[html-clean] through extruct / html-text.
     "lxml-html-clean>=0.4.5",
+    # CVE-2026-104874: Items-view set operations leak references in the C
+    # extension. Reaches us through aiohttp.
+    "multidict>=6.9.1",
+    # CVE-2026-114603: bound W3C tracestate parsing reached through ddtrace.
+    "opentelemetry-api>=1.45.1",
     # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.
@@ -155,8 +168,7 @@ lint = [
 ]
 security = [
     "bandit>=1.7.0",
-    "nltk>=3.10.0",
-    "safety>=3.0.0",
+    "pip-audit>=2.10.1",
 ]
 test = [
     "psutil>=5.9.0",

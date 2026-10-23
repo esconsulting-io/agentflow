@@ -96,6 +96,19 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
                 retirement_migration.upgrade()
 
         await conn.run_sync(upgrade_retirement)
+
+        def upgrade_first_use(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0238_funder_first_use_barrier").upgrade()
+
+        await conn.run_sync(upgrade_first_use)
+
+        def upgrade_zero_priced_bindings(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0241_zero_priced_funder_bindings").upgrade()
+
+        await conn.run_sync(upgrade_zero_priced_bindings)
+
         if legacy_cutoff:
             cutoff_migration = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
 
@@ -104,14 +117,31 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
                     cutoff_migration.upgrade()
 
             await conn.run_sync(upgrade_cutoff)
+
+        def upgrade_historical_exposure(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0252_historical_exposure_holds").upgrade()
+                importlib.import_module("migrations.versions.0253_historical_exclusions").upgrade()
+
+        await conn.run_sync(upgrade_historical_exposure)
+
+        def upgrade_enrollment_requests(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0258_funder_enrollment_requests").upgrade()
+
+        await conn.run_sync(upgrade_enrollment_requests)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
+    class TestDatabase:
+        async_session_factory = staticmethod(sessions)
+
+    tenant_database = TestDatabase()
     original_get_or_create = connection._tenant_database_registry.get_or_create
 
     async def database(tenant_name):
         if tenant_name != "es268-disposable":
             return await original_get_or_create(tenant_name)
-        return SimpleNamespace(async_session_factory=sessions)
+        return tenant_database
 
     # Patch the registry lookup, not the imported get_database function: lazy
     # imports in application modules must not retain a disposed test engine.
@@ -158,7 +188,7 @@ async def arm(context, *, ceiling=None):
             "provider": "openai",
             "model_name": "openai/gpt-5.4-mini",
             "operation": "chat_completion",
-            "installation_id": llm._agentflow_execution_installation_id(),
+            "installation_id": None,
             "billing_scope_id": "local-development",
             "credential_version_id": "local-development",
             "principal_type": "system",
@@ -168,7 +198,7 @@ async def arm(context, *, ceiling=None):
     )
 
 
-async def record(attempt, *, context=None):
+async def record(attempt, *, context=None, model="openai/gpt-5.4-mini"):
     charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="receipt:" + attempt.usage_event_key,
@@ -187,7 +217,7 @@ async def record(attempt, *, context=None):
     return await llm.record_llm_usage_event(
         tenant_id=attempt.tenant_id,
         context=LLMUsageContext(budget_context=context),
-        model="openai/gpt-5.4-mini",
+        model=model,
         input_tokens=10,
         output_tokens=2,
         cached_tokens=0,
@@ -195,7 +225,7 @@ async def record(attempt, *, context=None):
         success=True,
         total_cost_usd=Decimal("0.25"),
         execution_charge=charge,
-        installation_id=llm._agentflow_execution_installation_id(),
+        installation_id=None,
         billing_scope_id="local-development",
         credential_version_id="local-development",
         provider_dispatch_attempt=attempt,
@@ -358,7 +388,7 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
         ),
     )
     plan = llm.ProviderChargePlan(
-        installation_id=llm._agentflow_execution_installation_id(),
+        installation_id=None,
         billing_scope_id="scope-test",
         credential_version_id="credential-test",
         provider="bedrock",

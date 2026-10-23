@@ -15,6 +15,8 @@ from app.endpoints.scope_tenant_authorization import require_scope_tenant_mappin
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.budget.funder_authority import AuthorityUnavailable
+from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -1345,6 +1347,35 @@ async def delete_scoped_config_override(
     return DeleteResponse(deleted=deleted)
 
 
+async def _canonical_resource_binding_identity(
+    *,
+    resource_type: str | None,
+    resource_id: str | None,
+    resolved_path: tuple[ScopeRef, ...],
+    allow_unresolved: bool = False,
+) -> tuple[str | None, str | None]:
+    """Resolve every KB binding operation to the same stable UUID identity."""
+    if resource_type is None or resource_type.strip().lower().replace("-", "_") != "knowledge_base":
+        return resource_type, resource_id
+    if resource_id is None:
+        return "knowledge_base", None
+
+    kb = await load_knowledge_base_without_initialization(resource_id)
+    if kb is None:
+        if allow_unresolved:
+            return "knowledge_base", resource_id
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{resource_id}' not found")
+    # A descendant may narrow or restore visibility for an inherited KB, but
+    # this binding never grants lifecycle authority. Direct KB writes still
+    # require exact owner scope in the KB route helpers.
+    authority = KnowledgeBaseScopeAuthority(selected_path=resolved_path)
+    if not authority.can_read_owner(getattr(kb, "owner_scope", None)):
+        if allow_unresolved:
+            return "knowledge_base", resource_id
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{resource_id}' not found")
+    return "knowledge_base", str(kb.id)
+
+
 @router.get("/resource-bindings", response_model=ScopedResourceBindingListResponse)
 async def list_scoped_resource_bindings(
     provider_id: str = Query(..., min_length=1),
@@ -1352,7 +1383,8 @@ async def list_scoped_resource_bindings(
     scope_id: str = Query(..., min_length=1),
     resource_type: str | None = Query(None),
     resource_id: str | None = Query(None),
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    path: list[str] = Query(default_factory=list),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingListResponse:
     if resource_id is not None and resource_type is None:
@@ -1361,6 +1393,19 @@ async def list_scoped_resource_bindings(
             detail="resource_type must be provided when resource_id is provided",
         )
     provider_id = _ensure_known_scope_provider(provider_id)
+    resolved_path = await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_query(provider_id, path),
+    )
+    resource_type, resource_id = await _canonical_resource_binding_identity(
+        resource_type=resource_type,
+        resource_id=resource_id,
+        resolved_path=resolved_path,
+        allow_unresolved=True,
+    )
     try:
         bindings = await binding_service.list_bindings(
             provider=provider_id,
@@ -1382,20 +1427,26 @@ async def put_scoped_resource_binding(
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
-    await _require_resolved_scope_leaf(
+    resolved_path = await _require_resolved_scope_leaf(
         provider_id=provider_id,
         scope_type=request.scope_type,
         scope_id=request.scope_id,
         principal=_plugin_principal(current_principal),
         asserted_path=_scope_refs_from_requests(provider_id, request.path),
     )
+    resource_type, resource_id = await _canonical_resource_binding_identity(
+        resource_type=request.resource_type,
+        resource_id=request.resource_id,
+        resolved_path=resolved_path,
+    )
+    assert resource_type is not None and resource_id is not None
     try:
         binding = await binding_service.upsert_binding(
             provider=provider_id,
             scope_type=request.scope_type,
             scope_id=request.scope_id,
-            resource_type=request.resource_type,
-            resource_id=request.resource_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
             binding_action=request.resolved_binding_action(),
             binding_document=request.binding_document,
             inheritance_policy=request.resolved_inheritance_policy(),
@@ -1419,20 +1470,27 @@ async def delete_scoped_resource_binding(
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> DeleteResponse:
     provider_id = _ensure_known_scope_provider(provider_id)
-    await _require_resolved_scope_leaf(
+    resolved_path = await _require_resolved_scope_leaf(
         provider_id=provider_id,
         scope_type=scope_type,
         scope_id=scope_id,
         principal=_plugin_principal(current_principal),
         asserted_path=_scope_refs_from_query(provider_id, path),
     )
+    canonical_resource_type, canonical_resource_id = await _canonical_resource_binding_identity(
+        resource_type=resource_type,
+        resource_id=resource_id,
+        resolved_path=resolved_path,
+        allow_unresolved=True,
+    )
+    assert canonical_resource_type is not None and canonical_resource_id is not None
     try:
         deleted = await binding_service.delete_binding(
             provider=provider_id,
             scope_type=scope_type,
             scope_id=scope_id,
-            resource_type=resource_type,
-            resource_id=resource_id,
+            resource_type=canonical_resource_type,
+            resource_id=canonical_resource_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

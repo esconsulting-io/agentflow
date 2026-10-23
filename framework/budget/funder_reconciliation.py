@@ -31,13 +31,16 @@ async def _snapshot(sessions: SessionFactory, fence: FunderFence) -> dict[str, A
                     sa.text("""
             SELECT a.generation, a.epoch, a.policy_digest, a.cap_usd, a.status, a.replay_cutoff,
                 coalesce(s.enrollment,0) AS enrollment, coalesce(s.event_sequence,0) AS event_sequence,
-                coalesce(s.settled,0)+coalesce(r.legacy_settled_usd,0) AS settled, coalesce(s.reserved,0) AS reserved,
-                coalesce(s.active,0) AS active, coalesce(s.preparing,false) AS preparing,
+                coalesce(s.settled,0)+coalesce(r.legacy_settled_usd,0) AS settled,
+                coalesce(s.reserved,0)+coalesce(r.legacy_reserved_usd,0) AS reserved,
+                coalesce(s.active,0)+coalesce(r.legacy_active_attempts,0) AS active,
+                coalesce(s.preparing,false) AS preparing,
                 EXISTS(SELECT 1 FROM funder_delivery_events d JOIN funder_attempt_bindings b USING(attempt_id)
                     WHERE b.subject_key=a.subject_key AND b.period_start=a.period_start
                         AND d.sequence>a.replay_cutoff AND d.delivered_generation IS NULL) AS pending
             FROM funder_authorities a
-            LEFT JOIN LATERAL (SELECT legacy_settled_usd FROM funder_rebuild_runs
+            LEFT JOIN LATERAL (SELECT legacy_settled_usd,legacy_reserved_usd,legacy_active_attempts
+                FROM funder_rebuild_runs
                 WHERE subject_key=a.subject_key AND period_start=a.period_start AND generation=a.generation
                     AND completed_at IS NOT NULL AND legacy_revision=a.legacy_revision
                 ORDER BY epoch DESC LIMIT 1) r ON true
@@ -120,8 +123,10 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
     """At most ten funders per job, each with at most one 100-attempt rebuild page.
 
     The dedicated lane polls every minute; each healthy funder is due hourly.
-    Persistent oldest-first timestamps prevent a large tenant from starving
-    later funders. Only this worker's own rebuilds are automatically resumed.
+    Blocked authorities take precedence over routine active-funder audits.
+    Oldest-first timestamps within each class keep recovery work moving even
+    when a large tenant has many healthy funders awaiting their first audit.
+    This worker resumes its own rebuilds and expired first-use publications that have no recovery owner.
     Operator-requested recoveries and cap-change intents retain their owner.
     """
     tenant = get_current_tenant()
@@ -136,8 +141,10 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
                 ON r.run_id=a.lease_token AND r.actor=:actor AND r.completed_at IS NULL
             WHERE a.tenant_name=:tenant AND (
                 (a.status='active' AND (a.reconciled_at IS NULL OR a.reconciled_at<now()-interval '1 hour'))
-                OR (a.status='rebuilding' AND (r.run_id IS NOT NULL OR a.legacy_dirty)))
-            ORDER BY a.reconciled_at NULLS FIRST, a.subject_key, a.period_start LIMIT 10
+                OR (a.status='rebuilding' AND (r.run_id IS NOT NULL OR a.legacy_dirty
+                    OR (a.epoch=0 AND a.lease_token IS NULL AND a.lease_until<=clock_timestamp()))))
+            ORDER BY CASE WHEN a.status='rebuilding' THEN 0 ELSE 1 END,
+                a.reconciled_at NULLS FIRST, a.subject_key, a.period_start LIMIT 10
         """),
                     {"tenant": tenant, "actor": RECONCILIATION_ACTOR},
                 )
@@ -154,7 +161,7 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
         fence = fence_from_row(row)
         try:
             async with asyncio.timeout(remaining):
-                if row["resume_run_id"] is not None or row["legacy_dirty"]:
+                if row["resume_run_id"] is not None or row["legacy_dirty"] or row["status"] == "rebuilding":
                     await rebuild_funder(
                         sessions,
                         authority,

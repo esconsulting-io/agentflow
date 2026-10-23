@@ -6,8 +6,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 from dataclasses import dataclass
 import math
 import os
-from typing import Annotated, Any, Literal
-from uuid import UUID
+from typing import Annotated, Any
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
@@ -61,62 +60,7 @@ def _unit_fraction_env(name: str, default: str) -> float:
     return value
 
 
-def _installation_id_env(control_database_url: str) -> str:
-    """Require one canonical, non-nil UUID for a configured installation store."""
-    installation_id = os.getenv("AGENTFLOW_INSTALLATION_ID", "").strip()
-    if not control_database_url:
-        return installation_id
-    if not installation_id:
-        raise RuntimeError("AGENTFLOW_INSTALLATION_ID is required when AGENTFLOW_CONTROL_DATABASE_URL is configured")
-    try:
-        parsed = UUID(installation_id)
-    except ValueError as exc:
-        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical UUID") from exc
-    if parsed.int == 0 or str(parsed) != installation_id:
-        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical non-nil UUID")
-    return installation_id
-
-
-_STANDARD_LIST_DIRECT_PROVIDER_IDS = frozenset({"anthropic", "bedrock", "google", "openai", "xai"})
 _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS = frozenset({"anthropic", "google", "openai", "openrouter", "xai"})
-
-
-def _platform_standard_list_pricing_providers() -> frozenset[str]:
-    """Read the exact direct-provider allowlist authorized to use public list rates."""
-    name = "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS"
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return frozenset()
-    providers = raw.split(",")
-    if any(not provider or provider != provider.strip() or provider != provider.lower() for provider in providers):
-        raise ValueError(f"{name} must be a comma-separated list of exact lowercase provider IDs")
-    if len(set(providers)) != len(providers):
-        raise ValueError(f"{name} cannot contain duplicate provider IDs")
-    unsupported = sorted(set(providers) - _STANDARD_LIST_DIRECT_PROVIDER_IDS)
-    if unsupported:
-        raise ValueError(
-            f"{name} supports only direct providers {sorted(_STANDARD_LIST_DIRECT_PROVIDER_IDS)}; got {unsupported}"
-        )
-    return frozenset(providers)
-
-
-def platform_provider_pricing_authorization(provider: str) -> Literal["standard_list", "scope_bound"]:
-    """Return the operator-authorized pricing policy for one platform provider account."""
-    return "standard_list" if provider in AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS else "scope_bound"
-
-
-def platform_provider_defaults_to_code_prices(provider: str) -> bool:
-    """Use JSON for ordinary platform chats without rewriting legacy scope facts.
-
-    The old authorization marker was persisted as scope_bound when the allowlist
-    was absent. It is not evidence of an operator-selected custom rate contract.
-    An explicit allowlist (including an empty one) retains its existing policy.
-    BYO authorization is independently owned by the tenant configuration.
-    """
-    return (
-        provider in _STANDARD_LIST_DIRECT_PROVIDER_IDS
-        and os.getenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS") is None
-    )
 
 
 def _platform_catalog_credential_providers() -> frozenset[str]:
@@ -153,6 +97,18 @@ def _positive_finite_float_env(name: str, default: str) -> float:
     if not math.isfinite(value) or value <= 0.0:
         raise ValueError(f"{name} must be a finite float greater than 0")
     return value
+
+
+def _optional_deadline_seconds_env(name: str) -> float | None:
+    """Read an opt-in deadline in seconds; unset, empty, or ``0`` means no deadline.
+
+    A negative or non-finite value is a typo rather than a choice, so it fails
+    fast instead of silently becoming "no deadline" or "expire immediately".
+    """
+    value = float(os.getenv(name) or "0")
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{name} must be a finite number of seconds, or 0 to disable")
+    return value or None
 
 
 # ============ LLM CONFIG DATACLASS ============
@@ -383,6 +339,21 @@ LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEF
     "yes",
     "on",
 }
+# Opt-in deadline for GET /admin/usage/metrics, covering the wait for the
+# reporting gate, the pool wait, and the queries. Disabled by default: a slow
+# or overlapping report completes. When set, a report still unfinished after
+# this many seconds is cancelled and returns 504 with Retry-After.
+USAGE_METRICS_DEADLINE_SECONDS = _optional_deadline_seconds_env("USAGE_METRICS_DEADLINE_SECONDS")
+# Opt-in: overlapping metrics reports for one tenant database share one gate of
+# four sessions in this process, so R dashboards take 4 connections instead of
+# 4R. Disabled by default: each report has its own four sessions, so a fast
+# report is not queued behind a slow one.
+USAGE_METRICS_SHARED_GATE = os.getenv("USAGE_METRICS_SHARED_GATE", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 LLM_BUDGET_RESERVATION_USD = float(os.getenv("LLM_BUDGET_RESERVATION_USD", "1.0"))
 AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS = _positive_int_env(
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
@@ -405,13 +376,9 @@ AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS = _positive_int_env(
     "1000",
 )
 
-# ============ MODEL CATALOG AUTO-REFRESH ============
-# Periodic refresh of model pricing / context-limit facts from external
-# catalogs (LiteLLM raw map as primary, xAI first-party API for xai/* models,
-# models.dev as a warn-only cross-check), overlaid onto the code-owned model
-# registry via framework.llm.model_catalog. Kill switch: when false, no
-# background refresh task runs, refreshes are rejected, and the code registry
-# serves unmodified specs.
+# ============ LEGACY CATALOG MAINTENANCE ============
+# Retained for offline verification and historical snapshot maintenance.
+# Runtime startup does not refresh, project, restore, or poll database prices.
 MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").strip().lower() in {
     "1",
     "true",
@@ -419,22 +386,16 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
     "on",
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
-MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS", "30")
 # Expand/contract activation boundary. Keep every deployment on schema 7 until
 # all serving replicas report schema-8 reader support; setting this to 8 is a
 # separately authorized rollout action.
 MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION = _model_catalog_snapshot_write_schema_version_env()
-# LiteLLM is a compatibility adapter for provider-rate-card facts, not the
-# accounting authority. Keep this enabled so unsupported LiteLLM model IDs can
-# still be priced by code paths that consume ``litellm.model_cost``.
+# Offline snapshot projection only; paid runtime paths use code schedules.
 MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED", "true"
 ).strip().lower() in {"1", "true", "yes", "on"}
-# Tenant-agnostic installation state. The database is shared by replicas of one
-# AgentFlow installation and must never be used as a tenant database.
+# The retired URL is accepted only to exclude its database from tenant discovery.
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
-AGENTFLOW_INSTALLATION_ID = _installation_id_env(AGENTFLOW_CONTROL_DATABASE_URL)
-AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS = _platform_standard_list_pricing_providers()
 AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
@@ -694,7 +655,8 @@ AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED = _env_bool(
 )
 KB_CREATION_OPERATIONS_ENABLED = _env_bool("KB_CREATION_OPERATIONS_ENABLED", default=False)
 KB_CREATION_MAX_ACTIVE_PER_TENANT = int(os.getenv("KB_CREATION_MAX_ACTIVE_PER_TENANT", "10"))
-KB_CREATION_RETENTION_DAYS = int(os.getenv("KB_CREATION_RETENTION_DAYS", "7"))
+KB_CREATION_RETENTION_DAYS = _positive_int_env("KB_CREATION_RETENTION_DAYS", "7")
+KB_CREATION_STORAGE_RETENTION_GRACE_DAYS = 2
 KB_CREATION_STALE_SECONDS = int(os.getenv("KB_CREATION_STALE_SECONDS", "900"))
 KB_CREATION_CLEANUP_MAX_RETRIES = int(os.getenv("KB_CREATION_CLEANUP_MAX_RETRIES", "8"))
 
@@ -932,6 +894,8 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
+    "USAGE_METRICS_DEADLINE_SECONDS",
+    "USAGE_METRICS_SHARED_GATE",
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
     "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
@@ -1026,13 +990,10 @@ __all__ = [
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
     "AGENTFLOW_CONTROL_DATABASE_URL",
-    "AGENTFLOW_INSTALLATION_ID",
     "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
-    "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
     "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
-    "MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
     "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED",
@@ -1050,6 +1011,7 @@ __all__ = [
     "KB_CREATION_OPERATIONS_ENABLED",
     "KB_CREATION_MAX_ACTIVE_PER_TENANT",
     "KB_CREATION_RETENTION_DAYS",
+    "KB_CREATION_STORAGE_RETENTION_GRACE_DAYS",
     "KB_CREATION_STALE_SECONDS",
     "KB_CREATION_CLEANUP_MAX_RETRIES",
     # Main agent name
@@ -1057,8 +1019,6 @@ __all__ = [
     "LOCAL_DEVELOPMENT_ENVIRONMENTS",
     # Settings instance
     "local_development_features_enabled",
-    "platform_provider_pricing_authorization",
-    "platform_provider_defaults_to_code_prices",
     "production_like_environment",
     "settings",
 ]

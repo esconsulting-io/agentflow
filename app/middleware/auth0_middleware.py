@@ -9,21 +9,34 @@ headers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
 import threading
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 import uuid
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
 
+from app.scope_headers import (
+    IncompleteSelectedScopeHeaders,
+    InvalidSelectedScopeHeaders,
+    selected_scope_ref_from_headers,
+)
 from config import settings as config_settings
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
 from framework.budget import BudgetContext, tenant_budget_context
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
-from framework.execution.scoped_runtime import validate_runtime_effective_config
+from framework.execution.runtime_session_tokens import (
+    RUNTIME_SESSION_TOKEN_USE,
+    RuntimeSessionError,
+    runtime_session_audiences as _runtime_session_audiences,
+    runtime_session_issuers as _runtime_session_issuers,
+    runtime_session_secret,
+)
+from framework.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
 from framework.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
@@ -31,7 +44,7 @@ from framework.identity.principal import (
     extract_standard_profile_name,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal
+from framework.plugins.contracts import AuthPrincipal, ScopeRef, ValidatedScopePathResolver
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -40,17 +53,12 @@ _jwks_clients: dict[str, jwt.PyJWKClient] = {}
 _jwks_clients_lock = threading.Lock()
 MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
 MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
-RUNTIME_SESSION_TOKEN_USE = "runtime_session"
 AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
-RUNTIME_LOCAL_SESSION_SECRET = "agentflow-local-runtime-session-secret"
 
 
 security = HTTPBearer(auto_error=False)
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
-AGENTFLOW_SCOPE_PROVIDER_HEADER = "x-agentflow-scope-provider"
-AGENTFLOW_SCOPE_TYPE_HEADER = "x-agentflow-scope-type"
-AGENTFLOW_SCOPE_ID_HEADER = "x-agentflow-scope-id"
 
 
 @dataclass(frozen=True)
@@ -161,40 +169,11 @@ def _matches_configured_auth_service_issuer(claims: dict | None) -> bool:
     return bool(token_issuer and _issuer_cache_key(token_issuer) == _issuer_cache_key(configured_issuer))
 
 
-def _runtime_session_issuers() -> tuple[str, ...]:
-    issuers: list[str] = []
-    for issuer in (
-        settings.AGENTFLOW_RUNTIME_SESSION_ISSUER,
-        "agentflow-runtime",
-    ):
-        normalized = str(issuer or "").strip()
-        if normalized and normalized not in issuers:
-            issuers.append(normalized)
-    return tuple(issuers)
-
-
-def _runtime_session_audiences() -> tuple[str, ...]:
-    audiences: list[str] = []
-    for audience in (
-        settings.AGENTFLOW_RUNTIME_SESSION_AUDIENCE,
-        "agentflow-api",
-    ):
-        normalized = str(audience or "").strip()
-        if normalized and normalized not in audiences:
-            audiences.append(normalized)
-    return tuple(audiences)
-
-
 def _runtime_session_secret() -> str:
-    secret = (settings.AGENTFLOW_RUNTIME_SESSION_SECRET or "").strip()
-    if secret:
-        return secret
-    if local_development_features_enabled():
-        return RUNTIME_LOCAL_SESSION_SECRET
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Runtime session token verification is not configured.",
-    )
+    try:
+        return runtime_session_secret()
+    except RuntimeSessionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 def _matches_configured_runtime_session_issuer(claims: dict | None) -> bool:
@@ -560,6 +539,7 @@ async def _resolve_admin_provider_tenant(request: Request | None, principal: Aut
         scope = principal.asserted_scope.leaf
     if scope is not None and scope.provider != provider_id:
         raise HTTPException(403, "Selected scope provider is not configured for tenant mapping.")
+    scope = await _tenant_mapping_scope(request, principal, scope)
     try:
         provider = plugin_registry.get_tenant_mapping_provider(provider_id)
         mapping = await provider.resolve_tenant_mapping(principal=principal, scope=scope)
@@ -718,6 +698,30 @@ def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: s
         return syncly_value.strip()
 
     return _extract_namespaced_claim(claims, syncly_name or claim_name)
+
+
+class _AccountContextClaims(TypedDict):
+    account_id: str | None
+    authorized_account_id: str | None
+    parent_account_id: str | None
+    root_account_id: str | None
+    account_type: str | None
+    role: str | None
+    deployment_env: str | None
+
+
+def _extract_account_context_claims(claims: dict) -> _AccountContextClaims:
+    """Normalize signed account context across accepted user-token formats."""
+
+    return {
+        "account_id": _extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
+        "authorized_account_id": _extract_auth_service_claim(claims, "authorized_account_id"),
+        "parent_account_id": _extract_auth_service_claim(claims, "parent_account_id"),
+        "root_account_id": _extract_auth_service_claim(claims, "root_account_id"),
+        "account_type": _extract_auth_service_claim(claims, "account_type"),
+        "role": _extract_auth_service_claim(claims, "role"),
+        "deployment_env": _extract_auth_service_claim(claims, "deployment_env"),
+    }
 
 
 def _auth_service_token_use(claims: dict) -> str:
@@ -1056,13 +1060,7 @@ async def _build_auth_service_principal(
             auth0_client_id=client_id,
             token_scopes=tuple(_extract_token_scopes(claims)),
             token_use=token_use,
-            account_id=_extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
-            authorized_account_id=_extract_auth_service_claim(claims, "authorized_account_id"),
-            parent_account_id=_extract_auth_service_claim(claims, "parent_account_id"),
-            root_account_id=_extract_auth_service_claim(claims, "root_account_id"),
-            account_type=_extract_auth_service_claim(claims, "account_type"),
-            role=_extract_auth_service_claim(claims, "role"),
-            deployment_env=_extract_auth_service_claim(claims, "deployment_env"),
+            **_extract_account_context_claims(claims),
             runtime_budget_context=tenant_budget_context(tenant_name),
             token_claims=dict(claims),
             raw_token=raw_token if principal_type == "user" else None,
@@ -1101,6 +1099,98 @@ async def _load_runtime_snapshot(
             principal_type=principal_type,
             expected_provider=expected_provider,
         )
+
+
+async def _validate_runtime_snapshot_scope(
+    *,
+    runtime_principal: dict[str, Any],
+    runtime_provider: str,
+    scope_path: list[Any],
+) -> None:
+    """Revalidate persisted hierarchy authority on every runtime request."""
+
+    from config import settings as config_settings
+    from framework.plugins.contracts import (
+        AuthPrincipal as PluginAuthPrincipal,
+        PluginProviderUnavailableError,
+        ScopeRef,
+        ValidatedScopePathResolver,
+    )
+    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+
+    # Tenant-level sessions have an explicit empty hierarchy ceiling. There is
+    # no selected provider path to validate and no scoped access to widen.
+    if not scope_path:
+        return
+
+    def required_scope_value(segment: dict[str, Any], key: str) -> str:
+        value = segment.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"scope segment {key} is missing or invalid")
+        return value
+
+    try:
+        refs = tuple(
+            ScopeRef(
+                provider=required_scope_value(segment, "provider"),
+                scope_type=required_scope_value(segment, "scopeType"),
+                scope_id=required_scope_value(segment, "scopeId"),
+            )
+            for segment in scope_path
+            if isinstance(segment, dict)
+        )
+        if len(refs) != len(scope_path) or any(ref.provider != runtime_provider for ref in refs):
+            raise ValueError("scope path is incomplete or belongs to another provider")
+
+        configured_provider = str(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER or "").strip()
+        if configured_provider != runtime_provider:
+            raise ValueError("runtime scope provider is no longer configured for scope resolution")
+
+        raw_metadata = runtime_principal.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        raw_scopes = runtime_principal.get("scopes")
+        if not isinstance(raw_scopes, list) or not all(isinstance(scope, str) for scope in raw_scopes):
+            raise ValueError("principal scopes are invalid")
+        principal = PluginAuthPrincipal.model_validate(
+            {
+                "provider": runtime_principal.get("provider"),
+                "issuer": runtime_principal.get("issuer"),
+                "subject": runtime_principal.get("subject"),
+                "principal_type": runtime_principal.get("principalType"),
+                "tenant_name": runtime_principal.get("tenantName"),
+                "tenant_id": runtime_principal.get("tenantId"),
+                "user_id": runtime_principal.get("userId"),
+                "email": runtime_principal.get("email"),
+                "display_name": runtime_principal.get("displayName"),
+                "scopes": tuple(raw_scopes),
+                "metadata": metadata,
+                "public_metadata_keys": tuple(metadata),
+                "runtime_metadata_keys": tuple(metadata),
+            }
+        )
+        resolver = plugin_registry.get_scope_resolver(runtime_provider)
+        if not isinstance(resolver, ValidatedScopePathResolver):
+            raise PluginProviderUnavailableError("Runtime request admission requires a validated scope-path resolver.")
+        validated = await resolver.resolve_validated_scope_path(principal=principal, path=refs)
+        if tuple(segment.ref for segment in validated.segments) != refs:
+            raise ValueError("scope hierarchy changed")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session scope authority is stale or invalid.",
+        ) from exc
+    except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
+        logger.error(f"Runtime scope authority provider is unavailable: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Runtime session scope verification is temporarily unavailable.",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - dependency outages are retryable, never authorization fallbacks
+        logger.error(f"Runtime scope authority verification failed: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Runtime session scope verification is temporarily unavailable.",
+        ) from exc
 
 
 async def _build_runtime_session_principal(
@@ -1216,13 +1306,36 @@ async def _build_runtime_session_principal(
     runtime_principal = runtime_context.get("principal")
     runtime_principal = runtime_principal if isinstance(runtime_principal, dict) else {}
 
+    client_id = snapshot_document.get("clientId", claims.get("client_id"))
+    if client_id is not None and (not isinstance(client_id, str) or not client_id or client_id != client_id.strip()):
+        raise HTTPException(status_code=401, detail="Runtime session contains an invalid client identity.")
+
     email = str(snapshot_document.get("email") or runtime_principal.get("email") or "").strip() or None
     # A missing name stays missing: never silently fall back to the email.
     name = str(snapshot_document.get("name") or runtime_principal.get("displayName") or "").strip() or None
     runtime_provider = str(runtime_context.get("provider") or runtime_provider_claim or "").strip() or None
     scope_path = runtime_context.get("scopePath")
     if not isinstance(scope_path, list):
-        scope_path = []
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session scope authority is stale or invalid.",
+        )
+    # Empty authority is valid only for an explicitly issued tenant-level user
+    # session. A scoped snapshot must never degrade to the unscoped baseline.
+    fallback = runtime_context.get("fallback")
+    if not scope_path and (
+        principal_type == "machine" or not isinstance(fallback, dict) or fallback.get("tenantLevel") is not True
+    ):
+        raise HTTPException(status_code=401, detail="Runtime session scope authority is stale or invalid.")
+    if scope_path:
+        detail = runtime_context.get("effectiveConfigDetail")
+        if not isinstance(detail, dict) or not isinstance(detail.get("resourceDecisions"), list):
+            raise HTTPException(status_code=401, detail="Runtime session scope policy is missing or invalid.")
+    await _validate_runtime_snapshot_scope(
+        runtime_principal=runtime_principal,
+        runtime_provider=runtime_provider or "",
+        scope_path=scope_path,
+    )
     # The token is opaque, so rehydrate the scope values downstream code reads
     # from token_claims (storage partitioning, prompt catalog identity). They
     # come from the persisted row, which is session-atomic and tamper-proof.
@@ -1265,32 +1378,35 @@ async def _build_runtime_session_principal(
 
     await _apply_tenant_service_tier_context()
 
-    return _bind_authenticated_principal(
-        AuthenticatedPrincipal(
-            identity=identity,
-            credential_identity=identity,
-            email=email,
-            tenant_name=tenant_name,
-            name=name,
-            auth0_client_id=str(claims.get("client_id") or "").strip() or None,
-            token_scopes=tuple(_extract_token_scopes(claims)),
-            token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
-            account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
-            authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
-            parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,
-            root_account_id=str(claims.get("root_account_id") or "").strip() or None,
-            account_type=str(claims.get("account_type") or "").strip() or None,
-            role=str(claims.get("role") or "").strip() or None,
-            deployment_env=str(claims.get("deployment_env") or runtime_context.get("provider") or "").strip() or None,
-            runtime_provider=runtime_provider,
-            runtime_scope_path=tuple(scope_path),
-            runtime_effective_config=dict(effective_config),
-            runtime_budget_context=budget_context,
-            runtime_context=dict(runtime_context),
-            token_claims=dict(claims),
-            raw_token=raw_token if principal_type == "user" else None,
-        )
+    principal = AuthenticatedPrincipal(
+        identity=identity,
+        credential_identity=identity,
+        email=email,
+        tenant_name=tenant_name,
+        name=name,
+        auth0_client_id=client_id,
+        token_scopes=tuple(_extract_token_scopes(claims)),
+        token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
+        account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
+        authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
+        parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,
+        root_account_id=str(claims.get("root_account_id") or "").strip() or None,
+        account_type=str(claims.get("account_type") or "").strip() or None,
+        role=str(claims.get("role") or "").strip() or None,
+        deployment_env=str(claims.get("deployment_env") or runtime_context.get("provider") or "").strip() or None,
+        runtime_provider=runtime_provider,
+        runtime_scope_path=tuple(scope_path),
+        runtime_effective_config=dict(effective_config),
+        runtime_budget_context=budget_context,
+        runtime_context=dict(runtime_context),
+        token_claims=dict(claims),
+        raw_token=raw_token if principal_type == "user" else None,
     )
+    try:
+        runtime_resource_decisions(principal)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="Runtime session scope policy is missing or invalid.") from exc
+    return _bind_authenticated_principal(principal)
 
 
 def _optional_header_value(request: Request | None, header_name: str) -> str | None:
@@ -1303,22 +1419,14 @@ def _optional_header_value(request: Request | None, header_name: str) -> str | N
 
 
 def selected_scope_from_headers(request: Request) -> Any | None:
-    provider = _optional_header_value(request, AGENTFLOW_SCOPE_PROVIDER_HEADER)
-    scope_type = _optional_header_value(request, AGENTFLOW_SCOPE_TYPE_HEADER)
-    scope_id = _optional_header_value(request, AGENTFLOW_SCOPE_ID_HEADER)
-    if provider is None and scope_type is None and scope_id is None:
-        return None
-    if provider is None or scope_type is None or scope_id is None:
+    try:
+        return selected_scope_ref_from_headers(request)
+    except IncompleteSelectedScopeHeaders as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant-scoped requests require complete selected scope headers.",
-        )
-
-    from framework.plugins.contracts import ScopeRef
-
-    try:
-        return ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)
-    except ValueError as exc:
+        ) from exc
+    except InvalidSelectedScopeHeaders as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Selected scope headers are invalid.",
@@ -1326,6 +1434,52 @@ def selected_scope_from_headers(request: Request) -> Any | None:
 
 
 _selected_scope_from_headers = selected_scope_from_headers
+
+
+async def _tenant_mapping_scope(
+    request: Request | None, principal: AuthPrincipal, selected_scope: ScopeRef | None
+) -> ScopeRef | None:
+    """Use the root of a provider-validated ancestry for tenant lookup.
+
+    The selected leaf remains on the request for resource authorization. An
+    asserted ancestor is never a tenant-routing authority until the configured
+    resolver has verified the complete path, including the selected leaf.
+    """
+    raw_path = _optional_header_value(request, "x-agentflow-scope-path")
+    if raw_path is None:
+        return selected_scope
+    try:
+        payload = json.loads(raw_path)
+        if selected_scope is None or not isinstance(payload, list) or not 1 <= len(payload) <= 32:
+            raise ValueError("invalid scope path")
+        path = tuple(
+            ScopeRef(provider=item["provider"], scope_type=item["scopeType"], scope_id=item["scopeId"])
+            for item in payload
+            if isinstance(item, dict) and set(item) == {"provider", "scopeType", "scopeId"}
+        )
+        if len(path) != len(payload) or path[-1] != selected_scope:
+            raise ValueError("scope path must end at the selected scope")
+        if any(ref.provider != selected_scope.provider for ref in path):
+            raise ValueError("scope path providers must match")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(403, "Selected scope path header is invalid.") from exc
+
+    if selected_scope.provider != config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER:
+        raise HTTPException(403, "Selected scope provider is not configured for scope resolution.")
+    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+
+    try:
+        resolver = plugin_registry.get_scope_resolver(selected_scope.provider)
+        if not isinstance(resolver, ValidatedScopePathResolver):
+            raise ValueError("scope resolver cannot validate asserted ancestry")
+        validated = await resolver.resolve_validated_scope_path(principal=principal, path=path)
+        if tuple(segment.ref for segment in validated.segments) != path:
+            raise ValueError("resolved ancestry does not match the requested path")
+    except PluginProviderNotFoundError as exc:
+        raise HTTPException(503, "Scope resolver is unavailable.") from exc
+    except Exception as exc:
+        raise HTTPException(403, "Selected scope ancestry could not be verified.") from exc
+    return path[0]
 
 
 def _configured_tenant_mapping_provider_id() -> str:
@@ -1407,9 +1561,10 @@ async def _resolve_verified_user_tenant_override(
             "source_token": raw_token,
         },
     )
+    mapping_scope = await _tenant_mapping_scope(request, plugin_principal, selected_scope)
     try:
         provider = plugin_registry.get_tenant_mapping_provider(configured_provider_id)
-        mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=selected_scope)
+        mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=mapping_scope)
     except PluginProviderNotFoundError as exc:
         logger.warning(f"Tenant mapping provider unavailable for scoped user tenant override: {exc}")
         raise HTTPException(
@@ -1507,6 +1662,7 @@ async def _build_user_principal(
             tenant_name=tenant_name,
             name=name,
             token_scopes=verified_principal.scopes if verified_principal else tuple(_extract_token_scopes(user_info)),
+            **_extract_account_context_claims(user_info),
             token_claims=dict(claims),
             raw_token=raw_token,
             admin_tenant_name=admin_tenant_name,

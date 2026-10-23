@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
+from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
 from app.endpoints.shared import (
     AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_ALREADY_PROCESSED,
@@ -1119,6 +1120,7 @@ class ChatRunPreparation(NamedTuple):
     active_goal_id: str | None = None
     active_goal_version: int | None = None
     user_turn_started_at: datetime | None = None
+    regenerated_root_agent_event: ConversationPartData | None = None
 
 
 def _resolve_checkpoint_window(
@@ -1161,17 +1163,19 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     origin_type: str,
     current_user: AuthenticatedPrincipal,
-) -> tuple[Any, tuple[str, str, str] | None, str | None, bool]:
+) -> tuple[Any, tuple[str, str, str] | None, str | None, bool, ConversationPartData | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
     Each returned message carries its source part seq under ``_seq``.
 
-    The trailing flag reports whether a memory checkpoint made this a *window*
+    The history-window flag reports whether a memory checkpoint made this a *window*
     of the conversation rather than its full history. Only this function knows
     it — ``_resolve_checkpoint_window`` hands it the window right here — so it
-    is returned rather than inferred later from the shape of the messages.
+    is returned rather than inferred later from the shape of the messages. The
+    final value carries a selector notice removed by the regeneration cascade.
     """
     checkpoint_invalidated = False
+    regenerated_root_agent_event = None
     conversation_metadata = getattr(conversation, "metadata", None)
     if not isinstance(conversation_metadata, dict):
         conversation_metadata = {}
@@ -1205,6 +1209,7 @@ async def _rebuild_chat_history_for_request(
             conversation_id,
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
+            require_settled=True,
         )
         if cancelled_root_call_ids:
             logger.info(
@@ -1215,6 +1220,9 @@ async def _rebuild_chat_history_for_request(
                 },
             )
 
+        regenerated_root_agent_event = await load_regenerated_root_agent_event_best_effort(
+            source_user=target_part, target_agent_id=agent._db_agent_id
+        )
         replaced_count = await ConversationService.mark_parts_replaced_from_seq(
             conversation_id=conversation_id,
             from_seq=target_part.seq,
@@ -1286,13 +1294,19 @@ async def _rebuild_chat_history_for_request(
                     "content": conversation_summary_event(summary_text),
                 }
                 history.insert(0, summary_msg)
-            return history, preloaded_last_response, conversation_origin_type, checkpoint_min_seq is not None
+            return (
+                history,
+                preloaded_last_response,
+                conversation_origin_type,
+                checkpoint_min_seq is not None,
+                regenerated_root_agent_event,
+            )
         except ValueError as e:
             logger.warning(
                 f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
             )
 
-    return [], preloaded_last_response, conversation_origin_type, False
+    return [], preloaded_last_response, conversation_origin_type, False, regenerated_root_agent_event
 
 
 async def _build_conversation_recall_body(
@@ -1682,6 +1696,7 @@ async def _prepare_agent_chat_run(
         preloaded_last_response,
         conversation_origin_type,
         history_windowed,
+        regenerated_root_agent_event,
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     automated_turn = _resolve_automated_turn(request, conversation_origin_type)
@@ -1794,7 +1809,7 @@ async def _prepare_agent_chat_run(
         request_context.set_memory_policy(request.memory_policy.model_dump())
     if archival_recall_matches:
         request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
-    raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    raw_prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     prompt_block_overrides = render_prompt_block_templates(
         raw_prompt_block_overrides,
         agent_name=agent.name,
@@ -1890,4 +1905,5 @@ async def _prepare_agent_chat_run(
         active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
         active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
         user_turn_started_at=user_turn_started_at,
+        regenerated_root_agent_event=regenerated_root_agent_event,
     )

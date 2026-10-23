@@ -118,7 +118,11 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                 patch.object(
                     litellm_service,
                     "resolve_tenant_litellm_credentials",
-                    new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
+                    new=AsyncMock(
+                        return_value=ResolvedLiteLLMCredentials(
+                            billing_scope_id="crash-test-provider", credential_version_id="crash-test-credential"
+                        )
+                    ),
                 ),
                 patch.object(
                     litellm_service,

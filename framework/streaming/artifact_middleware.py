@@ -55,6 +55,7 @@ from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     coalesce_draft_email_content,
     get_all_buffered_tags,
+    get_all_unbuffered_tags,
     get_artifact_types,
     get_streaming_artifact_types,
     parse_artifact_xml,
@@ -79,11 +80,19 @@ def _json_for_xml(value: Any, *, attr: bool = False) -> str:
 
     ``<``/``>``/``&`` are rewritten to ``\\uXXXX`` JSON escapes — still valid
     JSON that decodes back to the original value, but the XML/HTML parser never
-    sees a literal tag delimiter. ``ensure_ascii`` stays at the json default so
-    non-ASCII is already ``\\uXXXX``-escaped. When the JSON sits in a
-    single-quoted attribute, ``'`` is escaped to ``&#39;`` as well.
+    sees a literal tag delimiter. A backtick becomes ``\\u0060`` too, so cached
+    data cannot open a markdown code span that hides later tags in the stream.
+    ``ensure_ascii`` stays at the json default so non-ASCII is already
+    ``\\uXXXX``-escaped. When the JSON sits in a single-quoted attribute, ``'``
+    is escaped to ``&#39;`` as well.
     """
-    serialized = json.dumps(value, default=str).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    serialized = (
+        json.dumps(value, default=str)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("`", "\\u0060")
+    )
     if attr:
         serialized = serialized.replace("'", "&#39;")
     return serialized
@@ -127,6 +136,20 @@ def _get_tag_open_pattern() -> re.Pattern:
 # Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
 # buffered until they can be parsed as complete opening/self-closing tags.
 PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_-]*(?:\s+[^<>]*)?$|<$")
+
+# A partial opener for an unbuffered UI tag that can still become ``<tag ref="cr_…" />``.
+# Cache-ref expansion reads the whole tag out of the buffer, so such an opener stays buffered.
+# ``ref`` comes first with a 12-hex result-cache id, then complete quoted attributes and at
+# most one partial one, so prose after an unclosed ref is released at its second word.
+_PARTIAL_ATTR_NAME = r"[A-Za-z_][\w:-]*"
+PARTIAL_CACHE_REF_ATTR_PATTERN = re.compile(
+    r"(?:\s+(?:r|re|ref|ref=(?:[\"'](?:c|cr|cr_(?:[a-f0-9]{0,11}|[a-f0-9]{12}(?:[\"']"
+    rf"(?:\s+{_PARTIAL_ATTR_NAME}\s*=\s*(?:\"[^\"<>]*\"|'[^'<>]*'))*"
+    rf"(?:\s+{_PARTIAL_ATTR_NAME}(?:\s*=\s*(?:\"[^\"<>]*|'[^'<>]*)?)?|\s*/?)?"
+    r")?))?)?)?)?"
+)
+# An unclosed attribute value could otherwise hold prose (and re-match it every delta) forever.
+MAX_PARTIAL_CACHE_REF_OPENER_CHARS = 256
 
 # Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
 _MAGAZINE_DATA_REF_PATTERN = re.compile(r'\bdata-ref=(["\'])(cr_[a-f0-9]+)\1', re.IGNORECASE)
@@ -1254,6 +1277,10 @@ class ArtifactMiddleware:
         A prefix like ``<b`` is viable because ``badge`` starts with ``b``.
         Once the model emits ``<b `` the tag name has ended, so it can no
         longer become ``<badge ...>`` and should be released as prose.
+        An unbuffered UI tag is viable only while it can still become a
+        ``ref="cr_…"`` cache-ref tag, so ``<table data=`` keeps streaming.
+        Its name prefix counts too: tokenizers split ``<line_chart`` into
+        ``<`` ``line`` ``_chart``, so ``<line`` must wait for the next delta.
         """
         if not text.startswith("<"):
             return False
@@ -1270,16 +1297,34 @@ class ArtifactMiddleware:
 
         tag_name = name_match.group(0)
         candidates = self._partial_tag_candidates()
+        unbuffered_tags = get_all_unbuffered_tags()
+        rest = body[name_match.end() :]
+        if tag_name in unbuffered_tags:
+            if len(text) > MAX_PARTIAL_CACHE_REF_OPENER_CHARS:
+                return False
+            return PARTIAL_CACHE_REF_ATTR_PATTERN.fullmatch(rest) is not None
         if name_match.end() == len(body):
-            return any(candidate.startswith(tag_name) for candidate in candidates)
+            return any(candidate.startswith(tag_name) for candidate in candidates | unbuffered_tags)
 
-        terminator = body[name_match.end()]
+        terminator = rest[0]
         if tag_name not in candidates:
             return False
         return terminator.isspace() or terminator == ">"
 
     def _partial_opener_is_still_viable(self) -> bool:
         return self._partial_opener_text_is_viable(self.buffer)
+
+    def _partial_opener_is_unbuffered_tag(self, text: str) -> bool:
+        """Return True when ``text`` is held only because it may become an unbuffered cache-ref tag."""
+        name_match = re.match(r"<([a-z_][a-z0-9_-]*)", text)
+        if name_match is None:
+            return False
+        tag_name = name_match.group(1)
+        if tag_name in get_all_unbuffered_tags():
+            return True
+        return name_match.end() == len(text) and not any(
+            candidate.startswith(tag_name) for candidate in self._partial_tag_candidates()
+        )
 
     def _remember_pending_partial_tag_scan(self, tag_name: str | None) -> None:
         self._pending_partial_tag_name = tag_name
@@ -1374,9 +1419,11 @@ class ArtifactMiddleware:
         opening tag (for example ``<draft_email title="Hi``) was intentionally
         held back; releasing it would leak half-formed artifact markup, so it is
         dropped. Shared by ``flush`` and the exception rescue path so both
-        terminal exits apply the same holdback rule.
+        terminal exits apply the same holdback rule. An unbuffered tag opener
+        (``<table ref="cr_…``) was held only in case it expanded; unbuffered tags
+        otherwise stream as text, so it is released instead of dropped.
         """
-        if self._buffer_is_partial_tag_holdback():
+        if self._buffer_is_partial_tag_holdback() and not self._partial_opener_is_unbuffered_tag(self.buffer):
             logger.warning(
                 f"Dropping held-back partial tag opener at stream end: {self.buffer[:120]!r}",
                 event="artifact.stream.partial_opener_dropped",
@@ -1469,7 +1516,12 @@ class ArtifactMiddleware:
                     logger.warning(
                         "Generated tool draft rejected before presentation",
                         event="artifact.tool_draft.validation_failed",
-                        data={"conversation_id": self.conversation_id, "message_id": self.message_id},
+                        data={
+                            "conversation_id": self.conversation_id,
+                            "message_id": self.message_id,
+                            "failure_code": exc.failure_code,
+                            "reason": str(exc),
+                        },
                     )
                     # A rejected draft must not escape through the agent's raw-content
                     # rescue path, nor be followed by the model's stale readiness claim.

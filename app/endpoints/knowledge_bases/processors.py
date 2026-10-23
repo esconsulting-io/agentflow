@@ -16,6 +16,7 @@ from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFI
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
 from framework.models.enums import AnimationType
+from framework.plugins.contracts import ScopeRef
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE
@@ -117,6 +118,7 @@ async def validate_kb_config(
     overlap_percentage: float,
     vector_db_type: str,
     chunking_strategy: str | None = None,
+    owner_scope: ScopeRef | None = None,
 ) -> None:
     """
     Validate KB configuration parameters.
@@ -158,7 +160,7 @@ async def validate_kb_config(
     # Check for duplicate
     from app.endpoints.knowledge_bases.helpers import get_kb_by_name_from_database
 
-    existing_kb = await get_kb_by_name_from_database(name)
+    existing_kb = await get_kb_by_name_from_database(name, owner_scope=owner_scope)
     if existing_kb:
         raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
 

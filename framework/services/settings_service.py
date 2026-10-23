@@ -8,12 +8,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
+from framework.extensions.registry import extension_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import (
     DEFAULT_PERSONALIZATION,
     validate_personalization_update,
 )
-from framework.prompts.block_registry import invalidate_user_prompt_block_cache
+from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache, invalidate_user_prompt_block_cache
+from framework.services.tenant_config_service import get_tenant_chat_settings, update_tenant_chat_settings
 
 logger = get_logger()
 
@@ -166,7 +168,7 @@ DEFAULT_SETTINGS = SettingsPatch().model_dump(mode="python", by_alias=True)
 
 
 class SettingsService:
-    """Service for managing user settings within a tenant's database."""
+    """Manage chat settings at the ownership scope selected by installed extensions."""
 
     @staticmethod
     def _require_tenant_context(operation: str) -> str:
@@ -176,7 +178,7 @@ class SettingsService:
         return tenant
 
     async def get_settings(self, user_id: str) -> dict[str, Any]:
-        """Get settings for a user. Hierarchy: DEFAULT <- user.
+        """Get application defaults plus the installation-selected user or tenant overrides.
 
         Args:
             user_id: Canonical principal ID string
@@ -185,6 +187,9 @@ class SettingsService:
             Merged settings dictionary (treat as immutable)
         """
         self._require_tenant_context("get_settings")
+
+        if extension_registry.uses_tenant_chat_settings():
+            return self._complete_settings(self._validate_stored_settings(await get_tenant_chat_settings()))
 
         try:
             db = await get_database()
@@ -198,9 +203,11 @@ class SettingsService:
         override = self._validate_stored_settings(user_settings.settings if user_settings else {})
         return self._complete_settings(override)
 
-    async def update_user_settings(self, user_id: str, settings: SettingsPatch) -> dict[str, Any]:
+    async def update_settings(
+        self, user_id: str, settings: SettingsPatch, *, is_tenant_admin: bool = False
+    ) -> dict[str, Any]:
         """
-        Update user-level settings (partial update supported).
+        Update settings at the configured scope; shared writes require tenant-admin authority.
 
         Args:
             user_id: Canonical principal ID string
@@ -209,8 +216,14 @@ class SettingsService:
         Returns:
             Updated merged settings
         """
-        tenant = self._require_tenant_context("update_user_settings")
+        tenant = self._require_tenant_context("update_settings")
         incoming_settings = settings.to_update_dict()
+        if extension_registry.uses_tenant_chat_settings():
+            if not is_tenant_admin:
+                raise PermissionError("Tenant admin permission required for shared chat settings.")
+            updated_settings = await update_tenant_chat_settings(incoming_settings, updated_by=user_id)
+            invalidate_tenant_prompt_block_cache(tenant)
+            return self._complete_settings(updated_settings)
         try:
             db = await get_database()
             updated = await db.upsert_user_settings(
@@ -241,8 +254,8 @@ class SettingsService:
 
         return merged
 
-    async def reset_user_settings(self, user_id: str) -> dict[str, Any]:
-        """Reset user settings to defaults.
+    async def reset_settings(self, user_id: str, *, is_tenant_admin: bool = False) -> dict[str, Any]:
+        """Reset settings at the configured scope to application defaults.
 
         Args:
             user_id: Canonical principal ID string
@@ -250,13 +263,19 @@ class SettingsService:
         Returns:
             Default settings
         """
-        tenant = self._require_tenant_context("reset_user_settings")
+        tenant = self._require_tenant_context("reset_settings")
+        if extension_registry.uses_tenant_chat_settings():
+            if not is_tenant_admin:
+                raise PermissionError("Tenant admin permission required for shared chat settings.")
+            await update_tenant_chat_settings({}, updated_by=user_id, replace=True)
+            invalidate_tenant_prompt_block_cache(tenant)
+            return self._complete_settings({})
         db = await get_database()
         await db.replace_user_settings(user_id, {})
 
         merged = self._complete_settings({})
 
-        # Best-effort prompt-block invalidation; see update_user_settings.
+        # Best-effort prompt-block invalidation; see update_settings.
         try:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
         except ValueError as e:

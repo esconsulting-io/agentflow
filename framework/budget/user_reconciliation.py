@@ -65,14 +65,18 @@ async def reconcile_users(
                     AND p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
             ), unbound AS (
                 SELECT p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
-                    p.attempt_id,p.evidence_digest,p.reserved_ceiling_usd AS ceiling_usd,
-                    0 AS sequence,0 AS charge,p.reserved_ceiling_usd AS reserved
+                    p.attempt_id,p.evidence_digest,coalesce(h.exposure_usd,p.reserved_ceiling_usd) AS ceiling_usd,
+                    0 AS sequence,0 AS charge,coalesce(h.exposure_usd,p.reserved_ceiling_usd) AS reserved
                 FROM provider_attempt_evidence p
+                LEFT JOIN historical_exposure_holds h ON h.attempt_id=p.attempt_id
+                    AND h.tenant_name=:tenant AND h.period_start=:period AND h.evidence_digest=p.evidence_digest
                 WHERE p.tenant_name=:tenant
                     AND coalesce(p.budget_period_start,
                         date_trunc('month',p.created_at AT TIME ZONE 'UTC')::date)=:period
                     AND p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
                     AND p.phase IN ('dispatchable','unknown','settled')
+                    AND NOT EXISTS(SELECT 1 FROM historical_exposure_exclusions x WHERE x.attempt_id=p.attempt_id
+                        AND x.tenant_name=:tenant AND x.period_start=:period AND x.evidence_digest=p.evidence_digest)
                     AND NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
                     AND NOT EXISTS(SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id)
                     """

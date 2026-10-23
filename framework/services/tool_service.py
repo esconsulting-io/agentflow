@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.services.execution_guard import acquire_locks, tool_lock_key
@@ -187,6 +188,14 @@ class ToolData:
             self.created_at = utc_now_naive()
         if self.updated_at is None:
             self.updated_at = utc_now_naive()
+
+    @property
+    def runtime_available(self) -> bool:
+        if self.source != MCP_SERVER_TOOL_SOURCE:
+            return True
+        from framework.mcp.models import parse_mcp_tool_configuration
+
+        return parse_mcp_tool_configuration(self.configuration).catalog_status == "active"
 
 
 def tool_runtime_from_data(tool_data: "ToolData"):
@@ -532,6 +541,7 @@ class ToolService:
             configuration=configuration,
             source=source,
         )
+        await validate_custom_api_references(configuration.get("integration_dependencies", []), session=session)
 
         metadata_payload = {
             "ui_created": True,
@@ -663,6 +673,7 @@ class ToolService:
             configuration=configuration,
             source=source,
         )
+        await validate_custom_api_references(configuration.get("integration_dependencies", []), session=session)
 
         current_version = int((existing.metadata or {}).get("version") or 1)
         metadata_payload = {**(existing.metadata or {}), **(metadata or {})}
@@ -992,12 +1003,15 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
-    async def list_tools_by_names(tool_names: list[str]) -> list[ToolData]:
+    async def list_tools_by_names(tool_names: list[str], *, session: AsyncSession | None = None) -> list[ToolData]:
         """Return active catalog tools in requested order using one tenant session."""
         if not tool_names:
             return []
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
+        from framework.services.agent_tool_assignment_service import session_scope
+
+        db = None if session is not None else await get_database()
+        async with session_scope(db, session) as scoped:
+            result = await scoped.execute(
                 sa.text("SELECT * FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) AND is_active = true"),
                 {"tool_names": tool_names},
             )
@@ -1161,6 +1175,7 @@ class ToolService:
             configuration=updated_configuration,
             source=tool.source,
         )
+        await validate_custom_api_references(updated_configuration.get("integration_dependencies", []), session=session)
         set_parts = [
             "configuration = CAST(:configuration AS jsonb)",
             "extra_metadata = CAST(:metadata AS jsonb)",

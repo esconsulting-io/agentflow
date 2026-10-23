@@ -97,6 +97,10 @@ def _canonical_assignment_reader(monkeypatch):
         fake_get_active_agent_tool_assignments,
     )
     monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_first_conversation_part_contents",
+        AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(
         "app.endpoints.agent_lab._available_agent_lab_agent_ids",
         AsyncMock(
             return_value={
@@ -1488,7 +1492,7 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
         status="completed",
     )
     require_admin = AsyncMock()
-    require_access = AsyncMock()
+    require_access = AsyncMock(side_effect=HTTPException(status_code=404, detail="Not personally shared"))
     monkeypatch.setattr("app.endpoints.agent_lab.require_tenant_admin_principal", require_admin)
     monkeypatch.setattr("app.endpoints.agent_lab.require_conversation_access", require_access)
     monkeypatch.setattr(
@@ -1524,11 +1528,7 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
     )
     get_latest_user_part.assert_awaited_once_with(source_conversation.id, assistant_part.seq)
     require_admin.assert_awaited_once()
-    require_access.assert_awaited_once_with(
-        source_conversation.id,
-        "auth0|user",
-        required_access_level="viewer",
-    )
+    require_access.assert_not_awaited()
 
     oversized_user_part = user_part.model_copy(update={"content": "x" * (_PROMPT_MAX_CHARS + 1)})
     get_conversation_part.side_effect = [assistant_part, oversized_user_part]
@@ -2247,7 +2247,7 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare these"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     assert response.message.created_at.endswith("+00:00")
@@ -2287,7 +2287,7 @@ async def test_create_message_runs_all_configured_lanes(monkeypatch):
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every configured lane"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     assert [lane.candidate_id for lane in response.message.lanes] == ["main", "research", "records"]
@@ -2311,7 +2311,7 @@ async def test_create_seeded_message_scope_always_includes_original_lane(monkeyp
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every seeded lane"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     assert [lane.candidate_id for lane in response.message.lanes] == ["main", "research", "records"]
@@ -2391,7 +2391,8 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         assert access_level == "editor"
         return session
 
-    async def fake_generate_title_background(conversation_id, seed_message):
+    async def fake_generate_title_background(conversation_id, seed_message, *, budget_context):
+        _ = budget_context
         generated_titles.append((conversation_id, seed_message))
 
     def fake_fire_and_forget(coro, *, description, on_error=None):
@@ -2414,7 +2415,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     set_title.assert_awaited_once_with("conv_lab", "New Conversation")
@@ -2503,7 +2504,7 @@ async def test_create_message_keeps_manual_title(monkeypatch):
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     update_conversation.assert_not_awaited()
@@ -3077,6 +3078,66 @@ async def test_list_agent_lab_sessions_applies_pagination(monkeypatch):
         "metadata_contains": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE),
         "viewer_user_id": "auth0|user",
     }
+
+
+@pytest.mark.asyncio
+async def test_list_agent_lab_sessions_uses_first_prompt_for_auto_title_and_preserves_manual_title(monkeypatch):
+    now = datetime.utcnow()
+    auto_conversation = ConversationData(
+        id="conv_auto",
+        owner_user_id="auth0|user",
+        title="New Conversation",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            title_mode="auto",
+            candidates=[],
+            lanes=[],
+        ),
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    manual_conversation = auto_conversation.model_copy(
+        update={
+            "id": "conv_manual",
+            "title": "Compare agents",
+            "metadata": _agent_lab_metadata(
+                AGENT_LAB_SESSION_RECORD_TYPE,
+                title_mode="manual",
+                candidates=[],
+                lanes=[],
+            ),
+        }
+    )
+    first_prompts = AsyncMock(
+        return_value={
+            "conv_auto": "  Compare renewal risk\nfor enterprise accounts. ",
+            "conv_manual": "Should not replace this title",
+        }
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.list_conversations",
+        AsyncMock(return_value=[auto_conversation, manual_conversation]),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.count_conversations", AsyncMock(return_value=2))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_first_conversation_part_contents", first_prompts
+    )
+
+    response = await list_agent_lab_sessions(SimpleNamespace(user_id="auth0|user"), limit=25, offset=0)
+
+    assert [session.title for session in response.sessions] == [
+        "Compare renewal risk for enterprise accounts.",
+        "Compare agents",
+    ]
+    first_prompts.assert_awaited_once_with(
+        ["conv_auto", "conv_manual"],
+        part_type="system_event",
+        extra_metadata_contains={"agent_lab_event": "message"},
+        content_limit=120,
+    )
 
 
 @pytest.mark.asyncio

@@ -23,6 +23,8 @@ import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
+from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import (
     data_provenance_disclosure,
     escape_context_body,
@@ -30,6 +32,8 @@ from framework.prompts.system_context import (
     wrap_turn_context,
 )
 from framework.prompts.utils import xml_attr
+
+logger = get_logger()
 
 
 @dataclass(frozen=True)
@@ -334,42 +338,39 @@ def _group_kb_results(
     for kb_id, kb_name in kb_order:
         kb_ids_in_order.append(kb_id)
         result_lines: list[str] = []
-        for i, r in enumerate(per_kb[(kb_id, kb_name)][:max_results_per_kb], 1):
-            chunk = r.get("chunk") or {}
-            if not isinstance(chunk, dict):
+        index = 0
+        for r in per_kb[(kb_id, kb_name)][:max_results_per_kb]:
+            try:
+                chunk_view, document_view = build_kb_chunk_model_view(r)
+            except ValueError as exc:
+                # A hit with no readable chunk text has nothing to show; it
+                # must not fail the turn it was retrieved for.
+                logger.warning(
+                    f"Skipping KB result without a readable chunk: {exc}",
+                    event="context_aggregation.kb_result_skipped",
+                    data={"kb_id": kb_id},
+                )
                 continue
-            source_file = _safe_str(chunk.get("source_file") or "unknown")
-            chunk_index = chunk.get("chunk_index")
-            # A display index may be supplied by fusion/pagination and is not
-            # sufficient to establish a persisted citation identity.  The
-            # serializer owns canonical locator creation; prompt packing only
-            # propagates a locator that was already authorized there.
-            citation_id = _safe_str(chunk.get("citation_id") or "")
-            snippet = escape_context_body(_safe_str(chunk.get("content")))
+            index += 1
+            snippet = escape_context_body(chunk_view.content)
             snippet = _middle_truncate(
                 snippet,
                 max_chars=snippet_chars,
                 head_chars=int(snippet_chars * 0.7),
                 tail_chars=int(snippet_chars * 0.3),
             )
-            chunk_id = _safe_str(chunk.get("id") or "")
-            document_id = _safe_str(chunk.get("document_id") or "")
-            # Propagate retrieval-issued source only — never invent a locator here.
-            source = _safe_str(chunk.get("source") or "")
             result_lines.append(
                 named_context_block(
                     "result",
                     snippet,
                     attrs={
-                        "index": i,
-                        "filename": source_file,
+                        "index": index,
+                        "file": document_view.file_name,
                         "type": "kb",
-                        "id": citation_id or None,
-                        "kb_id": kb_id or None,
-                        "chunk_id": chunk_id or None,
-                        "chunk_index": chunk_index,
-                        "document_id": document_id or None,
-                        "source": source or None,
+                        "id": chunk_view.citation_id,
+                        "chunk_index": chunk_view.chunk_index,
+                        "source": chunk_view.source,
+                        "section": chunk_view.section,
                     },
                 )
             )

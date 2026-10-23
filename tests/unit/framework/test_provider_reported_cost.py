@@ -169,7 +169,10 @@ async def test_stream_accounting_records_catalog_only_bare_served_model_canonica
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         await service._record_stream_usage_accounting(
-            response_metadata={"_usage": {"provider_usage": {"prompt_tokens": 10, "completion_tokens": 5}}},
+            response_metadata={
+                "_usage": {"provider_usage": {"prompt_tokens": 10, "completion_tokens": 5}},
+                "_provider_response_metadata": {},
+            },
             last_chunk_usage=None,
             messages=[],
             collected_content=["ok"],
@@ -576,6 +579,7 @@ async def test_streaming_exact_receipt_completion_without_receipt_records_a_rese
             response_metadata={
                 "_provider_generation_id": "generation-stream-missing-receipt",
                 "_provider_credential_reference": "sha256:key-version-1",
+                "_provider_response_metadata": {},
             },
             last_chunk_usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
             messages=[],
@@ -643,7 +647,10 @@ async def test_interrupted_stream_books_a_flagged_ceiling_and_never_a_locally_in
         patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()) as record_usage,
     ):
         await service._record_stream_usage_accounting(
-            response_metadata={"_usage": {"provider_usage": {"prompt_tokens": 100, "completion_tokens": 25}}},
+            response_metadata={
+                "_usage": {"provider_usage": {"prompt_tokens": 100, "completion_tokens": 25}},
+                "_provider_response_metadata": {},
+            },
             last_chunk_usage=None,
             messages=[],
             collected_content=["partial"],
@@ -690,7 +697,7 @@ async def test_interrupted_stream_books_a_flagged_ceiling_and_never_a_locally_in
 
 def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounting():
     from framework.llm import litellm_service
-    from framework.llm.litellm_service import ProviderServiceTierMissingError, _local_development_rate_card
+    from framework.llm.litellm_service import ProviderServiceTierMissingError, _code_catalog_rate_card
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     plan = litellm_service.ProviderChargePlan(
@@ -701,11 +708,10 @@ def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounti
         operation="chat_completion",
         effective_at=effective_at,
         request_dimensions={"service_tier": "auto"},
-        rate_card=_local_development_rate_card(
+        rate_card=_code_catalog_rate_card(
             model="openai/gpt-5.4",
             provider="openai",
             operation="chat_completion",
-            effective_at=effective_at,
         ),
     )
 

@@ -425,6 +425,8 @@ class Tool(Executable):
         auth: ToolAuth | None = None,
         supports_async: bool = False,
         runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
+        # Whether the tool only acts on sub-agents the calling agent delegates to.
+        requires_sub_agents: bool = False,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -528,6 +530,7 @@ class Tool(Executable):
         self.supports_async = False
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
         self.configure_runtime_visibility(runtime_visibility)
+        self.requires_sub_agents = requires_sub_agents
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
@@ -1478,7 +1481,11 @@ class Tool(Executable):
             )
 
         try:
+            # Host RPC returns from this worker to the request loop. Preserve
+            # its authenticated principal for scoped credential checks.
+            execution_context = contextvars.copy_context()
             result = await run_with_timeout(
+                execution_context.run,
                 execute_sync,
                 timeout=execution_timeout,
                 timeout_type="general",
@@ -1770,14 +1777,7 @@ class Tool(Executable):
             return
 
         def _validate_modified_arguments(modified_arguments: dict[str, Any]) -> dict[str, Any]:
-            updated_args = dict(modified_arguments)
-            for param_name in self._reserved_param_names:
-                updated_args.pop(param_name, None)
-            if self._has_public_params:
-                return self.validate_parameters(updated_args)
-            if self.func and self._has_params:
-                return {}
-            return updated_args
+            return self._parse_and_validate_input(modified_arguments)
 
         async for event in handle_executable_approval_workflow(
             tool_id=self.id,

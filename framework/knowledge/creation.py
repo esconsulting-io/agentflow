@@ -19,6 +19,7 @@ import tempfile
 from typing import Any, Literal
 import uuid
 
+from botocore.exceptions import BotoCoreError, ClientError
 import sqlalchemy as sa
 
 from config.settings import (
@@ -38,8 +39,17 @@ from framework.database.migration_models import (
     KBCreationTransitionModel,
     KnowledgeBaseModel,
 )
+from framework.knowledge.creation_ownership import (
+    CreationConflictError,
+    CreationWorkerOwnership,
+    claim_generated_resources,
+    claim_generated_resources_in_session,
+    lock_creation_worker_in_session,
+    run_with_generated_resource_heartbeat,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
+from framework.plugins.contracts import ScopeRef
 
 logger = get_logger()
 _metrics = MetricsClient.get()
@@ -47,6 +57,10 @@ _metrics = MetricsClient.get()
 ACTIVE_STATUSES = frozenset({"staging", "queued", "processing", "validating", "publishing", "cleanup_pending"})
 EXECUTION_STATUSES = frozenset({"queued", "processing", "validating", "publishing"})
 TERMINAL_STATUSES = frozenset({"ready", "failed_clean", "escalated", "expired"})
+RETAINED_INPUT_ALREADY_PRESENT = "__agentflow_retained_input_already_present__"
+RETAINED_INPUT_UPLOAD_LEASE_SECONDS = max(1, KB_CREATION_STALE_SECONDS // 3)
+RETAINED_INPUT_UPLOAD_RENEW_SECONDS = max(1, min(60, RETAINED_INPUT_UPLOAD_LEASE_SECONDS // 3))
+RETAINED_INPUT_VERIFICATION_TIMEOUT_SECONDS = 5.0
 ATTEMPT_PROGRESS = {"staging": 0, "queued": 5, "processing": 25, "validating": 75, "publishing": 90, "ready": 100}
 ALLOWED_FORWARD = {
     "staging": {"queued", "cleanup_pending"},
@@ -65,14 +79,14 @@ SAFE_ERROR_MESSAGES = {
     "source_unavailable": "The source could not be read. Check access and retry.",
     "validation_failed": "The knowledge base did not pass readiness validation.",
     "processing_failed": "Creation could not finish. Retry after cleanup completes.",
+    "budget_unavailable": ("Budget accounting needs recovery. Ask an administrator to restore it before retrying."),
+    "budget_exceeded": (
+        "The available budget is insufficient. Increase the budget or wait for capacity before retrying."
+    ),
     "cleanup_delayed": "Cleanup is taking longer than expected. No incomplete knowledge base is available.",
     "retention_expired": "Retained inputs expired. Submit the source again.",
     "cancelled": "Creation was cancelled and its partial resources were removed.",
 }
-
-
-class CreationConflictError(RuntimeError):
-    """A version, state, name reservation, or idempotency contract conflicted."""
 
 
 class CreationNotFoundError(LookupError):
@@ -152,7 +166,24 @@ def _allowed_actions(operation: KBCreationOperationModel, attempt: KBCreationAtt
     return actions
 
 
+def _operation_owner_scope(operation: KBCreationOperationModel) -> ScopeRef | None:
+    version = getattr(operation, "owner_protocol_version", None)
+    owner_values = (
+        getattr(operation, "owner_provider", None),
+        getattr(operation, "owner_scope_type", None),
+        getattr(operation, "owner_scope_id", None),
+    )
+    if version is None and all(value is None for value in owner_values):
+        return None
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError("Creation operation owner protocol is invalid")
+    if any(not isinstance(value, str) or not value or value != value.strip() for value in owner_values):
+        raise ValueError("Creation operation owner scope is incomplete")
+    return ScopeRef(provider=owner_values[0], scope_type=owner_values[1], scope_id=owner_values[2])
+
+
 def serialize_operation(operation: KBCreationOperationModel, attempt: KBCreationAttemptModel) -> dict[str, Any]:
+    owner_scope = _operation_owner_scope(operation)
     safe_error = None
     if attempt.safe_error_category:
         safe_error = {
@@ -179,6 +210,14 @@ def serialize_operation(operation: KBCreationOperationModel, attempt: KBCreation
         "created_at": operation.created_at,
         "updated_at": operation.updated_at,
     }
+    if owner_scope is not None:
+        payload.update(
+            {
+                "owner_protocol_version": operation.owner_protocol_version,
+                "owner_intent": "product_global" if owner_scope.scope_type == "product" else "selected_scope",
+                "owner_scope": owner_scope.model_dump(mode="json"),
+            }
+        )
     if operation.status == "ready":
         payload["knowledge_base_id"] = str(operation.target_kb_id)
     return payload
@@ -192,7 +231,7 @@ async def _latest_attempt(session: Any, operation_id: uuid.UUID, *, lock: bool =
         .limit(1)
     )
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update().execution_options(populate_existing=True)
     attempt = (await session.execute(query)).scalar_one_or_none()
     if attempt is None:
         raise RuntimeError(f"Creation operation {operation_id} has no attempt")
@@ -207,7 +246,7 @@ async def _load_operation(
         KBCreationOperationModel.tenant_id == tenant_id,
     )
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update().execution_options(populate_existing=True)
     operation = (await session.execute(query)).scalar_one_or_none()
     if operation is None:
         raise CreationNotFoundError("Knowledge-base creation operation was not found")
@@ -318,7 +357,7 @@ def _advance_locked(
     )
 
 
-async def begin_operation(
+async def begin_operation_with_status(
     *,
     tenant_id: str,
     actor_id: str,
@@ -329,16 +368,24 @@ async def begin_operation(
     manifests: list[ManifestInput],
     runtime_context: dict[str, Any],
     operation_id: uuid.UUID | None = None,
-) -> dict[str, Any]:
-    """Persist staging intents before any external source write."""
+    source_processing_config: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Persist staging intents before any external source write.
+
+    Server-owned source processing defaults are pinned on first admission, but
+    are not request input. A replay retains the admitted policy even if those
+    defaults have changed. User-selected source configuration belongs in settings.
+    """
     if not creation_operations_enabled():
         raise RuntimeError("Knowledge-base creation operations are disabled")
     if not idempotency_key or idempotency_key != idempotency_key.strip() or len(idempotency_key) > 255:
         raise ValueError("Idempotency-Key must be a non-empty value of at most 255 characters")
     if not manifests:
         raise ValueError("At least one source manifest is required")
+    if source_processing_config is not None and "source_config" in settings:
+        raise ValueError("Source configuration must have one owner")
     # The fingerprint covers the request's content identity only. object_key is
-    # storage identity — it embeds a per-request random staging segment — so
+    # storage identity — even stable object keys are not part of content — so
     # including it would make every replay of an identical request look like
     # different input and 409 instead of deduplicating.
     fingerprint = request_fingerprint(
@@ -375,11 +422,29 @@ async def begin_operation(
             if existing.request_fingerprint != fingerprint:
                 raise CreationConflictError("Idempotency-Key was already used for different input")
             attempt = await _latest_attempt(session, existing.id)
-            return serialize_operation(existing, attempt)
+            return serialize_operation(existing, attempt), False
 
         await _enforce_tenant_active_operation_budget(session, tenant_id)
 
         now = _now()
+        binding_target = runtime_context.get("knowledge_base_binding")
+        if binding_target is not None and not isinstance(binding_target, dict):
+            raise ValueError("knowledge_base_binding must be an object")
+        owner_scope = None
+        if binding_target is not None:
+            provider = binding_target.get("provider")
+            scope_type = binding_target.get("scope_type")
+            scope_id = binding_target.get("scope_id")
+            if not all(
+                isinstance(value, str) and value and value == value.strip()
+                for value in (provider, scope_type, scope_id)
+            ):
+                raise ValueError("knowledge_base_binding owner scope is incomplete")
+            owner_scope = ScopeRef(
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+            )
         operation = KBCreationOperationModel(
             id=operation_id,
             tenant_id=tenant_id,
@@ -391,8 +456,16 @@ async def begin_operation(
             idempotency_key=idempotency_key,
             request_fingerprint=fingerprint,
             status="staging",
-            settings=settings,
+            settings=(
+                settings
+                if source_processing_config is None
+                else {**settings, "source_config": source_processing_config}
+            ),
             runtime_context={"version": 1, **runtime_context},
+            owner_protocol_version=1 if owner_scope is not None else None,
+            owner_provider=owner_scope.provider if owner_scope is not None else None,
+            owner_scope_type=owner_scope.scope_type if owner_scope is not None else None,
+            owner_scope_id=owner_scope.scope_id if owner_scope is not None else None,
             version=1,
             created_at=now,
             updated_at=now,
@@ -415,32 +488,32 @@ async def begin_operation(
         # The ledger rows below FK-reference the attempt, but no ORM
         # relationship links those mappers, so the unit of work will not
         # order the inserts; the parents must land first.
-        await session.flush()
-        for manifest in manifests:
-            session.add(
-                KBCreationSourceManifestModel(
-                    operation_id=operation_id,
-                    source_type=manifest.source_type,
-                    source_definition=manifest.source_definition,
-                    object_key=manifest.object_key,
-                    checksum_sha256=manifest.checksum_sha256,
-                    media_type=manifest.media_type,
-                    size_bytes=manifest.size_bytes,
-                    finalized_at=None,
-                )
-            )
-            if manifest.object_key:
+        try:
+            await session.flush()
+            for manifest in manifests:
                 session.add(
-                    KBCreationResourceLedgerModel(
+                    KBCreationSourceManifestModel(
                         operation_id=operation_id,
-                        attempt_id=attempt_id,
-                        resource_type="source_object",
-                        resource_key=manifest.object_key,
-                        ownership="input",
-                        status="intended",
+                        source_type=manifest.source_type,
+                        source_definition=manifest.source_definition,
+                        object_key=manifest.object_key,
+                        checksum_sha256=manifest.checksum_sha256,
+                        media_type=manifest.media_type,
+                        size_bytes=manifest.size_bytes,
+                        finalized_at=None,
                     )
                 )
-        try:
+                if manifest.object_key:
+                    session.add(
+                        KBCreationResourceLedgerModel(
+                            operation_id=operation_id,
+                            attempt_id=attempt_id,
+                            resource_type="source_object",
+                            resource_key=manifest.object_key,
+                            ownership="input",
+                            status="intended",
+                        )
+                    )
             await session.commit()
         except sa.exc.IntegrityError as exc:
             await session.rollback()
@@ -453,23 +526,61 @@ async def begin_operation(
                 )
             ).scalar_one_or_none()
             if winner is None:
-                winner = (
-                    await session.execute(
-                        sa.select(KBCreationOperationModel).where(
-                            KBCreationOperationModel.tenant_id == tenant_id,
-                            KBCreationOperationModel.normalized_name == _normalize_name(name),
-                            KBCreationOperationModel.dismissed_at.is_(None),
-                            KBCreationOperationModel.status.not_in({"ready", "expired"}),
-                        )
+                name_conflict = sa.select(KBCreationOperationModel).where(
+                    KBCreationOperationModel.tenant_id == tenant_id,
+                    KBCreationOperationModel.normalized_name == _normalize_name(name),
+                    KBCreationOperationModel.dismissed_at.is_(None),
+                    KBCreationOperationModel.status.not_in({"ready", "expired"}),
+                )
+                if owner_scope is None:
+                    name_conflict = name_conflict.where(
+                        KBCreationOperationModel.owner_protocol_version.is_(None),
+                        KBCreationOperationModel.owner_provider.is_(None),
+                        KBCreationOperationModel.owner_scope_type.is_(None),
+                        KBCreationOperationModel.owner_scope_id.is_(None),
                     )
-                ).scalar_one_or_none()
+                else:
+                    name_conflict = name_conflict.where(
+                        KBCreationOperationModel.owner_protocol_version == 1,
+                        KBCreationOperationModel.owner_provider == owner_scope.provider,
+                        KBCreationOperationModel.owner_scope_type == owner_scope.scope_type,
+                        KBCreationOperationModel.owner_scope_id == owner_scope.scope_id,
+                    )
+                winner = (await session.execute(name_conflict)).scalar_one_or_none()
             if winner is None:
                 raise
             if winner.request_fingerprint != fingerprint:
                 raise CreationConflictError("An active creation with this name uses different input") from exc
             winning_attempt = await _latest_attempt(session, winner.id)
-            return serialize_operation(winner, winning_attempt)
-        return serialize_operation(operation, attempt)
+            return serialize_operation(winner, winning_attempt), False
+        return serialize_operation(operation, attempt), True
+
+
+async def begin_operation(
+    *,
+    tenant_id: str,
+    actor_id: str,
+    idempotency_key: str,
+    name: str,
+    source_type: str,
+    settings: dict[str, Any],
+    manifests: list[ManifestInput],
+    runtime_context: dict[str, Any],
+    operation_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    """Persist a staging intent and preserve the historical response contract."""
+    operation, _created = await begin_operation_with_status(
+        tenant_id=tenant_id,
+        actor_id=actor_id,
+        idempotency_key=idempotency_key,
+        name=name,
+        source_type=source_type,
+        settings=settings,
+        manifests=manifests,
+        runtime_context=runtime_context,
+        operation_id=operation_id,
+    )
+    return operation
 
 
 async def finalize_staging_operation(
@@ -602,12 +713,43 @@ async def get_operation_owner_id(operation_id: str, tenant_id: str) -> str:
     return owner_id
 
 
+async def get_operation_binding_targets(operation_ids: list[str], tenant_id: str) -> dict[str, dict[str, str] | None]:
+    """Load private scope ownership metadata without exposing it in API envelopes."""
+    if not operation_ids:
+        return {}
+    async with get_async_session() as session:
+        rows = (
+            await session.execute(
+                sa.select(
+                    KBCreationOperationModel.id,
+                    KBCreationOperationModel.owner_provider,
+                    KBCreationOperationModel.owner_scope_type,
+                    KBCreationOperationModel.owner_scope_id,
+                ).where(
+                    KBCreationOperationModel.id.in_(operation_ids),
+                    KBCreationOperationModel.tenant_id == tenant_id,
+                )
+            )
+        ).all()
+    targets: dict[str, dict[str, str] | None] = {}
+    for operation_id, provider, scope_type, scope_id in rows:
+        target = (
+            {"provider": provider, "scope_type": scope_type, "scope_id": scope_id}
+            if all(isinstance(value, str) and value for value in (provider, scope_type, scope_id))
+            else None
+        )
+        targets[str(operation_id)] = target
+    return targets
+
+
 async def list_operations(
     tenant_id: str,
     *,
     cursor: datetime | None = None,
     limit: int = 50,
     created_by_user_id: str | None = None,
+    owner_scope: tuple[str, str, str] | None = None,
+    enforce_owner_scope: bool = False,
 ) -> tuple[list[dict[str, Any]], datetime | None]:
     async with get_async_session() as session:
         query = sa.select(KBCreationOperationModel).where(
@@ -616,6 +758,20 @@ async def list_operations(
         )
         if created_by_user_id is not None:
             query = query.where(KBCreationOperationModel.created_by_user_id == created_by_user_id)
+        if enforce_owner_scope:
+            if owner_scope is None:
+                query = query.where(
+                    KBCreationOperationModel.owner_provider.is_(None),
+                    KBCreationOperationModel.owner_scope_type.is_(None),
+                    KBCreationOperationModel.owner_scope_id.is_(None),
+                )
+            else:
+                provider, scope_type, scope_id = owner_scope
+                query = query.where(
+                    KBCreationOperationModel.owner_provider == provider,
+                    KBCreationOperationModel.owner_scope_type == scope_type,
+                    KBCreationOperationModel.owner_scope_id == scope_id,
+                )
         if cursor is not None:
             query = query.where(KBCreationOperationModel.updated_at < cursor)
         operations = (
@@ -693,8 +849,8 @@ async def retry_operation(
     operation_id: str, tenant_id: str, actor_id: str, expected_version: int, idempotency_key: str
 ) -> dict[str, Any]:
     async with get_async_session() as session:
-        operation = await _load_operation(session, operation_id, tenant_id, lock=True)
-        prior = await _latest_attempt(session, operation.id, lock=True)
+        operation = await _load_operation(session, operation_id, tenant_id, lock=False)
+        prior = await _latest_attempt(session, operation.id, lock=False)
         if await _action_was_replayed(session, operation.id, idempotency_key):
             return serialize_operation(operation, prior)
         _require_expected_version(operation, expected_version)
@@ -702,7 +858,6 @@ async def retry_operation(
             raise CreationConflictError("Retry is not allowed until cleanup is verified")
         if operation.retention_expires_at is None or operation.retention_expires_at <= _now():
             raise CreationConflictError(SAFE_ERROR_MESSAGES["retention_expired"])
-        await _enforce_tenant_active_operation_budget(session, tenant_id)
         manifests = (
             (
                 await session.execute(
@@ -716,6 +871,80 @@ async def retry_operation(
             .all()
         )
         if not manifests:
+            raise CreationConflictError(SAFE_ERROR_MESSAGES["retention_expired"])
+        retained_keys = [manifest.object_key for manifest in manifests if manifest.object_key]
+        if operation.source_type != "website":
+            from framework.services.s3_service import (
+                TenantStorageNotProvisioned,
+                TenantStorageUnavailable,
+                get_s3_service,
+                is_s3_bucket_missing_error,
+                is_s3_error_retryable,
+                is_s3_transport_error,
+            )
+
+            storage = get_s3_service(tenant_id)
+            retained_prefix = f"temp/kb_creation_operations/{operation.id}/"
+            # End the read transaction before remote I/O. The operation is
+            # locked and fully revalidated below before any retry mutation.
+            await session.commit()
+            try:
+                async with asyncio.timeout(RETAINED_INPUT_VERIFICATION_TIMEOUT_SECONDS):
+                    retained_objects = await storage.list_files(
+                        retained_prefix,
+                        max_keys=len(retained_keys) + 1,
+                    )
+            except ClientError as error:
+                if is_s3_bucket_missing_error(error):
+                    raise TenantStorageNotProvisioned(tenant_id, storage.bucket_name) from error
+                raise TenantStorageUnavailable(
+                    tenant_id,
+                    storage.bucket_name,
+                    "retained inputs could not be verified.",
+                    retryable=is_s3_error_retryable(error),
+                ) from error
+            except TimeoutError as error:
+                raise TenantStorageUnavailable(
+                    tenant_id,
+                    storage.bucket_name,
+                    "retained input verification timed out.",
+                    retryable=True,
+                ) from error
+            except BotoCoreError as error:
+                raise TenantStorageUnavailable(
+                    tenant_id,
+                    storage.bucket_name,
+                    "retained inputs could not be verified.",
+                    retryable=is_s3_transport_error(error),
+                ) from error
+            retained_object_keys = {item["key"] for item in retained_objects}
+            if not retained_keys or not set(retained_keys).issubset(retained_object_keys):
+                raise CreationConflictError(SAFE_ERROR_MESSAGES["retention_expired"])
+
+        operation = await _load_operation(session, operation_id, tenant_id, lock=True)
+        prior = await _latest_attempt(session, operation.id, lock=True)
+        if await _action_was_replayed(session, operation.id, idempotency_key):
+            return serialize_operation(operation, prior)
+        _require_expected_version(operation, expected_version)
+        if prior.status != "failed_clean" or operation.terminal_intent != "failed":
+            raise CreationConflictError("Retry is not allowed until cleanup is verified")
+        if operation.retention_expires_at is None or operation.retention_expires_at <= _now():
+            raise CreationConflictError(SAFE_ERROR_MESSAGES["retention_expired"])
+        await _enforce_tenant_active_operation_budget(session, tenant_id)
+        current_manifests = (
+            (
+                await session.execute(
+                    sa.select(KBCreationSourceManifestModel).where(
+                        KBCreationSourceManifestModel.operation_id == operation.id,
+                        KBCreationSourceManifestModel.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        current_retained_keys = [manifest.object_key for manifest in current_manifests if manifest.object_key]
+        if not current_manifests or set(current_retained_keys) != set(retained_keys):
             raise CreationConflictError(SAFE_ERROR_MESSAGES["retention_expired"])
         attempt = KBCreationAttemptModel(
             id=uuid.uuid4(),
@@ -836,7 +1065,12 @@ async def renew_operation_lease(operation_id: str, tenant_id: str, lease_token: 
     async with get_async_session() as session:
         operation = await _load_operation(session, operation_id, tenant_id, lock=True)
         attempt = await _latest_attempt(session, operation.id, lock=True)
-        if attempt.status not in EXECUTION_STATUSES or attempt.lease_token != lease_token:
+        if (
+            attempt.status not in EXECUTION_STATUSES
+            or attempt.lease_token != lease_token
+            or attempt.lease_expires_at is None
+            or attempt.lease_expires_at <= _now()
+        ):
             raise CreationConflictError("Creation worker lease was replaced")
         if attempt.cancel_requested_at is not None or operation.terminal_intent == "cancelled":
             raise CreationConflictError("Creation was cancelled")
@@ -880,12 +1114,32 @@ async def _run_with_lease_heartbeat(
         await asyncio.gather(work_task, heartbeat_task, return_exceptions=True)
 
 
-async def publish_operation(operation_id: str, tenant_id: str, lease_token: str) -> dict[str, Any]:
+async def publish_operation(
+    operation_id: str,
+    tenant_id: str,
+    lease_token: str,
+    *,
+    ownership: CreationWorkerOwnership | None = None,
+) -> dict[str, Any]:
     """Atomically activate the provisional KB and win the publish fence."""
     async with get_async_session() as session:
+        if ownership is not None:
+            operation_kb_id = await session.scalar(
+                sa.select(KBCreationOperationModel.target_kb_id).where(
+                    KBCreationOperationModel.id == operation_id, KBCreationOperationModel.tenant_id == tenant_id
+                )
+            )
+            if operation_kb_id is None:
+                raise CreationNotFoundError("Creation operation is unavailable")
+            await lock_creation_worker_in_session(session, ownership, kb_id=operation_kb_id, stage="publishing")
         operation = await _load_operation(session, operation_id, tenant_id, lock=True)
         attempt = await _latest_attempt(session, operation.id, lock=True)
-        if attempt.status != "publishing" or attempt.lease_token != lease_token:
+        if (
+            attempt.status != "publishing"
+            or attempt.lease_token != lease_token
+            or attempt.lease_expires_at is None
+            or attempt.lease_expires_at <= _now()
+        ):
             raise CreationConflictError("Creation worker cannot publish from the current state")
         if attempt.cancel_requested_at is not None or operation.terminal_intent == "cancelled":
             raise CreationConflictError("Creation was cancelled")
@@ -936,8 +1190,12 @@ async def publish_operation(operation_id: str, tenant_id: str, lease_token: str)
             )
         activated = await session.execute(
             sa.update(KnowledgeBaseModel)
-            .where(KnowledgeBaseModel.id == operation.target_kb_id, KnowledgeBaseModel.is_active.is_(False))
-            .values(is_active=True, updated_at=_now())
+            .where(
+                KnowledgeBaseModel.id == operation.target_kb_id,
+                KnowledgeBaseModel.is_active.is_(False),
+                KnowledgeBaseModel.source_index_empty.is_(False),
+            )
+            .values(is_active=True, source_index_empty=False, updated_at=_now())
         )
         if activated.rowcount != 1:
             raise CreationConflictError("Provisional knowledge base is missing or already published")
@@ -955,6 +1213,7 @@ async def fail_operation(
     diagnostic_ref: str,
     retain_inputs: bool = True,
     expected_lease_token: str | None = None,
+    expected_status: str | None = None,
 ) -> dict[str, Any]:
     safe_category = category if category in SAFE_ERROR_MESSAGES else "processing_failed"
     async with get_async_session() as session:
@@ -962,6 +1221,8 @@ async def fail_operation(
         attempt = await _latest_attempt(session, operation.id, lock=True)
         if expected_lease_token is not None and attempt.lease_token != expected_lease_token:
             raise CreationConflictError("Creation worker lease was replaced")
+        if expected_status is not None and attempt.status != expected_status:
+            return serialize_operation(operation, attempt)
         if attempt.status not in EXECUTION_STATUSES | {"staging"}:
             return serialize_operation(operation, attempt)
         cancelled = _cancellation_requested(operation, attempt)
@@ -971,7 +1232,11 @@ async def fail_operation(
         else:
             operation.terminal_intent = "failed"
         if retain_inputs and operation.retention_expires_at is None:
-            operation.retention_expires_at = _now() + timedelta(days=KB_CREATION_RETENTION_DAYS)
+            retry_deadline = _now() + timedelta(days=KB_CREATION_RETENTION_DAYS)
+            if operation.source_type != "website":
+                retry_window_deadline = operation.created_at + timedelta(days=KB_CREATION_RETENTION_DAYS)
+                retry_deadline = min(retry_deadline, retry_window_deadline)
+            operation.retention_expires_at = retry_deadline
         attempt.safe_error_category = safe_category
         attempt.safe_error_message = SAFE_ERROR_MESSAGES[safe_category]
         attempt.diagnostic_ref = diagnostic_ref
@@ -1065,44 +1330,281 @@ async def _delete_retained_input(manifest: KBCreationSourceManifestModel, tenant
     await get_s3_service(tenant_id).delete_file(manifest.object_key)
 
 
+async def claim_retained_input_upload(operation_id: str, tenant_id: str, object_key: str) -> str | None:
+    """Claim a short upload lease, or report content already in durable custody."""
+    lease_token = uuid.uuid4().hex
+    now = _now()
+    async with get_async_session() as session:
+        claimed = (
+            await session.execute(
+                sa.update(KBCreationResourceLedgerModel)
+                .where(
+                    KBCreationResourceLedgerModel.operation_id == operation_id,
+                    KBCreationResourceLedgerModel.resource_key == object_key,
+                    KBCreationResourceLedgerModel.ownership == "input",
+                    sa.or_(
+                        KBCreationResourceLedgerModel.status == "intended",
+                        sa.and_(
+                            KBCreationResourceLedgerModel.status == "uploading",
+                            KBCreationResourceLedgerModel.upload_lease_expires_at < now,
+                        ),
+                    ),
+                    sa.exists(
+                        sa.select(KBCreationSourceManifestModel.id)
+                        .join(KBCreationOperationModel)
+                        .where(
+                            KBCreationSourceManifestModel.operation_id == KBCreationResourceLedgerModel.operation_id,
+                            KBCreationSourceManifestModel.object_key == object_key,
+                            KBCreationSourceManifestModel.deleted_at.is_(None),
+                            KBCreationOperationModel.tenant_id == tenant_id,
+                        )
+                    ),
+                )
+                .values(
+                    status="uploading",
+                    upload_lease_token=lease_token,
+                    upload_lease_expires_at=now + timedelta(seconds=RETAINED_INPUT_UPLOAD_LEASE_SECONDS),
+                )
+                .returning(KBCreationResourceLedgerModel.id)
+            )
+        ).scalar_one_or_none()
+        if claimed is None:
+            ledger = (
+                await session.execute(
+                    sa.select(KBCreationResourceLedgerModel)
+                    .join(KBCreationOperationModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation_id,
+                        KBCreationResourceLedgerModel.resource_key == object_key,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationOperationModel.tenant_id == tenant_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            already_present = ledger is not None and ledger.status == "present" and ledger.upload_lease_token is None
+        else:
+            already_present = False
+            await session.execute(
+                sa.update(KBCreationAttemptModel)
+                .where(
+                    KBCreationAttemptModel.operation_id == operation_id,
+                    KBCreationAttemptModel.status == "staging",
+                )
+                .values(updated_at=now, heartbeat_at=now)
+            )
+        await session.commit()
+    if claimed is not None:
+        return lease_token
+    if already_present:
+        return RETAINED_INPUT_ALREADY_PRESENT
+    return None
+
+
+async def renew_retained_input_upload(
+    operation_id: str,
+    tenant_id: str,
+    object_key: str,
+    lease_token: str,
+) -> bool:
+    """Renew one live upload lease and its staging-attempt heartbeat."""
+    now = _now()
+    async with get_async_session() as session:
+        renewed = (
+            await session.execute(
+                sa.update(KBCreationResourceLedgerModel)
+                .where(
+                    KBCreationResourceLedgerModel.operation_id == operation_id,
+                    KBCreationResourceLedgerModel.resource_key == object_key,
+                    KBCreationResourceLedgerModel.ownership == "input",
+                    KBCreationResourceLedgerModel.status.in_({"uploading", "cleanup_pending"}),
+                    KBCreationResourceLedgerModel.upload_lease_token == lease_token,
+                    KBCreationResourceLedgerModel.upload_lease_expires_at > now,
+                    sa.exists(
+                        sa.select(KBCreationOperationModel.id).where(
+                            KBCreationOperationModel.id == KBCreationResourceLedgerModel.operation_id,
+                            KBCreationOperationModel.tenant_id == tenant_id,
+                        )
+                    ),
+                )
+                .values(upload_lease_expires_at=now + timedelta(seconds=RETAINED_INPUT_UPLOAD_LEASE_SECONDS))
+                .returning(KBCreationResourceLedgerModel.id)
+            )
+        ).scalar_one_or_none()
+        if renewed is not None:
+            await session.execute(
+                sa.update(KBCreationAttemptModel)
+                .where(
+                    KBCreationAttemptModel.operation_id == operation_id,
+                    KBCreationAttemptModel.status == "staging",
+                )
+                .values(updated_at=now, heartbeat_at=now)
+            )
+        await session.commit()
+    return renewed is not None
+
+
+async def finish_retained_input_upload(
+    operation_id: str,
+    tenant_id: str,
+    object_key: str,
+    lease_token: str,
+    *,
+    succeeded: bool,
+    executor_settled: bool = False,
+) -> bool | None:
+    """Finish a claim and report whether durable custody accepted the object.
+
+    ``True`` means the object is accepted and must not be deleted. ``False``
+    means cleanup owns deletion. ``None`` means the caller must not settle or
+    delete yet: either another writer superseded this lease, or this lease's
+    failed executor has not definitively stopped writing and must retry with
+    ``executor_settled=True`` once it has.
+
+    A failed upload keeps its lease only while its blocking executor may still
+    write. Once the executor definitively settles, cleanup can proceed.
+    """
+    async with get_async_session() as session:
+        ledger = (
+            await session.execute(
+                sa.select(KBCreationResourceLedgerModel)
+                .join(KBCreationOperationModel)
+                .where(
+                    KBCreationResourceLedgerModel.operation_id == operation_id,
+                    KBCreationResourceLedgerModel.resource_key == object_key,
+                    KBCreationResourceLedgerModel.ownership == "input",
+                    KBCreationOperationModel.tenant_id == tenant_id,
+                )
+                .with_for_update(of=KBCreationResourceLedgerModel)
+            )
+        ).scalar_one_or_none()
+        if ledger is None:
+            return False
+        if ledger.upload_lease_token != lease_token:
+            if ledger.status in {"intended", "uploading", "present"}:
+                # A replacement writer or accepted same-key object owns custody.
+                return None
+            return False
+
+        preserve_failed_upload_lease = ledger.status == "uploading" and not succeeded and not executor_settled
+        if ledger.status == "uploading":
+            if succeeded:
+                ledger.status = "present"
+                accepted: bool | None = True
+            elif executor_settled:
+                ledger.status = "intended"
+                accepted = False
+            else:
+                accepted = None
+        elif ledger.status == "present":
+            # Durable custody already accepted this content-stable object.
+            accepted = True
+        else:
+            accepted = False
+        if not preserve_failed_upload_lease:
+            ledger.upload_lease_token = None
+            ledger.upload_lease_expires_at = None
+        await session.execute(
+            sa.update(KBCreationAttemptModel)
+            .where(
+                KBCreationAttemptModel.operation_id == operation_id,
+                KBCreationAttemptModel.status == "staging",
+            )
+            .values(updated_at=_now(), heartbeat_at=_now())
+        )
+        await session.commit()
+        return accepted
+
+
 async def release_retained_inputs(operation_id: str, tenant_id: str) -> None:
     """Delete operation-owned source custody after ready/expiry."""
     operation, manifests = await operation_execution_context(operation_id, tenant_id)
-    failures = 0
+    object_keys = [manifest.object_key for manifest in manifests if manifest.object_key]
+    deferred_keys: set[str] = set()
+    now = _now()
+    async with get_async_session() as session:
+        ledgers = (
+            (
+                await session.execute(
+                    sa.select(KBCreationResourceLedgerModel)
+                    .join(KBCreationOperationModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation.id,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationResourceLedgerModel.resource_key.in_(object_keys),
+                        KBCreationOperationModel.tenant_id == tenant_id,
+                    )
+                    .with_for_update(of=KBCreationResourceLedgerModel)
+                )
+            )
+            .scalars()
+            .all()
+            if object_keys
+            else []
+        )
+        for ledger in ledgers:
+            active_upload = (
+                ledger.upload_lease_token is not None
+                and ledger.upload_lease_expires_at is not None
+                and ledger.upload_lease_expires_at > now
+            )
+            if ledger.status == "uploading":
+                ledger.status = "cleanup_pending"
+            if ledger.status == "cleanup_pending" and active_upload:
+                deferred_keys.add(ledger.resource_key)
+                continue
+            ledger.status = "cleanup_pending"
+            ledger.upload_lease_token = None
+            ledger.upload_lease_expires_at = None
+            ledger.last_error_category = None
+        await session.commit()
+
+    deleted_manifest_ids: list[uuid.UUID] = []
+    deleted_keys: list[str] = []
+    failed_keys: list[str] = []
     for manifest in manifests:
+        if manifest.object_key in deferred_keys:
+            continue
         try:
             await _delete_retained_input(manifest, tenant_id)
         except Exception:  # noqa: BLE001 - ledger records the retryable custody failure.
-            failures += 1
+            if manifest.object_key:
+                failed_keys.append(manifest.object_key)
             continue
+        deleted_manifest_ids.append(manifest.id)
+        if manifest.object_key:
+            deleted_keys.append(manifest.object_key)
+
+    if deleted_manifest_ids or failed_keys:
+        settled_at = _now()
         async with get_async_session() as session:
-            await session.execute(
-                sa.update(KBCreationSourceManifestModel)
-                .where(KBCreationSourceManifestModel.id == manifest.id)
-                .values(deleted_at=_now())
-            )
-            await session.execute(
-                sa.update(KBCreationResourceLedgerModel)
-                .where(
-                    KBCreationResourceLedgerModel.operation_id == operation.id,
-                    KBCreationResourceLedgerModel.ownership == "input",
-                    KBCreationResourceLedgerModel.resource_key == manifest.object_key,
+            if deleted_manifest_ids:
+                await session.execute(
+                    sa.update(KBCreationSourceManifestModel)
+                    .where(KBCreationSourceManifestModel.id.in_(deleted_manifest_ids))
+                    .values(deleted_at=settled_at)
                 )
-                .values(status="absent", verified_at=_now(), last_error_category=None)
-            )
-            await session.commit()
-    if failures:
-        async with get_async_session() as session:
-            await session.execute(
-                sa.update(KBCreationResourceLedgerModel)
-                .where(
-                    KBCreationResourceLedgerModel.operation_id == operation.id,
-                    KBCreationResourceLedgerModel.ownership == "input",
-                    KBCreationResourceLedgerModel.status == "present",
+                await session.execute(
+                    sa.update(KBCreationResourceLedgerModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation.id,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationResourceLedgerModel.resource_key.in_(deleted_keys),
+                    )
+                    .values(status="absent", verified_at=settled_at, last_error_category=None)
                 )
-                .values(status="cleanup_pending", last_error_category="input_cleanup_delayed")
-            )
+            if failed_keys:
+                await session.execute(
+                    sa.update(KBCreationResourceLedgerModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation.id,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationResourceLedgerModel.resource_key.in_(failed_keys),
+                    )
+                    .values(status="cleanup_pending", last_error_category="input_cleanup_delayed")
+                )
             await session.commit()
+
+    if deferred_keys or failed_keys:
         raise RuntimeError("One or more retained inputs could not be removed")
 
 
@@ -1118,42 +1620,59 @@ async def compensate_operation(
         attempt = await _latest_attempt(session, operation.id, lock=True)
         if expected_lease_token is not None and attempt.lease_token != expected_lease_token:
             raise CreationConflictError("Creation worker lease was replaced")
+        if attempt.status != "cleanup_pending":
+            return serialize_operation(operation, attempt)
+        resource_lease = await claim_generated_resources_in_session(
+            session, operation_id=operation.id, attempt_id=attempt.id, kb_id=operation.target_kb_id, cleanup=True
+        )
+        if resource_lease is None:
+            # Active work still owns this prefix, including a cancelled SDK
+            # transfer draining after its operation heartbeat has stopped.
+            return serialize_operation(operation, attempt)
         cancelled = _cancellation_requested(operation, attempt)
         cleanup_inputs = cancelled or (operation.terminal_intent == "failed" and operation.retention_expires_at is None)
         session.expunge(operation)
+        await session.commit()
     from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 
     # Cleanup must never depend on settings constructibility: delete by the
     # operation row's identities instead of rebuilding a KnowledgeBase from
     # stored settings, whose shape can outgrow the constructor.
-    result = await delete_kb_resources_by_identity(kb_id=str(operation.target_kb_id), kb_name=operation.name)
-    async with get_async_session() as session:
-        await session.execute(
-            sa.update(KBCreationResourceLedgerModel)
-            .where(
-                KBCreationResourceLedgerModel.operation_id == operation.id,
-                KBCreationResourceLedgerModel.ownership == "generated",
-            )
-            .values(
-                status="absent" if result.verified else "cleanup_pending",
-                cleanup_attempts=KBCreationResourceLedgerModel.cleanup_attempts + 1,
-                last_error_category=None if result.verified else "cleanup_delayed",
-                verified_at=_now() if result.verified else None,
-            )
+    async def cleanup_resources() -> dict[str, Any]:
+        result = await delete_kb_resources_by_identity(
+            kb_id=str(operation.target_kb_id),
+            kb_name=operation.name,
+            include_legacy_uploads=False,
         )
-        await session.commit()
-    inputs_verified = True
-    if cleanup_inputs:
-        try:
-            await release_retained_inputs(operation_id, tenant_id)
-        except RuntimeError:
-            inputs_verified = False
-    return await complete_cleanup(
-        operation_id,
-        tenant_id,
-        verified=result.verified and inputs_verified,
-        error_category=None if result.verified and inputs_verified else "cleanup_delayed",
-    )
+        async with get_async_session() as session:
+            await session.execute(
+                sa.update(KBCreationResourceLedgerModel)
+                .where(
+                    KBCreationResourceLedgerModel.operation_id == operation.id,
+                    KBCreationResourceLedgerModel.ownership == "generated",
+                )
+                .values(
+                    status="absent" if result.verified else "cleanup_pending",
+                    cleanup_attempts=KBCreationResourceLedgerModel.cleanup_attempts + 1,
+                    last_error_category=None if result.verified else "cleanup_delayed",
+                    verified_at=_now() if result.verified else None,
+                )
+            )
+            await session.commit()
+        inputs_verified = True
+        if cleanup_inputs:
+            try:
+                await release_retained_inputs(operation_id, tenant_id)
+            except RuntimeError:
+                inputs_verified = False
+        return await complete_cleanup(
+            operation_id,
+            tenant_id,
+            verified=result.verified and inputs_verified,
+            error_category=None if result.verified and inputs_verified else "cleanup_delayed",
+        )
+
+    return await run_with_generated_resource_heartbeat(cleanup_resources(), resource_lease)
 
 
 async def _recover_stranded_staging_operation(
@@ -1198,10 +1717,19 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
         stale_attempts = (
             (
                 await session.execute(
-                    sa.select(KBCreationAttemptModel)
-                    .join(KBCreationOperationModel)
+                    sa.select(KBCreationOperationModel)
+                    .join(KBCreationAttemptModel)
                     .where(
                         KBCreationOperationModel.tenant_id == tenant_id,
+                        KBCreationOperationModel.status.in_({"queued", "processing", "validating", "publishing"}),
+                        ~sa.exists(
+                            sa.select(KBCreationResourceLedgerModel.id).where(
+                                KBCreationResourceLedgerModel.operation_id == KBCreationOperationModel.id,
+                                KBCreationResourceLedgerModel.ownership == "generated",
+                                KBCreationResourceLedgerModel.upload_lease_token.is_not(None),
+                                KBCreationResourceLedgerModel.upload_lease_expires_at > now,
+                            )
+                        ),
                         sa.or_(
                             sa.and_(
                                 KBCreationAttemptModel.status.in_({"processing", "validating", "publishing"}),
@@ -1213,7 +1741,7 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
                             ),
                         ),
                     )
-                    .with_for_update(skip_locked=True)
+                    .with_for_update(of=KBCreationOperationModel, skip_locked=True)
                 )
             )
             .scalars()
@@ -1234,8 +1762,16 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
                 )
             ).scalars()
         ]
-        for attempt in stale_attempts:
-            operation = await _load_operation(session, attempt.operation_id, tenant_id, lock=True)
+        for operation in stale_attempts:
+            attempt = await _latest_attempt(session, operation.id, lock=True)
+            if not (
+                attempt.status in {"processing", "validating", "publishing"}
+                and attempt.lease_expires_at is not None
+                and attempt.lease_expires_at < now
+                or attempt.status == "queued"
+                and attempt.updated_at < stale_before
+            ):
+                continue
             if _recover_cancelled_stale_attempt_locked(session, operation, attempt):
                 continue
             previous = attempt.status
@@ -1455,6 +1991,7 @@ async def audit_legacy_kb_readiness(*, apply_quarantine: bool = False) -> dict[s
                         """
                         UPDATE knowledge_bases
                         SET is_active = CASE WHEN is_active THEN false ELSE is_active END,
+                            source_index_empty = false,
                             extra_metadata = coalesce(extra_metadata, '{}'::jsonb)
                                 || '{"creation_readiness":"quarantined"}'::jsonb,
                             updated_at = now()
@@ -1480,8 +2017,11 @@ async def audit_legacy_kb_readiness(*, apply_quarantine: bool = False) -> dict[s
     return {"verified": verified, "quarantined": quarantined, "rejected": rejected}
 
 
-async def _register_provisional_ledger(operation_id: uuid.UUID, attempt_id: str, target_kb_id: uuid.UUID) -> None:
+async def _register_provisional_ledger(
+    operation_id: uuid.UUID, attempt_id: str, target_kb_id: uuid.UUID, *, ownership: CreationWorkerOwnership
+) -> None:
     async with get_async_session() as session:
+        await lock_creation_worker_in_session(session, ownership, kb_id=target_kb_id)
         existing = (
             await session.execute(
                 sa.select(KBCreationResourceLedgerModel).where(
@@ -1564,8 +2104,11 @@ async def finalize_ready_operation(operation_id: str, tenant_id: str) -> None:
         )
 
 
-async def _mark_provisional_present(operation_id: uuid.UUID, target_kb_id: uuid.UUID) -> None:
+async def _mark_provisional_present(
+    operation_id: uuid.UUID, target_kb_id: uuid.UUID, *, ownership: CreationWorkerOwnership
+) -> None:
     async with get_async_session() as session:
+        await lock_creation_worker_in_session(session, ownership, kb_id=target_kb_id)
         await session.execute(
             sa.update(KBCreationResourceLedgerModel)
             .where(
@@ -1598,8 +2141,16 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
             return
         operation_response, settings = await lease_operation(operation_id, tenant_id, lease_token)
         lease_acquired = True
+        creation_ownership = CreationWorkerOwnership(
+            operation_id=uuid.UUID(operation_id),
+            attempt_id=uuid.UUID(operation_response["attempt"]["id"]),
+            tenant_id=tenant_id,
+            lease_token=lease_token,
+            job=ownership,
+        )
         operation, manifests = await operation_execution_context(operation_id, tenant_id)
         from framework.budget.context import BudgetContext, budget_context_scope
+        from framework.context.tool_context import service_principal_context
 
         raw_budget_context = (getattr(operation, "runtime_context", None) or {}).get("budget_context")
         budget_context = BudgetContext.model_validate(raw_budget_context) if raw_budget_context is not None else None
@@ -1618,7 +2169,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
                         await _run_with_lease_heartbeat(
                             get_s3_service(tenant_id).download_file(
                                 manifest.object_key,
-                                local_file_path=str(download_dir / Path(manifest.object_key).name),
+                                local_file_path=str(download_dir / f"{manifest.id}{path.suffix}"),
                             ),
                             operation_id,
                             tenant_id,
@@ -1649,6 +2200,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         from framework.knowledge.creation_runtime import (
             create_kb_instance,
             generate_and_persist_kb_description,
+            prepare_creation_source,
             rebuild_provisional_kb,
         )
 
@@ -1656,20 +2208,50 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         # Not a KnowledgeBase constructor argument — consumed by post-publish description generation.
         # Website operations never carry the key and never generate descriptions.
         enable_llm_enrichment = create_settings.pop("enable_llm_enrichment", True)
-        create_settings["source_paths"] = source_paths
+        file_sources = None
+        if settings.get("source_type") not in {"url", "website"}:
+            file_sources = {}
+            for source_path, manifest in zip(source_paths, manifests, strict=True):
+                file_sources[source_path] = prepare_creation_source(
+                    kb_id=str(operation.target_kb_id),
+                    source_path=source_path,
+                    original_filename=manifest.source_definition.get("filename"),
+                    media_type=manifest.media_type,
+                )
+        create_settings["source_paths"] = source_paths if file_sources is None else []
         create_settings["tenant"] = tenant_id
+        create_settings["kb_id"] = str(operation.target_kb_id)
+        if getattr(operation, "owner_provider", None) is not None:
+            create_settings["owner_scope"] = ScopeRef(
+                provider=operation.owner_provider,
+                scope_type=operation.owner_scope_type,
+                scope_id=operation.owner_scope_id,
+            )
         kb = create_kb_instance(**create_settings)
-        kb._id = str(operation.target_kb_id)
-        await _register_provisional_ledger(operation.id, operation_response["attempt"]["id"], operation.target_kb_id)
-        await kb.save_to_database(is_active=False)
-        await _mark_provisional_present(operation.id, operation.target_kb_id)
+        await _register_provisional_ledger(
+            operation.id, operation_response["attempt"]["id"], operation.target_kb_id, ownership=creation_ownership
+        )
+        await kb.save_to_database(is_active=False, creation_ownership=creation_ownership)
+        await _mark_provisional_present(operation.id, operation.target_kb_id, ownership=creation_ownership)
 
         source_type = str(settings.get("source_type") or operation.source_type)
-        with budget_context_scope(budget_context):
-            await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token, ownership)
+        # Durable jobs do not inherit request ContextVars. Bind the same
+        # tenant-scoped service principal used by other background workers so
+        # embedding admission and usage accounting receive the operation's
+        # tenant, while preserving its snapshotted scoped budget attribution.
+        with service_principal_context(tenant_id), budget_context_scope(budget_context):
+            resource_lease = await claim_generated_resources(creation_ownership, kb_id=operation.target_kb_id)
+            rebuild = (
+                rebuild_provisional_kb(kb, file_sources=file_sources, creation_ownership=creation_ownership)
+                if file_sources is not None
+                else rebuild_provisional_kb(kb, creation_ownership=creation_ownership)
+            )
+            await run_with_generated_resource_heartbeat(
+                _run_with_lease_heartbeat(rebuild, operation_id, tenant_id, lease_token, ownership), resource_lease
+            )
         await advance_worker_stage(operation_id, tenant_id, lease_token, "validating")
         await advance_worker_stage(operation_id, tenant_id, lease_token, "publishing")
-        await publish_operation(operation_id, tenant_id, lease_token)
+        await publish_operation(operation_id, tenant_id, lease_token, ownership=creation_ownership)
 
         if source_type != "website" and enable_llm_enrichment and not settings["description"].strip():
             try:
@@ -1699,7 +2281,17 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         return
     except Exception as exc:  # noqa: BLE001 - terminalization and compensation must cover every dependency.
         diagnostic_ref = uuid.uuid4().hex
-        category = "empty_source" if str(exc) == "empty_source" else "processing_failed"
+        from framework.llm.litellm_service import BudgetEnforcementUnavailable, TenantBudgetExceeded
+
+        category = (
+            "budget_unavailable"
+            if isinstance(exc, BudgetEnforcementUnavailable)
+            else "budget_exceeded"
+            if isinstance(exc, TenantBudgetExceeded)
+            else "empty_source"
+            if str(exc) == "empty_source"
+            else "processing_failed"
+        )
         logger.error(
             "Durable knowledge-base creation failed",
             event="knowledge_base_creation_failed",
@@ -1760,10 +2352,14 @@ __all__ = [
     "CreationLimitError",
     "CreationNotFoundError",
     "ManifestInput",
+    "RETAINED_INPUT_ALREADY_PRESENT",
+    "RETAINED_INPUT_UPLOAD_RENEW_SECONDS",
     "advance_worker_stage",
     "audit_legacy_kb_readiness",
     "begin_operation",
+    "begin_operation_with_status",
     "cancel_operation",
+    "claim_retained_input_upload",
     "complete_cleanup",
     "compensate_operation",
     "creation_operations_enabled",
@@ -1771,6 +2367,7 @@ __all__ = [
     "fail_operation",
     "finalize_ready_operation",
     "finalize_staging_operation",
+    "finish_retained_input_upload",
     "get_operation",
     "get_operation_owner_id",
     "lease_operation",
@@ -1778,6 +2375,7 @@ __all__ = [
     "operation_execution_context",
     "publish_operation",
     "release_retained_inputs",
+    "renew_retained_input_upload",
     "process_kb_creation_job",
     "recover_creation_operations",
     "request_fingerprint",

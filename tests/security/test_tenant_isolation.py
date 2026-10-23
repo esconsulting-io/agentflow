@@ -817,7 +817,7 @@ class TestPromptConfigIsolation:
         )
 
     async def test_cross_tenant_put_does_not_touch_other_tenants_row(
-        self, isolated_tenants: tuple[str, str], asgi_client_as
+        self, isolated_tenants: tuple[str, str], asgi_client_as, monkeypatch
     ):
         """Tenant B's PUT on its agent prompt config must not write into tenant A's DB.
 
@@ -840,6 +840,10 @@ class TestPromptConfigIsolation:
             custom_instructions=None,
         )
 
+        async def forbidden_runtime(*_args, **_kwargs):
+            raise AssertionError("Prompt settings writes must not build an execution graph")
+
+        monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", forbidden_runtime)
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         blocks_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/blocks")
         assert blocks_resp.status_code == 200, (
@@ -860,6 +864,12 @@ class TestPromptConfigIsolation:
             f"Tenant B PUT must succeed against its own tenant so the probe exercises a real write "
             f"({resp.status_code}) body={resp.text!r}"
         )
+
+        assert resp.json()["revision"] == config_resp.json()["revision"] + 1
+        saved_b = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        assert saved_b.status_code == 200, saved_b.text
+        assert saved_b.json()["revision"] == resp.json()["revision"]
+        assert saved_b.json()["block_ids"] == []
 
         set_current_tenant(tenant_a)
         try:
@@ -1017,3 +1027,75 @@ class TestConversationAccessControl:
         resp = await client_a1.get(f"/api/v1/conversations/{conv_id}")
         assert resp.status_code == 200, resp.text
         assert resp.json()["id"] == conv_id
+
+
+class TestPersonalContextAccessControl:
+    """Memory and Wiki are personal context, not merely tenant data.
+
+    These tests deliberately use two authenticated users in one tenant.  A
+    separate database per tenant cannot catch this leak class, so the proof
+    must cross the real HTTP -> authenticated principal -> service -> database
+    path with both an allowed read and forbidden reads/mutations.
+    """
+
+    async def test_memory_cannot_cross_users_in_one_tenant(self, isolated_tenants, asgi_client_as):
+        tenant_a, _ = isolated_tenants
+        marker = f"USER_A_MEMORY_{uuid.uuid4().hex}"
+        owner = await asgi_client_as(tenant_a, user_id="memory-owner")
+        stranger = await asgi_client_as(tenant_a, user_id="memory-stranger")
+
+        created = await owner.post(
+            "/api/v1/memories",
+            json={"content": marker, "kind": "core", "scope": "user"},
+        )
+        assert created.status_code == 201, created.text
+        memory_id = created.json()["id"]
+
+        owner_read = await owner.get(f"/api/v1/memories/{memory_id}")
+        stranger_read = await stranger.get(f"/api/v1/memories/{memory_id}")
+        stranger_list = await stranger.get("/api/v1/memories?scope=all")
+        owner_list = await owner.get("/api/v1/memories?scope=all")
+        stranger_delete = await stranger.delete(f"/api/v1/memories/{memory_id}")
+
+        assert owner_read.status_code == 200
+        assert owner_read.json()["content"] == marker
+        assert stranger_read.status_code == 404
+        assert stranger_delete.status_code == 404
+        assert stranger_list.status_code == 200
+        assert owner_list.status_code == 200
+        assert marker not in stranger_list.text
+        assert marker in owner_list.text
+        assert (await owner.get(f"/api/v1/memories/{memory_id}")).status_code == 200
+
+    async def test_wiki_cannot_cross_users_in_one_tenant(self, isolated_tenants, asgi_client_as):
+        tenant_a, _ = isolated_tenants
+        marker = f"USER_A_WIKI_{uuid.uuid4().hex}"
+        path = f"isolation/{uuid.uuid4().hex}.md"
+        owner = await asgi_client_as(tenant_a, user_id="wiki-owner")
+        stranger = await asgi_client_as(tenant_a, user_id="wiki-stranger")
+
+        created = await owner.put(
+            "/api/v1/wiki/page",
+            json={"path": path, "content": marker},
+        )
+        assert created.status_code == 200, created.text
+        expected_updated_at = created.json()["updated_at"]
+
+        owner_read = await owner.get("/api/v1/wiki/page", params={"path": path})
+        stranger_read = await stranger.get("/api/v1/wiki/page", params={"path": path})
+        stranger_search = await stranger.get("/api/v1/wiki/search", params={"query": marker})
+        owner_search = await owner.get("/api/v1/wiki/search", params={"query": marker})
+        stranger_delete = await stranger.delete(
+            "/api/v1/wiki/page",
+            params={"path": path, "expected_updated_at": expected_updated_at},
+        )
+
+        assert owner_read.status_code == 200
+        assert owner_read.json()["content"] == marker
+        assert stranger_read.status_code == 404
+        assert stranger_delete.status_code == 404
+        assert stranger_search.status_code == 200
+        assert owner_search.status_code == 200
+        assert marker not in stranger_search.text
+        assert marker in owner_search.text
+        assert (await owner.get("/api/v1/wiki/page", params={"path": path})).status_code == 200
