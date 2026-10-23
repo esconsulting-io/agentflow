@@ -107,13 +107,7 @@ def _build_request_context(
         request_context.prompt_configs = prompt_configs
 
     if isinstance(session_context, dict) and session_context:
-        if "artifact_viewer_id" in session_context:
-            from uuid import UUID
-
-            viewer_id = session_context["artifact_viewer_id"]
-            if not isinstance(viewer_id, str) or str(UUID(viewer_id)) != viewer_id:
-                raise ValueError("artifact_viewer_id must be an exact UUID")
-            request_context.artifact_viewer_id = viewer_id
+        request_context.artifact_viewer_id = session_context.get("artifact_viewer_id")
         browser_location = _extract_browser_location_context(session_context)
         if browser_location:
             request_context.browser_location = browser_location
