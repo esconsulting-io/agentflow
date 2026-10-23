@@ -2890,22 +2890,8 @@ async def _chat_with_agent_impl(
             root_agent_switch_requested=root_agent_switch_requested,
         )
 
-        # A selector change made on the welcome screen is applied when this
-        # first turn creates its conversation. Persist it immediately while
-        # keeping the draft preview out of the timeline until a turn exists.
-        if is_new_conversation:
-            await persist_applied_chat_configuration_changes_best_effort(
-                request=request,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                target_agent=agent,
-                persist_root_agent=True,
-                persist_model=False,
-            )
-
-        # Persist a root-agent change only after request-level validation has
-        # succeeded. A failed tool/goal/KB preflight must not retarget the
-        # conversation for a turn that never ran.
+        # Retarget only after validation. Timeline notices are saved with the
+        # prepared user message below, after any regeneration replacement.
         if not is_new_conversation and allow_root_agent_switch:
             conversation = await _switch_conversation_agent_for_turn(
                 conversation,
@@ -2920,14 +2906,6 @@ async def _chat_with_agent_impl(
                 prompt_block_registry.invalidate_agent_cache(
                     tenant_id=current_user.tenant_name,
                     agent_name=agent.name,
-                )
-                await persist_applied_chat_configuration_changes_best_effort(
-                    request=request,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    target_agent=agent,
-                    persist_root_agent=True,
-                    persist_model=False,
                 )
 
         _reject_response_variants_without_stream(request)
@@ -2987,8 +2965,9 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         target_agent=agent,
-                        persist_root_agent=False,
+                        persist_root_agent=is_new_conversation or root_agent_switch_requested,
                         persist_model=True,
+                        regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
                     )
                     await artifact_types_task
                     prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
@@ -3207,8 +3186,9 @@ async def _chat_with_agent_impl(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 target_agent=agent,
-                persist_root_agent=False,
+                persist_root_agent=is_new_conversation or root_agent_switch_requested,
                 persist_model=True,
+                regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
             )
         except HTTPException as exc:
             replay_duplicate = (

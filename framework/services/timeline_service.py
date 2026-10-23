@@ -38,6 +38,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.security.redaction import redact_value
 from framework.services.agent_chat_error_classifier import classification_from_error_info
+from framework.services.chat_configuration_events import chat_configuration_event_part_id
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
@@ -467,6 +468,7 @@ class TimelineBuilder:
         self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
         self._metrics_by_call_id: dict[str, Any] = {}
         self._root_parts: list[ConversationPartData] = []
+        self._chat_configuration_user_seqs_by_event_id: dict[str, int] = {}
         self._children_by_parent: dict[str, list[ConversationPartData]] = {}
         self._response_parts_by_call_id: dict[str, ConversationPartData] = {}
         self._compare_group_root_counts: dict[str, int] = {}
@@ -558,6 +560,13 @@ class TimelineBuilder:
         for p in self._parts:
             if p.parent_call_id is None:
                 self._root_parts.append(p)
+                if p.part_type == "user":
+                    self._chat_configuration_user_seqs_by_event_id[chat_configuration_event_part_id(p.id, "model")] = (
+                        p.seq
+                    )
+                    self._chat_configuration_user_seqs_by_event_id[
+                        chat_configuration_event_part_id(p.id, "root_agent")
+                    ] = p.seq
             else:
                 self._children_by_parent.setdefault(p.parent_call_id, []).append(p)
             if (
@@ -1018,7 +1027,6 @@ class TimelineBuilder:
         """Split durable system events from regular conversation parts."""
         sc_events: list[dict[str, Any]] = []
         non_sc: list[ConversationPartData] = []
-        turn_user_seq = next((part.seq for part in turn_parts if part.part_type == "user"), None)
         for p in turn_parts:
             if p.part_type in SYSTEM_EVENT_PART_TYPES:
                 sc_extra = p.extra_metadata
@@ -1033,12 +1041,14 @@ class TimelineBuilder:
                     "seq": p.seq,
                     "metadata": self._system_event_metadata(sc_extra),
                 }
-                if (
-                    turn_user_seq is not None
-                    and system_event_timeline_position(sc_extra) == SystemEventTimelinePosition.BEFORE_TURN_USER
-                ):
-                    event["_timeline_sort_seq"] = turn_user_seq
-                    event["_timeline_sort_priority"] = 0
+                if system_event_timeline_position(sc_extra) == SystemEventTimelinePosition.BEFORE_TURN_USER:
+                    # Selector notices can be saved before their user row, which
+                    # groups them with the preceding turn. Their durable ID owns
+                    # the anchor; adjacency does not identify the affected turn.
+                    user_seq = self._chat_configuration_user_seqs_by_event_id.get(p.id)
+                    if user_seq is not None:
+                        event["_timeline_sort_seq"] = user_seq
+                        event["_timeline_sort_priority"] = 0
                 sc_events.append(event)
             else:
                 non_sc.append(p)
