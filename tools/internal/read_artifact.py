@@ -13,6 +13,7 @@ from framework.artifacts.content_edits import ContentPath, editable_artifact_con
 from framework.artifacts.json_contract import canonical_json_bytes, canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.view_controls import VIEW_CONTROLLERS, artifact_view_targets
+from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.tools.result_serialization import HISTORY_RESULT_PREVIEW_CHARS, tool_result_fits_history
@@ -72,8 +73,20 @@ async def read_artifact(
     if offset > 0 and content_hash is None:
         raise ToolError("content_hash is required for subsequent pages.", tool_name="read_artifact")
     conversation_id = runtime.conversation.conversation_id
-    if not conversation_id:
-        raise ToolError("read_artifact requires a conversation context.", tool_name="read_artifact")
+    user_id = runtime.identity.user_id
+    if not conversation_id or not user_id:
+        raise ToolError(
+            "read_artifact requires an authenticated conversation context.",
+            tool_name="read_artifact",
+            error_type="ArtifactReadForbidden",
+        )
+    db = await get_database()
+    if not await db.verify_conversation_access(conversation_id, user_id, required_access_level="viewer"):
+        raise ToolError(
+            "Artifact reading requires access to this conversation.",
+            tool_name="read_artifact",
+            error_type="ArtifactReadForbidden",
+        )
     artifact = await ArtifactService.get_artifact(artifact_id)
     if artifact is None or artifact.conversation_id != conversation_id:
         raise ToolError(

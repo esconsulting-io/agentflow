@@ -1,6 +1,8 @@
 """Protect exact large-artifact reads, snapshot consistency, and conversation isolation."""
 
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,7 +17,7 @@ from tools.internal.read_artifact import read_artifact
 
 
 def _runtime(conversation_id="conv_qa"):
-    return build_tool_runtime_context(call_id="call_read", conversation_id=conversation_id)
+    return build_tool_runtime_context(call_id="call_read", conversation_id=conversation_id, user_id="reader")
 
 
 @pytest.fixture
@@ -33,6 +35,10 @@ def saved_artifact(monkeypatch):
         return artifact
 
     monkeypatch.setattr("framework.services.artifact_service.ArtifactService.get_artifact", get_artifact)
+    monkeypatch.setattr(
+        "tools.internal.read_artifact.get_database",
+        AsyncMock(return_value=SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))),
+    )
     return artifact, lookups
 
 
@@ -159,3 +165,20 @@ async def test_field_pages_use_the_whole_document_version(saved_artifact):
             artifact.id, path="/html", offset=page["next_offset"], content_hash=page["content_hash"], runtime=_runtime()
         )
     assert error.value.error_type == "ArtifactContentChanged"
+
+
+@pytest.mark.parametrize("user_id", [None, "revoked-reader"])
+async def test_missing_or_revoked_reader_cannot_load_artifact(saved_artifact, monkeypatch, user_id):
+    artifact, lookups = saved_artifact
+    verify = AsyncMock(return_value=False)
+    database = AsyncMock(return_value=SimpleNamespace(verify_conversation_access=verify))
+    monkeypatch.setattr("tools.internal.read_artifact.get_database", database)
+    runtime = build_tool_runtime_context(call_id="call_denied", conversation_id="conv_qa", user_id=user_id)
+    with pytest.raises(ToolError) as error:
+        await read_artifact(artifact.id, runtime=runtime)
+    assert error.value.error_type == "ArtifactReadForbidden"
+    assert lookups == []
+    if user_id:
+        verify.assert_awaited_once_with("conv_qa", user_id, required_access_level="viewer")
+    else:
+        database.assert_not_awaited()
