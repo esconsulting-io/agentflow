@@ -152,7 +152,7 @@ async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agen
     build_started = asyncio.Event()
     release_build = asyncio.Event()
 
-    async def build_agent(_agent_id, *, llm_service=None):  # noqa: ARG001
+    async def build_agent(_agent_id, *, llm_service=None, **_kwargs):  # noqa: ARG001
         build_started.set()
         await release_build.wait()
         return built

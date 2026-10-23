@@ -14,8 +14,10 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
@@ -111,6 +113,7 @@ async def list_artifacts(
     scope: list[str] | None = None,
     include_unavailable: bool = False,
     include_archived: bool = False,
+    session: AsyncSession | None = None,
 ) -> list[Artifact]:
     """Artifacts visible to an agent, sorted by name.
 
@@ -126,7 +129,7 @@ async def list_artifacts(
     """
     if agent_id is not None and include_archived:
         raise ValueError("archived artifacts are only valid without agent_id")
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped_session:
         if agent_id:
             availability_filter = "" if include_unavailable else "AND a.available = true"
             sql = (
@@ -142,11 +145,11 @@ async def list_artifacts(
                 f"{availability_filter} "
                 "ORDER BY a.name"
             )
-            result = await session.execute(sa_text(sql), {"agent_id": agent_id})
+            result = await scoped_session.execute(sa_text(sql), {"agent_id": agent_id})
         else:
             availability_filter = "" if include_unavailable else "AND available = true"
             active_filter = "true" if include_archived else "is_active = true"
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(f"{_SELECT} WHERE {active_filter} {availability_filter} ORDER BY name")
             )
         rows = result.all()
