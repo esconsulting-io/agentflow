@@ -28,6 +28,7 @@ from framework.knowledge import refresh
 from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, list_source_files
+from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from tests.integration.test_kb_source_ingestion import _failed_sources, _publish, _register, _source
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -148,6 +149,7 @@ async def test_explicit_powerpoint_rebuild_removes_previously_indexed_speaker_no
         "unreadable",
         "admin_edit",
         "settings_changed",
+        "cold_worker_model",
     ],
 )
 async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
@@ -155,6 +157,22 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
 ):
     kb, database = source_kb
     budget_context, _fence, _authority = funded_processing_tenant
+    if outcome == "cold_worker_model":
+        # Creation resolved the tenant model; a fresh worker starts with the
+        # configured default until it prepares that same tenant policy.
+        monkeypatch.setattr("framework.knowledge.knowledge_base._shared_embedders", {})
+        kb._embedder = None
+
+        async def resolve_model(_self, _tenant):
+            return ResolvedTenantModel(
+                model="openai/text-embedding-3-large",
+                policy=TenantModelPolicy(mode="platform", configured_providers=frozenset(), allowed_models=frozenset()),
+            )
+
+        monkeypatch.setattr(LiteLLMEmbedder, "_resolve_model", resolve_model)
+        await kb._prepare_embedding_model()
+        await kb.save_to_database()
+        monkeypatch.setattr("framework.knowledge.knowledge_base._shared_embedders", {})
     contents = {
         "one": b"Supplier Alpha requires quarterly incident exercises.",
         "two": b"Supplier Beta requires annual evidence review.",
@@ -245,7 +263,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
         assert downloads == [sources[0].object_key, sources[1].object_key]
         assert not any("Superseded" in text for text in embeddings)
         assert not list(tmp_path.iterdir())
-        if outcome in {"success", "admin_edit", "all_empty"}:
+        if outcome in {"success", "admin_edit", "all_empty", "cold_worker_model"}:
             assert job["status"] == "completed"
             expected_chunks = (
                 [] if outcome == "all_empty" else [(key, contents[key].decode()) for key in ("one", "two")]
@@ -280,6 +298,53 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
     finally:
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": job_id})
+            await session.commit()
+
+
+async def test_cancelled_reindex_cannot_stamp_changed_settings_on_published_chunks(source_kb, processing_tenant):
+    """A cancelled worker cannot repair old chunk fingerprints using settings saved after cancellation."""
+    kb, database = source_kb
+    kb.embedding_model = "openai/text-embedding-3-small"
+    await kb.save_to_database()
+    source = _source(kb.id, "original")
+    version = (await _register(kb.id, [source]))[0]
+    await _publish(database, source, version)
+    submission = await refresh.submit_reindex_job(
+        kb=kb,
+        user_id="source-reindex-owner",
+        tenant_id=processing_tenant,
+        budget_context=tenant_budget_context(processing_tenant),
+    )
+    try:
+        ownership = await mark_processing(submission.job_id)
+        assert ownership is not None
+        assert await mark_cancelled(submission.job_id)
+        kb.chunk_size = 256
+        kb.source_config["needs_reindex"] = True
+        await kb.save_to_database()
+        async with get_async_session() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE kb_documents SET chunk_metadata = chunk_metadata - 'kb_cache_fingerprint' WHERE kb_id=:id"
+                ),
+                {"id": UUID(kb.id)},
+            )
+            await session.commit()
+        fingerprints = await database.cache_fingerprints()
+        assert fingerprints == {"__missing_kb_cache_fingerprint__"}
+        chunks = await _chunks(kb.id)
+        sources = await list_source_files(kb_id=UUID(kb.id))
+        with pytest.raises(BatchJobClaimLost):
+            await refresh.process_kb_reindex_job(
+                ownership=ownership, request_payload={"kb_id": kb.id}, tenant_id=processing_tenant
+            )
+        assert await database.cache_fingerprints() == fingerprints
+        assert await _chunks(kb.id) == chunks
+        assert await list_source_files(kb_id=UUID(kb.id)) == sources
+        assert (await get_status(submission.job_id))["status"] == "cancelled"
+    finally:
+        async with get_async_session() as session:
+            await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": submission.job_id})
             await session.commit()
 
 

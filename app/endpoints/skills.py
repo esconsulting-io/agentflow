@@ -36,6 +36,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.skills import Skill, default_skill_ids_for_new_agents, get_skill, list_skill_file_entries, list_skills
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.frontmatter import validate_skill_frontmatter
@@ -647,10 +648,13 @@ async def get_agent_skills(
 ):
     if include_disabled:
         await _require_skill_admin(current_user)
-    agent = await get_agent_by_id(id)
     db = await get_database()
-    agent_db_id = _resolve_agent_db_id(agent, id)
-    skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled)
+    async with agent_metadata_read_session(db, agent_id=id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        agent_db_id = _resolve_agent_db_id(agent, id)
+        skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled, session=session)
+        agents_map = await db.get_agent_names_by_skill([s.id for s in skills], session=session)
+        file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills], session=session)
     is_admin = bool(
         any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
         and await is_tenant_admin_principal(
@@ -658,8 +662,6 @@ async def get_agent_skills(
             detail="Tenant admin permission required for skill changes.",
         )
     )
-    agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
-    file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills])
     result = []
     for skill in skills:
         result.append(

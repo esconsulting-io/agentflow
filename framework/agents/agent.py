@@ -124,6 +124,7 @@ from framework.models.agent_models import AgentConfig, ReflectionResult
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
+    RESULT_SEGMENT_DISCARD_KEY,
     Event,
     EventMetadata,
     EventType,
@@ -2661,7 +2662,12 @@ class Agent(PromptMixin, Executable):
 
             record_phase = TracePhase.start(context, "record_response_chain", "Record response chain")
             yield record_phase.start_event(), None
-            response_metadata_to_record = response_metadata if chainable_response else {}
+            # Rejected generations can include tool calls that will never be
+            # dispatched. Continuing that provider response would leave those
+            # calls without outputs. Replay local history and repair feedback
+            # instead, including after the repair budget is exhausted.
+            generation_rejected = bool(artifact_middleware_ref and artifact_middleware_ref.generation_feedback)
+            response_metadata_to_record = response_metadata if chainable_response and not generation_rejected else {}
             try:
                 await chain.record(response_metadata_to_record)
             except Exception as exc:
@@ -2978,6 +2984,7 @@ class Agent(PromptMixin, Executable):
         last_durable_checkpoint_at = 0.0
         last_durable_checkpoint_len = 0
         durable_write_task: asyncio.Task[Any] | None = None
+        preserved_artifact_markers = ""
 
         async def _run_durable_write(coro: Awaitable[Any], stream_state: str) -> None:
             try:
@@ -3290,6 +3297,20 @@ class Agent(PromptMixin, Executable):
                 # turn with default tool_calls/reasoning.
                 raise RuntimeError("chat() generator exhausted without yielding a terminal ChatTurnPayload")
             normal_chat_done = True
+            if turn_generation_feedback and not pending_reflection:
+                # Buffered artifacts such as HTML canvas have no live result
+                # snapshot. Retain their trusted presentation markers as well
+                # as their stored objects; otherwise a text discard hides them.
+                committed_ids = set(turn_streamed_artifact_ids)
+                preserved_artifact_markers = "\n".join(
+                    {
+                        match.group("artifact_id"): match.group(0)
+                        for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(content_buffer)
+                        if match.group("artifact_id") in committed_ids
+                        and match.group("stream_status") == "complete"
+                        and match.group("renderable") == "true"
+                    }.values()
+                )
             # Force a final checkpoint so trailing chars below the coalescing
             # thresholds (`DURABLE_TEXT_CHECKPOINT_MIN_CHARS` / `..._SECONDS`)
             # land in the durable row before the next stage runs. The gap
@@ -3299,7 +3320,33 @@ class Agent(PromptMixin, Executable):
             # process crash would drop those last chars from durable storage
             # even though the in-memory `content_buffer` is correct.
             if durable_text_part_id and not durable_finalized:
-                await _checkpoint_durable_text(force=True)
+                if turn_generation_feedback and preserved_artifact_markers:
+                    # Finalize only server-authored markers in the existing row;
+                    # no rejected prose survives and no per-artifact I/O is added.
+                    rejected_content = content_buffer
+                    content_buffer = preserved_artifact_markers
+                    try:
+                        await _checkpoint_durable_text("completed", force=True)
+                    finally:
+                        content_buffer = rejected_content
+                elif turn_generation_feedback:
+                    await _checkpoint_durable_text(
+                        "failed_partial",
+                        {
+                            "error_type": "GeneratedContentValidationError",
+                            "error_message": GENERATED_CONTENT_FAILURE_USER_MESSAGE,
+                        },
+                        force=True,
+                    )
+                    # Retire prose, not already committed artifacts. This shared
+                    # seam also covers forced-final repair and exhausted retries.
+                    await ExecutionService.supersede_assistant_message_state(durable_text_part_id)
+                    if context.assistant_message_state_part_id == durable_text_part_id:
+                        context.assistant_message_state_part_id = None
+                        context.assistant_message_state = None
+                    durable_text_part_id = None
+                else:
+                    await _checkpoint_durable_text(force=True)
         finally:
             # Single terminal checkpoint for every exit path. Inspect the live
             # exception (awaiting here during ``aclose()`` is legal — only
@@ -3338,6 +3385,35 @@ class Agent(PromptMixin, Executable):
                         raise_on_failure=False,
                     )
 
+        if turn_generation_feedback and content_buffer:
+            # Public control frame: trace phases can be omitted from SSE. The
+            # range/count lets clients retract even coalesced text deltas while
+            # retaining earlier turns, reasoning and committed live artifacts.
+            yield (
+                self._turn_status_event(
+                    context,
+                    {
+                        "status": "repairing_generated_content",
+                        RESULT_SEGMENT_DISCARD_KEY: context.call_id,
+                        "result_segment_start_seq": content_segment_start_seq,
+                        "result_segment_characters": len(content_buffer),
+                    },
+                ),
+                None,
+            )
+            if preserved_artifact_markers:
+                yield (
+                    Event.delta(
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        content=preserved_artifact_markers,
+                        metadata=context.metadata,
+                        seq=context.next_seq(),
+                    ),
+                    None,
+                )
+
         for phase_event in completed_phase_events(
             context,
             name="reasoning_output",
@@ -3373,7 +3449,7 @@ class Agent(PromptMixin, Executable):
         yield (
             None,
             ChatTurnResult(
-                content=content_buffer,
+                content="" if turn_generation_feedback else content_buffer,
                 tool_calls=tool_calls,
                 reasoning=turn_reasoning,
                 content_start_seq=content_segment_start_seq,

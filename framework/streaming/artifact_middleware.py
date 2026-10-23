@@ -418,6 +418,7 @@ class ArtifactMiddleware:
         self._fenced_code_delimiter_char: str | None = None
         self._fenced_code_delimiter_length = 0
         self._inline_code_delimiter_length = 0
+        self._markdown_line_indent: int | None = 0
         # Memoise cache_ref lookups for the stream's lifetime — the same
         # cr_... id can appear repeatedly (across chunks when an earlier
         # match landed in a fence, or within one chunk when the agent
@@ -1152,11 +1153,13 @@ class ArtifactMiddleware:
             self._fenced_code_delimiter_char,
             self._fenced_code_delimiter_length,
             self._inline_code_delimiter_length,
+            self._markdown_line_indent,
         ) = scan_markdown_code_state(
             text,
             self._fenced_code_delimiter_char,
             self._fenced_code_delimiter_length,
             self._inline_code_delimiter_length,
+            self._markdown_line_indent,
         )
         self.in_fenced_code_block = self._fenced_code_delimiter_char is not None
         self.in_inline_code_span = self._inline_code_delimiter_length > 0
@@ -1165,11 +1168,12 @@ class ArtifactMiddleware:
         """Return True when the given buffer position is inside markdown code context."""
         if position <= 0:
             return self.in_fenced_code_block or self.in_inline_code_span
-        fence_char, _, inline = scan_markdown_code_state(
+        fence_char, _, inline, _ = scan_markdown_code_state(
             self.buffer[:position],
             self._fenced_code_delimiter_char,
             self._fenced_code_delimiter_length,
             self._inline_code_delimiter_length,
+            self._markdown_line_indent,
         )
         return fence_char is not None or inline > 0
 
@@ -1182,16 +1186,18 @@ class ArtifactMiddleware:
         fence_char = self._fenced_code_delimiter_char
         fence_length = self._fenced_code_delimiter_length
         inline = self._inline_code_delimiter_length
+        line_indent = self._markdown_line_indent
         last_scanned = 0
 
         for match in pattern.finditer(self.buffer):
             pos = match.start()
             if pos > last_scanned:
-                fence_char, fence_length, inline = scan_markdown_code_state(
+                fence_char, fence_length, inline, line_indent = scan_markdown_code_state(
                     self.buffer[last_scanned:pos],
                     fence_char,
                     fence_length,
                     inline,
+                    line_indent,
                 )
                 last_scanned = pos
             if fence_char is None and inline == 0:
@@ -1219,7 +1225,13 @@ class ArtifactMiddleware:
 
     def _trailing_markdown_control_start(self) -> int | None:
         """Hold trailing escapes/delimiters so chunk splits cannot change code state."""
-        if not self.buffer or self.buffer[-1] not in {"\\", "`", "~"}:
+        if not self.buffer:
+            return None
+        if self.buffer[-1] in {" ", "\t", "\r"}:
+            fence = re.search(r"(?:^|\n) {0,3}(`{3,}|~{3,})[ \t\r]*\Z", self.buffer)
+            if fence is not None:
+                return fence.start(1)
+        if self.buffer[-1] not in {"\\", "`", "~"}:
             return None
         control = self.buffer[-1]
         start = len(self.buffer) - 1
@@ -1500,7 +1512,10 @@ class ArtifactMiddleware:
                             "message_id": self.message_id,
                             "artifact_type": self.tag_type,
                             **({"failure_code": exc.failure_code} if isinstance(exc, ToolDraftGenerationError) else {}),
-                            "reason": str(exc),
+                            "reason": redact_text(
+                                exc.feedback if isinstance(exc, ArtifactContentValidationError) else str(exc),
+                                max_chars=4096,
+                            ),
                         },
                     )
                     # A rejected draft must not escape through the agent's raw-content
