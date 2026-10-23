@@ -931,10 +931,12 @@ class SubAgentService:
         return parent_ids_by_child.get(child_id, [])
 
     @staticmethod
-    async def list_active_parent_ids_by_child(child_ids: list[str] | None = None) -> dict[str, list[str]]:
+    async def list_active_parent_ids_by_child(
+        child_ids: list[str] | None = None, *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
         """Return the tenant's active parent assignments grouped by child."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             stmt = (
                 select(AgentSubagents.child_id, AgentSubagents.parent_id)
                 .where(AgentSubagents.is_active.is_(True))
@@ -942,7 +944,7 @@ class SubAgentService:
             )
             if child_ids is not None:
                 stmt = stmt.where(AgentSubagents.child_id.in_(child_ids))
-            result = await session.execute(stmt)
+            result = await scoped_session.execute(stmt)
             parent_ids_by_child: dict[str, list[str]] = {}
             for child_id, parent_id in result.fetchall():
                 parent_ids_by_child.setdefault(str(child_id), []).append(str(parent_id))
