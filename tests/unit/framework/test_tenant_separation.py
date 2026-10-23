@@ -93,7 +93,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
                 db.list_agents = AsyncMock(return_value=agents_b)
             return db
 
-        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+        async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             if agent_id == "id-a":
                 return agent_a
             return agent_b
