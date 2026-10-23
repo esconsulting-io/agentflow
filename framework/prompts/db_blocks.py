@@ -184,6 +184,16 @@ def _validate_prompt_block_rows(rows: list[dict[str, Any]]) -> None:
             raise ValueError(f"DB prompt block row at index {index} is malformed: {error}")
 
 
+def validate_prompt_block_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fail closed on rows read outside ``load_db_prompt_blocks``, with the loader's error."""
+    try:
+        _validate_prompt_block_rows(rows)
+    except ValueError as exc:
+        logger.warning(f"Failed to load DB-backed prompt blocks: {exc}")
+        raise PromptBlockRowsLoadError("Failed to load DB-backed prompt blocks") from exc
+    return rows
+
+
 def _block_targets_agent(
     block: dict[str, Any],
     agent_name: str | None,
@@ -416,4 +426,5 @@ __all__ = [
     "prompt_block_data_to_dict",
     "registered_prompt_block_overrides",
     "runtime_db_prompt_blocks",
+    "validate_prompt_block_rows",
 ]
