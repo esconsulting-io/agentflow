@@ -58,7 +58,7 @@ def test_category_chart_accepts_the_native_rendering_budget():
 async def test_export_requires_current_source_and_conversation_bound_capture():
     html = source()
     validate_html_canvas_document(html)
-    capture = {"source_hash": html_chart_source_hash(html), "renderer_version": 4, "file_id": "file_capture"}
+    capture = {"source_hash": html_chart_source_hash(html), "renderer_version": 5, "file_id": "file_capture"}
     rendered = b'<html><body><img alt="Revenue" src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E"></body></html>'
     with (
         patch(
@@ -74,6 +74,10 @@ async def test_export_requires_current_source_and_conversation_bound_capture():
         with pytest.raises(ValueError, match="wait for its charts"):
             await html_canvas_export_source(
                 source([100, 250]), {"html_chart_export": capture}, conversation_id="conv_1", tenant="t"
+            )
+        with pytest.raises(ValueError, match="wait for its charts"):
+            await html_canvas_export_source(
+                html, {"html_chart_export": {**capture, "renderer_version": 4}}, conversation_id="conv_1", tenant="t"
             )
         assert fetch.await_count == 1
         metadata.return_value = {"conversation_id": "another", "file_type": ".html"}
@@ -106,7 +110,7 @@ async def test_late_browser_capture_cannot_replace_export_for_newer_source(monke
     monkeypatch.setattr(
         module.ArtifactService, "update_artifact_state_and_record_action_events_if_matches_with_events", commit
     )
-    capture = {"file_id": "rendered", "source_hash": html_chart_source_hash(html), "renderer_version": 4}
+    capture = {"file_id": "rendered", "source_hash": html_chart_source_hash(html), "renderer_version": 5}
     with pytest.raises(ArtifactContentConflict, match="changed while its charts"):
         await module.ArtifactService.update_artifact_state_for_user_with_action_events(
             "art_1", {"html_chart_export": capture}, "user_1"

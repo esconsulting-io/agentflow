@@ -9,7 +9,8 @@ from bs4 import BeautifulSoup
 
 from framework.artifacts.chart_specs import validate_structured_chart_spec
 
-HTML_CHART_RENDERER_VERSION = 4
+# Versioned with browser renderers so corrected drawings replace older captures.
+HTML_CHART_RENDERER_VERSION = 5
 MAX_CANVAS_CHARTS = 8
 MAX_RENDERED_HTML_BYTES = 4 * 1024 * 1024
 
