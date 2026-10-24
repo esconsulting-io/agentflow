@@ -130,6 +130,7 @@ class _StubAgent(SimpleNamespace):
     config = SimpleNamespace(
         keep_messages=5,
         memory_policy=MemoryPolicy(),
+        retrieval_mode="both",
     )
     _db_agent_id = "agent-db-id"
 
