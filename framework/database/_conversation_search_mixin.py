@@ -431,13 +431,19 @@ class _ConversationSearchMixin:
                 and_(ConversationPart.part_type == AGENT_TEXT_PART_TYPE, ConversationPart.feedback == "thumbs_down")
             ),
         ]
+        filters = [ConversationPart.conversation_id.in_(conversation_ids), *visible_root_message_part_filter()]
         if include_message_counts:
             columns.append(func.count())
-        result = await session.execute(
-            select(*columns)
-            .where(ConversationPart.conversation_id.in_(conversation_ids), *visible_root_message_part_filter())
-            .group_by(ConversationPart.conversation_id)
-        )
+        else:
+            # Search needs feedback badges, not history counts. Keep this path
+            # eligible for the sparse feedback index as unreviewed history grows.
+            filters.extend(
+                (
+                    ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                    ConversationPart.feedback.in_(("thumbs_up", "thumbs_down")),
+                )
+            )
+        result = await session.execute(select(*columns).where(*filters).group_by(ConversationPart.conversation_id))
         counts: dict[str, int] = {}
         feedback: dict[str, tuple[bool, bool]] = {}
         for row in result.all():
