@@ -325,6 +325,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 "icon_color": cfg.icon_color,
                 "llm_config": cfg.llm_config,
                 "memory_policy": cfg.memory_policy.model_dump(),
+                "retrieval_mode": cfg.retrieval_mode,
                 "tool_count": len(exposed_tool_names(assignments[cfg.id].tool_names)),
                 "skill_count": skill_counts[cfg.id],
                 "can_be_chat_root": not AgentFactory.inherits_parent_tools(cfg.name),

@@ -499,7 +499,7 @@ DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
 
 # ============ AGENT EXECUTION DEFAULTS ============
-DEFAULT_MAX_TURNS = 10
+DEFAULT_MAX_TURNS = 25
 TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches
