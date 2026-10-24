@@ -34,6 +34,7 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
+from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
@@ -1110,6 +1111,9 @@ class TimelineBuilder:
             "seq": user_part.seq,
             "metadata": {},
         }
+        retrieval_mode = user_extra.get("retrieval_mode")
+        if retrieval_mode in RETRIEVAL_MODES:
+            msg["metadata"]["retrieval_mode"] = retrieval_mode
         run = self._runs_by_message_id.get(user_part.id)
         if run is not None:
             guardrail_review = guardrail_review_from_run_metadata(run.metadata)

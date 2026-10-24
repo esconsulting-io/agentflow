@@ -136,6 +136,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
@@ -315,6 +316,7 @@ def _apply_agent_defaults(
     agent: Any,
 ) -> None:
     """Apply the executing agent's defaults, bounded by user privacy settings."""
+    request.retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
     request.memory_policy = constrain_runtime_memory_policy(
         resolve_memory_policy(
             request.memory_policy,
@@ -510,6 +512,9 @@ def _resolve_and_validate_tools(
     Validation and approval-policy work still short-circuit when none of those
     fields are present.
     """
+    if request_context is None:
+        request_context = RuntimeContext()
+    request_context.retrieval_mode = request.retrieval_mode
     selected_tool_names = _resolve_selected_tools_for_request(
         tool_catalog,
         request,
