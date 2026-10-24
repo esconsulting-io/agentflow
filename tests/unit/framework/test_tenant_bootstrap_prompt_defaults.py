@@ -195,7 +195,7 @@ class _FakeAgentLookupSession:
     async def execute(self, stmt, params):
         sql = str(stmt)
         if (
-            "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+            "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, retrieval_mode, "
             "max_reflection_attempts, reflection_model, reflection_criteria FROM agents" not in sql
         ):
             raise AssertionError(f"Unexpected SQL: {sql}")
@@ -337,6 +337,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
                 metadata={"tenant_label": "preserved"},
                 llm_config={"model": "openai/gpt-5.4", "temperature": 1.0, "max_tokens": 16384},
                 enable_reflection=True,
+                retrieval_mode="tool_calls",
                 max_reflection_attempts=4,
                 reflection_model="openai/gpt-5.4",
                 reflection_criteria="Always cite the source table.",
@@ -360,6 +361,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
         "max_tokens": 16384,
     }
     assert fake_db.upserts[0]["enable_reflection"] is True
+    assert fake_db.upserts[0]["retrieval_mode"] == "tool_calls"
     assert fake_db.upserts[0]["max_reflection_attempts"] == 4
     assert fake_db.upserts[0]["reflection_model"] == "openai/gpt-5.4"
     assert fake_db.upserts[0]["reflection_criteria"] == "Always cite the source table."

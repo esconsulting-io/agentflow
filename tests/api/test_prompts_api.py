@@ -95,7 +95,7 @@ class FakeAgent:
     def __init__(self, name: str):
         self.name = name
         self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
-        self.config = SimpleNamespace(memory_policy=MemoryPolicy())
+        self.config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
@@ -1464,9 +1464,11 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monk
     assert missing_subagent_config.status_code == 404
 
 
-async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
+@pytest.mark.parametrize("mode,search_count", [("both", 1), ("automatic", 1), ("tool_calls", 0)])
+async def test_full_prompt_preview_is_deterministic(prompt_api_harness, mode, search_count):
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
+    agent.config.retrieval_mode = mode
     captures = prompt_api_harness["captures"]
     prompt_config_service = prompt_api_harness["prompt_config_service"]
 
@@ -1499,12 +1501,14 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert "blocks=role" in data["system_prompt"]
     assert len(data["messages"]) == 8
     assert data["messages"][-1]["role"] == "user"
-    assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
+    assert len(captures["kb_calls"]) == search_count
+    assert f"Hello there [kb={search_count}] [files=1] [entities=0]" in data["messages"][-1]["content"]
     assert "<turn_context>" in data["messages"][-1]["content"]
 
     assert captures["attachment_calls"][0] == {"file_id": TEST_ATTACHMENT_ID, "tenant": "test-tenant"}
-    assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]
-    assert captures["vision_calls"][0]["text"] == "Hello there [kb=1] [files=1] [entities=0]"
+    if search_count:
+        assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]
+    assert captures["vision_calls"][0]["text"] == f"Hello there [kb={search_count}] [files=1] [entities=0]"
     assert captures["context_calls"][0]["message"] == "Hello there"
     first_request = agent.system_message_requests[0]
     assert first_request.user_name == "Prompt Tester"

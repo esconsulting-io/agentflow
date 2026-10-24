@@ -38,7 +38,7 @@ def _agent(
         name=name,
         role=role,
         _db_agent_id=agent_id,
-        config=SimpleNamespace(),
+        config=SimpleNamespace(retrieval_mode="both"),
         resolve_selected_tool_names=Mock(return_value=set()),
     )
 
