@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     REASONING_EFFORT_VALUES,
     ReasoningConfig,
@@ -213,6 +214,7 @@ class AgentRequestOptions(BaseModel):
     # flag. Supplying it for any other provider's model is rejected at dispatch.
     include_reasoning: StrictBool | None = Field(default=None, alias="includeReasoning")
     memory_policy: MemoryPolicy | None = Field(default=None, alias="memoryPolicy")
+    retrieval_mode: RetrievalMode | None = Field(default=None, alias="retrievalMode")
     voice: str | None = None
     style: str | None = None
     verbosity: str | None = None
