@@ -29,9 +29,8 @@ from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_de
 from framework.extensions import register_extension_streaming_tags
 from framework.extensions.contributions import extension_contribution_registry
 from framework.streaming.artifact_middleware import (
-    _EXPIRED_CACHE_MSG,
     MAX_BUFFER_SIZE,
-    MAX_PARTIAL_CACHE_REF_OPENER_CHARS,
+    MAX_UNBUFFERED_TAG_CHARS,
     PARTIAL_TAG_PATTERN,
     SELF_CLOSING_PATTERN,
     ArtifactMiddleware,
@@ -1343,20 +1342,6 @@ class TestStreamingArtifacts:
         assert result == "Before  after."
 
     @pytest.mark.asyncio
-    async def test_table_cache_ref_renders_rows(self, middleware, monkeypatch):
-        class _Cache:
-            async def get_items(self, *_args, **_kwargs):
-                return [{"account": "Acme"}]
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-
-        result = await middleware.process_chunk('<table ref="cr_123456abcdef" />')
-
-        assert "<table" in result and "Acme" in result
-        assert "no longer available" not in result
-        assert "not a single table" not in result
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "chunks",
         [
@@ -1366,20 +1351,17 @@ class TestStreamingArtifacts:
         ],
         ids=["token_deltas", "split_before_self_close", "followed_by_prose"],
     )
-    async def test_table_cache_ref_expands_when_split_across_deltas(self, middleware, monkeypatch, chunks):
-        class _Cache:
-            async def get_items(self, *_args, **_kwargs):
-                return [{"account": "Acme"}]
+    async def test_view_cache_ref_split_across_deltas_is_resolved_not_leaked(self, middleware, monkeypatch, chunks):
+        async def _unresolved(*_args, **_kwargs):
+            return None
 
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
+        monkeypatch.setattr("framework.streaming.artifact_middleware.resolve_dataset", _unresolved)
 
         result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
 
-        assert "<table data='" in result and "Acme" in result
-        assert 'ref="cr_123456abcdef"' not in result
-        assert result.startswith("Here are the records:\n\n")
-        if "matched" in chunks[-1]:
-            assert result.endswith("\n\nTwo accounts matched.")
+        # The held-back tag reaches resolution whole; a missing dataset is model feedback, not user text.
+        assert result == "Here are the records:\n\n"
+        assert "cr_123456abcdef is not a cached result issued in this conversation" in middleware.generation_feedback
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1389,110 +1371,67 @@ class TestStreamingArtifacts:
             ("line_chart", ["Trend", ":\n\n", "<", "line", "_chart", *_CACHE_REF_TOKENS]),
             ("bar_chart", ["Trend", ":\n\n", "<", "bar", "_chart", *_CACHE_REF_TOKENS]),
             ("donut_chart", ["Trend", ":\n\n", "<", "don", "ut", "_chart", *_CACHE_REF_TOKENS]),
-            ("sparkline", ["Trend", ":\n\n", "<s", "park", "line", *_CACHE_REF_TOKENS]),
-            ("sparkline", ["T", "rend", ":\n\n", "<", "spark", "line", *_CACHE_REF_TOKENS]),
-            ("table", ["Rows", ":\n\n", "<table", *_CACHE_REF_TOKENS]),
+            ("metric", ["Trend", ":\n\n", "<", "met", "ric", *_CACHE_REF_TOKENS]),
+            ("table", ["Trend", ":\n\n", "<table", *_CACHE_REF_TOKENS]),
         ],
-        ids=["line_chart", "bar_chart", "donut_chart", "sparkline_o200k", "sparkline_cl100k", "table"],
+        ids=["line_chart", "bar_chart", "donut_chart", "metric", "table"],
     )
-    async def test_cache_ref_expands_across_real_token_boundaries(self, middleware, monkeypatch, tag, chunks):
-        class _Cache:
-            async def get(self, *_args, **_kwargs):
-                return {"x": ["Jan", "Feb"], "y": [10, 20]}
+    async def test_view_cache_ref_is_held_across_real_token_boundaries(self, middleware, monkeypatch, tag, chunks):
+        async def _unresolved(*_args, **_kwargs):
+            return None
 
-            async def get_items(self, *_args, **_kwargs):
-                return [{"account": "Acme"}]
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-        if tag == "table":
-            expanded = """<table data='[{"account": "Acme"}]' />"""
-        else:
-            expanded = f'<{tag}>{{"x": ["Jan", "Feb"], "y": [10, 20]}}</{tag}>'
+        monkeypatch.setattr("framework.streaming.artifact_middleware.resolve_dataset", _unresolved)
 
         result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
 
-        assert result == "".join(chunks).replace(f'<{tag} ref="cr_123456abcdef" />', expanded)
-        assert expanded in result
+        assert result == "Trend:\n\n"
+        assert f"The <{tag}> view could not be rendered" in middleware.generation_feedback
 
     @pytest.mark.asyncio
-    async def test_unclosed_cache_ref_opener_releases_following_prose(self, middleware):
+    @pytest.mark.parametrize(
+        "chunks",
+        [
+            ["Trend", ":\n\n", "<s", "park", "line", *_CACHE_REF_TOKENS],
+            ["T", "rend", ":\n\n", "<", "spark", "line", *_CACHE_REF_TOKENS],
+        ],
+        ids=["sparkline_o200k", "sparkline_cl100k"],
+    )
+    async def test_sparkline_cache_ref_expands_across_real_token_boundaries(self, middleware, monkeypatch, chunks):
+        class _Cache:
+            async def get(self, *_args, **_kwargs):
+                return {"values": [10, 20]}
+
+        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
+        expanded = '<sparkline>{"values": [10, 20]}</sparkline>'
+
+        result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
+
+        assert result == "".join(chunks).replace('<sparkline ref="cr_123456abcdef" />', expanded)
+
+    @pytest.mark.asyncio
+    async def test_unclosed_view_opener_fails_closed_at_stream_end(self, middleware):
         chunks = ["Rows:\n", "<table", ' ref="cr_123456abcdef"', "\n\nTwo accounts", " matched."]
 
         results = [await middleware.process_chunk(chunk) for chunk in chunks]
 
-        assert results == ["Rows:\n", "", "", '<table ref="cr_123456abcdef"\n\nTwo accounts', " matched."]
+        assert results == ["Rows:\n", "", "", "", ""]
         assert await middleware.flush() == ""
+        assert "The <table> tag never closed" in middleware.generation_feedback
 
     @pytest.mark.asyncio
-    async def test_unclosed_cache_ref_attribute_value_is_released_at_cap(self, middleware):
-        # A bounded hold keeps each per-delta viability re-match O(cap), not O(stream).
+    async def test_unclosed_view_attribute_value_fails_closed_at_cap(self, middleware):
+        # A bounded hold keeps the stream from wedging behind a view tag that never closes.
         opener = '<table ref="cr_123456abcdef" title="'
-        prose = "an attribute value that never closes " * 40
-        deltas = [opener] + [prose[i : i + 4] for i in range(0, len(prose), 4)]
+        prose = "an attribute value that never closes " * 4000
+        deltas = [opener] + [prose[i : i + 64] for i in range(0, len(prose), 64)]
 
         emitted = []
         for delta in deltas:
             emitted.append(await middleware.process_chunk(delta))
-            assert len(middleware.buffer) <= MAX_PARTIAL_CACHE_REF_OPENER_CHARS
+            assert len(middleware.buffer) <= MAX_UNBUFFERED_TAG_CHARS + 64
 
-        assert "".join(emitted) + await middleware.flush() == opener + prose
-
-    @pytest.mark.asyncio
-    async def test_cache_ref_data_backtick_does_not_hide_later_tags(self, middleware, monkeypatch):
-        class _Cache:
-            async def get_items(self, *_args, **_kwargs):
-                return [{"code": "`x"}]
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-
-        expanded = await middleware.process_chunk('Rows: <table ref="cr_123456abcdef" />\n')
-        opener = await middleware.process_chunk("<timeline>")
-        body = await middleware.process_chunk('[{"title":"a"}]')
-
-        assert expanded == """Rows: <table data='[{"code": "\\u0060x"}]' />\n"""
-        # A literal backtick would open an inline code span, and <timeline> would stream as text.
-        assert (opener, body, middleware.in_tag) == ("<timeline>", "", True)
-
-    @pytest.mark.asyncio
-    async def test_table_cache_ref_non_tabular_is_not_reported_as_expired(self, middleware, monkeypatch):
-        from framework.tools.result_cache import ITEMS_NOT_TABULAR
-
-        class _Cache:
-            async def get_items(self, *_args, **_kwargs):
-                return ITEMS_NOT_TABULAR
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-
-        result = await middleware.process_chunk('<table ref="cr_123456abcdef" />')
-
-        assert "not a single table" in result
-        assert "no longer available" not in result
-
-    @pytest.mark.asyncio
-    async def test_table_cache_ref_missing_row_reports_expired(self, middleware, monkeypatch):
-        class _Cache:
-            async def get_items(self, *_args, **_kwargs):
-                return None
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-
-        result = await middleware.process_chunk('<table ref="cr_123456abcdef" />')
-
-        assert "no longer available" in result
-        assert "not a single table" not in result
-
-    @pytest.mark.asyncio
-    async def test_chart_cache_ref_missing_row_reports_expired_when_split(self, middleware, monkeypatch):
-        class _Cache:
-            async def get(self, *_args, **_kwargs):
-                return None
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-        chunks = ["Trend", ":\n\n", "<", "line", "_chart", *_CACHE_REF_TOKENS]
-
-        result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
-
-        assert result == f"Trend:\n\n{_EXPIRED_CACHE_MSG.format(cache_id='cr_123456abcdef')}\n\nDone."
+        assert "".join(emitted) + await middleware.flush() == ""
+        assert f"exceeded {MAX_UNBUFFERED_TAG_CHARS} characters" in middleware.generation_feedback
 
     @pytest.mark.asyncio
     async def test_emit_streaming_artifact_marker_skips_when_active_id_exists(
@@ -2192,21 +2131,20 @@ class TestUnbufferedStreamingTags:
         )
 
     @pytest.mark.asyncio
-    async def test_partial_table_chunks_pass_through(self, middleware):
-        chunk1 = 'Before <table data="[{\\"account\\":\\"Acme\\"}'
-        chunk2 = ',{\\"account\\":\\"Syncly\\"}]" columns="[]"/> after'
+    async def test_partial_table_is_held_until_its_quote_aware_close(self, middleware):
+        chunk1 = """Before <table data='[{"account":"Acme > Co"}"""
+        chunk2 = """,{"account":"Syncly"}]' columns='[]'/> after"""
 
         result1 = await middleware.process_chunk(chunk1)
         result2 = await middleware.process_chunk(chunk2)
 
-        assert result1 == chunk1
-        assert result2 == chunk2
+        # The ``>`` inside the quoted value does not end the tag; nothing half-formed is shown.
+        assert result1 == "Before "
+        assert result1 + result2 == chunk1 + chunk2
 
     @pytest.mark.asyncio
     async def test_partial_unbuffered_tag_prefix_passes_through(self, middleware):
-        # ``<tab`` could still become ``<table ref="cr_…" />``, which expands only
-        # when the whole tag is buffered, so the prefix waits one delta. Once the
-        # opener turns out to be ``<table data=`` it is released unchanged.
+        # ``<tab`` could still become ``<table …/>``, so the prefix waits one delta.
         chunk1 = "Before <tab"
         chunk2 = 'le data="[]" /> after'
 
@@ -2219,29 +2157,35 @@ class TestUnbufferedStreamingTags:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "opener",
-        ['<table ref="art_12', "<table ref=cr_12", '<table ref="cr_XYZ', '<table ref="cr_123456abcdef0'],
-        ids=["artifact_id", "unquoted", "non_hex_id", "id_too_long"],
-    )
-    async def test_opener_that_cannot_become_cache_ref_is_released_immediately(self, middleware, opener):
-        assert await middleware.process_chunk(f"Before {opener}") == f"Before {opener}"
-        assert middleware.buffer == ""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
         "chunks",
         [
             ["Trend:\n", "<line", "_chart", ' ref="cr_123456abcdef"', "\n\nDone"],
             ["Wrap it in an HTML ", "<table"],
-            ["Wrap it in an HTML ", "<tab"],
+            ['Before <table ref="cr_XYZ'],
         ],
-        ids=["unclosed_ref_then_word", "bare_table", "table_prefix"],
+        ids=["unclosed_ref_then_word", "bare_table", "malformed_ref"],
     )
-    async def test_stream_end_releases_held_unbuffered_opener(self, middleware, chunks):
-        result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
+    async def test_stream_end_inside_a_view_tag_fails_closed(self, middleware, chunks):
+        results = [await middleware.process_chunk(chunk) for chunk in chunks]
+        flushed = await middleware.flush()
 
-        assert result == "".join(chunks)
+        assert "<" not in "".join(results) + flushed
+        assert "tag never closed" in middleware.generation_feedback
         assert middleware.buffer == ""
+
+    @pytest.mark.asyncio
+    async def test_bare_view_tag_in_prose_is_reported_not_held(self, middleware):
+        result = await middleware.process_chunk("Use a <table> for this, then keep writing.")
+
+        assert result == "Use a "
+        assert "must be one self-closing tag" in middleware.generation_feedback
+
+    @pytest.mark.asyncio
+    async def test_stream_end_releases_a_bare_tag_name_prefix(self, middleware):
+        result = await middleware.process_chunk("Wrap it in an HTML ") + await middleware.process_chunk("<tab")
+
+        assert result + await middleware.flush() == "Wrap it in an HTML <tab"
+        assert middleware.generation_feedback is None
 
     @pytest.mark.asyncio
     async def test_partial_disambiguated_buffered_prefix_passes_through_without_waiting_for_close(self, middleware):
@@ -2252,15 +2196,15 @@ class TestUnbufferedStreamingTags:
         assert result2 == "<draft_px visible text"
 
     @pytest.mark.asyncio
-    async def test_partial_line_chart_chunks_pass_through(self, middleware):
+    async def test_partial_line_chart_is_held_until_complete(self, middleware):
         chunk1 = 'Before <line_chart x="Jan,Feb" y="10,20'
         chunk2 = ',30" theme="modern" /> after'
 
         result1 = await middleware.process_chunk(chunk1)
         result2 = await middleware.process_chunk(chunk2)
 
-        assert result1 == chunk1
-        assert result2 == chunk2
+        assert result1 == "Before "
+        assert result2 == 'Before <line_chart x="Jan,Feb" y="10,20,30" theme="modern" /> after'.removeprefix("Before ")
 
     @pytest.mark.asyncio
     async def test_extension_unbuffered_tag_chunks_pass_through(self, middleware):

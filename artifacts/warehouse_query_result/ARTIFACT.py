@@ -12,22 +12,17 @@ Row-count-aware behaviour:
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
 from framework.registry import tool_registry
+from framework.tools.datasets import ColumnTypeFamily
 from framework.tools.result_summarizers import TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5
-
-# Must stay in lockstep with the SPA's WarehouseQueryResultTag renderer
-# (`WAREHOUSE_TYPE_FAMILY_VALUES`). The backend classifies the warehouse type
-# into one of these families so the frontend keeps the exact family instead of
-# re-inferring it from row values.
-ColumnTypeFamily = Literal["numeric", "string", "temporal", "boolean", "variant", "binary"]
 
 
 class WarehouseColumn(BaseModel):
@@ -132,4 +127,6 @@ if tool_registry.get_tool("execute_sql") is not None:
         summarizer=summarize,
         ttl_seconds=TTL_CRM,
         items_key="records",
+        dataset_columns_key="columns",
+        dataset_truncated_key="truncated",
     )

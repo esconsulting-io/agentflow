@@ -180,7 +180,7 @@ class _ClientBoundedToolResult(dict):
 
     Invariant: the full payload rides on the ``_unbounded_tool_result``
     instance attribute, NOT in the dict body, and is recovered downstream
-    by ``result_summarizers._unbounded_result`` via ``getattr``. Because a
+    by ``result_summarizers.unbounded_tool_result`` via ``getattr``. Because a
     plain ``dict(...)`` / ``{**copy}`` of this object yields a real ``dict``
     that silently drops the attribute, any code on the path between here and
     ``cache_large_result`` must pass this object through by reference and

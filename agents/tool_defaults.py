@@ -11,7 +11,7 @@ additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
 agents with narrower contracts declare their exact tools instead.
 """
 
-from config.settings import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED, MAIN_AGENT_NAME
 from framework.extensions.contributions import extension_contribution_registry
 from framework.tools.catalog import PLANNING_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
@@ -141,6 +141,10 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
 def get_system_agent_tool_defaults() -> dict[str, frozenset[str]]:
     """Return bundled defaults plus configured extension contributions."""
     combined = dict(SYSTEM_AGENT_TOOL_DEFAULTS)
+    if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
+        from tools.dev_fixtures.sales import SALES_FIXTURE_TOOL_NAMES
+
+        combined[MAIN_AGENT_NAME] = combined[MAIN_AGENT_NAME] | SALES_FIXTURE_TOOL_NAMES
     for agent_name, tool_names in extension_contribution_registry.agent_tool_defaults().items():
         combined[agent_name] = combined.get(agent_name, frozenset()) | tool_names
     return combined

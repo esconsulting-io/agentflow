@@ -1,0 +1,98 @@
+"""Resolve a ``cr_…`` id to the declared dataset its tool call produced.
+
+The durable source is the ``tool_response`` conversation part, which persists
+the full tool output and carries the cache id in
+``extra_metadata.cached_tool_result.cache_id``; resolution therefore keeps
+working after the ``cached_results`` row expires. ``cached_results`` is read
+only for the short window before the outbox has applied that part.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+import sqlalchemy as sa
+
+from framework.database.connection import get_async_session
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.tools.datasets import Dataset, DatasetContractError, parse_dataset
+from framework.tools.result_cache import get_result_cache
+from framework.tools.result_summarizers import dataset_declaration
+
+# Served by the partial expression index ``idx_cp_cached_result_lookup``: one bounded probe.
+_DURABLE_SOURCE_SQL = sa.text(
+    f"""
+    SELECT output_data, tool_name, call_id, extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cached_at' AS cached_at
+    FROM conversation_parts
+    WHERE conversation_id = :conversation_id
+      AND part_type = 'tool_response'
+      AND extra_metadata ? '{CACHED_TOOL_RESULT_KEY}'
+      AND (extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id') = :cache_id
+    LIMIT 1
+    """
+)
+
+
+class DatasetNotDeclaredError(ValueError):
+    """The cached result exists but its tool declares no view-bindable dataset."""
+
+    def __init__(self, cache_id: str, tool_name: str) -> None:
+        super().__init__(f"{cache_id} came from {tool_name}, which declares no column schema, so no view can bind it")
+        self.tool_name = tool_name
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedDataset:
+    cache_id: str
+    tool_name: str
+    tool_call_id: str
+    created_at: datetime
+    dataset: Dataset
+    truncated: bool
+
+
+async def _durable_source(conversation_id: str, cache_id: str) -> tuple[Any, str, str, datetime] | None:
+    async with get_async_session() as session:
+        row = (
+            await session.execute(_DURABLE_SOURCE_SQL, {"conversation_id": conversation_id, "cache_id": cache_id})
+        ).first()
+    if row is None:
+        return None
+    return row.output_data, row.tool_name, row.call_id, datetime.fromisoformat(row.cached_at)
+
+
+async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDataset | None:
+    """Resolve ``cache_id`` within one conversation of the bound tenant.
+
+    Returns ``None`` when no tool call in this conversation issued the id.
+    Raises ``DatasetNotDeclaredError`` when the producing tool declares no
+    dataset and ``DatasetContractError`` when its output violates its own schema.
+    """
+    source = await _durable_source(conversation_id, cache_id)
+    if source is None:
+        pending = await get_result_cache().get_source(conversation_id, cache_id)
+        if pending is None:
+            return None
+        source = (pending.data, pending.tool_name, pending.tool_call_id, pending.cached_at)
+    output, tool_name, tool_call_id, created_at = source
+    declaration = dataset_declaration(tool_name)
+    if declaration is None:
+        raise DatasetNotDeclaredError(cache_id, tool_name)
+    truncated = False
+    if declaration.truncated_key is not None:
+        truncated = output.get(declaration.truncated_key) if isinstance(output, dict) else None
+        if not isinstance(truncated, bool):
+            raise DatasetContractError(f"Dataset {declaration.truncated_key!r} must be a boolean")
+    return ResolvedDataset(
+        cache_id=cache_id,
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        created_at=created_at.astimezone(timezone.utc),
+        dataset=parse_dataset(output, items_key=declaration.items_key, columns_key=declaration.columns_key),
+        truncated=truncated,
+    )
+
+
+__all__ = ["DatasetNotDeclaredError", "ResolvedDataset", "resolve_dataset"]

@@ -625,7 +625,16 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
     cached_at = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
     expires_at = cached_at + timedelta(hours=1)
 
-    async def _store_ref(conversation_id, encoded_data, encoded_byte_length, *, items_key=None, ttl_seconds=None):  # noqa: ARG001
+    async def _store_ref(
+        conversation_id,
+        encoded_data,
+        encoded_byte_length,
+        *,
+        tool_name=None,
+        items_key=None,
+        tool_call_id=None,
+        ttl_seconds=None,
+    ):  # noqa: ARG001
         store_calls.append((encoded_data, encoded_byte_length))
         return CachedResultRef(cache_id="cr_000000abcdef", cached_at=cached_at, expires_at=expires_at)
 
@@ -660,7 +669,7 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
 
         monkeypatch.setattr("framework.tools.result_summarizers.asyncio.to_thread", _tracking_to_thread)
 
-        cached = await cache_large_result(result, tool_name, "conv-1", mode="always")
+        cached = await cache_large_result(result, tool_name, "conv-1", tool_call_id="call_test", mode="always")
 
         assert cached == {
             "cache_id": "cr_000000abcdef",

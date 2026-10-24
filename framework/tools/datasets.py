@@ -1,0 +1,166 @@
+"""Typed tabular datasets carried by cached tool results.
+
+A cached tool result is view-bindable only when its tool declares a dataset:
+the result holds a list of row objects under ``items_key`` and a column schema
+under ``columns_key``. Views (charts, tables, metrics) bind to the dataset by
+``cr_…`` id, so the rows reach the user without entering model context; the
+model sees only ``profile_dataset``'s bounded profile.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Any, Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+# Must stay in lockstep with the SPA's warehouse/data-view renderers.
+ColumnTypeFamily = Literal["numeric", "string", "temporal", "boolean", "variant", "binary"]
+COLUMN_TYPE_FAMILIES: frozenset[str] = frozenset(get_args(ColumnTypeFamily))
+
+PROFILE_SAMPLE_ROWS = 5
+PROFILE_DISTINCT_VALUES = 20
+PROFILE_VALUE_CHARS = 80
+
+
+class DatasetColumn(BaseModel):
+    """One declared dataset column, as persisted on a data view."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(min_length=1, description="Row key for this column.")
+    type_family: ColumnTypeFamily | None = Field(description="Canonical type family; None when unmapped.")
+
+
+@dataclass(frozen=True, slots=True)
+class Dataset:
+    rows: list[dict[str, Any]]
+    columns: list[DatasetColumn]
+
+    @property
+    def column_names(self) -> list[str]:
+        return [column.name for column in self.columns]
+
+
+class DatasetContractError(ValueError):
+    """A declared dataset result does not match its own column schema."""
+
+
+def _resolve_path(result: Any, path: str) -> Any:
+    value = result
+    for part in path.split("."):
+        if not isinstance(value, dict) or part not in value:
+            raise DatasetContractError(f"Dataset result is missing {path!r}")
+        value = value[part]
+    return value
+
+
+def parse_dataset(result: Any, *, items_key: str, columns_key: str) -> Dataset:
+    """Validate a declared dataset result exactly; never repair it."""
+    raw_rows = _resolve_path(result, items_key)
+    raw_columns = _resolve_path(result, columns_key)
+    if not isinstance(raw_rows, list):
+        raise DatasetContractError(f"Dataset {items_key!r} must be a list of row objects")
+    if not isinstance(raw_columns, list):
+        raise DatasetContractError(f"Dataset {columns_key!r} must be a list of columns")
+    columns: list[DatasetColumn] = []
+    for raw_column in raw_columns:
+        if not isinstance(raw_column, dict) or "name" not in raw_column or "type_family" not in raw_column:
+            raise DatasetContractError("Dataset columns require name and type_family")
+        try:
+            columns.append(
+                DatasetColumn.model_validate({"name": raw_column["name"], "type_family": raw_column["type_family"]})
+            )
+        except ValidationError as exc:
+            raise DatasetContractError(f"Invalid dataset column {raw_column.get('name')!r}: {exc}") from exc
+    names = [column.name for column in columns]
+    if len(set(names)) != len(names):
+        raise DatasetContractError("Dataset column names must be unique")
+    declared = set(names)
+    for index, row in enumerate(raw_rows):
+        if not isinstance(row, dict):
+            raise DatasetContractError(f"Dataset row {index} must be an object")
+        undeclared = row.keys() - declared
+        if undeclared:
+            raise DatasetContractError(f"Dataset row {index} has undeclared columns: {sorted(undeclared)}")
+    return Dataset(rows=raw_rows, columns=columns)
+
+
+def _bounded(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > PROFILE_VALUE_CHARS:
+        return value[:PROFILE_VALUE_CHARS] + "…"
+    return value
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    values = [row.get(column.name) for row in rows]
+    present = [value for value in values if value is not None]
+    profile: dict[str, Any] = {
+        "name": column.name,
+        "type_family": column.type_family,
+        "null_count": len(values) - len(present),
+    }
+    if column.type_family == "numeric":
+        numbers = [value for value in present if _is_number(value)]
+        profile["non_numeric_count"] = len(present) - len(numbers)
+        if numbers:
+            minimum = min(numbers)
+            maximum = max(numbers)
+            profile.update(
+                {
+                    "min": minimum,
+                    "max": maximum,
+                    "sum": sum(numbers) if all(isinstance(n, int) for n in numbers) else math.fsum(numbers),
+                }
+            )
+            # Peaks are the most narrated statistic; give the model the row that holds them.
+            max_row = next(row for row in rows if _is_number(row.get(column.name)) and row[column.name] == maximum)
+            min_row = next(row for row in rows if _is_number(row.get(column.name)) and row[column.name] == minimum)
+            profile["max_row"] = {key: _bounded(value) for key, value in max_row.items()}
+            profile["min_row"] = {key: _bounded(value) for key, value in min_row.items()}
+        return profile
+    if column.type_family == "boolean":
+        profile["true_count"] = sum(1 for value in present if value is True)
+        profile["false_count"] = sum(1 for value in present if value is False)
+        return profile
+    scalars = [value for value in present if isinstance(value, (str, int, float, bool))]
+    distinct = sorted({str(value) for value in scalars})
+    profile["distinct_count"] = len(distinct)
+    if column.type_family == "temporal" and distinct:
+        profile["min"] = distinct[0]
+        profile["max"] = distinct[-1]
+    elif len(distinct) <= PROFILE_DISTINCT_VALUES:
+        profile["distinct_values"] = [_bounded(value) for value in distinct]
+    return profile
+
+
+def profile_dataset(dataset: Dataset) -> dict[str, Any]:
+    """Bounded model-facing profile: counts, per-column statistics, time range and samples."""
+    columns = [_column_profile(column, dataset.rows) for column in dataset.columns]
+    profile: dict[str, Any] = {
+        "row_count": len(dataset.rows),
+        "columns": columns,
+        "sample_rows": [
+            {key: _bounded(value) for key, value in row.items()} for row in dataset.rows[:PROFILE_SAMPLE_ROWS]
+        ],
+    }
+    temporal = next((column for column in columns if column["type_family"] == "temporal" and "min" in column), None)
+    if temporal is not None:
+        profile["time_range"] = {"column": temporal["name"], "start": temporal["min"], "end": temporal["max"]}
+    return profile
+
+
+__all__ = [
+    "COLUMN_TYPE_FAMILIES",
+    "ColumnTypeFamily",
+    "Dataset",
+    "DatasetColumn",
+    "DatasetContractError",
+    "parse_dataset",
+    "profile_dataset",
+]

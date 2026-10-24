@@ -1,0 +1,168 @@
+"""Ref-bound view validation: chat view tags whose only data source is ``ref="cr_…"``.
+
+Ref-bound views reuse the existing chat tag names. The streaming middleware
+validates the tag's presentation attributes against the referenced dataset with
+the same A2MDX component contracts that inline chart tags, custom artifacts and
+report charts use, then passes the tag through unchanged; the client fetches the
+rows from the conversation dataset endpoint.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from typing import Literal
+
+from pydantic import JsonValue
+
+from framework.artifacts.a2mdx_components import validate_component_values, validate_table_view
+from framework.tools.datasets import DatasetColumn, parse_dataset
+
+DataViewKind = Literal[
+    "line_chart", "bar_chart", "donut_chart", "scatter_chart", "heatmap_chart", "bubble_chart", "table", "metric"
+]
+VIEW_COMPONENTS: dict[str, str] = {
+    "line_chart": "LineChart",
+    "bar_chart": "BarChart",
+    "donut_chart": "DonutChart",
+    "scatter_chart": "ScatterChart",
+    "heatmap_chart": "HeatmapChart",
+    "bubble_chart": "BubbleChart",
+    "table": "Table",
+    "metric": "Metric",
+}
+BOOLEAN_SPEC_KEYS = frozenset({"stacked", "show_values", "sortable", "searchable"})
+JSON_SPEC_KEYS = frozenset({"series", "columns"})
+# Data-source and identity attributes never belong in the presentation spec.
+RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
+_CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
+# Charts whose shared renderers draw null series values as gaps; donut, heatmap and metric reject nulls.
+_NULL_GAP_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
+
+_ATTRIBUTE = re.compile(r"""\s+([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def parse_view_attributes(attribute_text: str) -> tuple[str | None, dict[str, JsonValue]]:
+    """Parse a view tag's attributes into ``(title, spec)``; reject anything malformed.
+
+    JSON-valued attributes (``series``, ``columns``) become arrays and boolean
+    attributes become booleans so the persisted spec is typed; every other
+    value stays a string. ``ref`` is consumed by the caller and never appears.
+    """
+    attributes: dict[str, str] = {}
+    cursor = 0
+    for match in _ATTRIBUTE.finditer(attribute_text):
+        if attribute_text[cursor : match.start()].strip():
+            raise ValueError(f"Malformed view tag attributes near {attribute_text[cursor : match.start()]!r}")
+        name = match.group(1)
+        if name in attributes:
+            raise ValueError(f"Duplicate view tag attribute {name!r}")
+        value = match.group(2) if match.group(2) is not None else match.group(3)
+        attributes[name] = html.unescape(value)
+        cursor = match.end()
+    if attribute_text[cursor:].strip():
+        raise ValueError(f"Malformed view tag attributes near {attribute_text[cursor:]!r}")
+    if "rows" in attributes or "data" in attributes:
+        raise ValueError("Use exactly one data source: ref, or inline rows without ref, never both")
+    title = attributes.pop("title", None)
+    spec: dict[str, JsonValue] = {}
+    for name, value in attributes.items():
+        if name in JSON_SPEC_KEYS:
+            try:
+                spec[name] = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{name} must be a complete JSON array: {exc.msg}") from exc
+        elif name in BOOLEAN_SPEC_KEYS:
+            if value not in {"true", "false"}:
+                raise ValueError(f"{name} must be true or false")
+            spec[name] = value == "true"
+        else:
+            spec[name] = value
+    return title, spec
+
+
+def _attribute(key: str, value: JsonValue) -> str:
+    if key in JSON_SPEC_KEYS:
+        if not isinstance(value, list):
+            raise ValueError(f"{key} must be a JSON array")
+        return json.dumps(value)
+    if key in BOOLEAN_SPEC_KEYS:
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be true or false")
+        return "true" if value else "false"
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    return value
+
+
+def _field_references(spec: dict[str, JsonValue]) -> list[str]:
+    references = [spec[key] for key in ("label_key", "group_key", "size_key", "field", "row_key") if key in spec]
+    for key in ("series", "columns"):
+        items = spec.get(key)
+        if isinstance(items, list):
+            references.extend(item["key"] for item in items if isinstance(item, dict) and "key" in item)
+    return [reference for reference in references if isinstance(reference, str)]
+
+
+def validate_view_spec(
+    view: str,
+    title: str | None,
+    spec: dict[str, JsonValue],
+    rows: list[dict[str, JsonValue]],
+    columns: list[DatasetColumn],
+) -> None:
+    """Validate a view spec against its dataset with the A2MDX component contracts."""
+    dataset = parse_dataset(
+        {"rows": rows, "columns": [column.model_dump() for column in columns]}, items_key="rows", columns_key="columns"
+    )
+    reserved = RESERVED_SPEC_KEYS & spec.keys()
+    if reserved:
+        raise ValueError(f"A ref-bound view takes its data only from ref; remove: {', '.join(sorted(reserved))}")
+    attributes = {key: _attribute(key, value) for key, value in spec.items()}
+    names = dataset.column_names
+    families = {column.name: column.type_family for column in dataset.columns}
+    for reference in _field_references(spec):
+        if reference not in families:
+            raise ValueError(f"Unknown field {reference!r}; dataset columns are {names}")
+    numeric_fields = [item["key"] for item in spec.get("series") or [] if isinstance(item, dict) and "key" in item]
+    numeric_fields += [spec[key] for key in ("size_key",) if key in spec]
+    if view == "metric" and "field" in spec:
+        numeric_fields.append(spec["field"])
+    for key in numeric_fields:
+        if isinstance(key, str) and families.get(key) not in {"numeric", None}:
+            raise ValueError(f"Field {key!r} is {families[key]}, not numeric; plot a numeric column")
+    if view in _CHARTS and {"format", "currency"} & spec.keys():
+        raise ValueError(
+            'Charts ignore format/currency; remove them. Use value_format="number" or "percent" on '
+            "scatter_chart, bubble_chart or heatmap_chart; format/currency apply only to table columns and metric."
+        )
+    component = VIEW_COMPONENTS[view]
+    if view == "table":
+        validate_table_view(attributes, rows)
+        return
+    if view in _CHARTS and title is not None:
+        attributes["title"] = title
+    if view == "donut_chart":
+        series = spec.get("series")
+        if "label_key" not in spec or not isinstance(series, list) or len(series) != 1:
+            raise ValueError("A ref-bound donut_chart needs label_key and exactly one series")
+        value_key = series[0]["key"]
+        label_key = spec["label_key"]
+        slices = [{"label": row.get(label_key), "value": row.get(value_key)} for row in rows]
+        donut_attributes = {"rows": "{{/rows}}", **({"title": title} if title is not None else {})}
+        validate_component_values(component, donut_attributes, {"rows": slices})
+        return
+    validate_component_values(
+        component, {**attributes, "rows": "{{/rows}}"}, {"rows": rows}, null_series_gaps=view in _NULL_GAP_CHARTS
+    )
+
+
+__all__ = [
+    "BOOLEAN_SPEC_KEYS",
+    "DataViewKind",
+    "JSON_SPEC_KEYS",
+    "VIEW_COMPONENTS",
+    "parse_view_attributes",
+    "validate_view_spec",
+]

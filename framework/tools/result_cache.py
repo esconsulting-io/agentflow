@@ -31,6 +31,8 @@ CACHED_RESULTS_TABLE = sa.Table(
     sa.Column("conversation_id", sa.String(255), nullable=False),
     sa.Column("data", JSONB, nullable=False),
     sa.Column("items_key", sa.String(255), nullable=True),
+    sa.Column("tool_name", sa.String(255), nullable=True),
+    sa.Column("tool_call_id", sa.String(255), nullable=True),
     sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
     sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
 )
@@ -57,6 +59,16 @@ class _ItemsNotTabular:
 
 
 ITEMS_NOT_TABULAR = _ItemsNotTabular()
+
+
+@dataclass(frozen=True)
+class CachedResultSource:
+    """A live cache row with the provenance of the tool call that produced it."""
+
+    data: Any
+    tool_name: str
+    tool_call_id: str
+    cached_at: datetime
 
 
 @dataclass(frozen=True)
@@ -109,6 +121,8 @@ class ResultCache:
         encoded_data: str,
         encoded_byte_length: int,
         *,
+        tool_name: str,
+        tool_call_id: str,
         items_key: str | None = None,
         ttl_seconds: int,
     ) -> CachedResultRef | None:
@@ -129,6 +143,9 @@ class ResultCache:
         ``_REGISTRY``) all pick a deliberate TTL bucket (``TTL_CRM`` /
         ``TTL_COMMS`` / ``TTL_REALTIME`` / ``TTL_METADATA``). Values
         ``<= 0`` skip expiry entirely.
+
+        ``tool_name`` / ``tool_call_id`` record provenance so a dataset can be
+        resolved before the tool_response part (its durable source) is written.
         """
         tenant_id = get_tenant_id()
         if tenant_id is None:
@@ -151,6 +168,8 @@ class ResultCache:
                     conversation_id=conversation_id,
                     data=sa.cast(sa.bindparam("data_json", encoded_data, type_=sa.Text()), JSONB),
                     items_key=items_key,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
                     created_at=cached_at,
                     expires_at=expires_at,
                 )
@@ -164,6 +183,8 @@ class ResultCache:
         encoded_data: str,
         encoded_byte_length: int,
         *,
+        tool_name: str,
+        tool_call_id: str,
         items_key: str | None = None,
         ttl_seconds: int,
     ) -> str | None:
@@ -172,6 +193,8 @@ class ResultCache:
             conversation_id,
             encoded_data,
             encoded_byte_length,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
             items_key=items_key,
             ttl_seconds=ttl_seconds,
         )
@@ -187,6 +210,29 @@ class ResultCache:
             result = await session.execute(sa.select(CACHED_RESULTS_TABLE.c.data).where(predicate))
             row = result.first()
         return row.data if row else None
+
+    async def get_source(self, conversation_id: str, cache_id: str) -> CachedResultSource | None:
+        """Return a live row with its producing tool call, or ``None`` when missing, expired or out of scope."""
+        predicate = _scoped_predicate(conversation_id, cache_id)
+        if predicate is None:
+            return None
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            row = (
+                await session.execute(
+                    sa.select(
+                        CACHED_RESULTS_TABLE.c.data,
+                        CACHED_RESULTS_TABLE.c.tool_name,
+                        CACHED_RESULTS_TABLE.c.tool_call_id,
+                        CACHED_RESULTS_TABLE.c.created_at,
+                    ).where(predicate, CACHED_RESULTS_TABLE.c.tool_call_id.isnot(None))
+                )
+            ).first()
+        if row is None:
+            return None
+        return CachedResultSource(
+            data=row.data, tool_name=row.tool_name, tool_call_id=row.tool_call_id, cached_at=row.created_at
+        )
 
     async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None | _ItemsNotTabular:
         """Retrieve the items array for artifact expansion.

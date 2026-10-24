@@ -654,6 +654,9 @@ AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED = _env_bool(
     default=False,
 )
 KB_CREATION_OPERATIONS_ENABLED = _env_bool("KB_CREATION_OPERATIONS_ENABLED", default=False)
+# Development-only deterministic sales dataset tools for data-bound view verification.
+AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED = _env_bool("AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", default=False)
+AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS = _positive_int_env("AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS", "1800")
 KB_CREATION_MAX_ACTIVE_PER_TENANT = int(os.getenv("KB_CREATION_MAX_ACTIVE_PER_TENANT", "10"))
 KB_CREATION_RETENTION_DAYS = _positive_int_env("KB_CREATION_RETENTION_DAYS", "7")
 KB_CREATION_STORAGE_RETENTION_GRACE_DAYS = 2
@@ -867,6 +870,10 @@ def _validate_production_security_config() -> None:
         return
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
+    if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
+        raise RuntimeError(
+            "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED=true is not allowed in production-like environments"
+        )
     required: dict[str, object] = {"ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY")}
     if AGENTFLOW_ADMIN_AUTH_PROVIDER in ("default", "noop"):
         required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
@@ -1009,6 +1016,8 @@ __all__ = [
     "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
     "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",
     "KB_CREATION_OPERATIONS_ENABLED",
+    "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED",
+    "AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS",
     "KB_CREATION_MAX_ACTIVE_PER_TENANT",
     "KB_CREATION_RETENTION_DAYS",
     "KB_CREATION_STORAGE_RETENTION_GRACE_DAYS",

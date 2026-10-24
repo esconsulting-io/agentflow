@@ -73,7 +73,14 @@ async def test_cr_prefix_round_trips_cached_result():
     try:
         cache = get_result_cache()
         encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await cache.store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
+        cache_id = await cache.store(
+            conversation_id,
+            encoded,
+            encoded_byte_length,
+            tool_name="list_records",
+            tool_call_id="call_list",
+            ttl_seconds=300,
+        )
 
         result = await get_cached_result(cache_id, runtime=_runtime(conversation_id))
 
@@ -101,7 +108,14 @@ async def test_cr_cache_id_does_not_resolve_under_other_tenant():
     conversation_id = conv.id
     cache = get_result_cache()
     encoded, encoded_byte_length = _encode_payload(payload)
-    cache_id = await cache.store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
+    cache_id = await cache.store(
+        conversation_id,
+        encoded,
+        encoded_byte_length,
+        tool_name="list_records",
+        tool_call_id="call_list",
+        ttl_seconds=300,
+    )
     assert cache_id is not None
 
     try:
@@ -135,7 +149,9 @@ async def test_store_without_tenant_context_skips_cache():
     try:
         payload = {"items": [1]}
         encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await get_result_cache().store(conv_id, encoded, encoded_byte_length, ttl_seconds=300)
+        cache_id = await get_result_cache().store(
+            conv_id, encoded, encoded_byte_length, tool_name="list_records", tool_call_id="call_list", ttl_seconds=300
+        )
         assert cache_id is None
     finally:
         set_tenant_context(_env_tenant())
@@ -166,6 +182,8 @@ async def test_principal_tenant_binding_resolves_cached_result():
         conversation_id,
         encoded,
         encoded_byte_length,
+        tool_name="list_records",
+        tool_call_id="call_list",
         items_key="items",
         ttl_seconds=300,
     )
@@ -299,7 +317,14 @@ async def test_oversized_hydration_rejects_without_mutating_any_persisted_source
 
     try:
         encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await cache.store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
+        cache_id = await cache.store(
+            conversation_id,
+            encoded,
+            encoded_byte_length,
+            tool_name="list_records",
+            tool_call_id="call_list",
+            ttl_seconds=300,
+        )
         assert cache_id is not None
 
         db = await get_database()

@@ -1,0 +1,270 @@
+"""Deterministic synthetic sales datasets for data-bound view verification.
+
+Registered only when ``AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED=true`` (refused
+in production-like environments). Daily revenue for five regions over two
+years is a pure function of (region, day), so ``sales_fixture_manifest`` states
+the exact totals, peaks and per-region sums a live run must reproduce. Region
+names deliberately contain punctuation, markup, emoji and CJK text.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, timedelta
+import math
+import random
+from typing import Any, Literal
+
+from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED, AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS
+from framework.decorators import tool
+from framework.exceptions import ToolError
+from framework.registry import tool_registry
+from framework.tools.result_summarizers import dataset_profile_summarizer, register_cached_tool
+
+REGIONS: tuple[str, ...] = (
+    "North & Co",
+    'O\'Brien, "East"',
+    "<script>alert(1)</script>",
+    "South 🚀 </table>",
+    "東京 West",
+)
+FIXTURE_START = date(2024, 1, 1)
+FIXTURE_END = date(2025, 12, 31)
+_SEED = 20261024
+_BASE = (1200, 950, 700, 1500, 1100)
+_WEEKDAY_LIFT = (0, 50, 80, 60, 120, 200, -150)
+
+Grain = Literal["day", "week", "month", "total"]
+GroupBy = Literal["none", "region", "region_columns"]
+TIMESERIES_TOOL_NAME = "get_sales_timeseries"
+ORDERS_TOOL_NAME = "get_sales_orders"
+SALES_FIXTURE_TOOL_NAMES = frozenset({TIMESERIES_TOOL_NAME, ORDERS_TOOL_NAME})
+
+
+def _days() -> list[date]:
+    return [FIXTURE_START + timedelta(days=offset) for offset in range((FIXTURE_END - FIXTURE_START).days + 1)]
+
+
+def _daily_revenue(region_index: int, day: date) -> int:
+    offset = (day - FIXTURE_START).days
+    seasonal = round(300 * math.sin(2 * math.pi * offset / 365.25 + region_index))
+    noise = random.Random(_SEED + region_index * 100_000 + offset).randint(-100, 100)
+    return _BASE[region_index] + seasonal + _WEEKDAY_LIFT[day.weekday()] + (offset // 7) * (region_index + 1) + noise
+
+
+def _daily_orders(region_index: int, day: date) -> list[int]:
+    """Split one region-day's revenue into deterministic order amounts that sum to it exactly."""
+    offset = (day - FIXTURE_START).days
+    count = 4 + (offset + region_index) % 4
+    revenue = _daily_revenue(region_index, day)
+    rng = random.Random(_SEED * 7 + region_index * 100_000 + offset)
+    cuts = sorted(rng.sample(range(1, revenue), count - 1))
+    bounds = [0, *cuts, revenue]
+    return [bounds[i + 1] - bounds[i] for i in range(count)]
+
+
+def _period(day: date, grain: Grain, start: date, end: date) -> str:
+    if grain == "day":
+        return day.isoformat()
+    if grain == "week":
+        return (day - timedelta(days=day.weekday())).isoformat()
+    if grain == "month":
+        return day.strftime("%Y-%m")
+    return f"{start.isoformat()}/{end.isoformat()}"
+
+
+def _parse_range(start: str, end: str) -> tuple[date, date]:
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError as exc:
+        raise ToolError(f"start and end must be YYYY-MM-DD dates: {exc}", tool_name=TIMESERIES_TOOL_NAME) from exc
+    if not FIXTURE_START <= first <= last <= FIXTURE_END:
+        raise ToolError(
+            f"Dates must satisfy {FIXTURE_START} <= start <= end <= {FIXTURE_END}.", tool_name=TIMESERIES_TOOL_NAME
+        )
+    return first, last
+
+
+def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge_cases: bool) -> dict[str, Any]:
+    first, last = _parse_range(start, end)
+    revenue: dict[tuple[str, int], int] = defaultdict(int)
+    orders: dict[tuple[str, int], int] = defaultdict(int)
+    periods: list[str] = []
+    for day in _days():
+        if not first <= day <= last:
+            continue
+        period = _period(day, grain, first, last)
+        if not periods or periods[-1] != period:
+            periods.append(period)
+        for region_index in range(len(REGIONS)):
+            revenue[(period, region_index)] += _daily_revenue(region_index, day)
+            orders[(period, region_index)] += len(_daily_orders(region_index, day))
+    period_family = "string" if grain == "total" else "temporal"
+    if group_by == "none":
+        rows: list[dict[str, Any]] = [
+            {
+                "period": period,
+                "revenue": sum(revenue[(period, r)] for r in range(len(REGIONS))),
+                "orders": sum(orders[(period, r)] for r in range(len(REGIONS))),
+            }
+            for period in periods
+        ]
+        columns = [("period", period_family), ("revenue", "numeric"), ("orders", "numeric")]
+    elif group_by == "region":
+        rows = [
+            {"period": period, "region": name, "revenue": revenue[(period, r)], "orders": orders[(period, r)]}
+            for period in periods
+            for r, name in enumerate(REGIONS)
+        ]
+        columns = [("period", period_family), ("region", "string"), ("revenue", "numeric"), ("orders", "numeric")]
+    else:
+        rows = [
+            {"period": period, **{name: revenue[(period, r)] for r, name in enumerate(REGIONS)}} for period in periods
+        ]
+        columns = [("period", period_family), *((name, "numeric") for name in REGIONS)]
+    if edge_cases:
+        # Nulls and negatives on fixed positions; never zero-filled.
+        for index, row in enumerate(rows):
+            numeric_keys = [name for name, family in columns if family == "numeric"]
+            if index % 37 == 5:
+                row[numeric_keys[0]] = None
+            elif index % 53 == 7:
+                row[numeric_keys[0]] = -abs(row[numeric_keys[0]])
+    return {
+        "rows": rows,
+        "columns": [{"name": name, "type_family": family} for name, family in columns],
+        "grain": grain,
+        "group_by": group_by,
+        "start": first.isoformat(),
+        "end": last.isoformat(),
+    }
+
+
+def sales_orders(start: str, end: str) -> dict[str, Any]:
+    first, last = _parse_range(start, end)
+    rows: list[dict[str, Any]] = []
+    sequence = 0
+    for day in _days():
+        for region_index, name in enumerate(REGIONS):
+            for amount in _daily_orders(region_index, day):
+                sequence += 1
+                if first <= day <= last:
+                    rows.append(
+                        {
+                            "order_id": f"SO-{sequence:06d}",
+                            "date": day.isoformat(),
+                            "region": name,
+                            "revenue": amount,
+                            "units": 1 + amount % 9,
+                        }
+                    )
+    columns = [
+        ("order_id", "string"),
+        ("date", "temporal"),
+        ("region", "string"),
+        ("revenue", "numeric"),
+        ("units", "numeric"),
+    ]
+    return {
+        "rows": rows,
+        "columns": [{"name": name, "type_family": family} for name, family in columns],
+        "start": first.isoformat(),
+        "end": last.isoformat(),
+    }
+
+
+def sales_fixture_manifest() -> dict[str, Any]:
+    """Exact expected answers for live verification, computed from the same generator."""
+    full = (FIXTURE_START.isoformat(), FIXTURE_END.isoformat())
+    daily = sales_timeseries("day", *full, "none", False)["rows"]
+    weekly = sales_timeseries("week", *full, "none", False)["rows"]
+    monthly = sales_timeseries("month", *full, "none", False)["rows"]
+    by_region = sales_timeseries("total", *full, "region", False)["rows"]
+    orders = sales_orders(*full)["rows"]
+
+    def peak(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        top = max(rows, key=lambda row: row["revenue"])
+        return {"period": top["period"], "revenue": top["revenue"]}
+
+    yearly: dict[str, int] = defaultdict(int)
+    for row in daily:
+        yearly[row["period"][:4]] += row["revenue"]
+    return {
+        "range": {"start": full[0], "end": full[1]},
+        "regions": list(REGIONS),
+        "total_revenue": sum(row["revenue"] for row in daily),
+        "total_orders": len(orders),
+        "revenue_by_year": dict(yearly),
+        "revenue_by_region": {row["region"]: row["revenue"] for row in by_region},
+        "revenue_by_month": {row["period"]: row["revenue"] for row in monthly},
+        "weekly_revenue": {row["period"]: row["revenue"] for row in weekly},
+        "peak_day": peak(daily),
+        "peak_week": peak(weekly),
+        "peak_month": peak(monthly),
+        "row_counts": {
+            "day": len(daily),
+            "day_by_region": len(daily) * len(REGIONS),
+            "week": len(weekly),
+            "month": len(monthly),
+            "orders": len(orders),
+        },
+    }
+
+
+async def get_sales_timeseries(
+    grain: Grain,
+    start: str,
+    end: str,
+    group_by: GroupBy = "none",
+    edge_cases: bool = False,
+) -> dict[str, Any]:
+    """Return synthetic sales revenue and order counts aggregated by time grain.
+
+    Data covers 2024-01-01 through 2025-12-31 for five regions. Aggregate here, not in the view:
+    pick the grain and grouping the chart needs.
+
+    Args:
+        grain: Time bucket: day, week (labelled by its Monday), month (YYYY-MM), or total.
+        start: First date to include, YYYY-MM-DD.
+        end: Last date to include, YYYY-MM-DD.
+        group_by: none for all regions combined; region for one row per period and region; region_columns
+            for one numeric column per region (use for multi-series or stacked charts).
+        edge_cases: Inject null and negative revenue values for edge-case testing.
+    """
+    return sales_timeseries(grain, start, end, group_by, edge_cases)
+
+
+async def get_sales_orders(start: str, end: str) -> dict[str, Any]:
+    """Return every synthetic sales order (order_id, date, region, revenue, units) in a date range.
+
+    Args:
+        start: First order date to include, YYYY-MM-DD.
+        end: Last order date to include, YYYY-MM-DD.
+    """
+    return sales_orders(start, end)
+
+
+def register_sales_fixture_tools() -> None:
+    """Register both fixture tools as cached, view-bindable datasets."""
+    if tool_registry.get_tool(TIMESERIES_TOOL_NAME) is not None:
+        return
+    for func, label in ((get_sales_timeseries, "Get Sales Timeseries"), (get_sales_orders, "Get Sales Orders")):
+        tool(
+            name=func.__name__,
+            label=label,
+            icon="presentation_chart_bar",
+            tags=["fixture", "sales", "dataset"],
+            group="Development Fixtures",
+            cache="always",
+        )(func)
+        register_cached_tool(
+            tool_name=func.__name__,
+            summarizer=dataset_profile_summarizer(items_key="rows", columns_key="columns"),
+            ttl_seconds=AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS,
+            items_key="rows",
+            dataset_columns_key="columns",
+        )
+
+
+if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
+    register_sales_fixture_tools()

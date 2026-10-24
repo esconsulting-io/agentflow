@@ -13,6 +13,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import re
 from typing import Annotated, Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
@@ -123,6 +124,7 @@ from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.dataset_service import DatasetNotDeclaredError, resolve_dataset
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
@@ -141,6 +143,7 @@ from framework.services.goal_start_follow_up import (
 )
 from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.timeline_service import TimelineBuilder
+from framework.tools.datasets import DatasetColumn
 from framework.tools.result_cache import get_result_cache
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import (
@@ -555,6 +558,22 @@ class ConversationCachedResultItemsResponse(BaseModel):
     cache_id: str
     conversation_id: str
     items: Any
+
+
+_DATASET_CACHE_ID = re.compile(r"cr_[a-f0-9]{12}")
+
+
+class ConversationDatasetResponse(BaseModel):
+    """Every row of a view-bindable dataset, resolved from its durable tool_response part."""
+
+    cache_id: str
+    tool_name: str
+    tool_call_id: str
+    created_at: str = Field(description="ISO-8601 instant the dataset was cached.")
+    columns: list[DatasetColumn]
+    rows: list[dict[str, Any]]
+    total_rows: int
+    truncated: bool = Field(description="True only when the source tool itself reported truncating its rows.")
 
 
 class ConversationTitleResponse(BaseModel):
@@ -3021,6 +3040,37 @@ async def get_cached_result_items(
     if items is None:
         raise HTTPException(status_code=404, detail="Cached result items not found")
     return {"cache_id": cache_id, "conversation_id": conversation_id, "items": items}
+
+
+@router.get("/{conversation_id}/datasets/{cache_id}", response_model=ConversationDatasetResponse)
+async def get_conversation_dataset(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    cache_id: str = Path(..., description="The cached result ID a view binds"),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+):
+    """Return the full dataset behind a ref-bound view, durable beyond the result-cache TTL."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.user_id,
+    )
+    if _DATASET_CACHE_ID.fullmatch(cache_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    try:
+        resolved = await resolve_dataset(conversation_id, cache_id)
+    except DatasetNotDeclaredError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    return ConversationDatasetResponse(
+        cache_id=resolved.cache_id,
+        tool_name=resolved.tool_name,
+        tool_call_id=resolved.tool_call_id,
+        created_at=resolved.created_at.isoformat(),
+        columns=resolved.dataset.columns,
+        rows=resolved.dataset.rows,
+        total_rows=len(resolved.dataset.rows),
+        truncated=resolved.truncated,
+    )
 
 
 @router.get(
