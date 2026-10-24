@@ -23,6 +23,7 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+from framework.tools import result_summarizers
 from framework.tools.result_cache import get_result_cache
 from framework.tools.result_summarizers import register_cached_tool
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -52,20 +53,25 @@ def _summarize_probe(content: dict[str, Any]) -> dict[str, Any]:
     return {"title": "Probe", "normalized": content.get("normalized")}
 
 
-# Registered beside the @artifact above, so the probe type accepts results of this tool only.
-register_cached_tool(tool_name=PROBE_TOOL, summarizer=lambda _result: {"title": "Probe"}, items_key="")
 _PROBE_DEFAULT = get_artifact_default(PROBE_TYPE)
 assert _PROBE_DEFAULT is not None
 
 
 @pytest.fixture
-async def probe_artifact(requires_database: str) -> None:  # noqa: ARG001 - prerequisite gate
+async def probe_artifact(requires_database: str) -> AsyncIterator[None]:  # noqa: ARG001 - prerequisite gate
     # The suite restores the discovered artifact defaults after every test; re-add the probe's own entry
     # and converge the tenant catalog so the probe can be persisted like any shipped artifact type.
     register_default(_PROBE_DEFAULT)
     invalidate_artifact_type_caches()
+    # Registered from this module, beside the @artifact above, so the probe accepts results of this tool only.
+    register_cached_tool(tool_name=PROBE_TOOL, summarizer=lambda _result: {"title": "Probe"}, items_key="")
     set_tenant_context(os.environ["TENANT"])
-    await bootstrap_tenant(await get_database())
+    try:
+        await bootstrap_tenant(await get_database())
+        yield
+    finally:
+        # The cached-tool registry is process-global; leave it as the shipped catalog declares it.
+        result_summarizers._REGISTRY.pop(PROBE_TOOL)
 
 
 @pytest.fixture
