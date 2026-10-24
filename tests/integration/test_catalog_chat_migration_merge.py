@@ -27,6 +27,9 @@ _MERGE_HEAD = "0261_perf_catalog_merge"
         ("0262_restore_main_authoring",),
         ("0262_agent_default_turns_25",),
         ("0262_restore_main_authoring", "0262_agent_default_turns_25"),
+        ("0263_authoring_turns_merge",),
+        ("0263_agent_retrieval_mode",),
+        ("0263_authoring_turns_merge", "0263_agent_retrieval_mode"),
     ],
 )
 def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: tuple[str, ...]) -> None:
@@ -92,6 +95,7 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
                 == "funder_enrollment_requests"
             )
             assert "owner_scope" in {column["name"] for column in sa.inspect(connection).get_columns("prompt_blocks")}
+            assert "retrieval_mode" in {column["name"] for column in sa.inspect(connection).get_columns("agents")}
             if installed:
                 assert connection.execute(sa.text("SELECT * FROM conversation_root_turn_leases")).one() == initial_lease
                 assert (
