@@ -305,7 +305,7 @@ def _category_from_error(
         return "validation_error"
     if error_type == "ResponseFormatValidationError":
         return "response_format"
-    if error_type == "GeneratedContentValidationError":
+    if error_type in {"GeneratedContentValidationError", "ArtifactPresentationContractError"}:
         return "generation_failed"
     if error_type == "ToolDraftValidationUnavailableError":
         return "tool_unavailable"
@@ -413,6 +413,8 @@ def classify_agent_chat_error(
     elif effective_error_type == "ToolDraftValidationUnavailableError":
         result["user_message"] = "The tool validation service is unavailable. Please try again later."
         result["retryable"] = True
+    elif effective_error_type == "ArtifactPresentationContractError":
+        result["user_message"] = "I couldn't display a valid artifact. Please try again."
     elif category == "generation_failed":
         result["user_message"] = GENERATED_CONTENT_FAILURE_USER_MESSAGE
     elif effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
