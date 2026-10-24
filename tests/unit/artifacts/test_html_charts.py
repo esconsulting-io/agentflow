@@ -20,7 +20,11 @@ def source(data=None):
         (source([100]), "match the number of categories"),
         (source([True, 150]), "finite numbers"),
         (source([10**400, 150]), "finite numbers"),
-        (source().replace('"type": "bar"', '"type": "bar", "options": {}'), "without Apex options"),
+        (
+            '<figure data-chart=\'{"type":"bar","rows":[{"label":"Q1","value":100}],'
+            '"series":[{"key":"value","label":"Revenue"}],"options":{}}\'></figure>',
+            "without Apex options",
+        ),
         ('<figure data-chart="bad"></figure>', "valid chart JSON"),
         (source().replace("</figure>", "<svg></svg></figure>"), "empty figure"),
     ],
