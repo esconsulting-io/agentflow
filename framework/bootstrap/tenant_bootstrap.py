@@ -22,7 +22,7 @@ from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.llm.model_registry import build_llm_config
@@ -113,7 +113,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "verbosity": config.get("verbosity", "medium"),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),
-        "max_turns": config.get("max_turns", 10),
+        "max_turns": config.get("max_turns", DEFAULT_MAX_TURNS),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
         "reflection_model": config.get("reflection_model"),
         "reflection_criteria": config.get("reflection_criteria"),
