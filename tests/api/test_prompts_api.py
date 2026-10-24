@@ -879,6 +879,12 @@ def prompt_api_harness(monkeypatch):
         return []
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(prompts_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
+    # Metadata resolution is an external boundary in this route-contract harness;
+    # the PostgreSQL editor tests exercise the real read-only ownership resolver.
+    monkeypatch.setattr(
+        prompts_endpoints, "get_active_sub_agent_catalog_entry", prompts_endpoints._require_prompt_sub_agent
+    )
     monkeypatch.setattr(prompts_endpoints, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(prompts_endpoints, "require_sub_agent", _require_sub_agent)
     monkeypatch.setattr(
@@ -1335,6 +1341,7 @@ async def test_parentless_prompt_access_rejects_an_agent_owned_by_another_parent
 @pytest.mark.parametrize(
     ("method", "suffix"),
     [
+        ("GET", "editor"),
         ("GET", "blocks"),
         ("GET", "blocks/role"),
         ("GET", "config"),
@@ -1540,6 +1547,12 @@ async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(p
         return {}
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(prompts_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
+    # Metadata resolution is an external boundary in this route-contract harness;
+    # the PostgreSQL editor tests exercise the real read-only ownership resolver.
+    monkeypatch.setattr(
+        prompts_endpoints, "get_active_sub_agent_catalog_entry", prompts_endpoints._require_prompt_sub_agent
+    )
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_no_prompt_configs)
     observed_personalization: list[dict[str, str] | None] = []
 

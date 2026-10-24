@@ -801,7 +801,7 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get guardrail ({id=}, {slug=}): {e}")
             raise
 
-    async def list_active_db_guardrails(self) -> list[dict[str, Any]]:
+    async def list_active_db_guardrails(self, *, session: AsyncSession | None = None) -> list[dict[str, Any]]:
         """Active guardrail rows regardless of catalog visibility (soft-deletes excluded).
 
         The authority for enforcement/runtime and tenant settings reads:
@@ -809,8 +809,8 @@ class _ContentCatalogMixin:
         the catalog UI, never whether it enforces.
         """
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE is_active = true ORDER BY slug")
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
