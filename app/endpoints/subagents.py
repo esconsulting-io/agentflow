@@ -48,6 +48,7 @@ from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     build_llm_config,
@@ -210,6 +211,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     enabled: StrictBool = Field(default=True, description="Initial parent relationship availability")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
+    retrieval_mode: RetrievalMode = "both"
     icon: str | None = Field(default="group", description="UI icon name")
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
@@ -331,6 +333,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     description: str | SkipJsonSchema[None] = None
     llm_config: dict[str, Any] | SkipJsonSchema[None] = None
     memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
+    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
     icon: str | SkipJsonSchema[None] = None
     icon_type: str | SkipJsonSchema[None] = None
     icon_color: str | SkipJsonSchema[None] = None
@@ -430,6 +433,7 @@ class SubAgentResponse(BaseModel):
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
     enable_reflection: bool
+    retrieval_mode: RetrievalMode = "both"
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
     reflection_criteria: str | None
@@ -458,6 +462,7 @@ class SubAgentConfigResponse(BaseModel):
     icon: str | None
     llm_config: dict[str, Any]
     memory_policy: MemoryPolicy
+    retrieval_mode: RetrievalMode = "both"
     max_turns: int
     voice: str
     style: str
@@ -528,6 +533,7 @@ async def _build_sub_agent_response(
         tool_count=len(visible_tool_ids),
         enabled=enabled,
         enable_reflection=agent.enable_reflection,
+        retrieval_mode=agent.retrieval_mode,
         reflection_model=agent.reflection_model,
         reflection_criteria=agent.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
@@ -745,6 +751,7 @@ async def create_sub_agent(
             label=request.label,
             llm_config=request.llm_config,
             memory_policy=request.memory_policy,
+            retrieval_mode=request.retrieval_mode,
             icon=request.icon,
             icon_type=request.icon_type,
             icon_color=request.icon_color,
@@ -901,6 +908,7 @@ async def get_sub_agent_config(
         icon=agent.icon,
         llm_config=config_to_dict(sub_config.llm_config),
         memory_policy=sub_config.memory_policy,
+        retrieval_mode=sub_config.retrieval_mode,
         max_turns=sub_config.max_turns,
         voice=sub_config.voice,
         style=sub_config.style,
