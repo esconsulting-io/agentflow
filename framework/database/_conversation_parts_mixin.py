@@ -7,9 +7,11 @@ from inspect import isawaitable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import and_, bindparam, func, select, text
+from sqlalchemy import and_, bindparam, case, func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
@@ -31,6 +33,7 @@ from framework.database.migration_models import (
 )
 from framework.exceptions import OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.execution_contract import (
@@ -939,6 +942,7 @@ class _ConversationPartsMixin:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        omit_summarized_tool_output: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
 
@@ -964,7 +968,20 @@ class _ConversationPartsMixin:
         """
         try:
             async with self.async_session_factory() as session:
-                stmt = select(ConversationPart).where(
+                if omit_summarized_tool_output:
+                    # The cached summary renders in place of these outputs, which can hold every
+                    # row of a dataset; never transfer them for summary-only readers.
+                    summarized = (
+                        func.jsonb_typeof(ConversationPart.extra_metadata[CACHED_TOOL_RESULT_KEY]["summary"])
+                        == "object"
+                    )
+                    stmt = select(
+                        ConversationPart,
+                        case((summarized, None), else_=ConversationPart.output_data).label("visible_output_data"),
+                    ).options(defer(ConversationPart.output_data))
+                else:
+                    stmt = select(ConversationPart)
+                stmt = stmt.where(
                     ConversationPart.conversation_id == conversation_id,
                 )
                 if not include_replaced:
@@ -998,7 +1015,13 @@ class _ConversationPartsMixin:
                 if offset:
                     stmt = stmt.offset(offset)
                 result = await session.execute(stmt)
-                parts = result.scalars().all()
+                if omit_summarized_tool_output:
+                    parts = []
+                    for part, visible_output_data in result.all():
+                        set_committed_value(part, "output_data", visible_output_data)
+                        parts.append(part)
+                else:
+                    parts = result.scalars().all()
                 part_data = [self._conversation_part_to_data(p) for p in parts]
                 return await self._hydrate_trace_phase_payloads(session, part_data)
         except SQLAlchemyError as e:

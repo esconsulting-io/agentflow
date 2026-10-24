@@ -251,7 +251,11 @@ async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
 async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
     """Return usage calls joined to request snapshots, phases, and parts."""
     usage_events = await _load_usage_events(conversation_id)
-    parts = await ConversationService.get_conversation_parts(conversation_id, part_types=_TRACE_VIEW_PART_TYPES)
+    # Summarized tool outputs (up to every row of a dataset) stay out of the trace; their cached summary
+    # remains in extra_metadata and the rows are served by the conversation dataset endpoint.
+    parts = await ConversationService.get_conversation_parts(
+        conversation_id, part_types=_TRACE_VIEW_PART_TYPES, omit_summarized_tool_output=True
+    )
     call_ids = {event["call_id"] for event in usage_events if isinstance(event.get("call_id"), str)}
 
     phases_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}

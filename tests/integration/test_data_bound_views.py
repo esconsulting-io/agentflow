@@ -41,6 +41,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.identity.principal import PrincipalRef
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
+from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import resolve_dataset
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
@@ -320,6 +321,15 @@ async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harnes
     assert dataset["total_rows"] == len(dataset["rows"]) == 20_101
     assert dataset["rows"] == orders
 
+    # The stream snapshot and the trace never load the full rows behind the cached summary.
+    await durable_tool_response(conversation_id, cache_id)
+    snapshot = await conversations._build_conversation_stream_snapshot(conversation_id, "data-view-evals")
+    (response_part,) = [part for part in snapshot["_parts"] if part["part_type"] == "tool_response"]
+    assert response_part["output_data"] is None
+    assert "SO-020101" not in json.dumps(snapshot["messages"], default=str)
+    trace = await get_conversation_trace(conversation_id)
+    assert "SO-020101" not in json.dumps(trace, default=str)
+
 
 # ---------------------------------------------------------------------------
 # A4: one cache id drives a chart, a table and a metric in one response
@@ -534,14 +544,28 @@ async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposabl
     set_tenant_context(os.environ["TENANT"])
 
 
-async def test_tool_without_a_dataset_declaration_is_unprocessable(harness):
+async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
     conversation_id = await harness.new_conversation()
     set_tenant_context(os.environ["TENANT"])
+    cache = get_result_cache()
     encoded = json.dumps({"items": [{"id": 1}]})
-    cache_id = await get_result_cache().store(
+    undeclared = await cache.store(
         conversation_id, encoded, len(encoded), tool_name="list_records", tool_call_id="call_plain", ttl_seconds=60
     )
-    await harness.dataset(conversation_id, cache_id, status=422)
+    await harness.dataset(conversation_id, undeclared, status=422)
+
+    # A declared dataset tool whose output violates its own schema is a 422, never a 500.
+    malformed = json.dumps({"columns": [{"name": "order_id", "type_family": "string"}]})
+    broken = await cache.store(
+        conversation_id,
+        malformed,
+        len(malformed),
+        tool_name="get_sales_orders",
+        tool_call_id="call_broken",
+        ttl_seconds=60,
+    )
+    detail = (await harness.dataset(conversation_id, broken, status=422))["detail"]
+    assert "does not match its declared dataset" in detail
 
 
 # ---------------------------------------------------------------------------
@@ -672,3 +696,24 @@ async def test_entity_quotes_inside_json_attributes_are_rejected_and_backslash_q
     assert "series must be a complete JSON array" in feedback[0]
     (tag,) = view_tags(await agent_text(conversation_id))
     assert '\\"hi\\"' in tag
+
+
+async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    repaired = '<bar_chart title="Pipeline" x="Open,Won" y="12,8" />'
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f"Pipeline:\n{repaired}", None
+
+    response = await harness.turn(
+        conversation_id,
+        "Chart the pipeline.",
+        lambda _m: ('Pipeline:\n<bar_chart title="Pipeline" label_key="stage" />', None),
+        repair,
+    )
+    assert "<bar_chart> has no data source" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert repaired in persisted and 'label_key="stage"' not in persisted
+    assert 'label_key=\\"stage\\"' not in json.dumps(response)

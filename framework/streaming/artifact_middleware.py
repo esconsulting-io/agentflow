@@ -241,6 +241,32 @@ SELF_CLOSING_TAG_PATTERN = re.compile(rf"<(\w+)({_TAG_REST})/>")
 _REF_ATTRIBUTE = re.compile(r"""\s+([A-Za-z_][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
+# Inline (non-ref) data sources each view tag accepts; ``metric`` exists only ref-bound.
+_INLINE_VIEW_DATA_SOURCES: dict[str, tuple[frozenset[str], ...]] = {
+    "line_chart": (frozenset({"rows"}), frozenset({"x", "y"})),
+    "bar_chart": (frozenset({"rows"}), frozenset({"x", "y"})),
+    "donut_chart": (frozenset({"rows"}), frozenset({"labels", "values"})),
+    "scatter_chart": (frozenset({"rows"}),),
+    "heatmap_chart": (frozenset({"rows"}),),
+    "bubble_chart": (frozenset({"rows"}),),
+    "table": (frozenset({"data"}), frozenset({"rows"})),
+    "metric": (),
+}
+
+
+def _inline_view_data_source_issue(view: str, tag: str) -> str | None:
+    """Explain why a complete view tag has no usable data source, or ``None`` when it has one."""
+    names = {match.group(1) for match in _REF_ATTRIBUTE.finditer(tag[len(view) + 1 :])}
+    if "ref" in names:
+        return None
+    if any(source <= names for source in _INLINE_VIEW_DATA_SOURCES[view]):
+        return None
+    accepted = " or ".join("+".join(sorted(source)) for source in _INLINE_VIEW_DATA_SOURCES[view])
+    return f"<{view}> has no data source. Bind a cached dataset with ref" + (
+        f", or give inline {accepted}." if accepted else "; it has no inline form."
+    )
+
+
 def _without_ref_attribute(attribute_text: str) -> str:
     return "".join(match.group(0) for match in _REF_ATTRIBUTE.finditer(attribute_text) if match.group(1) != "ref")
 
@@ -1267,6 +1293,10 @@ class ArtifactMiddleware:
                 "Write the view tag completely, or refer to it in words."
             )
             return before + self._fail_unbuffered_opener(tag_name, issue)
+        if self.expand_cache_refs and tag_name in VIEW_COMPONENTS:
+            issue = _inline_view_data_source_issue(tag_name, tag)
+            if issue is not None:
+                return before + self._fail_unbuffered_opener(tag_name, issue)
         self.buffer = self.buffer[end + 1 :]
         return before + tag + await self._process_normal_buffer()
 

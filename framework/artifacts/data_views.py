@@ -125,7 +125,9 @@ def validate_view_spec(
     for reference in _field_references(spec):
         if reference not in families:
             raise ValueError(f"Unknown field {reference!r}; dataset columns are {names}")
-    numeric_fields = [item["key"] for item in spec.get("series") or [] if isinstance(item, dict) and "key" in item]
+    series_spec = spec.get("series")
+    series_items = series_spec if isinstance(series_spec, list) else []
+    numeric_fields = [item["key"] for item in series_items if isinstance(item, dict) and "key" in item]
     numeric_fields += [spec[key] for key in ("size_key",) if key in spec]
     if view == "metric" and "field" in spec:
         numeric_fields.append(spec["field"])
@@ -144,11 +146,11 @@ def validate_view_spec(
     if view in _CHARTS and title is not None:
         attributes["title"] = title
     if view == "donut_chart":
-        series = spec.get("series")
-        if "label_key" not in spec or not isinstance(series, list) or len(series) != 1:
+        label_key = spec.get("label_key")
+        only_series = series_items[0] if len(series_items) == 1 else None
+        value_key = only_series.get("key") if isinstance(only_series, dict) else None
+        if not isinstance(label_key, str) or not isinstance(value_key, str):
             raise ValueError("A ref-bound donut_chart needs label_key and exactly one series")
-        value_key = series[0]["key"]
-        label_key = spec["label_key"]
         slices = [{"label": row.get(label_key), "value": row.get(value_key)} for row in rows]
         donut_attributes = {"rows": "{{/rows}}", **({"title": title} if title is not None else {})}
         validate_component_values(component, donut_attributes, {"rows": slices})

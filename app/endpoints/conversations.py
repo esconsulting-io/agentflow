@@ -143,7 +143,7 @@ from framework.services.goal_start_follow_up import (
 )
 from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.timeline_service import TimelineBuilder
-from framework.tools.datasets import DatasetColumn
+from framework.tools.datasets import DatasetColumn, DatasetContractError
 from framework.tools.result_cache import get_result_cache
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import (
@@ -1551,7 +1551,7 @@ async def _build_conversation_stream_snapshot(
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
         run_result_source,
         marker_source,
         ConversationService.list_runs(conversation_id, limit=None),
@@ -3059,6 +3059,10 @@ async def get_conversation_dataset(
         resolved = await resolve_dataset(conversation_id, cache_id)
     except DatasetNotDeclaredError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except DatasetContractError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"The source tool's output does not match its declared dataset: {exc}"
+        ) from exc
     if resolved is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     return ConversationDatasetResponse(
