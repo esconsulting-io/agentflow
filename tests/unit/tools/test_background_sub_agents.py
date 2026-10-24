@@ -786,6 +786,7 @@ class _InMemoryPartStore:
         root_call_id=None,
         extra_metadata_contains=None,
         include_replaced=False,
+        omit_summarized_tool_output=False,  # noqa: ARG002
     ):
         rows = [p for p in self._parts if p.conversation_id == conversation_id]
         if parent_call_id != "__unset__":
