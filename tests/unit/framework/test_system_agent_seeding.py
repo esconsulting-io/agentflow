@@ -1,7 +1,16 @@
+import pytest
+
 from agents import register_agent_implementations
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap.tenant_bootstrap import _build_agent_data, _merge_existing_agent_metadata
+
+
+@pytest.mark.parametrize(("config", "expected_turns"), [({}, 25), ({"max_turns": 10}, 10)])
+def test_agent_bootstrap_defaults_turn_limit_and_preserves_explicit_limit(config, expected_turns):
+    agent_data = _build_agent_data("TurnBudgetAgent", config)
+
+    assert agent_data["max_turns"] == expected_turns
 
 
 def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():

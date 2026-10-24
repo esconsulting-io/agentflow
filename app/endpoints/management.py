@@ -438,6 +438,7 @@ def _build_agent_config_response(
         icon_color=icon_color,
         llm_config=config_to_dict(config.llm_config),
         memory_policy=config.memory_policy,
+        retrieval_mode=config.retrieval_mode,
         additional_context=config.additional_context,
         max_turns=config.max_turns,
         voice=config.voice,
@@ -530,6 +531,7 @@ async def _build_agent_info(
         id=agent_id,
         name=agent.name,
         display_name=display_name,
+        retrieval_mode=agent.config.retrieval_mode,
         description=agent.description,
         icon=icon_metadata.get("icon"),
         icon_type=icon_metadata.get("type"),
@@ -1117,6 +1119,7 @@ async def _apply_agent_config_updates(
 
     if existing_agent.is_system_agent and not is_main_agent(existing_agent):
         allowed_system_fields = {
+            "retrieval_mode",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
