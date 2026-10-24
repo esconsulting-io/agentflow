@@ -39,7 +39,10 @@ async def test_settings_reads_are_independent_of_execution_graph(processing_tena
     )
     async with db.async_session_factory() as session:
         session.add_all(
-            [Agent(id=id, name=f"SettingsRead{ids[0][:8]}{i}", is_system_agent=False) for i, id in enumerate(ids)]
+            [
+                Agent(id=id, name=f"SettingsRead{ids[0][:8]}{i}", is_system_agent=False, retrieval_mode="tool_calls")
+                for i, id in enumerate(ids)
+            ]
         )
         session.add_all(
             [
@@ -114,6 +117,7 @@ async def test_settings_reads_are_independent_of_execution_graph(processing_tena
         assert info.tool_count == 0 and info.sub_agent_count == size - 1
         detail = await measure(lambda: management.get_agent_config(id=ids[0], current_user=user), 8, 1)
         assert detail.name == info.name and detail.sub_agent_count == info.sub_agent_count
+        assert info.retrieval_mode == detail.retrieval_mode == "tool_calls"
         assert detail.tool_ids == [] and detail.tool_count == 0
         assert set(detail.kb_ids) == {str(id) for id in resource_ids}
         assert set(detail.skill_ids) == {str(id) for id in resource_ids}
