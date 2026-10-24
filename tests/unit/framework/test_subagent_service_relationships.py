@@ -84,6 +84,7 @@ class _DbAgent:
     style: str = "default"
     verbosity: str = "medium"
     enable_reflection: bool = False
+    retrieval_mode: str = "both"
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
     reflection_criteria: str | None = None
