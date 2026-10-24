@@ -73,6 +73,7 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge_bases import list_knowledge_bases
@@ -927,6 +928,7 @@ async def _preview_system_prompt_for_agent(
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
         set_agent_name(agent.name)
+        retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, None)
         # Bind the agent's enabled tool catalog so tool-gated blocks render
         # exactly as the live prompt does.
         set_tools(agent.resolve_selected_tool_names(None))
@@ -971,7 +973,7 @@ async def _preview_system_prompt_for_agent(
                 return ContextRefResolution([], [])
 
         async def _search_kb() -> dict[str, Any] | None:
-            if not allowed_kb_ids or not request.message:
+            if retrieval_mode == "tool_calls" or not allowed_kb_ids or not request.message:
                 return None
             try:
                 search_params = SearchParams(
@@ -1197,6 +1199,7 @@ async def _preview_system_prompt_for_agent(
             session_context=request.session_context,
         )
         request_context.agent_invocation_mode = request.invocation_mode
+        request_context.retrieval_mode = retrieval_mode
         if request.memory_policy:
             request_context.set_memory_policy(request.memory_policy.model_dump())
         prompt_block_overrides = render_prompt_block_templates(
