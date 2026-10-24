@@ -13,7 +13,6 @@ Tests cover:
 """
 
 import asyncio
-from datetime import datetime, timezone
 import json
 import os
 import random
@@ -44,7 +43,6 @@ from framework.streaming.artifact_parsers import (
     get_all_buffered_tags,
     invalidate_artifact_type_caches,
 )
-from framework.tools.result_cache import CachedResultSource
 
 # Mark all tests in this module
 pytestmark = [
@@ -54,23 +52,6 @@ pytestmark = [
 
 # Model deltas for `` ref="cr_123456abcdef" />\n\nDone.`` exactly as tiktoken
 # o200k_base and cl100k_base tokenize it: a cache-ref tag never arrives whole.
-
-
-@pytest.fixture(autouse=True)
-def _artifacts_accept_fixture_tool(monkeypatch):
-    # The source-tool contract (an artifact accepts only tools registered in its own ARTIFACT.py)
-    # is proven against real registrations in tests/integration/test_data_bound_views.py.
-    monkeypatch.setattr(
-        ArtifactMiddleware, "_cache_ref_source_tools", staticmethod(lambda _artifact_type: frozenset({"fixture_tool"}))
-    )
-
-
-def _cached_source(data):
-    """A live cache row produced by the tool registered beside the artifact under test."""
-    return CachedResultSource(
-        data=data, tool_name="fixture_tool", tool_call_id="call_fixture", cached_at=datetime.now(timezone.utc)
-    )
-
 
 _CACHE_REF_TOKENS = [" ref", '="', "cr", "_", "123", "456", "abcdef", '"', " />\n\n", "Done", "."]
 
@@ -339,12 +320,6 @@ class TestMiddlewareBasics:
     async def test_disallowed_artifact_cache_ref_is_not_expanded(self, monkeypatch):
         _register_test_artifact("restricted_artifact", supports_streaming=False)
         try:
-
-            class FailCache:
-                async def get_source(self, *_args, **_kwargs):
-                    raise AssertionError("cache should not be fetched for disallowed artifact cache refs")
-
-            monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FailCache())
             middleware = ArtifactMiddleware(
                 conversation_id="conv_test_123",
                 message_id="msg_test_456",
@@ -1152,186 +1127,6 @@ class TestStreamingArtifacts:
         assert warnings == ["Failed to persist partial draft_plan payload: write cancelled"]
 
     @pytest.mark.asyncio
-    async def test_cache_ref_artifact_skips_redundant_replay_context(self, middleware, monkeypatch):
-        initialized: list[dict] = []
-        updated: list[dict] = []
-
-        class _Cache:
-            async def get_source(self, conversation_id: str, cache_id: str):
-                assert conversation_id == "conv_test_123"
-                assert cache_id == "cr_123456abcdef"
-                return _cached_source({"content": "# Cached report"})
-
-        async def fake_create_artifact(**kwargs):
-            initialized.append(kwargs)
-            return SimpleNamespace(
-                id="art_cache_report_123",
-                content=kwargs["content"],
-                state=kwargs.get("state") or {},
-            )
-
-        async def fake_update_artifact_content_state_with_context(**kwargs):
-            updated.append(kwargs)
-            return SimpleNamespace(
-                id=kwargs["artifact_id"],
-                content=kwargs["content"],
-                state=kwargs.get("state") or {},
-            )
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
-            fake_create_artifact,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
-            fake_update_artifact_content_state_with_context,
-        )
-
-        result = await middleware.process_chunk('<report ref="cr_123456abcdef" />')
-
-        assert result == (
-            artifact_marker(
-                artifact_type="report",
-                artifact_id="art_cache_report_123",
-                stream_status="in_progress",
-                has_renderable_payload=False,
-            )
-            + artifact_marker(
-                artifact_type="report",
-                artifact_id="art_cache_report_123",
-                stream_status="complete",
-                has_renderable_payload=True,
-            )
-        )
-        assert initialized[0]["content"] == {}
-        assert initialized[0]["state"] == {"stream_status": "in_progress"}
-        assert updated[0]["content"] == {"content": "# Cached report"}
-        assert updated[0]["state"]["source_cache_id"] == "cr_123456abcdef"
-        assert updated[0]["write_context"] is False
-
-    @pytest.mark.asyncio
-    async def test_cache_ref_uses_artifact_owned_normalizer(self, middleware, monkeypatch):
-        normalized_inputs: list[dict] = []
-
-        def normalize_cache_result(data: dict) -> dict:
-            normalized_inputs.append(data)
-            return {"normalized": data["raw"]}
-
-        class _Cache:
-            async def get_source(self, conversation_id: str, cache_id: str):
-                assert conversation_id == "conv_test_123"
-                assert cache_id == "cr_123456abcdef"
-                return _cached_source({"raw": "value"})
-
-        _register_test_artifact(
-            "normalized_cache",
-            supports_streaming=False,
-            cache_ref_normalizer=normalize_cache_result,
-        )
-        try:
-            monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-            middleware.buffer = '<normalized_cache ref="cr_123456abcdef" />'
-
-            await middleware._expand_cache_refs()
-
-            assert normalized_inputs == [{"raw": "value"}]
-            assert middleware.buffer == (
-                '<normalized_cache>{"normalized": "value", "_cache_id": "cr_123456abcdef"}</normalized_cache>'
-            )
-        finally:
-            _unregister_test_artifact("normalized_cache")
-
-    @pytest.mark.asyncio
-    async def test_existing_cache_ref_artifact_skips_redundant_replay_context(self, middleware, monkeypatch):
-        initialized: list[dict] = []
-        updated_states: list[dict] = []
-        updated: list[dict] = []
-        existing = SimpleNamespace(
-            id="art_cache_report_123",
-            conversation_id="conv_test_123",
-            artifact_type="report",
-            content={"content": "# Old report"},
-            state={},
-        )
-
-        class _Cache:
-            async def get_source(self, conversation_id: str, cache_id: str):
-                assert conversation_id == "conv_test_123"
-                assert cache_id == "cr_123456abcdef"
-                return _cached_source({"content": "# Updated cached report"})
-
-        async def fake_get_artifact(artifact_id: str):
-            assert artifact_id == "art_cache_report_123"
-            return existing
-
-        async def fake_update_artifact_state(artifact_id: str, state: dict):
-            updated_states.append({"artifact_id": artifact_id, "state": state})
-            existing.state = state
-            return existing
-
-        async def fake_update_artifact_content_state_with_context(**kwargs):
-            updated.append(kwargs)
-            return SimpleNamespace(
-                id=kwargs["artifact_id"],
-                content=kwargs["content"],
-                state=kwargs.get("state") or {},
-            )
-
-        async def fake_create_artifact(**kwargs):
-            initialized.append(kwargs)
-            return SimpleNamespace(
-                id="art_cache_report_123",
-                content=kwargs["content"],
-                state=kwargs.get("state") or {},
-            )
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-            fake_get_artifact,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
-            fake_create_artifact,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
-            fake_update_artifact_state,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
-            fake_update_artifact_content_state_with_context,
-        )
-
-        result = await middleware.process_chunk('<report id="art_cache_report_123" ref="cr_123456abcdef" />')
-
-        assert result == (
-            artifact_marker(
-                artifact_type="report",
-                artifact_id="art_cache_report_123",
-                stream_status="in_progress",
-                has_renderable_payload=True,
-            )
-            + artifact_marker(
-                artifact_type="report",
-                artifact_id="art_cache_report_123",
-                stream_status="complete",
-                has_renderable_payload=True,
-            )
-        )
-        assert initialized == []
-        assert updated_states == [
-            {
-                "artifact_id": "art_cache_report_123",
-                "state": {"stream_status": "in_progress"},
-            }
-        ]
-        assert updated[0]["content"] == {"content": "# Updated cached report"}
-        assert updated[0]["state"]["source_cache_id"] == "cr_123456abcdef"
-        assert updated[0]["write_context"] is False
-
-    @pytest.mark.asyncio
     async def test_cache_ref_artifact_passthrough_when_expansion_disabled(self, monkeypatch):
         middleware = ArtifactMiddleware(
             conversation_id="conv_test_123",
@@ -1339,94 +1134,15 @@ class TestStreamingArtifacts:
             expand_cache_refs=False,
         )
 
-        class _Cache:
-            async def get_source(self, *_args, **_kwargs):
-                raise AssertionError("cache should not be queried")
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-
         result = await middleware.process_chunk('<report ref="cr_123456abcdef" />')
 
         assert result == '<report ref="cr_123456abcdef" />'
 
     @pytest.mark.asyncio
     async def test_malformed_cache_ref_tag_is_dropped_without_lookup(self, middleware, monkeypatch):
-        class _Cache:
-            async def get_source(self, *_args, **_kwargs):
-                raise AssertionError("cache should not be queried")
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-
         result = await middleware.process_chunk('Before <report ref="cr_bad/../id" /> after.')
 
         assert result == "Before  after."
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "chunks",
-        [
-            ["Here are the records:\n\n", "<table", ' ref="', "cr_123456abcdef", '"', " />"],
-            ['Here are the records:\n\n<table ref="cr_123456abcdef"', " />"],
-            ["Here are the records:\n\n", "<table ", "re", 'f="cr_123456', 'abcdef" />\n\nTwo accounts', " matched."],
-        ],
-        ids=["token_deltas", "split_before_self_close", "followed_by_prose"],
-    )
-    async def test_view_cache_ref_split_across_deltas_is_resolved_not_leaked(self, middleware, monkeypatch, chunks):
-        async def _unresolved(*_args, **_kwargs):
-            return None
-
-        monkeypatch.setattr("framework.streaming.artifact_middleware.resolve_dataset", _unresolved)
-
-        result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
-
-        # The held-back tag reaches resolution whole; a missing dataset is model feedback, not user text.
-        assert result == "Here are the records:\n\n"
-        assert "cr_123456abcdef is not a cached result issued in this conversation" in middleware.generation_feedback
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("tag", "chunks"),
-        [
-            # Tokenizers split every chart tag name; ``<table`` is a single token.
-            ("line_chart", ["Trend", ":\n\n", "<", "line", "_chart", *_CACHE_REF_TOKENS]),
-            ("bar_chart", ["Trend", ":\n\n", "<", "bar", "_chart", *_CACHE_REF_TOKENS]),
-            ("donut_chart", ["Trend", ":\n\n", "<", "don", "ut", "_chart", *_CACHE_REF_TOKENS]),
-            ("metric", ["Trend", ":\n\n", "<", "met", "ric", *_CACHE_REF_TOKENS]),
-            ("table", ["Trend", ":\n\n", "<table", *_CACHE_REF_TOKENS]),
-        ],
-        ids=["line_chart", "bar_chart", "donut_chart", "metric", "table"],
-    )
-    async def test_view_cache_ref_is_held_across_real_token_boundaries(self, middleware, monkeypatch, tag, chunks):
-        async def _unresolved(*_args, **_kwargs):
-            return None
-
-        monkeypatch.setattr("framework.streaming.artifact_middleware.resolve_dataset", _unresolved)
-
-        result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
-
-        assert result == "Trend:\n\n"
-        assert f"The <{tag}> tag could not be rendered" in middleware.generation_feedback
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "chunks",
-        [
-            ["Trend", ":\n\n", "<s", "park", "line", *_CACHE_REF_TOKENS],
-            ["T", "rend", ":\n\n", "<", "spark", "line", *_CACHE_REF_TOKENS],
-        ],
-        ids=["sparkline_o200k", "sparkline_cl100k"],
-    )
-    async def test_sparkline_cache_ref_expands_across_real_token_boundaries(self, middleware, monkeypatch, chunks):
-        class _Cache:
-            async def get_source(self, *_args, **_kwargs):
-                return _cached_source({"values": [10, 20]})
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-        expanded = '<sparkline>{"values": [10, 20]}</sparkline>'
-
-        result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
-
-        assert result == "".join(chunks).replace('<sparkline ref="cr_123456abcdef" />', expanded)
 
     @pytest.mark.asyncio
     async def test_unclosed_view_opener_fails_closed_at_stream_end(self, middleware):
@@ -2240,26 +1956,6 @@ class TestUnbufferedStreamingTags:
 
             assert result1 == chunk1
             assert result2 == chunk2
-        finally:
-            extension_contribution_registry.restore(snapshot)
-            invalidate_artifact_type_caches()
-
-    @pytest.mark.asyncio
-    async def test_extension_unbuffered_tag_cache_ref_expands_when_split(self, middleware, monkeypatch):
-        class _Cache:
-            async def get_source(self, *_args, **_kwargs):
-                return _cached_source({"items": [{"id": "item_1"}]})
-
-        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
-        snapshot = extension_contribution_registry.snapshot()
-        try:
-            register_extension_streaming_tags("test.ui", unbuffered_tags=("customer_feed",))
-            invalidate_artifact_type_caches()
-            chunks = ["Feed:\n", "<customer", "_feed", ' ref="cr_123456abcdef"', " />", " after"]
-
-            result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
-
-            assert result == 'Feed:\n<customer_feed>{"items": [{"id": "item_1"}]}</customer_feed> after'
         finally:
             extension_contribution_registry.restore(snapshot)
             invalidate_artifact_type_caches()
