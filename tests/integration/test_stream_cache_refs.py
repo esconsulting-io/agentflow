@@ -55,6 +55,7 @@ def _summarize_probe(content: dict[str, Any]) -> dict[str, Any]:
 # Registered beside the @artifact above, so the probe type accepts results of this tool only.
 register_cached_tool(tool_name=PROBE_TOOL, summarizer=lambda _result: {"title": "Probe"}, items_key="")
 _PROBE_DEFAULT = get_artifact_default(PROBE_TYPE)
+assert _PROBE_DEFAULT is not None
 
 
 @pytest.fixture
@@ -96,6 +97,12 @@ def _middleware(conversation_id: str) -> ArtifactMiddleware:
     return ArtifactMiddleware(conversation_id, RealTestDataFactory.create_unique_id("msg"))
 
 
+def _feedback(middleware: ArtifactMiddleware) -> str:
+    feedback = middleware.generation_feedback
+    assert feedback is not None, "the middleware accepted a tag it should have fed back"
+    return feedback
+
+
 async def _stream(middleware: ArtifactMiddleware, chunks: list[str]) -> str:
     return "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
 
@@ -113,7 +120,7 @@ async def test_view_ref_split_across_deltas_is_resolved_whole_and_never_leaked(c
     middleware = _middleware(conversation_id)
 
     assert await _stream(middleware, chunks) == "Here are the records:\n\n"
-    assert "cr_0123456789ab is not a cached result issued in this conversation" in middleware.generation_feedback
+    assert "cr_0123456789ab is not a cached result issued in this conversation" in _feedback(middleware)
 
 
 @pytest.mark.parametrize(
@@ -132,7 +139,7 @@ async def test_view_ref_is_held_across_real_token_boundaries(conversation_id, ta
     middleware = _middleware(conversation_id)
 
     assert await _stream(middleware, chunks) == "Trend:\n\n"
-    assert f"The <{tag}> tag could not be rendered" in middleware.generation_feedback
+    assert f"The <{tag}> tag could not be rendered" in _feedback(middleware)
 
 
 @pytest.mark.parametrize(
@@ -200,5 +207,5 @@ async def test_artifact_ref_from_another_tool_or_a_type_without_sources_is_fed_b
 
         # The rejected response is discarded whole; the agent repairs it from the feedback.
         assert await _stream(middleware, [f"Before {tag} after"]) == ""
-        assert expected in middleware.generation_feedback
+        assert expected in _feedback(middleware)
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []

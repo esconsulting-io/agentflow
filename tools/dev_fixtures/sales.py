@@ -10,6 +10,7 @@ names deliberately contain punctuation, markup, emoji and CJK text.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import date, timedelta
 import math
 import random
@@ -276,26 +277,26 @@ def register_sales_fixture_tools() -> None:
     """Register both fixture tools as cached, view-bindable datasets."""
     if tool_registry.get_tool(TIMESERIES_TOOL_NAME) is not None:
         return
-    for func, label in ((get_sales_timeseries, "Get Sales Timeseries"), (get_sales_orders, "Get Sales Orders")):
-        tool(
-            name=func.__name__,
-            label=label,
-            icon="presentation_chart_bar",
-            tags=["fixture", "sales", "dataset"],
-            group="Development Fixtures",
-            cache="always",
-        )(func)
-        register_cached_tool(
-            tool_name=func.__name__,
-            summarizer=dataset_profile_summarizer(
-                items_key="rows",
-                columns_key="columns",
-                periods=SALES_PERIODS if func is get_sales_timeseries else None,
-            ),
-            ttl_seconds=AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS,
-            items_key="rows",
-            dataset_columns_key="columns",
-        )
+    _register_fixture_tool(get_sales_timeseries, "Get Sales Timeseries", periods=SALES_PERIODS)
+    _register_fixture_tool(get_sales_orders, "Get Sales Orders", periods=None)
+
+
+def _register_fixture_tool(func: Callable[..., Any], label: str, *, periods: DatasetPeriods | None) -> None:
+    tool(
+        name=func.__name__,
+        label=label,
+        icon="presentation_chart_bar",
+        tags=["fixture", "sales", "dataset"],
+        group="Development Fixtures",
+        cache="always",
+    )(func)
+    register_cached_tool(
+        tool_name=func.__name__,
+        summarizer=dataset_profile_summarizer(items_key="rows", columns_key="columns", periods=periods),
+        ttl_seconds=AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS,
+        items_key="rows",
+        dataset_columns_key="columns",
+    )
 
 
 if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
