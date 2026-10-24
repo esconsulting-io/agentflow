@@ -46,13 +46,18 @@ class Dataset:
 class DatasetPeriods(NamedTuple):
     """Declares that a dataset's rows are time periods, and where the tool reports their coverage.
 
-    ``start_key`` / ``end_key`` name the first and last dates the rows actually cover;
-    ``partial_periods_key`` names the list of period labels the tool reports as not fully covered.
+    ``column`` is the row key holding each period label. ``start_key`` / ``end_key`` name the
+    first and last dates the rows actually cover; ``partial_periods_key`` names the list of period
+    labels the tool reports as not fully covered. ``requested_start_key`` / ``requested_end_key``,
+    when declared, name the range the caller asked for.
     """
 
+    column: str
     start_key: str
     end_key: str
     partial_periods_key: str
+    requested_start_key: str | None = None
+    requested_end_key: str | None = None
 
 
 class DatasetContractError(ValueError):
@@ -151,16 +156,31 @@ def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[s
     return profile
 
 
-def period_coverage(result: Any, periods: DatasetPeriods) -> dict[str, Any]:
-    """The covered date range and partial periods a period-grained tool reports, validated exactly."""
-    start = _resolve_path(result, periods.start_key)
-    end = _resolve_path(result, periods.end_key)
+def partial_period_labels(result: Any, periods: DatasetPeriods) -> list[str]:
+    """Period labels the tool reports as partial, validated exactly."""
     partial = _resolve_path(result, periods.partial_periods_key)
-    if not isinstance(start, str) or not isinstance(end, str):
-        raise DatasetContractError("Dataset coverage start and end must be strings")
     if not isinstance(partial, list) or not all(isinstance(label, str) for label in partial):
         raise DatasetContractError(f"Dataset {periods.partial_periods_key!r} must be a list of period labels")
-    return {"covered_range": {"start": start, "end": end}, "partial_periods": partial}
+    return partial
+
+
+def _date_range(result: Any, start_key: str, end_key: str) -> dict[str, str]:
+    start = _resolve_path(result, start_key)
+    end = _resolve_path(result, end_key)
+    if not isinstance(start, str) or not isinstance(end, str):
+        raise DatasetContractError(f"Dataset {start_key!r} and {end_key!r} must be date strings")
+    return {"start": start, "end": end}
+
+
+def period_coverage(result: Any, periods: DatasetPeriods) -> dict[str, Any]:
+    """The covered (and, when declared, requested) date range plus partial periods, validated exactly."""
+    coverage: dict[str, Any] = {
+        "covered_range": _date_range(result, periods.start_key, periods.end_key),
+        "partial_periods": partial_period_labels(result, periods),
+    }
+    if periods.requested_start_key is not None and periods.requested_end_key is not None:
+        coverage["requested_range"] = _date_range(result, periods.requested_start_key, periods.requested_end_key)
+    return coverage
 
 
 def profile_dataset(dataset: Dataset) -> dict[str, Any]:
@@ -186,6 +206,7 @@ __all__ = [
     "DatasetColumn",
     "DatasetContractError",
     "DatasetPeriods",
+    "partial_period_labels",
     "period_coverage",
     "parse_dataset",
     "profile_dataset",

@@ -563,6 +563,11 @@ class ConversationCachedResultItemsResponse(BaseModel):
 _DATASET_CACHE_ID = re.compile(r"cr_[a-f0-9]{12}")
 
 
+class ConversationDatasetPartialPeriods(BaseModel):
+    column: str
+    values: list[str]
+
+
 class ConversationDatasetResponse(BaseModel):
     """Every row of a view-bindable dataset, resolved from its durable tool_response part."""
 
@@ -574,6 +579,9 @@ class ConversationDatasetResponse(BaseModel):
     rows: list[dict[str, Any]]
     total_rows: int
     truncated: bool = Field(description="True only when the source tool itself reported truncating its rows.")
+    partial_periods: ConversationDatasetPartialPeriods | None = Field(
+        description="Label-column values the source tool reports as partial periods; null when it declares none."
+    )
 
 
 class ConversationTitleResponse(BaseModel):
@@ -3074,6 +3082,13 @@ async def get_conversation_dataset(
         rows=resolved.dataset.rows,
         total_rows=len(resolved.dataset.rows),
         truncated=resolved.truncated,
+        partial_periods=(
+            ConversationDatasetPartialPeriods(
+                column=resolved.partial_periods.column, values=resolved.partial_periods.values
+            )
+            if resolved.partial_periods is not None
+            else None
+        ),
     )
 
 

@@ -10,7 +10,9 @@ Some tool results provide a summary labeled `lossy` plus a `cache_id` for the co
   rows from the preview.
 - A summary with `row_count`, `columns` and `sample_rows` is a dataset profile. Narrate only numbers present in it
   (counts, min/max/sum, peak rows). State the period it covers from `covered_range` (else `time_range`) and never
-  claim a wider span. Never present a period listed in `partial_periods` as a low, peak or trend.
+  claim a wider span. When `requested_range` is wider than `covered_range`, say plainly that the data covers only
+  the covered span, and never describe it as the requested one. Never present a period listed in
+  `partial_periods` as a low, peak or trend.
 - For cached tool responses, call `get_cached_result` only when the response labels `summary_completeness` as `lossy`, the requested answer requires information missing from the summary, and the tool is available in the current catalog. Avoid fetching a cached tool result solely because a `cache_id` exists.
 - When calling it, prefer the tool's `cr_...` or `art_...` id over a raw `call_...` id and wait for the source tool to return before fetching. Otherwise state that unpreviewed rows were not inspected.
 - Cache refs expire; use recent refs from the current conversation and refresh old data at its source.

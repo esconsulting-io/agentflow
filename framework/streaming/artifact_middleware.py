@@ -32,7 +32,12 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-from framework.artifacts.data_views import VIEW_COMPONENTS, parse_view_attributes, validate_view_spec
+from framework.artifacts.data_views import (
+    VIEW_COMPONENTS,
+    parse_view_attributes,
+    validate_inline_view,
+    validate_view_spec,
+)
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.markers import (
     ARTIFACT_ID_PATTERN,
@@ -250,9 +255,13 @@ _INLINE_VIEW_DATA_SOURCES: dict[str, tuple[frozenset[str], ...]] = {
 }
 
 
+def _tag_attribute_names(view: str, tag: str) -> set[str]:
+    return {match.group(1) for match in _REF_ATTRIBUTE.finditer(tag[len(view) + 1 :])}
+
+
 def _inline_view_data_source_issue(view: str, tag: str) -> str | None:
     """Explain why a complete view tag has no usable data source, or ``None`` when it has one."""
-    names = {match.group(1) for match in _REF_ATTRIBUTE.finditer(tag[len(view) + 1 :])}
+    names = _tag_attribute_names(view, tag)
     if "ref" in names:
         return None
     if any(source <= names for source in _INLINE_VIEW_DATA_SOURCES[view]):
@@ -1326,6 +1335,15 @@ class ArtifactMiddleware:
             return before + self._fail_unbuffered_opener(tag_name, issue)
         if self.expand_cache_refs and tag_name in VIEW_COMPONENTS:
             issue = _inline_view_data_source_issue(tag_name, tag)
+            if (
+                issue is None
+                and _tag_attribute_names(tag_name, tag) >= {"rows"}
+                and "ref" not in _tag_attribute_names(tag_name, tag)
+            ):
+                try:
+                    validate_inline_view(tag_name, tag[len(tag_name) + 1 : -2])
+                except ValueError as exc:
+                    issue = str(exc)
             if issue is not None:
                 return before + self._fail_unbuffered_opener(tag_name, issue)
         self.buffer = self.buffer[end + 1 :]

@@ -33,8 +33,8 @@ _ATTRIBUTES: dict[str, set[str]] = {
     "Table": {"id", "columns", "rows", "row_key", "caption", "sortable", "searchable"},
     "Link": {"id", "label", "href"},
     "Accordion": {"id", "title", "open"},
-    "BarChart": {"id", "title", "rows", "series", "label_key", "stacked"},
-    "LineChart": {"id", "title", "rows", "series", "label_key"},
+    "BarChart": {"id", "title", "rows", "series", "label_key", "stacked", "group_key", "horizontal"},
+    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key"},
     "ScatterChart": {
         "id",
         "title",
@@ -696,11 +696,27 @@ def _validate_chart_series(
     if group_key is not None and group_key == size_key:
         raise ValueError(f"{name} group_key and size_key must be distinct")
     groups: set[str] = set()
+    # Line and bar charts draw one point per label (per group with group_key), so a repeated
+    # label would silently zigzag one series; reject it and point at group_key.
+    categorical = name in {"LineChart", "BarChart"}
+    seen_labels: set[tuple[str | None, JsonValue]] = set()
     for row in _record_rows(resolve_component_value(attributes["rows"], data), name):
+        group: str | None = None
         if group_key is not None:
-            groups.add(_string(row.get(group_key), f"{name} group value"))
+            group = _string(row.get(group_key), f"{name} group value")
+            groups.add(group)
             if len(groups) > 8:
                 raise ValueError(f"{name} cannot contain more than 8 groups")
+        if categorical and label_key in row:
+            identity = (group, row[label_key])
+            if identity in seen_labels:
+                if group_key is None:
+                    raise ValueError(
+                        f"{name} has repeated {label_key} value {row[label_key]!r}. Long-format rows need "
+                        "group_key naming the column that splits them into series (at most 8 groups, one series)."
+                    )
+                raise ValueError(f"{name} repeats {label_key} value {row[label_key]!r} within group {group!r}")
+            seen_labels.add(identity)
         if size_key is not None and _number(row.get(size_key), f"{name} bubble size") <= 0:
             raise ValueError(f"{name} bubble size must be positive")
         if label_key not in row:
@@ -940,10 +956,12 @@ def validate_component_values(
     elif name in {"BarChart", "LineChart", "ScatterChart", "BubbleChart", "HeatmapChart"} and "series" in attributes:
         if attributes.get("stacked", "false") not in {"true", "false"}:
             raise ValueError("BarChart.stacked must be true or false")
+        if attributes.get("horizontal", "false") not in {"true", "false"}:
+            raise ValueError("BarChart.horizontal must be true or false")
         _validate_chart_series(name, attributes, data, null_series_gaps=null_series_gaps and name != "HeatmapChart")
     elif name in {"BarChart", "LineChart", "DonutChart"}:
-        if {"label_key", "stacked"} & attributes.keys():
-            raise ValueError(f"{name} label_key and stacked require series metadata")
+        if {"label_key", "stacked", "group_key", "horizontal"} & attributes.keys():
+            raise ValueError(f"{name} label_key, stacked, group_key and horizontal require series metadata")
         rows = _numeric_rows(resolve_component_value(attributes["rows"], data), name)
         if name == "DonutChart":
             values = [value for _, value in rows]

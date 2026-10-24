@@ -751,7 +751,7 @@ async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness)
         return "Ready to chart.", None
 
     await harness.turn(conversation_id, "Make me a stacked bar chart.", load, answer)
-    assert "# Rich UI tags" in loaded[0]
+    assert "# Rich UI: advanced options" in loaded[0]
 
     response = await harness.client.get("/api/v1/skills")
     assert response.status_code == 200, response.text
@@ -828,16 +828,18 @@ async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes
         "Plot weekly sales.",
         fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
         emit(
-            lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />'
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" orientation="vertical" {SERIES_REVENUE} />'
+            )
         ),
         capture(
             emit(lambda cache_id: f'<bar_chart ref="{cache_id}" rows=\'[]\' label_key="period" {SERIES_REVENUE} />')
         ),
         capture(emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
     )
-    assert "<line_chart> does not support group_key" in feedback[0]
-    assert "label_key, series" in feedback[0]
-    assert "Remove rows/data" in feedback[1] and "label_key, series, stacked" in feedback[1]
+    assert "<line_chart> does not support orientation" in feedback[0]
+    assert "group_key, label_key, series" in feedback[0]
+    assert "Remove rows/data" in feedback[1] and "group_key, horizontal, label_key, series, stacked" in feedback[1]
     (tag,) = view_tags(await agent_text(conversation_id))
     assert tag.startswith("<bar_chart")
 
@@ -873,3 +875,151 @@ async def test_ui_core_renders_for_direct_chat_and_not_for_delegated_agents(harn
     assert "Data: every chart, table, and metric takes exactly one source" in seen["direct"]
     assert seen["delegated"] != seen["direct"] and "<execution_protocol>" in seen["delegated"]
     assert "<ui_core>" not in seen["delegated"]
+
+
+# ---------------------------------------------------------------------------
+# Run 2: group_key, duplicate labels, horizontal bars, requested range, final repair, partial periods
+# ---------------------------------------------------------------------------
+
+
+def _feedbacks(messages: list[dict[str, Any]]) -> list[str]:
+    return [str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))]
+
+
+async def test_group_key_splits_long_rows_on_line_and_bar_for_ref_and_inline(harness):
+    conversation_id = await harness.new_conversation()
+    inline_rows = html.escape(
+        json.dumps(
+            [
+                {"month": "Jan", "team": "A", "deals": 3},
+                {"month": "Jan", "team": "B", "deals": 5},
+                {"month": "Feb", "team": "A", "deals": 4},
+                {"month": "Feb", "team": "B", "deals": 6},
+            ]
+        ),
+        quote=False,
+    ).replace("'", "&apos;")
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+    tags: list[str] = []
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+                f'<bar_chart ref="{cache_id}" label_key="period" group_key="region" stacked="true" {SERIES_REVENUE} />',
+                f'<line_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+                f'<bar_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue by region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    for tag in tags:
+        assert tag in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+async def test_repeated_labels_without_group_key_are_rejected_with_a_group_key_hint(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return (
+            f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+            None,
+        )
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue by region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        repair,
+    )
+    assert "repeated period value" in feedback[0] and "group_key" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert 'group_key="region"' in tag
+
+
+async def test_horizontal_is_a_bar_chart_option_only(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    bar = ""
+
+    def repair(messages):
+        nonlocal bar
+        feedback.extend(_feedbacks(messages))
+        bar = f'<bar_chart ref="{latest_cache_id(messages)}" label_key="region" horizontal="true" {SERIES_REVENUE} />'
+        return bar, None
+
+    await harness.turn(
+        conversation_id,
+        "Compare regions horizontally.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="region" horizontal="true" {SERIES_REVENUE} />'),
+        repair,
+    )
+    assert "<line_chart> does not support horizontal" in feedback[0]
+    assert view_tags(await agent_text(conversation_id)) == [bar]
+
+
+async def test_profile_states_requested_and_covered_range_and_endpoint_lists_partial_periods(harness):
+    conversation_id = await harness.new_conversation()
+    profiles: list[dict[str, Any]] = []
+
+    def chart(messages):
+        profiles.append(json.loads(tool_messages(messages)[-1])["summary"])
+        return f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />', None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales from March 2025.",
+        fetch("get_sales_timeseries", grain="week", start="2025-03-05", end="2025-12-31"),
+        chart,
+    )
+    assert profiles[0]["requested_range"] == {"start": "2025-03-05", "end": "2025-12-31"}
+    assert profiles[0]["covered_range"] == {"start": "2025-03-03", "end": "2025-12-31"}
+    weekly = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert weekly["partial_periods"] == {"column": "period", "values": ["2025-12-29"]}
+
+    await harness.turn(
+        conversation_id,
+        "And the orders?",
+        fetch("get_sales_orders", start="2025-12-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<table ref="{cache_id}" />'),
+    )
+    orders = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert orders["partial_periods"] is None
+
+
+async def test_last_repair_attempt_asks_for_an_explanation_and_the_turn_ends_with_it(harness):
+    conversation_id = await harness.new_conversation()
+    final_instruction: list[str] = []
+    impossible = 'series=\'[{"key":"region","label":"Region"}]\''
+    explanation = "I couldn't draw that bubble chart: region is text, so it cannot be a numeric series."
+
+    def explain(messages):
+        final_instruction.append(json.dumps(messages[-2:]))
+        return explanation, None
+
+    response = await harness.turn(
+        conversation_id,
+        "Bubble chart of region against revenue.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
+        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
+        explain,
+    )
+    assert "This is your last attempt" in final_instruction[0]
+    assert "explain why it could not be drawn" in final_instruction[0]
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and view_tags(persisted) == []
+    assert "couldn't create a valid result" not in json.dumps(response)

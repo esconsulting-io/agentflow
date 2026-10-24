@@ -36,13 +36,31 @@ VIEW_COMPONENTS: dict[str, str] = {
     "table": "Table",
     "metric": "Metric",
 }
-BOOLEAN_SPEC_KEYS = frozenset({"stacked", "show_values", "sortable", "searchable"})
+BOOLEAN_SPEC_KEYS = frozenset({"stacked", "horizontal", "show_values", "sortable", "searchable"})
 JSON_SPEC_KEYS = frozenset({"series", "columns"})
 # Data-source and identity attributes never belong in the presentation spec.
 RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
 _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
 # Charts whose shared renderers draw null series values as gaps; donut, heatmap and metric reject nulls.
 _NULL_GAP_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
+
+
+def validate_inline_view(view: str, attribute_text: str) -> None:
+    """Validate a view tag that carries its own JSON ``rows`` with the same contracts as a ref-bound view.
+
+    The rows are checked against columns read from the rows themselves (no declared type families),
+    so encodings, label rules, groups, nulls and row limits match the ref-bound path exactly.
+    """
+    attributes = _tag_attributes(attribute_text)
+    try:
+        rows = json.loads(attributes.pop("rows"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"rows must be a complete JSON array: {exc.msg}") from exc
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("rows must be a JSON array of objects")
+    names = list(dict.fromkeys(key for row in rows for key in row))
+    title, spec = _typed_spec(attributes)
+    validate_view_spec(view, title, spec, rows, [DatasetColumn(name=name, type_family=None) for name in names])
 
 
 def view_attribute_names(view: str) -> frozenset[str]:
@@ -56,13 +74,7 @@ def view_attribute_names(view: str) -> frozenset[str]:
 _ATTRIBUTE = re.compile(r"""\s+([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
-def parse_view_attributes(view: str, attribute_text: str) -> tuple[str | None, dict[str, JsonValue]]:
-    """Parse a view tag's attributes into ``(title, spec)``; reject anything malformed.
-
-    JSON-valued attributes (``series``, ``columns``) become arrays and boolean
-    attributes become booleans so the persisted spec is typed; every other
-    value stays a string. ``ref`` is consumed by the caller and never appears.
-    """
+def _tag_attributes(attribute_text: str) -> dict[str, str]:
     attributes: dict[str, str] = {}
     cursor = 0
     for match in _ATTRIBUTE.finditer(attribute_text):
@@ -76,11 +88,26 @@ def parse_view_attributes(view: str, attribute_text: str) -> tuple[str | None, d
         cursor = match.end()
     if attribute_text[cursor:].strip():
         raise ValueError(f"Malformed view tag attributes near {attribute_text[cursor:]!r}")
+    return attributes
+
+
+def parse_view_attributes(view: str, attribute_text: str) -> tuple[str | None, dict[str, JsonValue]]:
+    """Parse a ref-bound view tag's attributes (``ref`` excluded) into ``(title, spec)``; reject anything malformed.
+
+    JSON-valued attributes (``series``, ``columns``) become arrays and boolean
+    attributes become booleans so the spec is typed; every other value stays a string.
+    """
+    attributes = _tag_attributes(attribute_text)
     if "rows" in attributes or "data" in attributes:
         raise ValueError(
             "Remove rows/data: a tag with ref takes every row from the dataset. Use exactly one data source. "
             f"Valid attributes for <{view}> are ref, title, {', '.join(sorted(view_attribute_names(view)))}."
         )
+    return _typed_spec(attributes)
+
+
+def _typed_spec(attributes: dict[str, str]) -> tuple[str | None, dict[str, JsonValue]]:
+    attributes = dict(attributes)
     title = attributes.pop("title", None)
     spec: dict[str, JsonValue] = {}
     for name, value in attributes.items():
@@ -191,6 +218,7 @@ __all__ = [
     "JSON_SPEC_KEYS",
     "VIEW_COMPONENTS",
     "parse_view_attributes",
+    "validate_inline_view",
     "view_attribute_names",
     "validate_view_spec",
 ]

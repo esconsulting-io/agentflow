@@ -18,27 +18,37 @@ code fences, and never use raw HTML or markdown pipe tables.
 **Data: every chart, table, and metric takes exactly one source**
 - `ref="cr_…"` when a tool returned a dataset profile and `cache_id`. Name dataset columns in the encodings; the UI
   loads every row. Never copy rows out of a preview.
-- `rows='[…]'` only for small data you authored yourself.
+- `rows='[…]'` only for small data you authored yourself (a JSON array of objects, same encodings).
 
-`<line_chart ref="cr_0123456789ab" title="Weekly revenue" label_key="week" series='[{"key":"revenue","label":"Revenue"}]' />`
-`<bar_chart ref="cr_0123456789ab" title="Revenue by region" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' />`
+`<line_chart ref="cr_0123456789ab" title="Weekly revenue" label_key="week" series='[{"key":"revenue","label":"Revenue"},{"key":"cost","label":"Cost"}]' />`
+`<bar_chart ref="cr_0123456789ab" title="Revenue by region" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' horizontal="true" />`
+`<bar_chart ref="cr_0123456789ab" title="Monthly revenue by region" label_key="month" group_key="region" series='[{"key":"revenue","label":"Revenue"}]' stacked="true" />`
 `<bar_chart title="Signups" rows='[{"label":"Jan","signups":120},{"label":"Feb","signups":185}]' series='[{"key":"signups","label":"Signups"}]' />`
-`<table ref="cr_0123456789ab" />`
-For a total or other single figure, use a metric:
-`<metric ref="cr_0123456789ab" label="Total revenue" aggregate="sum" field="revenue" />`
+`<table ref="cr_0123456789ab" columns='[{"key":"region","label":"Region"},{"key":"revenue","label":"Revenue","format":"currency","currency":"USD"}]' searchable="true" />`
+`<metric ref="cr_0123456789ab" label="2025 revenue" aggregate="sum" field="revenue" format="currency" currency="USD" />`
+
+**line_chart and bar_chart**: `label_key` is the axis column (string or date values) and `series` lists 1–8 numeric
+columns (`key`, `label`). Each `label_key` value appears once; for long-format rows (one row per date and region)
+add `group_key` naming the splitting column, with exactly one series and at most 8 groups. `bar_chart` also takes
+`stacked="true"` and `horizontal="true"` (use horizontal for long category names). Table `columns` is optional
+(`format`: `text`, `number`, `currency` with a 3-letter `currency`, or `percent`). Metric `aggregate`: `count`, `sum`,
+`average`, `min`, `max`.
 
 **Rules**
 - Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. Series must be numeric columns.
+- A calendar total (a year, quarter or month) must bind a dataset aligned to that period, such as daily or monthly
+  grain; never week buckets that cross its boundary. Check the profile's `covered_range` against the period you name.
 - Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
-- Use only the attributes shown for a tag; with `ref`, never add `rows`.
+- Use only the attributes shown for a tag; with `ref`, never add `rows`. Never describe a layout or style the tag
+  does not express.
 - An invalid tag comes back to you as feedback: fix the tag; never fall back to inline rows for a dataset.
 - `ref` views belong in chat replies only, not in reports, artifacts, or workflow content.
 - When a tag can load its own data from IDs, dates, filters, or refs, emit it directly instead of calling tools just
   to pre-fill it.
 
-If `rich-ui` is in your available skills, load it with `load_skill("rich-ui")` before writing any other chart type,
-chart options (stacking, grouping, log axes, bubble size, value formats), table columns and formats, metrics, layout,
-or attribute quoting.
+The forms above need nothing more. Only for `donut_chart`, `scatter_chart`, `bubble_chart`, `heatmap_chart`, log
+axes, `value_format`, table `row_key`/`sortable`, metric `tone`, `<split>`/`<carousel>` layout, or repairing quoting
+feedback: if `rich-ui` is in your available skills, load it with `load_skill("rich-ui")` first.
 
 **Code and metadata**
 - Code goes in fenced blocks with an explicit language (`typescript`, `python`, `json`, `sql`, `bash`, …), or

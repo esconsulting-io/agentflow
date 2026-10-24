@@ -547,6 +547,14 @@ def _response_format_validation_error_event(
     )
 
 
+# Appended to the last allowed repair: a turn must end with an explanation, not a generic failure.
+_FINAL_GENERATION_REPAIR_INSTRUCTION = (
+    " This is your last attempt. If the feedback shows the requested view, tag or artifact cannot be made "
+    "valid, do not emit it again: answer the user in prose without it and briefly explain why it could not "
+    "be drawn."
+)
+
+
 def _generated_content_validation_error_event(context: ExecutionContext) -> Event:
     return Event.error(
         call_id=context.call_id,
@@ -4968,6 +4976,7 @@ class Agent(PromptMixin, Executable):
                 _active_turn_system_message(
                     "The previous generated artifact failed validation. Correct it using the "
                     "private feedback below before presenting a result."
+                    + (_FINAL_GENERATION_REPAIR_INSTRUCTION if not ts.generation_repairs_remaining else "")
                 )
             )
             context.conversation_history.append(

@@ -41,7 +41,14 @@ GroupBy = Literal["none", "region", "region_columns"]
 TIMESERIES_TOOL_NAME = "get_sales_timeseries"
 ORDERS_TOOL_NAME = "get_sales_orders"
 SALES_FIXTURE_TOOL_NAMES = frozenset({TIMESERIES_TOOL_NAME, ORDERS_TOOL_NAME})
-SALES_PERIODS = DatasetPeriods(start_key="start", end_key="end", partial_periods_key="partial_periods")
+SALES_PERIODS = DatasetPeriods(
+    column="period",
+    start_key="start",
+    end_key="end",
+    partial_periods_key="partial_periods",
+    requested_start_key="requested_start",
+    requested_end_key="requested_end",
+)
 
 
 def _days() -> list[date]:
@@ -163,6 +170,8 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
         "group_by": group_by,
         "start": first.isoformat(),
         "end": last.isoformat(),
+        "requested_start": requested_first.isoformat(),
+        "requested_end": requested_last.isoformat(),
         "partial_periods": sorted(set(partial_periods)),
     }
 
@@ -296,6 +305,7 @@ def _register_fixture_tool(func: Callable[..., Any], label: str, *, periods: Dat
         ttl_seconds=AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS,
         items_key="rows",
         dataset_columns_key="columns",
+        dataset_periods=periods,
     )
 
 

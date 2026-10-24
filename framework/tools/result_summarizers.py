@@ -202,6 +202,7 @@ class _CacheConfig(NamedTuple):
     summary_completeness: Literal["complete", "lossy"] = "lossy"
     columns_key: str | None = None
     truncated_key: str | None = None
+    periods: DatasetPeriods | None = None
     declared_in: str | None = None
 
 
@@ -211,6 +212,7 @@ class DatasetDeclaration(NamedTuple):
     items_key: str
     columns_key: str
     truncated_key: str | None
+    periods: DatasetPeriods | None
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
@@ -264,6 +266,7 @@ def register_cached_tool(
     summary_completeness: Literal["complete", "lossy"] = "lossy",
     dataset_columns_key: str | None = None,
     dataset_truncated_key: str | None = None,
+    dataset_periods: DatasetPeriods | None = None,
 ) -> None:
     """Wire a tool into the result-cache registry.
 
@@ -277,7 +280,8 @@ def register_cached_tool(
     key. Only declared datasets can back ``ref="cr_…"`` charts, tables and metrics;
     the result is validated against that schema before it is cached.
     ``dataset_truncated_key`` names the boolean the tool itself sets when it
-    truncated the rows it returned.
+    truncated the rows it returned. ``dataset_periods`` declares period-grained rows and where the
+    tool reports covered, requested and partial periods.
 
     The registering module is recorded: an ``@artifact`` type in the same
     ``ARTIFACT.py`` accepts ``ref="cr_…"`` only from the tools registered
@@ -288,8 +292,8 @@ def register_cached_tool(
     """
     if dataset_columns_key is not None and not items_key:
         raise ValueError("dataset_columns_key requires the dataset rows items_key")
-    if dataset_truncated_key is not None and dataset_columns_key is None:
-        raise ValueError("dataset_truncated_key requires dataset_columns_key")
+    if (dataset_truncated_key is not None or dataset_periods is not None) and dataset_columns_key is None:
+        raise ValueError("dataset_truncated_key and dataset_periods require dataset_columns_key")
     if minimum_items is not None and (type(minimum_items) is not int or minimum_items < 1):
         raise ValueError("minimum_items must be a positive integer when provided")
     if tool_name in _REGISTRY:
@@ -306,6 +310,7 @@ def register_cached_tool(
         summary_completeness=summary_completeness,
         columns_key=dataset_columns_key,
         truncated_key=dataset_truncated_key,
+        periods=dataset_periods,
     )
     _apply_cached_result_description_hint_to_registered_tool(tool_name)
 
@@ -322,7 +327,7 @@ def dataset_declaration(tool_name: str) -> DatasetDeclaration | None:
     config = _REGISTRY.get(tool_name)
     if config is None or config.columns_key is None:
         return None
-    return DatasetDeclaration(config.items_key, config.columns_key, config.truncated_key)
+    return DatasetDeclaration(config.items_key, config.columns_key, config.truncated_key, config.periods)
 
 
 def _register_cached_result_description_hook() -> None:

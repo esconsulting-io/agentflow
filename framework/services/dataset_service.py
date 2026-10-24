@@ -17,7 +17,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
-from framework.tools.datasets import Dataset, DatasetContractError, parse_dataset
+from framework.tools.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
 from framework.tools.result_cache import get_result_cache
 from framework.tools.result_summarizers import dataset_declaration
 
@@ -44,6 +44,12 @@ class DatasetNotDeclaredError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class PartialPeriods:
+    column: str
+    values: list[str]
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedDataset:
     cache_id: str
     tool_name: str
@@ -51,6 +57,8 @@ class ResolvedDataset:
     created_at: datetime
     dataset: Dataset
     truncated: bool
+    # Period labels (in ``column``) the source tool reports as partial; None when it declares no periods.
+    partial_periods: PartialPeriods | None
 
 
 async def _durable_source(conversation_id: str, cache_id: str) -> tuple[Any, str, str, datetime] | None:
@@ -85,6 +93,11 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
         truncated = output.get(declaration.truncated_key) if isinstance(output, dict) else None
         if not isinstance(truncated, bool):
             raise DatasetContractError(f"Dataset {declaration.truncated_key!r} must be a boolean")
+    partial_periods = (
+        PartialPeriods(column=declaration.periods.column, values=partial_period_labels(output, declaration.periods))
+        if declaration.periods is not None
+        else None
+    )
     return ResolvedDataset(
         cache_id=cache_id,
         tool_name=tool_name,
@@ -92,7 +105,8 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
         created_at=created_at.astimezone(timezone.utc),
         dataset=parse_dataset(output, items_key=declaration.items_key, columns_key=declaration.columns_key),
         truncated=truncated,
+        partial_periods=partial_periods,
     )
 
 
-__all__ = ["DatasetNotDeclaredError", "ResolvedDataset", "resolve_dataset"]
+__all__ = ["DatasetNotDeclaredError", "PartialPeriods", "ResolvedDataset", "resolve_dataset"]
