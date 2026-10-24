@@ -17,7 +17,18 @@ _MAIN_HEAD = "0260_prompt_block_owner_scope"
 _MERGE_HEAD = "0261_perf_catalog_merge"
 
 
-@pytest.mark.parametrize("installed", [(), (_CATALOG_HEAD,), (_MAIN_HEAD,), (_CATALOG_HEAD, _MAIN_HEAD)])
+@pytest.mark.parametrize(
+    "installed",
+    [
+        (),
+        (_CATALOG_HEAD,),
+        (_MAIN_HEAD,),
+        (_CATALOG_HEAD, _MAIN_HEAD),
+        ("0262_restore_main_authoring",),
+        ("0262_agent_default_turns_25",),
+        ("0262_restore_main_authoring", "0262_agent_default_turns_25"),
+    ],
+)
 def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: tuple[str, ...]) -> None:
     admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
     name = f"perf_merge_{uuid4().hex}"
@@ -65,16 +76,17 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
                 initial_lease = connection.execute(sa.text("SELECT * FROM conversation_root_turn_leases")).one()
                 if _CATALOG_HEAD in installed:
                     initial_catalog = connection.execute(sa.text("SELECT * FROM system_catalog_state")).one()
-        command.upgrade(config, _MERGE_HEAD)
-        command.upgrade(config, _MERGE_HEAD)
-        assert set(ScriptDirectory.from_config(config).get_revision(_MERGE_HEAD).down_revision) == {
-            _CATALOG_HEAD,
-            _MAIN_HEAD,
-        }
+        command.upgrade(config, "head")
+        command.upgrade(config, "head")
+        script = ScriptDirectory.from_config(config)
+        heads = script.get_heads()
+        assert len(heads) == 1
+        merge = script.get_revision(_MERGE_HEAD)
+        assert merge is not None
+        assert set(merge.down_revision) == {_CATALOG_HEAD, _MAIN_HEAD}
+        assert _MERGE_HEAD in {revision.revision for revision in script.walk_revisions()}
         with engine.connect() as connection:
-            assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalars().all() == [
-                _MERGE_HEAD
-            ]
+            assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalars().all() == heads
             assert (
                 connection.execute(sa.text("SELECT to_regclass('funder_enrollment_requests')")).scalar_one()
                 == "funder_enrollment_requests"

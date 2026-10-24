@@ -1216,6 +1216,7 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
     assert created.llm_config == DEFAULT_AGENT_LLM_CONFIG
+    assert created.max_turns == 25
     assert fake_database.replaced_tool_assignments == [(created.id, [kept_tool_id, new_tool_id])]
     assert fake_database.tool_approval_overrides == {kept_tool_id: True}
     assert "parent_agent_id" not in created.metadata
