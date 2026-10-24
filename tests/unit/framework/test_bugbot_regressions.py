@@ -534,6 +534,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         config=SimpleNamespace(
             llm_config={"model": "gpt-5.4", "temperature": 0.1},
             memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
             custom_instructions=None,
             additional_context=None,
             max_turns=10,
