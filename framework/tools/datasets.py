@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NamedTuple, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -41,6 +41,18 @@ class Dataset:
     @property
     def column_names(self) -> list[str]:
         return [column.name for column in self.columns]
+
+
+class DatasetPeriods(NamedTuple):
+    """Declares that a dataset's rows are time periods, and where the tool reports their coverage.
+
+    ``start_key`` / ``end_key`` name the first and last dates the rows actually cover;
+    ``partial_periods_key`` names the list of period labels the tool reports as not fully covered.
+    """
+
+    start_key: str
+    end_key: str
+    partial_periods_key: str
 
 
 class DatasetContractError(ValueError):
@@ -139,6 +151,18 @@ def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[s
     return profile
 
 
+def period_coverage(result: Any, periods: DatasetPeriods) -> dict[str, Any]:
+    """The covered date range and partial periods a period-grained tool reports, validated exactly."""
+    start = _resolve_path(result, periods.start_key)
+    end = _resolve_path(result, periods.end_key)
+    partial = _resolve_path(result, periods.partial_periods_key)
+    if not isinstance(start, str) or not isinstance(end, str):
+        raise DatasetContractError("Dataset coverage start and end must be strings")
+    if not isinstance(partial, list) or not all(isinstance(label, str) for label in partial):
+        raise DatasetContractError(f"Dataset {periods.partial_periods_key!r} must be a list of period labels")
+    return {"covered_range": {"start": start, "end": end}, "partial_periods": partial}
+
+
 def profile_dataset(dataset: Dataset) -> dict[str, Any]:
     """Bounded model-facing profile: counts, per-column statistics, time range and samples."""
     columns = [_column_profile(column, dataset.rows) for column in dataset.columns]
@@ -161,6 +185,8 @@ __all__ = [
     "Dataset",
     "DatasetColumn",
     "DatasetContractError",
+    "DatasetPeriods",
+    "period_coverage",
     "parse_dataset",
     "profile_dataset",
 ]

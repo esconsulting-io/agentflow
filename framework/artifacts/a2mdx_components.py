@@ -18,7 +18,7 @@ from framework.attachments.policy import validate_attachment_file_id
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
-_ATTRIBUTES = {
+_ATTRIBUTES: dict[str, set[str]] = {
     "Audio": {"id", "label", "file"},
     "Video": {"id", "label", "file", "captions"},
     "Document": {"id", "label", "file"},
@@ -88,6 +88,9 @@ _ATTRIBUTES = {
         "category_label",
     },
 }
+
+# Public read-only view of each component's accepted attributes.
+COMPONENT_ATTRIBUTES: dict[str, frozenset[str]] = {name: frozenset(names) for name, names in _ATTRIBUTES.items()}
 
 
 def resolve_component_value(value: str, data: dict[str, JsonValue]) -> JsonValue:

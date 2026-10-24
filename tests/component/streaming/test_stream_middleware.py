@@ -13,6 +13,7 @@ Tests cover:
 """
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 import random
@@ -43,6 +44,7 @@ from framework.streaming.artifact_parsers import (
     get_all_buffered_tags,
     invalidate_artifact_type_caches,
 )
+from framework.tools.result_cache import CachedResultSource
 
 # Mark all tests in this module
 pytestmark = [
@@ -52,6 +54,24 @@ pytestmark = [
 
 # Model deltas for `` ref="cr_123456abcdef" />\n\nDone.`` exactly as tiktoken
 # o200k_base and cl100k_base tokenize it: a cache-ref tag never arrives whole.
+
+
+@pytest.fixture(autouse=True)
+def _artifacts_accept_fixture_tool(monkeypatch):
+    # The source-tool contract (an artifact accepts only tools registered in its own ARTIFACT.py)
+    # is proven against real registrations in tests/integration/test_data_bound_views.py.
+    monkeypatch.setattr(
+        ArtifactMiddleware, "_cache_ref_source_tools", staticmethod(lambda _artifact_type: frozenset({"fixture_tool"}))
+    )
+
+
+def _cached_source(data):
+    """A live cache row produced by the tool registered beside the artifact under test."""
+    return CachedResultSource(
+        data=data, tool_name="fixture_tool", tool_call_id="call_fixture", cached_at=datetime.now(timezone.utc)
+    )
+
+
 _CACHE_REF_TOKENS = [" ref", '="', "cr", "_", "123", "456", "abcdef", '"', " />\n\n", "Done", "."]
 
 
@@ -321,7 +341,7 @@ class TestMiddlewareBasics:
         try:
 
             class FailCache:
-                async def get(self, *_args, **_kwargs):
+                async def get_source(self, *_args, **_kwargs):
                     raise AssertionError("cache should not be fetched for disallowed artifact cache refs")
 
             monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FailCache())
@@ -1137,10 +1157,10 @@ class TestStreamingArtifacts:
         updated: list[dict] = []
 
         class _Cache:
-            async def get(self, conversation_id: str, cache_id: str):
+            async def get_source(self, conversation_id: str, cache_id: str):
                 assert conversation_id == "conv_test_123"
                 assert cache_id == "cr_123456abcdef"
-                return {"content": "# Cached report"}
+                return _cached_source({"content": "# Cached report"})
 
         async def fake_create_artifact(**kwargs):
             initialized.append(kwargs)
@@ -1199,10 +1219,10 @@ class TestStreamingArtifacts:
             return {"normalized": data["raw"]}
 
         class _Cache:
-            async def get(self, conversation_id: str, cache_id: str):
+            async def get_source(self, conversation_id: str, cache_id: str):
                 assert conversation_id == "conv_test_123"
                 assert cache_id == "cr_123456abcdef"
-                return {"raw": "value"}
+                return _cached_source({"raw": "value"})
 
         _register_test_artifact(
             "normalized_cache",
@@ -1236,10 +1256,10 @@ class TestStreamingArtifacts:
         )
 
         class _Cache:
-            async def get(self, conversation_id: str, cache_id: str):
+            async def get_source(self, conversation_id: str, cache_id: str):
                 assert conversation_id == "conv_test_123"
                 assert cache_id == "cr_123456abcdef"
-                return {"content": "# Updated cached report"}
+                return _cached_source({"content": "# Updated cached report"})
 
         async def fake_get_artifact(artifact_id: str):
             assert artifact_id == "art_cache_report_123"
@@ -1320,7 +1340,7 @@ class TestStreamingArtifacts:
         )
 
         class _Cache:
-            async def get(self, *_args, **_kwargs):
+            async def get_source(self, *_args, **_kwargs):
                 raise AssertionError("cache should not be queried")
 
         monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
@@ -1332,7 +1352,7 @@ class TestStreamingArtifacts:
     @pytest.mark.asyncio
     async def test_malformed_cache_ref_tag_is_dropped_without_lookup(self, middleware, monkeypatch):
         class _Cache:
-            async def get(self, *_args, **_kwargs):
+            async def get_source(self, *_args, **_kwargs):
                 raise AssertionError("cache should not be queried")
 
         monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
@@ -1385,7 +1405,7 @@ class TestStreamingArtifacts:
         result = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
 
         assert result == "Trend:\n\n"
-        assert f"The <{tag}> view could not be rendered" in middleware.generation_feedback
+        assert f"The <{tag}> tag could not be rendered" in middleware.generation_feedback
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1398,8 +1418,8 @@ class TestStreamingArtifacts:
     )
     async def test_sparkline_cache_ref_expands_across_real_token_boundaries(self, middleware, monkeypatch, chunks):
         class _Cache:
-            async def get(self, *_args, **_kwargs):
-                return {"values": [10, 20]}
+            async def get_source(self, *_args, **_kwargs):
+                return _cached_source({"values": [10, 20]})
 
         monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
         expanded = '<sparkline>{"values": [10, 20]}</sparkline>'
@@ -2227,8 +2247,8 @@ class TestUnbufferedStreamingTags:
     @pytest.mark.asyncio
     async def test_extension_unbuffered_tag_cache_ref_expands_when_split(self, middleware, monkeypatch):
         class _Cache:
-            async def get(self, *_args, **_kwargs):
-                return {"items": [{"id": "item_1"}]}
+            async def get_source(self, *_args, **_kwargs):
+                return _cached_source({"items": [{"id": "item_1"}]})
 
         monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
         snapshot = extension_contribution_registry.snapshot()

@@ -5,9 +5,12 @@ description: Cached tool result handling and cache-ref passthrough
 **Cached Tool Results:**
 Some tool results provide a summary labeled `lossy` plus a `cache_id` for the complete data.
 
-- For display, pass the `cache_id` through the matching artifact/UI tag's `ref`; do not reconstruct rows from the preview.
+- For display, bind the `cache_id` with `ref` on a chart, table or metric tag, or on an artifact tag whose
+  instructions name this tool. `<artifact ref>` takes only `art_...` ids, never a `cr_...` id. Do not reconstruct
+  rows from the preview.
 - A summary with `row_count`, `columns` and `sample_rows` is a dataset profile. Narrate only numbers present in it
-  (counts, min/max/sum, peak rows, time range).
+  (counts, min/max/sum, peak rows). State the period it covers from `covered_range` (else `time_range`) and never
+  claim a wider span. Never present a period listed in `partial_periods` as a low, peak or trend.
 - For cached tool responses, call `get_cached_result` only when the response labels `summary_completeness` as `lossy`, the requested answer requires information missing from the summary, and the tool is available in the current catalog. Avoid fetching a cached tool result solely because a `cache_id` exists.
 - When calling it, prefer the tool's `cr_...` or `art_...` id over a raw `call_...` id and wait for the source tool to return before fetching. Otherwise state that unpreviewed rows were not inspected.
 - Cache refs expire; use recent refs from the current conversation and refresh old data at its source.
@@ -21,7 +24,7 @@ Do not ask the user to paste content that this tool can retrieve. If it is unava
 specific limitation and follow the error's recovery guidance; do not invent content or repeatedly retry a
 non-retryable error.
 
-For retrieval-only tasks delegated to you, return a concise semantic summary, any preview rows the parent requested, and end with `Cache reference: <exact cache_id>`. Do not return only the ID or include cache metadata such as sizes or truncation flags. If no `cache_id` is provided, return the raw result unchanged.
+When you are delegated a task and a tool returned a `cache_id`, return a concise semantic summary, any preview rows the parent requested, and always end with `Cache reference: <exact cache_id>` so the parent can display the data. Do not return only the ID or include cache metadata such as sizes or truncation flags. If no `cache_id` is provided, return the raw result unchanged.
 
 If a `cache_error` indicates that the result exceeded cache capacity, report its bounded summary and suggest a narrower query without claiming completeness. For answers spanning multiple pages or calls, synthesize across all results and omit the cache reference unless one ID represents the complete answer.
 

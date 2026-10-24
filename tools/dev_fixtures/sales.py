@@ -19,6 +19,7 @@ from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED, AGENTFLOW
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.registry import tool_registry
+from framework.tools.datasets import DatasetPeriods
 from framework.tools.result_summarizers import dataset_profile_summarizer, register_cached_tool
 
 REGIONS: tuple[str, ...] = (
@@ -39,6 +40,7 @@ GroupBy = Literal["none", "region", "region_columns"]
 TIMESERIES_TOOL_NAME = "get_sales_timeseries"
 ORDERS_TOOL_NAME = "get_sales_orders"
 SALES_FIXTURE_TOOL_NAMES = frozenset({TIMESERIES_TOOL_NAME, ORDERS_TOOL_NAME})
+SALES_PERIODS = DatasetPeriods(start_key="start", end_key="end", partial_periods_key="partial_periods")
 
 
 def _days() -> list[date]:
@@ -85,8 +87,25 @@ def _parse_range(start: str, end: str) -> tuple[date, date]:
     return first, last
 
 
+def _period_bounds(day: date, grain: Grain) -> tuple[date, date]:
+    """First and last calendar day of the ``grain`` period containing ``day``."""
+    if grain == "week":
+        monday = day - timedelta(days=day.weekday())
+        return monday, monday + timedelta(days=6)
+    if grain == "month":
+        following = date(day.year + day.month // 12, day.month % 12 + 1, 1)
+        return day.replace(day=1), following - timedelta(days=1)
+    return day, day
+
+
 def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge_cases: bool) -> dict[str, Any]:
-    first, last = _parse_range(start, end)
+    requested_first, requested_last = _parse_range(start, end)
+    if grain == "total":
+        first, last = requested_first, requested_last
+    else:
+        # Whole periods only: widen the range to its periods' boundaries, clipped to the data.
+        first = max(_period_bounds(requested_first, grain)[0], FIXTURE_START)
+        last = min(_period_bounds(requested_last, grain)[1], FIXTURE_END)
     revenue: dict[tuple[str, int], int] = defaultdict(int)
     orders: dict[tuple[str, int], int] = defaultdict(int)
     periods: list[str] = []
@@ -130,6 +149,12 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
                 row[numeric_keys[0]] = None
             elif index % 53 == 7:
                 row[numeric_keys[0]] = -abs(row[numeric_keys[0]])
+    # Periods cut by the edge of the data (not by the request) cannot be whole; report them.
+    partial_periods = [
+        period
+        for period, bounds in ((_period(day, grain, first, last), _period_bounds(day, grain)) for day in (first, last))
+        if grain in ("week", "month") and (bounds[0] < first or bounds[1] > last)
+    ]
     return {
         "rows": rows,
         "columns": [{"name": name, "type_family": family} for name, family in columns],
@@ -137,6 +162,7 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
         "group_by": group_by,
         "start": first.isoformat(),
         "end": last.isoformat(),
+        "partial_periods": sorted(set(partial_periods)),
     }
 
 
@@ -201,6 +227,7 @@ def sales_fixture_manifest() -> dict[str, Any]:
         "peak_day": peak(daily),
         "peak_week": peak(weekly),
         "peak_month": peak(monthly),
+        "weekly_partial_periods": sales_timeseries("week", *full, "none", False)["partial_periods"],
         "row_counts": {
             "day": len(daily),
             "day_by_region": len(daily) * len(REGIONS),
@@ -221,7 +248,8 @@ async def get_sales_timeseries(
     """Return synthetic sales revenue and order counts aggregated by time grain.
 
     Data covers 2024-01-01 through 2025-12-31 for five regions. Aggregate here, not in the view:
-    pick the grain and grouping the chart needs.
+    pick the grain and grouping the chart needs. Week and month ranges widen to whole periods; the
+    result's start/end are the dates actually covered and partial_periods lists periods cut by the data.
 
     Args:
         grain: Time bucket: day, week (labelled by its Monday), month (YYYY-MM), or total.
@@ -259,7 +287,11 @@ def register_sales_fixture_tools() -> None:
         )(func)
         register_cached_tool(
             tool_name=func.__name__,
-            summarizer=dataset_profile_summarizer(items_key="rows", columns_key="columns"),
+            summarizer=dataset_profile_summarizer(
+                items_key="rows",
+                columns_key="columns",
+                periods=SALES_PERIODS if func is get_sales_timeseries else None,
+            ),
             ttl_seconds=AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS,
             items_key="rows",
             dataset_columns_key="columns",

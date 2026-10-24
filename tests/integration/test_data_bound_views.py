@@ -42,6 +42,7 @@ from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database, tenant_context
 from framework.identity.principal import PrincipalRef
 from framework.services import ServiceRegistry
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import resolve_dataset
@@ -98,9 +99,11 @@ class ScriptedLLM(MockLLMService):
         super().__init__()
         self.steps: list[Script] = []
         self.requests: list[list[dict[str, Any]]] = []
+        self.last_tools: list[dict[str, Any]] = []
 
     def _get_intelligent_response(self, messages, tools):
         tool_names = {tool["function"]["name"] for tool in tools}
+        self.last_tools = tools
         if "get_sales_timeseries" not in tool_names:
             # Auxiliary model calls (titles, summaries) are not part of the scripted turn.
             return "Sales review", None
@@ -264,6 +267,9 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         (tool_output,) = tool_messages(messages)
         assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
         profile = json.loads(tool_output)["summary"]
+        # B4: the requested range widens to whole weeks; the week cut by the end of the data is flagged.
+        assert profile["covered_range"] == {"start": "2024-12-30", "end": "2025-12-31"}
+        assert profile["partial_periods"] == ["2025-12-29"] == manifest["weekly_partial_periods"]
         peak = next(column for column in profile["columns"] if column["name"] == "revenue")["max_row"]
         tag = line_chart(latest_cache_id(messages))
         emitted.append(tag)
@@ -289,8 +295,9 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         {"name": "revenue", "type_family": "numeric"},
         {"name": "orders", "type_family": "numeric"},
     ]
-    # Every full week matches the fixture manifest; the first week is clipped at 2025-01-01.
-    for row in dataset["rows"][1:]:
+    # Ranges widen to whole weeks, so every week matches the fixture manifest exactly.
+    assert dataset["rows"][0]["period"] == "2024-12-30"
+    for row in dataset["rows"]:
         assert manifest["weekly_revenue"][row["period"]] == row["revenue"]
 
     await harness.turn(
@@ -360,8 +367,8 @@ async def test_one_dataset_drives_chart_table_and_metric(harness):
 
     await harness.turn(
         conversation_id,
-        "Chart weekly revenue, list the weeks in a table, and show the yearly total.",
-        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        "Chart monthly revenue, list the months in a table, and show the yearly total.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
         three_views,
     )
     assert view_tags(await agent_text(conversation_id)) == tags
@@ -663,7 +670,8 @@ async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_histo
     persisted = await agent_text(conversation_id)
     assert "<line_chart" not in persisted and "Here it is" not in persisted
     await harness.turn(conversation_id, "Thanks.", lambda _m: ("You're welcome.", None))
-    history = json.dumps(harness.llm.requests[-1])
+    # The system prompt teaches the tag; the replayed conversation must not contain it.
+    history = json.dumps([m for m in harness.llm.requests[-1] if m.get("role") != "system"])
     assert "<line_chart" not in history and 'label_key=\\"per' not in history
 
 
@@ -749,3 +757,119 @@ async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness)
     assert response.status_code == 200, response.text
     (rich_ui,) = [skill for skill in response.json() if skill["name"] == "rich-ui"]
     assert rich_ui["default_for_new_agent"] is True
+
+
+# ---------------------------------------------------------------------------
+# B2 + B3: cache ids in artifact tags become repair feedback, never a failed turn or an empty artifact
+# ---------------------------------------------------------------------------
+
+
+async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expected: str) -> None:
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f'Weekly sales:\n<table ref="{latest_cache_id(messages)}" />', None
+
+    response = await harness.turn(
+        conversation_id,
+        "Show weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f"Broken:\n{bad_tag(cache_id)}"),
+        repair,
+    )
+    assert expected in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert "Broken" not in persisted and "no longer available" not in persisted
+    assert len(view_tags(persisted)) == 1
+    assert "Broken" not in json.dumps(response)
+    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    assert artifacts == []
+
+
+async def test_cache_id_in_artifact_ref_is_fed_back_not_a_failed_turn(harness):
+    await _artifact_ref_is_repaired(
+        harness, lambda cache_id: f'<artifact ref="{cache_id}" />', "takes only art_… artifact ids"
+    )
+
+
+async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(harness):
+    await _artifact_ref_is_repaired(
+        harness,
+        lambda cache_id: f'<warehouse_query_result ref="{cache_id}" />',
+        "came from get_sales_timeseries",
+    )
+
+
+async def test_unknown_cache_id_in_artifact_type_is_fed_back_not_persisted_as_the_answer(harness):
+    await _artifact_ref_is_repaired(
+        harness,
+        lambda _cache_id: '<warehouse_query_result ref="cr_0123456789ab" />',
+        "cr_0123456789ab is not a live cached result in this conversation",
+    )
+
+
+async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def capture(script: Script) -> Script:
+        def step(messages):
+            feedback.append(
+                next(str(m["content"]) for m in reversed(messages) if FEEDBACK_MARKER in str(m.get("content")))
+            )
+            return script(messages)
+
+        return step
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />'
+        ),
+        capture(
+            emit(lambda cache_id: f'<bar_chart ref="{cache_id}" rows=\'[]\' label_key="period" {SERIES_REVENUE} />')
+        ),
+        capture(emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
+    )
+    assert "<line_chart> does not support group_key" in feedback[0]
+    assert "label_key, series" in feedback[0]
+    assert "Remove rows/data" in feedback[1] and "label_key, series, stacked" in feedback[1]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert tag.startswith("<bar_chart")
+
+
+# ---------------------------------------------------------------------------
+# B1: ui_core is in the default composition at the direct position only
+# ---------------------------------------------------------------------------
+
+
+async def test_ui_core_renders_for_direct_chat_and_not_for_delegated_agents(harness):
+    conversation_id = await harness.new_conversation()
+    seen: dict[str, Any] = {}
+
+    def delegate(messages):
+        system = str(messages[0]["content"])
+        seen["direct"] = system
+        print(f"MAINAGENT_SYSTEM_PROMPT_TOKENS={len(tiktoken.get_encoding('o200k_base').encode(system))}")
+        schema = next(t for t in harness.llm.last_tools if t["function"]["name"] == "DefaultSubAgent")
+        seen["schema"] = schema
+        required = schema["function"]["parameters"].get("required", [])
+        arguments = dict.fromkeys(required, "Summarise how revenue trends are usually charted.")
+        return None, tool_call("DefaultSubAgent", arguments)
+
+    def child(messages):
+        # The delegated DefaultSubAgent's model call comes next in the same turn.
+        seen["delegated"] = str(messages[0]["content"])
+        return "Revenue trends are usually charted weekly.", None
+
+    await harness.turn(
+        conversation_id, "Ask a sub-agent how revenue is charted.", delegate, child, lambda _m: ("Done.", None)
+    )
+    assert "<ui_core>" in seen["direct"]
+    assert "Data: every chart, table, and metric takes exactly one source" in seen["direct"]
+    assert seen["delegated"] != seen["direct"] and "<execution_protocol>" in seen["delegated"]
+    assert "<ui_core>" not in seen["delegated"]

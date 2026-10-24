@@ -16,7 +16,11 @@ or `rows='[…]'` (small data you wrote). A tag with both or neither is rejected
 ## Data sources
 
 **Dataset (`ref`).** When a tool result includes a dataset profile and `cache_id`, bind views to it. Encodings name
-columns from the profile, exactly as written there. One ref can drive several views in the same reply.
+columns from the profile, exactly as written there. One ref can drive several views in the same reply. Never add
+`rows` beside `ref`, and never put a `cr_…` id in `<artifact ref>`.
+
+**Narrating a dataset.** State the period from the profile's `covered_range` (or `time_range`), never a wider one.
+Periods in `partial_periods` are incomplete: don't call them lows, peaks or a trend.
 
 **Inline (`rows`).** A complete JSON array of objects. Each row holds the `label_key` field and every series key.
 
@@ -88,6 +92,8 @@ Revenue grew 18% over the year, peaking in week 47.
 <table ref="cr_0123456789ab" columns='[{"key":"week","label":"Week"},{"key":"revenue","label":"Revenue","format":"currency","currency":"USD"}]' searchable="true" />
 ```
 
+Comparing categories from the same kind of dataset:
+`<bar_chart ref="cr_…" title="Revenue by region" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' />`.
 A donut binds the same way: `<donut_chart ref="cr_…" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' />`.
 
 Every number in the prose comes from the dataset profile.
@@ -97,6 +103,7 @@ Every number in the prose comes from the dataset profile.
 | Feedback | Fix |
 |---|---|
 | Unknown field | Use a column name exactly as it appears in the profile. |
+| Unsupported attribute | Use only the valid attributes the feedback lists for that tag. |
 | Non-numeric series | Choose a numeric column, or move the field to `label_key` / `group_key`. |
 | Over 2,000 rows | Re-run the tool at a coarser grain or with fewer groups, then bind the new `cache_id`. |
 | Nulls in donut/heatmap/metric | Use a chart type that shows gaps, or query with nulls filtered at the source. |

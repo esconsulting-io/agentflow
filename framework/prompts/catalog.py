@@ -38,6 +38,8 @@ DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "mentions",
     "citations",
     "error_handling",
+    # Direct-only output grammar: last of the behaviour blocks, before the tenant-static catalogs.
+    "ui_core",
     "available_artifacts",
     "available_skills",
     "available_wiki",

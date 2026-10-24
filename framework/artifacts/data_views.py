@@ -16,7 +16,11 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from framework.artifacts.a2mdx_components import validate_component_values, validate_table_view
+from framework.artifacts.a2mdx_components import (
+    COMPONENT_ATTRIBUTES as _A2MDX_ATTRIBUTES,
+    validate_component_values,
+    validate_table_view,
+)
 from framework.tools.datasets import DatasetColumn, parse_dataset
 
 DataViewKind = Literal[
@@ -40,10 +44,19 @@ _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
 # Charts whose shared renderers draw null series values as gaps; donut, heatmap and metric reject nulls.
 _NULL_GAP_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
 
+
+def view_attribute_names(view: str) -> frozenset[str]:
+    """Presentation attributes a ref-bound view accepts, besides ``ref`` and ``title``."""
+    if view == "donut_chart":
+        return frozenset({"label_key", "series"})
+    allowed = _A2MDX_ATTRIBUTES[VIEW_COMPONENTS[view]] - {"id", "rows", "title"}
+    return allowed - {"value"} if view == "metric" else allowed
+
+
 _ATTRIBUTE = re.compile(r"""\s+([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
-def parse_view_attributes(attribute_text: str) -> tuple[str | None, dict[str, JsonValue]]:
+def parse_view_attributes(view: str, attribute_text: str) -> tuple[str | None, dict[str, JsonValue]]:
     """Parse a view tag's attributes into ``(title, spec)``; reject anything malformed.
 
     JSON-valued attributes (``series``, ``columns``) become arrays and boolean
@@ -64,7 +77,10 @@ def parse_view_attributes(attribute_text: str) -> tuple[str | None, dict[str, Js
     if attribute_text[cursor:].strip():
         raise ValueError(f"Malformed view tag attributes near {attribute_text[cursor:]!r}")
     if "rows" in attributes or "data" in attributes:
-        raise ValueError("Use exactly one data source: ref, or inline rows without ref, never both")
+        raise ValueError(
+            "Remove rows/data: a tag with ref takes every row from the dataset. Use exactly one data source. "
+            f"Valid attributes for <{view}> are ref, title, {', '.join(sorted(view_attribute_names(view)))}."
+        )
     title = attributes.pop("title", None)
     spec: dict[str, JsonValue] = {}
     for name, value in attributes.items():
@@ -119,9 +135,23 @@ def validate_view_spec(
     reserved = RESERVED_SPEC_KEYS & spec.keys()
     if reserved:
         raise ValueError(f"A ref-bound view takes its data only from ref; remove: {', '.join(sorted(reserved))}")
+    if view in _CHARTS and {"format", "currency"} & spec.keys():
+        raise ValueError(
+            'Charts ignore format/currency; remove them. Use value_format="number" or "percent" on '
+            "scatter_chart, bubble_chart or heatmap_chart; format/currency apply only to table columns and metric."
+        )
+    valid = view_attribute_names(view)
+    unknown = sorted(spec.keys() - valid)
+    if unknown:
+        raise ValueError(
+            f"<{view}> does not support {', '.join(unknown)}. Its valid attributes are ref, title, "
+            f"{', '.join(sorted(valid))}."
+        )
     attributes = {key: _attribute(key, value) for key, value in spec.items()}
     names = dataset.column_names
     families = {column.name: column.type_family for column in dataset.columns}
+    if view in _CHARTS and "label_key" not in spec and "label" not in families:
+        raise ValueError(f"<{view}> needs label_key naming the dataset column for its axis or slices; columns: {names}")
     for reference in _field_references(spec):
         if reference not in families:
             raise ValueError(f"Unknown field {reference!r}; dataset columns are {names}")
@@ -134,11 +164,6 @@ def validate_view_spec(
     for key in numeric_fields:
         if isinstance(key, str) and families.get(key) not in {"numeric", None}:
             raise ValueError(f"Field {key!r} is {families[key]}, not numeric; plot a numeric column")
-    if view in _CHARTS and {"format", "currency"} & spec.keys():
-        raise ValueError(
-            'Charts ignore format/currency; remove them. Use value_format="number" or "percent" on '
-            "scatter_chart, bubble_chart or heatmap_chart; format/currency apply only to table columns and metric."
-        )
     component = VIEW_COMPONENTS[view]
     if view == "table":
         validate_table_view(attributes, rows)
@@ -166,5 +191,6 @@ __all__ = [
     "JSON_SPEC_KEYS",
     "VIEW_COMPONENTS",
     "parse_view_attributes",
+    "view_attribute_names",
     "validate_view_spec",
 ]

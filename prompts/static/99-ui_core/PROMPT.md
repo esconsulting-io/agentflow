@@ -21,12 +21,16 @@ code fences, and never use raw HTML or markdown pipe tables.
 - `rows='[…]'` only for small data you authored yourself.
 
 `<line_chart ref="cr_0123456789ab" title="Weekly revenue" label_key="week" series='[{"key":"revenue","label":"Revenue"}]' />`
+`<bar_chart ref="cr_0123456789ab" title="Revenue by region" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' />`
 `<bar_chart title="Signups" rows='[{"label":"Jan","signups":120},{"label":"Feb","signups":185}]' series='[{"key":"signups","label":"Signups"}]' />`
 `<table ref="cr_0123456789ab" />`
+For a total or other single figure, use a metric:
+`<metric ref="cr_0123456789ab" label="Total revenue" aggregate="sum" field="revenue" />`
 
 **Rules**
 - Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. Series must be numeric columns.
 - Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
+- Use only the attributes shown for a tag; with `ref`, never add `rows`.
 - An invalid tag comes back to you as feedback: fix the tag; never fall back to inline rows for a dataset.
 - `ref` views belong in chat replies only, not in reports, artifacts, or workflow content.
 - When a tag can load its own data from IDs, dates, filters, or refs, emit it directly instead of calling tools just

@@ -48,6 +48,7 @@ from framework.artifacts.progress import (
     terminal_artifact_state,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
+from framework.artifacts.summarizers import artifact_module
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
@@ -69,6 +70,7 @@ from framework.streaming.artifact_parsers import (
 )
 from framework.tools.datasets import DatasetContractError
 from framework.tools.draft import ToolDraftGenerationError
+from framework.tools.result_summarizers import cached_tools_declared_in
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -78,12 +80,6 @@ _GENERATED_ARTIFACT_ERRORS = (
     ArtifactContentPermissionError,
     AuthoredArtifactValidationError,
     ToolDraftGenerationError,
-)
-
-
-_EXPIRED_CACHE_MSG = (
-    "\n\n*The cached data ({cache_id}) is no longer available. "
-    "Please re-run the original query to get fresh results.*\n\n"
 )
 
 
@@ -686,12 +682,24 @@ class ArtifactMiddleware:
                 continue
             if not self.expand_cache_refs:
                 continue
+            if tag_name == ARTIFACT_REF_TAG_NAME:
+                self._reject_generated_tag(
+                    tag_name,
+                    f'<artifact ref="…"> takes only art_… artifact ids, never a cache id like {cache_id}. Show a '
+                    "cached dataset with a chart, table or metric tag bound by ref, for example "
+                    f'<table ref="{cache_id}" />.',
+                    match.group(0),
+                    cache_id=cache_id,
+                )
+                return None
             is_view = tag_name in VIEW_COMPONENTS
             cache_key = (_DATA_VIEW_MEMO_KEY if is_view else tag_name, cache_id)
             resolvable[i] = cache_key
             if cache_key in self._resolved_cache_refs or cache_key in pending:
                 continue
-            lookup = self._lookup_view_dataset(cache_id) if is_view else cache.get(self.conversation_id, cache_id)
+            lookup = (
+                self._lookup_view_dataset(cache_id) if is_view else cache.get_source(self.conversation_id, cache_id)
+            )
             pending[cache_key] = asyncio.create_task(lookup)
 
         if pending:
@@ -728,14 +736,31 @@ class ArtifactMiddleware:
                 self._validated_view_tags.add(match.group(0))
                 parts.append(match.group(0))
             elif data is None:
-                logger.warning(
-                    "Cache ref expired or missing",
-                    data={"cache_id": cache_id, "conversation_id": self.conversation_id},
+                self._reject_generated_tag(
+                    tag_name,
+                    f"{cache_id} is not a live cached result in this conversation (it expired, belongs to another "
+                    "conversation, or was never issued). Re-run the source tool and use the cache_id it returns.",
+                    match.group(0),
+                    cache_id=cache_id,
                 )
-                parts.append(_EXPIRED_CACHE_MSG.format(cache_id=cache_id))
+                return None
             else:
-                attr_str = f" {other_attrs.strip()}" if other_attrs.strip() else ""
                 is_artifact_type = tag_name in self._known_artifact_types()
+                if is_artifact_type:
+                    accepted = self._cache_ref_source_tools(tag_name)
+                    if data.tool_name not in accepted:
+                        expected = ", ".join(sorted(accepted)) or "no tool"
+                        self._reject_generated_tag(
+                            tag_name,
+                            f"<{tag_name}> displays results of {expected}, but {cache_id} came from "
+                            f"{data.tool_name}. Show that result with a chart, table or metric tag bound by ref "
+                            "instead.",
+                            match.group(0),
+                            cache_id=cache_id,
+                        )
+                        return None
+                data = data.data
+                attr_str = f" {other_attrs.strip()}" if other_attrs.strip() else ""
                 artifact_default = get_artifact_default(tag_name) if is_artifact_type else None
                 if artifact_default is not None and artifact_default.cache_ref_normalizer is not None:
                     data = artifact_default.cache_ref_normalizer(data)
@@ -744,6 +769,12 @@ class ArtifactMiddleware:
                 parts.append(f"<{tag_name}{attr_str}>{_json_for_xml(data)}</{tag_name}>")
         parts.append(text[last_end:])
         return "".join(parts)
+
+    @staticmethod
+    def _cache_ref_source_tools(artifact_type: str) -> frozenset[str]:
+        """Cached tools whose results ``artifact_type`` displays: those registered in its own ARTIFACT.py."""
+        module = artifact_module(artifact_type)
+        return cached_tools_declared_in(module) if module is not None else frozenset()
 
     async def _lookup_view_dataset(self, cache_id: str) -> ResolvedDataset | DatasetNotDeclaredError | None:
         try:
@@ -777,30 +808,30 @@ class ArtifactMiddleware:
             )
         else:
             try:
-                title, spec = parse_view_attributes(attribute_text)
+                title, spec = parse_view_attributes(view, attribute_text)
                 validate_view_spec(view, title, spec, resolved.dataset.rows, resolved.dataset.columns)
             except ValueError as exc:
                 issue = str(exc)
             else:
                 return True
-        self._reject_view_tag(view, issue, tag_xml, cache_id=cache_id)
+        self._reject_generated_tag(view, issue, tag_xml, cache_id=cache_id)
         return False
 
-    def _reject_view_tag(self, view: str, issue: str, tag_xml: str, *, cache_id: str | None = None) -> None:
-        """Keep an invalid view off the user stream and hand the owning agent repair feedback."""
+    def _reject_generated_tag(self, tag_name: str, issue: str, tag_xml: str, *, cache_id: str | None = None) -> None:
+        """Keep an invalid tag off the user stream and hand the owning agent repair feedback."""
         logger.warning(
-            "Data view rejected before presentation",
-            event="stream.ref_view.validation_failed",
+            "Generated tag rejected before presentation",
+            event="stream.generated_tag.validation_failed",
             data={
                 "conversation_id": self.conversation_id,
                 "message_id": self.message_id,
-                "view": view,
+                "tag_name": tag_name,
                 "cache_id": cache_id,
                 "reason": redact_text(issue, max_chars=4096),
             },
         )
         self.generation_feedback = (
-            f"The <{view}> view could not be rendered and was not shown to the user.\n"
+            f"The <{tag_name}> tag could not be rendered and was not shown to the user.\n"
             f"Validation issue:\n{redact_text(issue, max_chars=4096)}\n"
             "This is server validation feedback on your previous response, which was discarded. Emit the complete "
             "response again with a corrected view tag: keep ref as the only data source, reference only dataset "
@@ -1308,7 +1339,7 @@ class ArtifactMiddleware:
         if tag_name not in VIEW_COMPONENTS:
             self._advance_markdown_code_context(held)
             return held
-        self._reject_view_tag(tag_name, issue, held)
+        self._reject_generated_tag(tag_name, issue, held)
         return ""
 
     def _held_unbuffered_opener(self) -> re.Match | None:

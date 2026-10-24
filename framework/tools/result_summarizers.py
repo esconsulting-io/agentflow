@@ -9,11 +9,12 @@ full data is stored in ResultCache and a compact summary is returned to the LLM.
 import asyncio
 from collections.abc import Callable
 import json
+import sys
 import threading
 from typing import Any, Literal, NamedTuple
 
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.datasets import parse_dataset, profile_dataset
+from framework.tools.datasets import DatasetPeriods, parse_dataset, period_coverage, profile_dataset
 from framework.tools.result_cache import MAX_RESULT_CACHE_BYTES, get_result_cache
 
 logger = get_logger()
@@ -113,11 +114,20 @@ def summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def dataset_profile_summarizer(*, items_key: str, columns_key: str) -> Callable[[Any], dict[str, Any]]:
-    """Shared model-facing summary for declared datasets: a bounded profile, never the rows."""
+def dataset_profile_summarizer(
+    *, items_key: str, columns_key: str, periods: DatasetPeriods | None = None
+) -> Callable[[Any], dict[str, Any]]:
+    """Shared model-facing summary for declared datasets: a bounded profile, never the rows.
+
+    With ``periods`` the profile also carries the covered date range and the
+    partial first/last periods the tool reports, so they are never read as lows or trends.
+    """
 
     def summarize(result: Any) -> dict[str, Any]:
-        return profile_dataset(parse_dataset(result, items_key=items_key, columns_key=columns_key))
+        profile = profile_dataset(parse_dataset(result, items_key=items_key, columns_key=columns_key))
+        if periods is not None:
+            profile.update(period_coverage(result, periods))
+        return profile
 
     return summarize
 
@@ -192,6 +202,7 @@ class _CacheConfig(NamedTuple):
     summary_completeness: Literal["complete", "lossy"] = "lossy"
     columns_key: str | None = None
     truncated_key: str | None = None
+    declared_in: str | None = None
 
 
 class DatasetDeclaration(NamedTuple):
@@ -268,6 +279,10 @@ def register_cached_tool(
     ``dataset_truncated_key`` names the boolean the tool itself sets when it
     truncated the rows it returned.
 
+    The registering module is recorded: an ``@artifact`` type in the same
+    ``ARTIFACT.py`` accepts ``ref="cr_…"`` only from the tools registered
+    beside it, so a cache id from an unrelated tool cannot fill it.
+
     Raises on duplicate registration — two sources of truth for one tool's
     caching behaviour is a bug.
     """
@@ -283,6 +298,7 @@ def register_cached_tool(
             "Remove the static _REGISTRY entry above or rename the tool."
         )
     _REGISTRY[tool_name] = _CacheConfig(
+        declared_in=sys._getframe(1).f_globals.get("__name__"),
         summarizer=summarizer,
         items_key=items_key,
         ttl_seconds=ttl_seconds,
@@ -292,6 +308,12 @@ def register_cached_tool(
         truncated_key=dataset_truncated_key,
     )
     _apply_cached_result_description_hint_to_registered_tool(tool_name)
+
+
+def cached_tools_declared_in(module: str) -> frozenset[str]:
+    """Cached tools registered from ``module`` (an ``ARTIFACT.py``): the sources its artifact type accepts."""
+    ensure_artifact_result_summarizers_initialized()
+    return frozenset(name for name, config in _REGISTRY.items() if config.declared_in == module)
 
 
 def dataset_declaration(tool_name: str) -> DatasetDeclaration | None:
@@ -475,6 +497,7 @@ __all__ = [
     "TTL_REALTIME",
     "apply_cached_result_description_hint",
     "cache_large_result",
+    "cached_tools_declared_in",
     "DatasetDeclaration",
     "dataset_declaration",
     "dataset_profile_summarizer",
