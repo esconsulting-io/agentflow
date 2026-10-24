@@ -358,6 +358,17 @@ x axis; it cannot also be a series key. Additional row metadata may be supplied 
 supports `stacked="true"|"false"` when series metadata is present. Existing single-series label/value definitions
 continue unchanged. DonutChart keeps its nonnegative single-series contract.
 
+`ScatterChart` and `BubbleChart` use numeric x values in `label_key` and numeric value series.
+Optional `group_key` names a nonempty string field that colors points by category (at most 8 groups;
+use exactly one value series when grouping). Groups may contain different x values and point counts;
+never invent zero observations to align groups. `BubbleChart` additionally requires `size_key`, a distinct
+field with finite positive values: bubble **area**, not radius, is proportional to that value.
+Both accept `x_scale="linear"|"log"`, `y_scale="linear"|"log"`, `x_label`, and `y_label`.
+Log axes require strictly positive values; never silently drop or replace zero/negative observations.
+`value_format="number"|"percent"` formats numeric y values; percentages use ratios (0.25 = 25%).
+`HeatmapChart` accepts `show_values="true"` for in-cell annotations and the same value format.
+These are literal presentation options; rows remain the persisted editable data.
+
 `ScatterChart` requires series metadata and uses a finite numeric x value in label_key (default label); numeric
 strings are rejected. `HeatmapChart` requires series metadata and uses nonempty string x labels. Each series is a
 heatmap row. All four support up to 2,000 rows, exact data disclosure, and CSV export of current visible rows and

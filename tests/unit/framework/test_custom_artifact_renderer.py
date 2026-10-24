@@ -1113,3 +1113,43 @@ def test_row_bindings_require_arrays_instead_of_json_encoded_strings(component, 
         CustomArtifactDefinition.model_validate(
             {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": json.dumps(rows)}}
         )
+
+
+@pytest.mark.parametrize("name", ["ScatterChart", "BubbleChart"])
+def test_grouped_point_charts_preserve_independent_observations_and_validate_log_axes(name: str) -> None:
+    source = (
+        f'@surface points catalog=basic\n@root\n<{name} id="points" rows="{{{{/rows}}}}" '
+        'label_key="x" group_key="team" x_scale="log" y_scale="log" '
+        'series=\'[{"key":"y","label":"Cycle time"}]\' ' + ('size_key="size" ' if name == "BubbleChart" else "") + "/>"
+    )
+    rows: list[JsonValue] = [
+        {"x": 1, "y": 0.1, "team": "API", "size": 25},
+        {"x": 1000, "y": 10, "team": "SPA", "size": 100},
+        {"x": 10, "y": 2, "team": "API", "size": 50},
+    ]
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": rows}}
+    )
+    assert definition.example_data == {"rows": rows}
+    for field, bad, message in [("x", 0, "logarithmic x"), ("y", -1, "logarithmic y"), ("team", "", "group value")]:
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_component_data(source, {"rows": [{**rows[0], field: bad}]})
+    with pytest.raises(ValueError, match="more than 8 groups"):
+        validate_custom_artifact_component_data(source, {"rows": [{**rows[0], "team": str(i)} for i in range(9)]})
+    if name == "BubbleChart":
+        for bad in [0, -1, "25"]:
+            with pytest.raises(ValueError, match="bubble size"):
+                validate_custom_artifact_component_data(source, {"rows": [{**rows[0], "size": bad}]})
+
+
+def test_annotated_heatmap_accepts_ratios_but_rejects_ambiguous_formats() -> None:
+    source = (
+        '@surface heat catalog=basic\n@root\n<HeatmapChart id="heat" rows="{{/rows}}" '
+        'show_values="true" value_format="percent" series=\'[{"key":"share","label":"Share"}]\' />'
+    )
+    validate_custom_artifact_component_data(source, {"rows": [{"label": "Apr", "share": 0.25}]})
+    for old, new, message in [("percent", "percentage", "value_format"), ("true", "yes", "show_values")]:
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_component_data(
+                source.replace(old, new), {"rows": [{"label": "Apr", "share": 0.25}]}
+            )

@@ -35,8 +35,34 @@ _ATTRIBUTES = {
     "Accordion": {"id", "title", "open"},
     "BarChart": {"id", "title", "rows", "series", "label_key", "stacked"},
     "LineChart": {"id", "title", "rows", "series", "label_key"},
-    "ScatterChart": {"id", "title", "rows", "series", "label_key"},
-    "HeatmapChart": {"id", "title", "rows", "series", "label_key"},
+    "ScatterChart": {
+        "id",
+        "title",
+        "rows",
+        "series",
+        "label_key",
+        "group_key",
+        "x_scale",
+        "y_scale",
+        "x_label",
+        "y_label",
+        "value_format",
+    },
+    "BubbleChart": {
+        "id",
+        "title",
+        "rows",
+        "series",
+        "label_key",
+        "size_key",
+        "group_key",
+        "x_scale",
+        "y_scale",
+        "x_label",
+        "y_label",
+        "value_format",
+    },
+    "HeatmapChart": {"id", "title", "rows", "series", "label_key", "show_values", "value_format"},
     "DonutChart": {"id", "title", "rows"},
     "Threshold": {"id", "label", "rows", "min", "max", "step", "initial", "format", "currency"},
     "Tabs": {"id", "label", "initial"},
@@ -611,17 +637,47 @@ def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str
             raise ValueError(f"{name} series keys and labels must be unique and separate from label_key")
         keys.add(key)
         labels.add(label)
+    numeric_x = name in {"ScatterChart", "BubbleChart"}
+    if attributes.get("value_format", "number") not in {"number", "percent"}:
+        raise ValueError(f"{name}.value_format must be number or percent")
+    for axis in ("x", "y"):
+        if attributes.get(f"{axis}_scale", "linear") not in {"linear", "log"}:
+            raise ValueError(f"{name}.{axis}_scale must be linear or log")
+    if attributes.get("show_values", "false") not in {"true", "false"}:
+        raise ValueError(f"{name}.show_values must be true or false")
+    group_key = attributes.get("group_key")
+    size_key = attributes.get("size_key")
+    for field_key in (group_key, size_key):
+        if field_key is not None:
+            _string(field_key, f"{name} field key")
+            if "{{" in field_key or field_key in keys or field_key == label_key:
+                raise ValueError(f"{name} field keys must be literal and distinct")
+    if group_key is not None and len(series) != 1:
+        raise ValueError(f"{name}.group_key requires exactly one value series")
+    if group_key is not None and group_key == size_key:
+        raise ValueError(f"{name} group_key and size_key must be distinct")
+    groups: set[str] = set()
     for row in _record_rows(resolve_component_value(attributes["rows"], data), name):
+        if group_key is not None:
+            groups.add(_string(row.get(group_key), f"{name} group value"))
+            if len(groups) > 8:
+                raise ValueError(f"{name} cannot contain more than 8 groups")
+        if size_key is not None and _number(row.get(size_key), f"{name} bubble size") <= 0:
+            raise ValueError(f"{name} bubble size must be positive")
         if label_key not in row:
             raise ValueError(f"{name} row is missing label_key {label_key}")
-        if name == "ScatterChart":
-            _number(row[label_key], f"{name} x value")
+        if numeric_x:
+            x = _number(row[label_key], f"{name} x value")
+            if attributes.get("x_scale") == "log" and x <= 0:
+                raise ValueError(f"{name} logarithmic x values must be positive")
         else:
             _string(row[label_key], f"{name} row label")
         for key in keys:
             if key not in row:
                 raise ValueError(f"{name} row is missing series {key}")
-            _number(row[key], f"{name} series {key}")
+            y = _number(row[key], f"{name} series {key}")
+            if attributes.get("y_scale") == "log" and y <= 0:
+                raise ValueError(f"{name} logarithmic y values must be positive")
 
 
 def _validate_video_captions(value: JsonValue) -> None:
@@ -691,6 +747,7 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         "BarChart": {"rows"},
         "LineChart": {"rows"},
         "ScatterChart": {"rows", "series"},
+        "BubbleChart": {"rows", "series", "size_key"},
         "HeatmapChart": {"rows", "series"},
         "DonutChart": {"rows"},
         "Threshold": {"label", "rows", "min", "max", "step", "initial"},
@@ -836,7 +893,7 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         DiagramGraph.model_validate(resolve_component_value(attributes["graph"], data))
     elif name == "Map":
         _validate_map(attributes, data)
-    elif name in {"BarChart", "LineChart", "ScatterChart", "HeatmapChart"} and "series" in attributes:
+    elif name in {"BarChart", "LineChart", "ScatterChart", "BubbleChart", "HeatmapChart"} and "series" in attributes:
         if attributes.get("stacked", "false") not in {"true", "false"}:
             raise ValueError("BarChart.stacked must be true or false")
         _validate_chart_series(name, attributes, data)

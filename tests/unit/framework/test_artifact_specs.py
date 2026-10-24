@@ -1,5 +1,6 @@
 """Tests for artifact type specs: summarizers."""
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -776,3 +777,22 @@ class TestGroupBContentSchemas:
         assert "row_count" not in normalized
         assert "executed_at" not in normalized
         assert "comment" not in normalized["columns"][0]
+
+
+@pytest.mark.parametrize("chart_type", ["bar", "scatter", "bubble", "heatmap"])
+def test_report_chart_rows_use_the_shared_component_validation_before_persistence(chart_type: str) -> None:
+    numeric = chart_type in {"scatter", "bubble"}
+    spec = {
+        "type": chart_type,
+        "rows": [{"x": 1 if numeric else "Apr", "y": 0.25, "size": 25}],
+        "series": [{"key": "y", "label": "Share"}],
+        "label_key": "x",
+    }
+    if chart_type == "bubble":
+        spec["size_key"] = "size"
+    markdown = "```chart\n" + json.dumps(spec) + "\n```"
+    assert normalize_artifact_content("report", {"content": markdown})["content"] == markdown
+    spec["rows"][0]["y"] = "0.25"
+    with pytest.raises(ArtifactContentValidationError) as error:
+        normalize_artifact_content("report", {"content": "```chart\n" + json.dumps(spec) + "\n```"})
+    assert "finite number" in error.value.feedback
