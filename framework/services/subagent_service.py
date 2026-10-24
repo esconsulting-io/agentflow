@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.database.agent_mapping import agent_model_to_config
@@ -21,6 +21,7 @@ from framework.database.migration_models import (
 )
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     apply_llm_config_update,
     build_llm_config,
@@ -403,6 +404,7 @@ class SubAgentService:
         label: str | None = None,
         llm_config: dict[str, Any] | None = None,
         memory_policy: MemoryPolicy | None = None,
+        retrieval_mode: RetrievalMode = "both",
         icon: str | None = None,
         icon_type: str | None = None,
         icon_color: str | None = None,
@@ -492,8 +494,9 @@ class SubAgentService:
             sub_agent_count=0,
             llm_config=build_llm_config(llm_config or {}, defaults=DEFAULT_AGENT_LLM_CONFIG),
             memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
+            retrieval_mode=retrieval_mode,
             additional_context=None,
-            max_turns=10,
+            max_turns=DEFAULT_MAX_TURNS,
             voice=voice,
             style=style,
             verbosity=verbosity,
@@ -622,6 +625,7 @@ class SubAgentService:
 
         if agent.is_system_agent and updates.keys() - {
             "memory_policy",
+            "retrieval_mode",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
