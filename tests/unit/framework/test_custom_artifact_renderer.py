@@ -1232,6 +1232,7 @@ def test_unterminated_binding_cannot_exhaust_the_validation_worker(entry):
         ("<" + " " * 50000 + "!", "@root must contain one JSX-like component tree"),
         ('<Text id="text" ' + "a" * 50000 + "/>", "attributes must use quoted string values"),
     ],
+    ids=["unterminated-tag", "unquoted-attribute"],
 )
 def test_malformed_component_tags_cannot_exhaust_validation_worker(root, message):
     with pytest.raises(ValueError, match=message):

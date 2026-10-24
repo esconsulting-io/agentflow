@@ -91,7 +91,7 @@ def validate_native_chart_spec(spec: Any) -> None:
             raise ValueError("Native chart rows must contain at least one data row")
         validate_structured_chart_spec(spec)
         return
-    if spec.get("type") not in {"line", "area", "bar"}:
+    if not isinstance(spec.get("type"), str) or spec["type"] not in {"line", "area", "bar"}:
         raise ValueError("Native line, area and bar charts require categories and series; XY charts require rows")
     unsupported = set(spec) - {"type", "title", "categories", "series", "stacked"}
     if unsupported:

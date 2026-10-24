@@ -131,3 +131,10 @@ def test_structured_native_charts_reject_unrenderable_extra_fields(extra):
 def test_category_chart_rejects_json_integers_outside_browser_numeric_range():
     with pytest.raises(HtmlValidationError, match="finite"):
         validate_html_canvas_document(source([10**400, 1]))
+
+
+@pytest.mark.parametrize("chart_type", [["bar"], {"type": "bar"}])
+def test_category_chart_rejects_non_string_types_as_validation_errors(chart_type):
+    spec = {"type": chart_type, "categories": ["A"], "series": [{"name": "Y", "data": [1]}]}
+    with pytest.raises(HtmlValidationError, match="require categories"):
+        validate_html_canvas_document(f"<figure data-chart='{json.dumps(spec)}'></figure>")
