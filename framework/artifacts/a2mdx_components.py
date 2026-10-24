@@ -12,11 +12,11 @@ from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
+from framework.artifacts.a2mdx_bindings import match_binding, replace_bindings
 from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.attachments.policy import validate_attachment_file_id
 from framework.tools.datasets import ISO_4217_CODES
 
-_BINDING = re.compile(r"\{\{([^{}]+)\}\}")
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
 # Row ceiling for model-authored rows and every chart except a ref-bound line chart, whose renderer
@@ -129,10 +129,10 @@ def resolve_component_value(value: str, data: dict[str, JsonValue]) -> JsonValue
             raise ValueError(f"A2MDX interpolation path is missing data: {path}")
         return data[path[1:]]
 
-    whole = _BINDING.fullmatch(value)
+    whole = match_binding(value)
     if whole:
         return lookup(whole)
-    return _BINDING.sub(lambda match: str(lookup(match)), value)
+    return replace_bindings(lambda match: str(lookup(match)), value)
 
 
 def _array(value: JsonValue, name: str, *, data_binding: bool = False) -> list[JsonValue]:
@@ -255,7 +255,7 @@ def form_input_definition(attributes: dict[str, str], data: dict[str, JsonValue]
     initial: JsonValue = False if kind == "checkbox" else None if kind == "number" else ""
     if "initial" in attributes:
         initial = resolve_component_value(attributes["initial"], data)
-        if kind in {"number", "checkbox"} and _BINDING.fullmatch(attributes["initial"]) is None:
+        if kind in {"number", "checkbox"} and match_binding(attributes["initial"]) is None:
             try:
                 initial = json.loads(attributes["initial"])
             except json.JSONDecodeError as exc:
@@ -385,7 +385,7 @@ def _numeric_rows(
 
 
 def _numeric_attribute(raw: str, data: dict[str, JsonValue], name: str) -> float:
-    if _BINDING.fullmatch(raw):
+    if match_binding(raw):
         value = resolve_component_value(raw, data)
     else:
         try:
@@ -405,7 +405,7 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
     rows = _array(
         resolve_component_value(attributes["rows"], data),
         "Timeline.rows",
-        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+        data_binding=match_binding(attributes["rows"]) is not None,
     )
     if len(rows) > 100:
         raise ValueError("Timeline.rows cannot contain more than 100 rows")
@@ -441,7 +441,7 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
         regions = _array(
             resolve_component_value(attributes["regions"], data),
             "Map.regions",
-            data_binding=_BINDING.fullmatch(attributes["regions"]) is not None,
+            data_binding=match_binding(attributes["regions"]) is not None,
         )
         if len(regions) > len(MAP_COUNTRY_IDS):
             raise ValueError("Map.regions exceeds supported country coverage")
@@ -460,7 +460,7 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
     markers = _array(
         resolve_component_value(attributes["markers"], data),
         "Map.markers",
-        data_binding=_BINDING.fullmatch(attributes["markers"]) is not None,
+        data_binding=match_binding(attributes["markers"]) is not None,
     )
     if len(markers) > 200:
         raise ValueError("Map.markers cannot contain more than 200 locations")
@@ -516,7 +516,7 @@ def _validate_calendar(attributes: dict[str, str], data: dict[str, JsonValue]) -
     rows = _array(
         resolve_component_value(attributes["rows"], data),
         "Calendar.rows",
-        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+        data_binding=match_binding(attributes["rows"]) is not None,
     )
     if len(rows) > 200:
         raise ValueError("Calendar.rows cannot contain more than 200 events")
@@ -589,7 +589,7 @@ def _validate_kanban(attributes: dict[str, str], data: dict[str, JsonValue]) -> 
     rows = _array(
         resolve_component_value(attributes["rows"], data),
         "Kanban.rows",
-        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+        data_binding=match_binding(attributes["rows"]) is not None,
     )
     if len(rows) > 200:
         raise ValueError("Kanban.rows cannot contain more than 200 cards")
@@ -630,7 +630,7 @@ def _field(attributes: dict[str, str], name: str) -> str:
 
 def _validate_filter(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
     _string(resolve_component_value(attributes["label"], data), "Filter.label")
-    binding = _BINDING.fullmatch(attributes["rows"])
+    binding = match_binding(attributes["rows"])
     if binding is None or not binding[1].strip().startswith("/"):
         raise ValueError("Filter.rows must be a whole data binding")
     kind = attributes["kind"]
@@ -1049,7 +1049,7 @@ def _validate_video_captions(value: JsonValue) -> None:
 
 
 def _validate_attachment_binding(name: str, binding: str, data: dict[str, JsonValue]) -> None:
-    if not _BINDING.fullmatch(binding):
+    if not match_binding(binding):
         raise ValueError(f"{name}.file must bind an attachment object from example_data")
     value = resolve_component_value(binding, data)
     if not isinstance(value, dict) or set(value) != {"file_id"}:
@@ -1075,7 +1075,7 @@ def validate_component_values(
     if allowed is None:
         return
     rows = attributes.get("rows")
-    if rows is not None and _BINDING.fullmatch(rows) and not isinstance(resolve_component_value(rows, data), list):
+    if rows is not None and match_binding(rows) and not isinstance(resolve_component_value(rows, data), list):
         raise ValueError(f"{name}.rows binding must resolve to an array")
     unknown = set(attributes) - allowed
     if unknown:
@@ -1118,7 +1118,7 @@ def validate_component_values(
         _string(resolve_component_value(attributes["label"], data), f"{name}.label")
         _validate_attachment_binding(name, attributes["file"], data)
         if "captions" in attributes:
-            if not _BINDING.fullmatch(attributes["captions"]):
+            if not match_binding(attributes["captions"]):
                 raise ValueError("Video.captions must bind an array from example_data")
             _validate_video_captions(resolve_component_value(attributes["captions"], data))
     elif name == "Button":
@@ -1132,11 +1132,11 @@ def validate_component_values(
             _string(resolve_component_value(attributes.get("label", ""), data), "Button.label")
             if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9/_-]*/\{artifact_id\}(?:/[A-Za-z0-9_-]+)*", attributes["call"]):
                 raise ValueError("Button.call must be a relative API path containing {artifact_id}")
-            if not _BINDING.fullmatch(attributes.get("input", "")) or not isinstance(
+            if not match_binding(attributes.get("input", "")) or not isinstance(
                 resolve_component_value(attributes["input"], data), dict
             ):
                 raise ValueError("Button.input must bind an object")
-            if not _BINDING.fullmatch(attributes.get("result", "")):
+            if not match_binding(attributes.get("result", "")):
                 raise ValueError("Button.result must bind artifact data")
         elif "action" in attributes:
             if attributes["action"] != "copy":

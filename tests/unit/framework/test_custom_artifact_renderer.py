@@ -1237,3 +1237,14 @@ def test_unterminated_binding_cannot_exhaust_the_validation_worker(entry):
 def test_malformed_component_tags_cannot_exhaust_validation_worker(root, message):
     with pytest.raises(ValueError, match=message):
         validate_custom_artifact_component_data(f"@surface text catalog=basic\n@root\n{root}", {})
+
+
+def test_bindings_preserve_literal_braces_in_existing_data_keys():
+    from framework.artifacts.a2mdx_components import resolve_component_value
+
+    data = {"external{{id": "record"}
+    assert resolve_component_value("{{ /external{{id }}", data) == "record"
+    assert resolve_component_value("Reference: {{ /external{{id }}", data) == "Reference: record"
+    validate_custom_artifact_component_data(
+        '@surface text catalog=basic\n@root\n<Text id="text">{{ /external{{id }}</Text>', data
+    )
