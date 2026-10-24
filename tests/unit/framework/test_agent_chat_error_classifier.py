@@ -532,9 +532,24 @@ def test_error_part_extra_metadata_carries_each_diagnostic_once() -> None:
     assert "error_info" not in without_extras
 
 
-def test_repair_exhaustion_and_validation_outage_have_distinct_controlled_messages() -> None:
+@pytest.mark.parametrize(
+    ("error_type", "expected_message"),
+    [
+        (
+            "GeneratedContentValidationError",
+            "I couldn't create a valid result after trying to correct it. Please try again.",
+        ),
+        ("ArtifactPresentationContractError", "I couldn't display a valid artifact. Please try again."),
+    ],
+)
+def test_repair_exhaustion_and_validation_outage_have_distinct_controlled_messages(
+    error_type: str, expected_message: str
+) -> None:
     failure = enrich_error_info(
-        {"error_type": "GeneratedContentValidationError", "error_message": "Filter requires child components"},
+        {
+            "error_type": error_type,
+            "error_message": "artifact art_private is not reusable in conversation conv_private",
+        },
         request_id="call_repair",
     )
     outage = enrich_error_info(
@@ -542,7 +557,7 @@ def test_repair_exhaustion_and_validation_outage_have_distinct_controlled_messag
         request_id="call_validation",
     )
     assert failure["error_category"] == "generation_failed"
-    assert failure["error_message"] == "I couldn't create a valid result after trying to correct it. Please try again."
+    assert failure["error_message"] == expected_message
     assert failure["retryable"] is True
     assert failure["request_id"] == "call_repair"
     assert outage["error_category"] == "tool_unavailable"
