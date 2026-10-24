@@ -131,6 +131,7 @@ def _runtime_defaults_from_agent_config(agent: AgentConfig) -> AgentRuntimeOverr
     }
     values["enable_reflection"] = agent.enable_reflection
     values["memory_policy"] = agent.memory_policy
+    values["retrieval_mode"] = agent.retrieval_mode
     try:
         return AgentRuntimeOverrides.model_validate(values)
     except Exception as exc:  # noqa: BLE001 - catalog data must not break candidate discovery.
@@ -2116,6 +2117,7 @@ async def promote_agent_lab_lane(
         guardrail_ids=await db.get_guardrails(candidate.agent_id),
         llm_config=llm_config,
         memory_policy=memory_policy,
+        retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
         enable_reflection=enable_reflection,
         max_reflection_attempts=source_agent.max_reflection_attempts,
         reflection_model=source_agent.reflection_model,
