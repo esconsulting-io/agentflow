@@ -1,0 +1,153 @@
+"""Protect delivery of effective brand data before authoring, without modifying saved content."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from framework.artifacts import Artifact
+from framework.services import brand_profile_service
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tools.internal import html_canvas, load_artifact_spec
+
+pytestmark = [pytest.mark.component, pytest.mark.asyncio]
+
+
+@pytest.fixture
+def brand_reads(monkeypatch):
+    profile = AsyncMock(
+        return_value={
+            "company_name": "Reference Company",
+            "overview": "An unrelated company overview that should not bloat every authoring prompt.",
+            "colors": [{"role": "key", "name": "Forest", "hex": "#147D64", "description": None}],
+            "typography": [{"role": "primary", "family": "Source Sans 3", "weights": ["400", "700"], "casing": None}],
+        }
+    )
+    assets = AsyncMock(return_value={"logo_url": "https://example.com/available-logo.svg"})
+    monkeypatch.setattr(brand_profile_service, "get_brand_profile", profile)
+    monkeypatch.setattr("framework.services.tenant_config_service.get_brand_assets", assets)
+    return profile, assets
+
+
+@pytest.mark.parametrize("artifact_type", ["html_canvas", "motion_html_canvas"])
+async def test_generator_receives_brand_reference_and_saves_only_its_authored_content(
+    monkeypatch, brand_reads, artifact_type
+):
+    prompts = []
+    document = (
+        '<!doctype html><html><body><main data-motion-canvas><section class="motion-frame" '
+        'data-duration="5" data-active="true">Revenue $120,000</section></main></body></html>'
+        if artifact_type == "motion_html_canvas"
+        else "<!doctype html><html><body><main>Revenue $120,000</main></body></html>"
+    )
+
+    async def generate(**kwargs):
+        prompts.append(kwargs["prompt"])
+        return {"title": "Revenue", "html": document, "source_summary": "Synthetic revenue"}
+
+    monkeypatch.setattr(html_canvas, "_llm_json", generate)
+    result = await html_canvas._materialize_html(
+        artifact_type=artifact_type,
+        tool_name="create_html_canvas",
+        brief="Show revenue in blue, no logo.",
+        source_context="Synthetic revenue $120,000",
+        style_hint=None,
+        title=None,
+        html=None,
+        duration_seconds=5 if artifact_type == "motion_html_canvas" else None,
+        aspect_ratio="16:9" if artifact_type == "motion_html_canvas" else None,
+    )
+
+    # Brand facts at the model boundary are an input contract, not an assertion about prompt wording.
+    assert len(prompts) == 1
+    assert "#147D64" in prompts[0]
+    assert "Source Sans 3" in prompts[0]
+    assert "https://example.com/available-logo.svg" in prompts[0]
+    assert "unrelated company overview" not in prompts[0]
+    assert result["html"] == document
+    assert result["title"] == "Revenue"
+
+
+async def test_supplied_html_neither_reads_brand_nor_regenerates(monkeypatch):
+    guidance = AsyncMock(side_effect=AssertionError("Should not read brand for finished HTML"))
+    monkeypatch.setattr(html_canvas, "get_artifact_brand_guidance", guidance)
+    monkeypatch.setattr(html_canvas, "_llm_json", AsyncMock(side_effect=AssertionError("Should not generate")))
+    document = "<!doctype html><html><body>Existing unbranded design</body></html>"
+    result = await html_canvas._materialize_html(
+        artifact_type="html_canvas",
+        tool_name="create_html_canvas",
+        brief="Save this document",
+        source_context=None,
+        style_hint=None,
+        title="Existing",
+        html=document,
+        duration_seconds=None,
+        aspect_ratio=None,
+    )
+    assert result["html"] == document
+
+
+async def test_unconfigured_brand_does_not_inject_generic_brand_reference(brand_reads):
+    profile, assets = brand_reads
+    profile.return_value = {}
+    assets.return_value = {}
+    assert await brand_profile_service.get_artifact_brand_guidance() == ""
+
+
+async def test_installation_without_managed_brand_does_not_require_brand_reads(monkeypatch, brand_reads):
+    profile, assets = brand_reads
+    monkeypatch.setattr(brand_profile_service, "load_skill_defaults", lambda: [])
+    assert await brand_profile_service.get_artifact_brand_guidance() == ""
+    profile.assert_not_awaited()
+    assets.assert_not_awaited()
+
+
+async def test_brand_read_failure_is_not_misreported_as_unconfigured(brand_reads):
+    profile, _assets = brand_reads
+    profile.side_effect = RuntimeError("brand storage unavailable")
+    with pytest.raises(RuntimeError, match="brand storage unavailable"):
+        await brand_profile_service.get_artifact_brand_guidance()
+
+
+@pytest.mark.parametrize("custom", [False, True])
+async def test_authoring_spec_includes_effective_brand_without_replacing_contract(monkeypatch, brand_reads, custom):
+    from framework.context.tool_context import clear_context
+
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="brand-test", user_id=canonical_test_user_id("brand-author"), agent_id="agent-main"
+    )
+    spec = Artifact(
+        id="id-report",
+        name="report",
+        description="A report",
+        label="Report",
+        icon="description",
+        body="Required title and content",
+        default_status="Draft",
+        in_progress_status="",
+        mdx_source=(
+            "@surface brand-example catalog=basic\n\n@root\n"
+            '<Column id="root"><Text id="title">{{/title}}</Text></Column>'
+        )
+        if custom
+        else None,
+        example_data={"title": "Example"} if custom else None,
+    )
+    monkeypatch.setattr(load_artifact_spec, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(load_artifact_spec, "list_artifacts", AsyncMock(return_value=[spec]))
+    try:
+        result = await load_artifact_spec.load_artifact_spec("report")
+    finally:
+        clear_context()
+    assert "#147D64" in result
+    assert "Source Sans 3" in result
+    assert ('"title": "Example"' if custom else "Required title and content") in result
+
+
+async def test_effective_brand_is_read_again_after_context_changes(brand_reads):
+    profile, _assets = brand_reads
+    first = await brand_profile_service.get_artifact_brand_guidance()
+    profile.return_value = {"colors": [{"role": "key", "name": "Berry", "hex": "#A01060"}]}
+    second = await brand_profile_service.get_artifact_brand_guidance()
+    assert "#147D64" in first
+    assert "#A01060" in second
+    assert "#147D64" not in second

@@ -157,7 +157,7 @@ knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 framework = ["artifacts/map_country_ids.json", "mcp/catalog_manifests/*.yaml", "llm/catalog/*.json", "llm/catalog/*.md", "llm/catalog/PI_LICENSE"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
-skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
+skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
 
 [dependency-groups]
 dev = [

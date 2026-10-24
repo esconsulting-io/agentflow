@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -10,7 +11,11 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 def test_company_context_cache_key_separates_sibling_runtime_policy_snapshots():
     from framework.prompts.block_registry import prompt_block_registry
-    from prompts.dynamic.company_context import PROMPT as company_context_prompt  # noqa: F401
+    from framework.prompts.discovery import _import_prompt_module
+
+    _import_prompt_module(
+        Path(__file__).resolve().parents[3] / "prompts/dynamic/company_context/PROMPT.py", name="company_context"
+    )
 
     registration = prompt_block_registry.get_block("company_context")
     assert registration is not None
@@ -179,7 +184,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
     )
     monkeypatch.setattr(brand_profile_service, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(brand_profile_service, "invalidate_tenant_prompt_block_cache", invalidate_cache)
+    monkeypatch.setattr("framework.prompts.block_registry.invalidate_tenant_prompt_block_cache", invalidate_cache)
 
     await brand_profile_service.render_and_persist_brand_skill()
 
@@ -210,7 +215,7 @@ async def test_render_and_persist_brand_skill_invalidates_cache_when_render_fail
     monkeypatch.setattr(brand_profile_service, "load_skill_defaults", lambda: [brand_default])
     monkeypatch.setattr(brand_profile_service, "get_brand_profile", AsyncMock(side_effect=render_error))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(brand_profile_service, "invalidate_tenant_prompt_block_cache", invalidate_cache)
+    monkeypatch.setattr("framework.prompts.block_registry.invalidate_tenant_prompt_block_cache", invalidate_cache)
 
     with pytest.raises(RuntimeError, match="render failed"):
         await brand_profile_service.render_and_persist_brand_skill()
