@@ -783,6 +783,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         config = SimpleNamespace(
             keep_messages=5,
             memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
         )
         _db_agent_id: str | None = None
 
