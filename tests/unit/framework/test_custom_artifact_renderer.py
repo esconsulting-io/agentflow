@@ -1137,6 +1137,13 @@ def test_grouped_point_charts_preserve_independent_observations_and_validate_log
     with pytest.raises(ValueError, match="more than 8 groups"):
         validate_custom_artifact_component_data(source, {"rows": [{**rows[0], "team": str(i)} for i in range(9)]})
     if name == "BubbleChart":
+        with pytest.raises(ValueError, match="requires attributes: size_key"):
+            CustomArtifactDefinition.model_validate(
+                {
+                    "mdx": {"source": source.replace('size_key="size" ', ""), "catalog_id": "basic"},
+                    "example_data": {"rows": rows},
+                }
+            )
         for bad in [0, -1, "25"]:
             with pytest.raises(ValueError, match="bubble size"):
                 validate_custom_artifact_component_data(source, {"rows": [{**rows[0], "size": bad}]})

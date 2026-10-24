@@ -792,6 +792,11 @@ def test_report_chart_rows_use_the_shared_component_validation_before_persistenc
         spec["size_key"] = "size"
     markdown = "```chart\n" + json.dumps(spec) + "\n```"
     assert normalize_artifact_content("report", {"content": markdown})["content"] == markdown
+    if chart_type == "bubble":
+        missing_size = {key: value for key, value in spec.items() if key != "size_key"}
+        with pytest.raises(ArtifactContentValidationError) as missing:
+            normalize_artifact_content("report", {"content": "```chart\n" + json.dumps(missing_size) + "\n```"})
+        assert "requires attributes: size_key" in missing.value.feedback
     spec["rows"][0]["y"] = "0.25"
     with pytest.raises(ArtifactContentValidationError) as error:
         normalize_artifact_content("report", {"content": "```chart\n" + json.dumps(spec) + "\n```"})
