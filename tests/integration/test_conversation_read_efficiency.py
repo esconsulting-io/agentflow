@@ -129,6 +129,118 @@ async def test_sidebar_reads_preserve_visibility_and_use_one_lease(processing_te
         event.remove(engine, "checkout", checkout)
 
 
+@pytest.mark.parametrize("history_size", [1, 5000])
+async def test_search_feedback_work_does_not_grow_with_unreviewed_history(processing_tenant, history_size):
+    """Search must not scan whole histories merely to return feedback badges."""
+    db = await get_database()
+    ids = [str(uuid4()) for _ in range(4)]
+    query = f"searchfeedback{uuid4().hex}"
+    principal = authenticated_principal_fixture(user_id=str(uuid4()), tenant_name=get_current_tenant())
+    async with db.async_session_factory() as session:
+        session.add_all(
+            Conversation(id=id, title=query, owner_user_id=principal.user_id if i < 3 else str(uuid4()))
+            for i, id in enumerate(ids)
+        )
+        await session.flush()
+        session.add_all(
+            ConversationGrant(
+                id=str(uuid4()),
+                conversation_id=id,
+                grantee_type="user",
+                grantee_id=principal.user_id,
+                access_level="owner",
+                grant_source="owner",
+            )
+            for id in ids[:3]
+        )
+        await session.execute(
+            text("""
+                INSERT INTO conversation_parts (id, conversation_id, seq, part_type, content, extra_metadata)
+                SELECT :prefix || c.id || '-' || n, c.id, n,
+                    CASE WHEN n % 2 = 0 THEN 'user' ELSE 'agent_text' END, 'Unreviewed message', '{}'
+                FROM conversations c CROSS JOIN generate_series(0, :last_seq) n
+                WHERE c.id = ANY(CAST(:ids AS text[]))
+            """),
+            {"prefix": str(uuid4()), "ids": ids, "last_seq": history_size - 1},
+        )
+        feedback_rows = [
+            (ids[0], {"feedback": "thumbs_up"}),
+            (ids[1], {"feedback": "thumbs_down"}),
+            (ids[3], {"feedback": "thumbs_up"}),
+            *[
+                (ids[0], {"feedback": "thumbs_down", "extra_metadata": {flag: True}})
+                for flag in ("ui_hidden", "hidden", "injected")
+            ],
+            (ids[0], {"feedback": "thumbs_down", "parent_call_id": str(uuid4())}),
+            (ids[0], {"feedback": "thumbs_down", "replaced_at": datetime(2026, 1, 1)}),
+            (ids[0], {"feedback": "thumbs_down", "status": "pending_reflection"}),
+        ]
+        session.add_all(
+            ConversationPart(
+                id=str(uuid4()), conversation_id=id, seq=history_size + i, part_type="agent_text", **values
+            )
+            for i, (id, values) in enumerate(feedback_rows)
+        )
+        await session.commit()
+
+    engine = db.engine.sync_engine
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, context, _many):
+        if "bool_or(" in statement and "conversation_parts" in statement:
+            statements.append(context.compiled.statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        response = await conversations.search_conversations(
+            q=query,
+            current_user=principal,
+            limit=20,
+            exclude_origin_type=None,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert response.total == 3
+    assert {item.id: item.feedback_summary for item in response.conversations} == {
+        ids[0]: {"positive": True, "negative": False},
+        ids[1]: {"positive": False, "negative": True},
+        ids[2]: {"positive": False, "negative": False},
+    }
+    assert all(item.message_count is None for item in response.conversations)
+    assert len(statements) == 1
+    statement = statements[0].compile(dialect=db.engine.dialect, compile_kwargs={"literal_binds": True})
+    async with db.async_session_factory() as session:
+        # Explain the real search query with production indexes and only this
+        # test's rows; the processing database is shared by other module tests.
+        await session.execute(
+            text("CREATE TEMP TABLE feedback_search_parts (LIKE conversation_parts INCLUDING ALL) ON COMMIT DROP")
+        )
+        await session.execute(
+            text("""
+                INSERT INTO feedback_search_parts
+                    (id, conversation_id, seq, part_type, parent_call_id, replaced_at, status, extra_metadata, feedback)
+                SELECT id, conversation_id, seq, part_type, parent_call_id,
+                    replaced_at, status, extra_metadata, feedback
+                FROM conversation_parts WHERE conversation_id = ANY(CAST(:ids AS text[]))
+            """),
+            {"ids": ids},
+        )
+        await session.execute(text("ALTER TABLE feedback_search_parts RENAME TO conversation_parts"))
+        await session.execute(text("ANALYZE conversation_parts"))
+        plan = (await session.scalar(text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(statement))))[0]["Plan"]
+
+    def scanned_part_rows(node):
+        own = 0
+        if node.get("Relation Name") == "conversation_parts":
+            own = (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+        return own + sum(scanned_part_rows(child) for child in node.get("Plans", []))
+
+    # Feedback-only index work stays bounded as unreviewed messages grow.
+    # Count rejected hidden/child/replaced/pending rows too; don't gate on time or a plan name.
+    assert scanned_part_rows(plan) <= 20, plan
+    assert engine.pool.checkedout() == 0
+
+
 async def test_sidebar_list_and_total_share_a_snapshot(processing_tenant, monkeypatch):
     db = await get_database()
     principal = authenticated_principal_fixture(user_id="snapshot-reader", tenant_name=get_current_tenant())
