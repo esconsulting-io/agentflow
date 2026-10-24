@@ -13,8 +13,8 @@ tool_response part; the durable part remains the source of truth.
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0262_dataset_source_lookup"
-down_revision = "0261_perf_catalog_merge"
+revision = "0264_dataset_source_lookup"
+down_revision = "0263_agent_retrieval_mode"
 branch_labels = None
 depends_on = None
 

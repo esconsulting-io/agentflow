@@ -93,6 +93,11 @@ from framework.guardrails.execution import (
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
+from framework.knowledge.retrieval_mode import (
+    KB_RETRIEVAL_TOOL_NAMES,
+    resolve_retrieval_mode,
+    validate_retrieval_tool_access,
+)
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
@@ -1456,6 +1461,9 @@ class Agent(PromptMixin, Executable):
         )
 
         resource_decisions = runtime_resource_decisions(get_auth_principal())
+        retrieval_mode = resolve_retrieval_mode(
+            self.config.retrieval_mode, request_context.retrieval_mode if request_context is not None else None
+        )
         filtered: list[dict[str, Any]] = []
         for definition in tools:
             function = definition.get("function") if isinstance(definition, dict) else None
@@ -1464,6 +1472,8 @@ class Agent(PromptMixin, Executable):
                 filtered.append(definition)
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
+            if retrieval_mode == "automatic" and tool_name in KB_RETRIEVAL_TOOL_NAMES:
+                continue
             tool = self.tool_manager.get_tool(tool_name)
             # Connection prompts are rebuilt from this request's authorized
             # selection, never carried forward from a previous user's run.
@@ -1669,6 +1679,9 @@ class Agent(PromptMixin, Executable):
         """
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        request_context.retrieval_mode = resolve_retrieval_mode(
+            self.config.retrieval_mode, request_context.retrieval_mode
+        )
 
         def _persist_aborted_phase(phase: TracePhase | None, exc: BaseException) -> None:
             if phase is None:
@@ -3920,6 +3933,14 @@ class Agent(PromptMixin, Executable):
         trace_recorder = TracePhaseRecorder(context)
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        request_context.retrieval_mode = resolve_retrieval_mode(
+            self.config.retrieval_mode, request_context.retrieval_mode
+        )
+
+        if request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED:
+            from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
+
+            await prepare_delegated_knowledge(self._db_agent_id, input, request_context)
 
         request_context_result: dict[str, Any] = {}
         with trace_recorder.capture(
@@ -3934,6 +3955,11 @@ class Agent(PromptMixin, Executable):
             # through ``RuntimeContext.copy()`` unchanged, so re-resolving
             # afterwards reproduced this exact list over the full catalog every turn.
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            validate_retrieval_tool_access(
+                request_context.retrieval_mode,
+                request_context.knowledge_bases,
+                self._tool_names_from_definitions(cached_tools),
+            )
             visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
                 cached_tools,
                 user_id=get_user_id(),
@@ -7117,4 +7143,5 @@ class Agent(PromptMixin, Executable):
             "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
             "memory_policy": self.config.memory_policy.model_dump(),
+            "retrieval_mode": self.config.retrieval_mode,
         }
