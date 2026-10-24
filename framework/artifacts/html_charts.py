@@ -35,7 +35,8 @@ Use value_format="percent" for fraction values (0.6 displays as 60%).
 Use an optional chart title for its heading; do not add a second heading to that chart card.
 Captions and notes may add distinct context. No Apex options or scripts.
 Keep each figure empty; the app renders native charts and includes their images in downloaded HTML.
-At most 8 charts. Layout, typography, illustrations and surrounding HTML/CSS remain flexible within the sandbox.
+At most 8 charts, with at most 2000 categories or rows and 8 series per chart. Aggregate larger datasets first.
+Layout, typography, illustrations and surrounding HTML/CSS remain flexible within the sandbox.
 To edit a chart, update its data-chart JSON with the existing artifact edit tools; preserve the artifact ID.
 """
 
@@ -82,6 +83,10 @@ def validate_native_chart_spec(spec: Any) -> None:
         raise ValueError("Native chart categories must be a non-empty string array")
     if not isinstance(series, list) or not series:
         raise ValueError("Native chart series must be a non-empty array")
+    if len(categories) > 2000:
+        raise ValueError("Native charts support at most 2000 categories")
+    if len(series) > 8:
+        raise ValueError("Native charts support at most 8 series")
     for item in series:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):
             raise ValueError("Native chart series require a name and data array")

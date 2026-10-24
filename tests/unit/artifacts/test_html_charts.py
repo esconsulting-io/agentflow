@@ -34,6 +34,27 @@ def test_invalid_chart_cannot_be_persisted(html, message):
         validate_html_canvas_document(html)
 
 
+@pytest.mark.parametrize("points,series_count", [(2001, 1), (1, 9)])
+def test_category_chart_rejects_data_above_the_native_rendering_budget(points, series_count):
+    spec = {
+        "type": "bar",
+        "categories": [str(index) for index in range(points)],
+        "series": [{"name": str(index), "data": [1] * points} for index in range(series_count)],
+    }
+    html = f"<figure data-chart='{json.dumps(spec)}'></figure>"
+    with pytest.raises(HtmlValidationError, match="at most"):
+        validate_html_canvas_document(html)
+
+
+def test_category_chart_accepts_the_native_rendering_budget():
+    spec = {
+        "type": "line",
+        "categories": [str(index) for index in range(2000)],
+        "series": [{"name": str(index), "data": [None] + [1] * 1999} for index in range(8)],
+    }
+    validate_html_canvas_document(f"<figure data-chart='{json.dumps(spec)}'></figure>")
+
+
 async def test_export_requires_current_source_and_conversation_bound_capture():
     html = source()
     validate_html_canvas_document(html)
