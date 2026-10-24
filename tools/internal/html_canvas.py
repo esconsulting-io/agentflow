@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
@@ -52,6 +53,9 @@ _HTML_SANDBOX_CONTRACT = (
     "navigation links, external images/resources, CSS url(), or @import; inline CSS and Google Fonts links only."
 )
 _HTML_RESUBMIT_INSTRUCTION = "Fix the HTML and resubmit it in the html parameter."
+_FRONTEND_DESIGN_GUIDANCE = (
+    Path(__file__).with_name("html_canvas_design").joinpath("SKILL.md").read_text(encoding="utf-8")
+)
 
 _HTML_CANVAS_SCHEMA = strict_json_schema(
     "html_canvas_result",
@@ -152,20 +156,34 @@ Return strict JSON with:
 - html: complete HTML document
 - source_summary: one-sentence summary of the source/context, or an empty string
 
-Design requirements:
-- Make it visually appealing and specific to the brief, not generic.
-- If the style hint names a template or visual system, preserve its palette, typography, spacing rhythm,
-  density, and decorative vocabulary unless doing so would violate this contract.
+Design guidance (Anthropic frontend-design; apply within the host contract below):
+{_FRONTEND_DESIGN_GUIDANCE}
+
+Host contract (takes precedence over general design guidance):
+- This is a single generation call. Plan and critique internally; return only the required JSON.
+  Do not ask follow-up questions, claim to have taken screenshots, or invent facts to complete the design.
+- The user's brief and style hint own the visual direction. No mandatory layout, component kit, or palette.
 - Use inline CSS and optional Google Fonts stylesheet links only.
 - Do not include any <script>, iframe, form, object, embed, external images, remote CSS url(), @import,
   inline event handlers, or navigation links.
 - Prefer CSS, SVG, gradients, layout, typography, and data-shaped visual treatments.
-- Fit in a bounded iframe without requiring tiny text or horizontal overflow.
+- This is a responsive document, not a fixed-size slide. Its inline viewport is typically 320-800 CSS px
+  wide and 320-560 CSS px tall; expanded view can be wider. These are design targets, not fixed dimensions.
+  Vertical scrolling is available. Do not lock the document to a viewport height or hide essential overflow.
+- Reflow content to the available width. Base column count and typography on the space each item actually
+  has, including long titles, currency values, and translated labels. Do not shrink the entire page to fit.
+- Keep each numeric value together; never wrap between its digits to make a metric card fit. Give the value
+  more space or move the card to another row. Do not print style instructions as visible metadata.
+- Size SVGs responsively and reserve space inside their viewBox for complete axis and value labels.
+  Avoid collisions between labels and marks. Use comparable units on a shared scale.
+- Prefer normal HTML/CSS text flow for labels in simple comparisons. If using SVG text, budget the full label
+  width before the plot and space for end values after it; align labels with text-anchor rather than guessing
+  that they will fit. Show one scale per chart unless a second scale adds distinct information.
+- Wide tables or diagrams may use a local scrollable region when necessary; keep surrounding text readable.
 - Use accessible contrast and semantic HTML.
 - Preserve supplied facts exactly; do not invent causes, trends, or health thresholds.
 - This canvas cannot run scripts or use inputs/forms. Do not imitate unavailable filters,
   sliders, or data-changing controls with decorative labels; clearly describe any static alternative.
-- Avoid one-note purple/blue gradients, generic centered hero layouts, and decorative clutter.
 
 Brief:
 {brief.strip()}{style}

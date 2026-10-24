@@ -152,6 +152,7 @@ exclude = ["tests*", "scripts*"]
 
 [tool.setuptools.package-data]
 artifacts = ["**/*.md", "**/*.py"]
+tools = ["internal/html_canvas_design/*.md", "internal/html_canvas_design/*.txt"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 framework = ["artifacts/map_country_ids.json", "mcp/catalog_manifests/*.yaml", "llm/catalog/*.json", "llm/catalog/*.md", "llm/catalog/PI_LICENSE"]
 migrations = ["**/*.py"]

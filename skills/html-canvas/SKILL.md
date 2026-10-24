@@ -33,9 +33,10 @@ Do not use it for long documents, downloadable reports, editable drafts, or time
 
 1. Decide the artifact's job in one sentence.
 2. Gather only the context needed to support the visual. Do not invent metrics, names, dates, or facts.
-3. Load `html-template-registry` when the user asks for something polished, beautiful, deck-like,
-   presentation-like, editorial, template-based, or when the visual style is underspecified.
-4. Load `design-principles.md` when visual quality matters or the request is broad.
+3. Load `html-template-registry` only when the user asks for a named template. Otherwise describe
+   the audience, purpose, and desired visual direction in the brief; the generator chooses the composition.
+4. The creator automatically includes Anthropic's frontend-design guidance and the viewer contract
+   in the HTML generator's prompt. Do not spend another tool call loading design guidance for it.
 5. Call `create_html_canvas` with a specific brief, compact source context, and optional style hint.
 6. When the creator tool returns `artifact_ids`, include `<artifact ref="RETURNED_ID" />` for the canvas you want to show.
 7. Summarize what it shows in one short sentence.
@@ -59,7 +60,9 @@ The artifact must be a complete, self-contained HTML document:
 - use semantic HTML, accessible contrast, and responsive sizing
 - prefer CSS, SVG, text, and data-shaped visuals over decorative stock imagery
 
-Keep it useful at chat width. Avoid layouts that depend on horizontal scrolling or tiny text.
+Keep it useful at chat width. The inline document can scroll vertically; expanded view provides more
+space. Reflow the composition rather than shrinking the page. Wide tables or diagrams may scroll
+locally. Keep all other text and essential labels readable without horizontal scrolling.
 
 ## Design Bar
 
