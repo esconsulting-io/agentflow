@@ -88,7 +88,11 @@ def validate_native_chart_spec(spec: Any) -> None:
         data = item.get("data")
         if not isinstance(data, list) or len(data) != len(categories):
             raise ValueError("Native chart data must match the number of categories")
-        if any(v is not None and (type(v) not in {int, float} or not math.isfinite(v)) for v in data):
+        try:
+            valid = all(v is None or (type(v) in {int, float} and math.isfinite(v)) for v in data)
+        except OverflowError:
+            valid = False
+        if not valid:
             raise ValueError("Native chart values must be finite numbers or null")
 
 

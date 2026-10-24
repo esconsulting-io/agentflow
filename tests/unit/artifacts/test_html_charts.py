@@ -19,6 +19,7 @@ def source(data=None):
     [
         (source([100]), "match the number of categories"),
         (source([True, 150]), "finite numbers"),
+        (source([10**400, 150]), "finite numbers"),
         ('<figure data-chart="bad"></figure>', "valid chart JSON"),
         (source().replace("</figure>", "<svg></svg></figure>"), "empty figure"),
     ],
