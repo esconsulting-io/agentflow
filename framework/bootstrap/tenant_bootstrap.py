@@ -22,7 +22,7 @@ from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.llm.model_registry import build_llm_config
@@ -111,9 +111,10 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "voice": config.get("voice", "default"),
         "style": config.get("style", "default"),
         "verbosity": config.get("verbosity", "medium"),
+        "retrieval_mode": config.get("retrieval_mode", "both"),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),
-        "max_turns": config.get("max_turns", 10),
+        "max_turns": config.get("max_turns", DEFAULT_MAX_TURNS),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
         "reflection_model": config.get("reflection_model"),
         "reflection_criteria": config.get("reflection_criteria"),
@@ -140,7 +141,7 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, retrieval_mode, "
                 "max_reflection_attempts, reflection_model, reflection_criteria "
                 "FROM agents WHERE lower(name) = lower(:name)"
             ),
@@ -241,6 +242,7 @@ async def _upsert_system_agents(db: Any) -> int:
             # materialized. Bootstrap continues converging code-owned fields,
             # but must not undo user choices made in Agent Configuration.
             agent_data["enable_reflection"] = existing.enable_reflection
+            agent_data["retrieval_mode"] = existing.retrieval_mode
             agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
             agent_data["reflection_model"] = existing.reflection_model
             agent_data["reflection_criteria"] = existing.reflection_criteria
