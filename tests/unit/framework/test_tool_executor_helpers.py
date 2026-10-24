@@ -2545,7 +2545,7 @@ class _TerminalStringSubAgent:
     args_schema = _NoArgs
     control_field_names = frozenset()
     approval_config = None
-    config = SimpleNamespace(memory_policy=MemoryPolicy())
+    config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
     _db_agent_id = None
 
     def __init__(self, *, name: str, result: str) -> None:

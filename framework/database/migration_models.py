@@ -254,6 +254,11 @@ class Agent(Base):
         ),
     )
     additional_context = Column(JSON)
+    retrieval_mode = Column(
+        String(16),
+        nullable=False,
+        server_default="both",
+    )
     max_turns = Column(Integer, default=DEFAULT_MAX_TURNS, nullable=False, server_default=str(DEFAULT_MAX_TURNS))
     voice = Column(String(50), default="default", nullable=False)
     style = Column(String(50), default="default", nullable=False)
@@ -274,6 +279,7 @@ class Agent(Base):
 
     # Indexes
     __table_args__ = (
+        CheckConstraint("retrieval_mode IN ('automatic', 'tool_calls', 'both')", name="ck_agents_retrieval_mode"),
         Index("idx_agents_name", "name"),
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),
