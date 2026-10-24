@@ -374,7 +374,7 @@ class TestRemovedFieldsRejected:
             message_id="msg-456",
         )
         agent_policy = MemoryPolicy(archival_auto_recall=True)
-        agent = SimpleNamespace(config=SimpleNamespace(memory_policy=agent_policy))
+        agent = SimpleNamespace(config=SimpleNamespace(memory_policy=agent_policy, retrieval_mode="both"))
 
         _apply_agent_defaults(
             request,

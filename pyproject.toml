@@ -112,6 +112,9 @@ constraint-dependencies = [
     # CVE-2026-7246: click.edit() command injection. Reaches us through
     # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
     "click>=8.3.3",
+    # CVE-2026-112940, CVE-2026-112913 and CVE-2026-112907: lock-file
+    # ownership and symlink handling. Reaches us through cache/tooling dependencies.
+    "filelock>=4.2.1",
     # CVE-2026-104851: ReferenceFileSystem renders untrusted templates without
     # sandboxing. Reaches us through huggingface-hub.
     "fsspec>=2026.6.0",
@@ -127,6 +130,9 @@ constraint-dependencies = [
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.
     "soupsieve>=2.8.4",
+    # CVE-2026-113713 and GHSA-cx6f-vjhg-g3cc: unsafe seeding and shell prompts.
+    # Reaches us through pre-commit.
+    "virtualenv>=21.14.13",
 ]
 
 [tool.setuptools]

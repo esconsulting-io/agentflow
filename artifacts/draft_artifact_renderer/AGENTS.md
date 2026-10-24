@@ -38,14 +38,12 @@ artifact-level streaming at the transport layer.
 <Component tree (JSX-like)>
 ```
 
-Today only `catalog=basic` is supported. Components: `Column`, `Row`, `Card`,
-`Text`, `Markdown`, `Divider`, `Image`, `Audio`, `Video`, `Button`, `List`, `BarChart`, `LineChart`, `DonutChart`, `Ticket`,
-`Map`, `Slot`, `Grid`, `Metric`, `Table`, `Link`, `Accordion`, `Threshold`, `Tabs`, `Tab`, `Steps`, `Step`, `Status`, `Progress`, `Timeline`, `Filter`, `ScatterChart`, `HeatmapChart`, `Form`, `Input`, `Kanban`, `Calendar`, `Diagram`. No HTML, CSS, or JavaScript. Do not emit nested `Marker` tags —
+Only `catalog=basic` is supported. No HTML, CSS, or JavaScript. Do not emit nested `Marker` tags —
 map pins live in `@data` / `example_data` and are referenced with
 `markers="{{/key}}"`. Text props may interpolate `{{/key}}` against the
 flat `@data` + `example_data` map.
 
-Full grammar and examples: `skills/artifact-authoring/references/a2mdx-grammar.md`.
+Canonical component inventory, grammar and examples: `skills/artifact-authoring/references/a2mdx-grammar.md`.
 
 Use multiple sample rows when they make the preview useful. Generic example arrays require at least one item;
 the first item declares the recursive keys and JSON types that later sample and runtime rows must retain.
@@ -85,7 +83,7 @@ direct A2MDX creation. Use `/from-draft/{draft_id}` to land a conversational dra
 ## Catalog row contract (from `ArtifactTypeCreateRequest`)
 
 `name` (snake_case, ≤ 64), `description` (1–1024, no surrounding whitespace),
-`label` (1–255, no whitespace), `icon` (must be an exact `SIcon.iconMap` key —
+`label` (1–255, no surrounding whitespace), `icon` (must be an exact `SIcon.iconMap` key —
 dropdown must be the SPA whitelist), `default_status`, `in_progress_status`,
 `actions: dict[str, str|None]`, `requires_review`, `review_resolves_on`,
 `supports_streaming`, `display_mode: "panel"|"inline"`, `summarizer_name?`,
@@ -110,10 +108,8 @@ action names must match `^[a-z0-9_]+$`.
    editor falls back to chat-driven authoring for the v1 release.
 6. Save button → `POST /artifact-types/from-draft/{draft_id}`.
 7. Catalog refresh + agent-attachment step (`POST /agents/{id}/artifacts/{artifact_id}`).
-8. Icon dropdown must whitelist exactly `SIcon.iconMap` keys (current whitelist:
-   `ui-card, document_text, calendar_month, task, table_cells, dashboard,
-   bar_chart, pie_chart, timeline, report-file, form, email, code, sparkles`).
-   New icons must be added on both sides.
+8. Icon dropdown must offer canonical `SIcon.iconMap` keys. Use the dropdown's
+   current whitelist rather than duplicating it here. Add new icons on both sides.
 
 ## Auth gating
 
