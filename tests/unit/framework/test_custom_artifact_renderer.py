@@ -36,7 +36,7 @@ def test_audio_definition_and_runtime_preserve_downloadable_attachment_reference
 def test_uploaded_image_preserves_authorized_reference_and_exact_alt_on_revision() -> None:
     from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
 
-    source = '@surface image catalog=basic\n@root\n<Image id="evidence" file="{{/photo}}" alt="{{/alt}}" />'
+    source = '@surface image catalog=basic\n@root\n<Image id="evidence" file="{{ /photo }}" alt="{{ /alt }}" />'
     example = {"photo": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}, "alt": "Café, Québec & 東京"}
     definition = CustomArtifactDefinition.model_validate(
         {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
@@ -1207,3 +1207,32 @@ def test_shared_enum_binding_uses_the_intersection_of_allowed_values() -> None:
         {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"alignment": "center"}}
     )
     assert enum_bound_data_keys(definition.mdx.source) == {"alignment": ("start", "center", "end")}
+
+
+@pytest.mark.timeout(2)
+@pytest.mark.parametrize("entry", ["component_value", "definition"])
+def test_unterminated_binding_cannot_exhaust_the_validation_worker(entry):
+    # This source is within the 64 KiB authoring limit. It must remain literal
+    # text without polynomial backtracking while searching for a closing delimiter.
+    value = "{{" + " " * 20000
+    if entry == "component_value":
+        from framework.artifacts.a2mdx_components import resolve_component_value
+
+        assert resolve_component_value(value, {}) == value
+    else:
+        validate_custom_artifact_component_data(
+            f'@surface text catalog=basic\n@root\n<Text id="text">{value}</Text>', {}
+        )
+
+
+@pytest.mark.timeout(2)
+@pytest.mark.parametrize(
+    "root,message",
+    [
+        ("<" + " " * 50000 + "!", "@root must contain one JSX-like component tree"),
+        ('<Text id="text" ' + "a" * 50000 + "/>", "attributes must use quoted string values"),
+    ],
+)
+def test_malformed_component_tags_cannot_exhaust_validation_worker(root, message):
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(f"@surface text catalog=basic\n@root\n{root}", {})

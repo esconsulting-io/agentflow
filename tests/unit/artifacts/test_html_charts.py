@@ -119,3 +119,15 @@ async def test_late_browser_capture_cannot_replace_export_for_newer_source(monke
             "art_1", {"html_chart_export": capture}, "user_1"
         )
     commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("extra", [{"categories": ["A"]}, {"options": {}}, {"colour": "blue"}])
+def test_structured_native_charts_reject_unrenderable_extra_fields(extra):
+    spec = {"type": "bar", "rows": [{"label": "A", "y": 1}], "series": [{"key": "y", "label": "Y"}], **extra}
+    with pytest.raises(HtmlValidationError, match="Unsupported|without Apex options"):
+        validate_html_canvas_document(f"<figure data-chart='{json.dumps(spec)}'></figure>")
+
+
+def test_category_chart_rejects_json_integers_outside_browser_numeric_range():
+    with pytest.raises(HtmlValidationError, match="finite"):
+        validate_html_canvas_document(source([10**400, 1]))

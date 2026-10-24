@@ -16,7 +16,7 @@ from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.attachments.policy import validate_attachment_file_id
 from framework.tools.datasets import ISO_4217_CODES
 
-_BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+_BINDING = re.compile(r"\{\{([^{}]+)\}\}")
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
 # Row ceiling for model-authored rows and every chart except a ref-bound line chart, whose renderer
@@ -630,7 +630,8 @@ def _field(attributes: dict[str, str], name: str) -> str:
 
 def _validate_filter(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
     _string(resolve_component_value(attributes["label"], data), "Filter.label")
-    if re.fullmatch(r"\{\{\s*/[^{}]+\s*\}\}", attributes["rows"]) is None:
+    binding = _BINDING.fullmatch(attributes["rows"])
+    if binding is None or not binding[1].strip().startswith("/"):
         raise ValueError("Filter.rows must be a whole data binding")
     kind = attributes["kind"]
     if kind not in {"select", "search", "checkbox", "minimum"}:

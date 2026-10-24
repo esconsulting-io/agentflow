@@ -67,6 +67,26 @@ def validate_native_chart_spec(spec: Any) -> None:
     if "title" in spec and not isinstance(spec["title"], str):
         raise ValueError("Native chart title must be a string")
     if "rows" in spec:
+        supported = {
+            "type",
+            "title",
+            "rows",
+            "series",
+            "label_key",
+            "group_key",
+            "size_key",
+            "x_scale",
+            "y_scale",
+            "x_label",
+            "y_label",
+            "value_format",
+            "stacked",
+            "horizontal",
+            "show_values",
+        }
+        unsupported = set(spec) - supported
+        if unsupported:
+            raise ValueError(f"Unsupported native structured chart fields: {', '.join(sorted(unsupported))}")
         if not isinstance(spec["rows"], list) or not spec["rows"]:
             raise ValueError("Native chart rows must contain at least one data row")
         validate_structured_chart_spec(spec)
