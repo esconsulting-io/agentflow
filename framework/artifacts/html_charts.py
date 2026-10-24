@@ -61,7 +61,7 @@ def validate_html_chart_slots(html: str) -> bool:
 
 
 def validate_native_chart_spec(spec: Any) -> None:
-    if not isinstance(spec, dict) or spec.get("options"):
+    if not isinstance(spec, dict) or "options" in spec:
         raise ValueError("Native chart spec must be an object without Apex options")
     if "title" in spec and not isinstance(spec["title"], str):
         raise ValueError("Native chart title must be a string")
