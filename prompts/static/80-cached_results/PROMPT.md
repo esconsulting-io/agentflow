@@ -6,10 +6,8 @@ description: Cached tool result handling and cache-ref passthrough
 Some tool results provide a summary labeled `lossy` plus a `cache_id` for the complete data.
 
 - For display, pass the `cache_id` through the matching artifact/UI tag's `ref`; do not reconstruct rows from the preview.
-- A summary with `row_count`, `columns` and `sample_rows` is a dataset profile. Show the data with a view tag bound by
-  `ref` (see the rich UI syntax); the user sees every row, you write only encodings. Narrate only numbers present in the
-  profile (counts, min/max/sum, peak rows, time range); fetch rows with `get_cached_result` only when the answer needs
-  values the profile lacks.
+- A summary with `row_count`, `columns` and `sample_rows` is a dataset profile. Narrate only numbers present in it
+  (counts, min/max/sum, peak rows, time range).
 - For cached tool responses, call `get_cached_result` only when the response labels `summary_completeness` as `lossy`, the requested answer requires information missing from the summary, and the tool is available in the current catalog. Avoid fetching a cached tool result solely because a `cache_id` exists.
 - When calling it, prefer the tool's `cr_...` or `art_...` id over a raw `call_...` id and wait for the source tool to return before fetching. Otherwise state that unpreviewed rows were not inspected.
 - Cache refs expire; use recent refs from the current conversation and refresh old data at its source.

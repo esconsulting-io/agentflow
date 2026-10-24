@@ -172,6 +172,7 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
         "motion-html-canvas",
         "podcast-production",
         "report-preparation",
+        "rich-ui",
     )
     assert expected == DEFAULT_NEW_AGENT_SKILL_NAMES
     assert default_skill_ids_for_new_agents() == [skill_id_for(name) for name in expected]

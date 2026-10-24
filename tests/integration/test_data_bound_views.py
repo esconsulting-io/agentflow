@@ -24,6 +24,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
+import tiktoken
 
 from agents import tool_defaults
 from app.endpoints import (  # noqa: F401 - internal_evals registers the internal chat route
@@ -31,6 +32,7 @@ from app.endpoints import (  # noqa: F401 - internal_evals registers the interna
     execution,
     internal_evals,
     shared as shared_endpoint,
+    skills as skills_endpoint,
 )
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -146,6 +148,8 @@ async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # n
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.include_router(skills_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[skills_endpoint.get_current_user] = _machine_principal
     created: list[str] = []
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
@@ -179,7 +183,7 @@ async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # n
             assert response.status_code == status, response.text
             return response.json()
 
-        yield SimpleNamespace(llm=llm, new_conversation=new_conversation, turn=turn, dataset=dataset)
+        yield SimpleNamespace(llm=llm, new_conversation=new_conversation, turn=turn, dataset=dataset, client=client)
     shared_endpoint.set_agent_registry(previous_registry)
     set_tenant_context(os.environ["TENANT"])
     for conversation_id in created:
@@ -717,3 +721,31 @@ async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(har
     persisted = await agent_text(conversation_id)
     assert repaired in persisted and 'label_key="stage"' not in persisted
     assert 'label_key=\\"stage\\"' not in json.dumps(response)
+
+
+# ---------------------------------------------------------------------------
+# Prompt surface: a concise always-on rich-UI block, with the full grammar in the rich-ui skill
+# ---------------------------------------------------------------------------
+
+
+async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness):
+    conversation_id = await harness.new_conversation()
+    loaded: list[str] = []
+
+    def load(messages):
+        system = str(messages[0]["content"])
+        print(f"MAINAGENT_SYSTEM_PROMPT_TOKENS={len(tiktoken.get_encoding('o200k_base').encode(system))}")
+        assert "<name>rich-ui</name>" in system
+        return None, tool_call("load_skill", {"skill_name": "rich-ui"})
+
+    def answer(messages):
+        loaded.append(tool_messages(messages)[-1])
+        return "Ready to chart.", None
+
+    await harness.turn(conversation_id, "Make me a stacked bar chart.", load, answer)
+    assert "# Rich UI tags" in loaded[0]
+
+    response = await harness.client.get("/api/v1/skills")
+    assert response.status_code == 200, response.text
+    (rich_ui,) = [skill for skill in response.json() if skill["name"] == "rich-ui"]
+    assert rich_ui["default_for_new_agent"] is True
