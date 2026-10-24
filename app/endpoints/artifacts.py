@@ -376,6 +376,8 @@ async def update_artifact_state(
             user_id=current_user.user_id,
         )
         artifact, action_events, review_marker = state_result
+    except ArtifactContentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ArtifactStatePermissionError as exc:
         raise HTTPException(
             status_code=400,

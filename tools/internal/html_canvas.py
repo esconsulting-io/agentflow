@@ -16,6 +16,7 @@ from artifacts.motion_html_canvas.progress import (
 from config.settings import DEFAULT_TOOL_LLM_CONFIG, DEFAULT_TOOL_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
+from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.progress import (
     advance_artifact_progress,
@@ -155,7 +156,7 @@ def _html_canvas_prompt(*, brief: str, source_context: str, style_hint: str | No
 Return strict JSON with:
 - title: short artifact title
 - html: complete HTML document
-- source_summary: one-sentence summary of the source/context, or an empty string
+- source_summary: one sentence about the supplied source/data, or an empty string; never describe generation or repairs
 
 Design guidance (Anthropic frontend-design; apply within the host contract below):
 {_FRONTEND_DESIGN_GUIDANCE}
@@ -185,6 +186,9 @@ Host contract (takes precedence over general design guidance):
 - Preserve supplied facts exactly; do not invent causes, trends, or health thresholds.
 - This canvas cannot run scripts or use inputs/forms. Do not imitate unavailable filters,
   sliders, or data-changing controls with decorative labels; clearly describe any static alternative.
+
+Native chart contract:
+{HTML_CHART_GUIDANCE}
 
 Brief:
 {brief.strip()}{style}

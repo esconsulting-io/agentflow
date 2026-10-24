@@ -931,6 +931,44 @@ class ArtifactService:
 
         _reject_server_managed_user_state(artifact.artifact_type, state)
 
+        if artifact.artifact_type == "html_canvas" and "html_chart_export" in state:
+            from framework.artifacts.html_charts import HTML_CHART_RENDERER_VERSION, html_chart_source_hash
+            from framework.database.base import ArtifactContentConflict
+
+            capture = state["html_chart_export"]
+            if (
+                not isinstance(capture, dict)
+                or set(capture) != {"file_id", "source_hash", "renderer_version"}
+                or not isinstance(capture.get("file_id"), str)
+                or not capture["file_id"]
+                or type(capture.get("renderer_version")) is not int
+                or capture["renderer_version"] != HTML_CHART_RENDERER_VERSION
+            ):
+                raise ArtifactStateValidationError(
+                    "html_canvas",
+                    [
+                        {
+                            "loc": ("html_chart_export",),
+                            "msg": "Invalid native chart export receipt",
+                            "type": "value_error",
+                        }
+                    ],
+                )
+            if capture.get("source_hash") != html_chart_source_hash(artifact.content.get("html", "")):
+                raise ArtifactContentConflict("The canvas changed while its charts were rendering.")
+            (
+                updated,
+                _previous,
+                matched,
+                events,
+                marker,
+            ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
+                artifact_id, state, {}, expected_content=artifact.content
+            )
+            if not matched:
+                raise ArtifactContentConflict("The canvas changed while its charts were rendering.")
+            return updated, events, marker
+
         result, action_events, marker = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
             lambda db, event_builder, marker_projection: db.update_artifact_state_and_system_events(

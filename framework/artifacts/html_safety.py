@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
+from framework.artifacts.html_charts import validate_html_chart_slots
+
 MAX_HTML_BYTES = 512 * 1024
 MAX_MOTION_DURATION_SECONDS = 600
 
@@ -51,7 +53,9 @@ class HtmlValidationError(ValueError):
     """Raised when a generated HTML canvas violates the supported contract."""
 
 
-def validate_html_canvas_document(html: str, *, require_motion: bool = False) -> HtmlValidationResult:
+def validate_html_canvas_document(
+    html: str, *, require_motion: bool = False, max_bytes: int = MAX_HTML_BYTES
+) -> HtmlValidationResult:
     """Validate a self-contained HTML artifact document.
 
     ``require_motion`` adds the stricter frame-deck contract used by
@@ -62,13 +66,17 @@ def validate_html_canvas_document(html: str, *, require_motion: bool = False) ->
         raise HtmlValidationError("HTML content is required.")
 
     byte_count = len(html.encode("utf-8"))
-    if byte_count > MAX_HTML_BYTES:
-        raise HtmlValidationError(f"HTML exceeds the {MAX_HTML_BYTES // 1024}KB limit.")
+    if byte_count > max_bytes:
+        raise HtmlValidationError(f"HTML exceeds the {max_bytes // 1024}KB limit.")
 
     soup = BeautifulSoup(html, "html.parser")
     _validate_tags_and_attrs(soup)
 
     if not require_motion:
+        try:
+            validate_html_chart_slots(html)
+        except ValueError as exc:
+            raise HtmlValidationError(str(exc)) from exc
         return HtmlValidationResult(html_bytes=byte_count)
 
     return _validate_motion_contract(soup, byte_count)
