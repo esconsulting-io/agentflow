@@ -63,6 +63,7 @@ from framework.goals.turn_context import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import SearchParams
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
@@ -1430,6 +1431,20 @@ async def _prepare_agent_chat_run(
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
+    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    request.retrieval_mode = retrieval_mode
+    if retrieval_mode == "tool_calls" and allowed_kb_ids:
+        try:
+            validate_retrieval_tool_access(
+                retrieval_mode,
+                allowed_kb_ids,
+                agent.resolve_selected_tool_names(
+                    request.selected_tools,
+                    request_context=RuntimeContext(retrieval_mode=retrieval_mode, eval_fixture_set=eval_fixture_set),
+                ),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
     seq_reservation_task = create_preparation_task(
         "seq_reservation",
@@ -1559,7 +1574,9 @@ async def _prepare_agent_chat_run(
         return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(conversation_history))
 
     kb_search_awaitable = (
-        _search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None)
+        (_search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None))
+        if retrieval_mode != "tool_calls"
+        else None
     )
     context_refs_task = create_preparation_task(
         "context_refs",
@@ -1584,7 +1601,9 @@ async def _prepare_agent_chat_run(
             timeout_label("context_refs"),
         ),
     )
-    kb_search_task = create_preparation_task("kb_search", kb_search_awaitable)
+    kb_search_task = (
+        create_preparation_task("kb_search", kb_search_awaitable) if kb_search_awaitable is not None else None
+    )
     # Auto-recall is opt-in: when the request carries no memory policy, or the
     # matching flag is off, the recall coroutine is never created — no task, no
     # awaitable, zero work. ``recall_*_for_memory_policy`` keeps its own
@@ -1628,7 +1647,7 @@ async def _prepare_agent_chat_run(
         history_task,
         file_contents_task,
         context_refs_task,
-        kb_search_task,
+        *([kb_search_task] if kb_search_task is not None else []),
         user_profile_task,
     ]
     # Gathered for cancel-drain safety, but their results are read back from the
@@ -1677,13 +1696,13 @@ async def _prepare_agent_chat_run(
         conv_history_result,
         file_contents,
         context_resolution,
-        kb_search,
         user_profile,
         prompt_configs,
         all_db_prompt_blocks,
         prompt_block_sources,
         _reserved_seq,
-    ) = gathered[: len(fixed_tasks)]
+    ) = [result for task, result in zip(fixed_tasks, gathered, strict=False) if task is not kb_search_task]
+    kb_search = kb_search_task.result() if kb_search_task is not None else KnowledgeSearchOutcome(None, [])
     archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
     fire_and_forget(
@@ -1781,6 +1800,7 @@ async def _prepare_agent_chat_run(
     )
     record_preparation_timing("build_request_context", step_start)
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
+    request_context.retrieval_mode = retrieval_mode
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn
@@ -1886,6 +1906,7 @@ async def _prepare_agent_chat_run(
         root_call_id=root_call_id,
         user_turn_metadata=user_turn_metadata,
         turn_input=persisted_turn_input,
+        extra_metadata={"retrieval_mode": retrieval_mode},
         attachment_ids=request.attachment_ids,
         reserved_seq_task=seq_reservation_task,
         eval_fixture_set=request_context.eval_fixture_set,
