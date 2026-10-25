@@ -489,7 +489,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
         ),
         "crash": (
             f"PRIORITY: {count}x crashes/empty responses. Likely a structural issue.\n"
-            "Levers: error_handling block, max_tokens, tool descriptions, agent configuration."
+            "Levers: execution_protocol block (failure recovery), max_tokens, tool descriptions, agent configuration."
         ),
         "misunderstood_intent": (
             f"Found {count}x misunderstood-intent failures.\n"

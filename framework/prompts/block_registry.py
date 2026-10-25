@@ -1365,12 +1365,12 @@ def static_block(
 
         from framework.prompts.block_registry import static_block
 
-        ERROR_HANDLING = static_block(
-            "error_handling",
-            \"\"\"When a tool call fails, recover intelligently...\"\"\",
+        CITATIONS = static_block(
+            "citations",
+            \"\"\"Cite inline each time a distinct source is referenced...\"\"\",
             agents=["MainAgent"],
             category="capabilities",
-            order=85,
+            order=87,
         )
     """
     validated_agents = validate_prompt_block_agents(agents)

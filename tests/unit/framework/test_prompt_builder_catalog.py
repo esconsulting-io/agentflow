@@ -371,9 +371,6 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
 
     assert optional_context <= available_ids
     assert "about_user" not in available_ids
-    # ``default_enabled: false`` blocks stay catalog-visible but are excluded
-    # from the neutral composition.
-    assert "error_handling" in available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
     assert default_prompt_block_ids(catalog) == [
         "execution_protocol",
@@ -390,7 +387,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "available_wiki",
         "available_knowledge_bases",
     ]
-    assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(default_prompt_block_ids(catalog))
+    assert {"role", "instructions", "sub_agent_context"}.isdisjoint(default_prompt_block_ids(catalog))
 
 
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:

@@ -84,7 +84,6 @@ canonical name):
 - `80-cached_results/` -- Cached tool result handling
 - `85-mentions/` -- Entity @mention syntax
 - `87-citations/` -- Source citation syntax
-- `90-error_handling/` -- Error recovery patterns
 - `99-ui_core/` -- Tables, charts, artifacts, mentions, citations
 
 **Dynamic blocks** (`prompts/dynamic/<name>/PROMPT.py` with `@prompt_block` on an
@@ -443,8 +442,8 @@ Each failure pattern maps to specific levers on the editable surface.
 | F6 | **Excessive tool calls** | High latency/cost without proportional quality gain | Tool guidance block, `reasoning_effort`, planning instructions, max_tokens |
 | F7 | **Incomplete response** | Low completeness; answer cut off or missing sections | `max_tokens` increase, INSTRUCTIONS block, completeness emphasis in prompt |
 | F8 | **Bad formatting** | Low formatting score; no markdown, walls of text | ANSWER_FORMAT block, UI blocks, formatting examples |
-| F9 | **Tool execution error** | Tool called with wrong arguments, crashes | Tool descriptions (in tool files), error_handling block, tool_guidance block |
-| F10 | **Silent failure** | Agent reports success but output is wrong or empty | Reflection (`enable_reflection=True`), error_handling block, safety checks |
+| F9 | **Tool execution error** | Tool called with wrong arguments, crashes | Tool descriptions (in tool files), execution_protocol block (failure recovery), tool_guidance block |
+| F10 | **Silent failure** | Agent reports success but output is wrong or empty | Reflection (`enable_reflection=True`), execution_protocol block (failure recovery), safety checks |
 
 ### Diagnosis Procedure
 
