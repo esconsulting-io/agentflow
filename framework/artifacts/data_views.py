@@ -22,6 +22,7 @@ from framework.artifacts.a2mdx_components import (
     validate_component_values,
     validate_table_view,
 )
+from framework.artifacts.forecast_views import GROUP_COLUMN, forecast_view_issue
 from framework.tools.datasets import DatasetColumn, parse_dataset
 
 DataViewKind = Literal[
@@ -194,6 +195,7 @@ def validate_view_spec(
     columns: list[DatasetColumn],
     *,
     bound_by_ref: bool,
+    forecast_levels: list[int] | None = None,
 ) -> None:
     """Validate a view spec against its dataset with the A2MDX component contracts.
 
@@ -211,6 +213,10 @@ def validate_view_spec(
             'Charts take value_format="number", "percent" or "currency" (with currency="USD" or another ISO 4217 '
             "code), not format; format applies only to table columns and metric."
         )
+    if forecast_levels is not None and view == "line_chart" and GROUP_COLUMN not in {c.name for c in columns}:
+        issue = forecast_view_issue(forecast_levels, spec)
+        if issue is not None:
+            raise ValueError(issue)
     valid = view_attribute_names(view)
     unknown = sorted(spec.keys() - valid)
     if unknown:

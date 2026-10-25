@@ -1259,15 +1259,6 @@ async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harn
 # Phase B: forecast_timeseries and line_chart bands
 # ---------------------------------------------------------------------------
 
-FORECAST_SERIES = (
-    'series=\'[{"key":"actual","label":"Actual","role":"actual"},'
-    '{"key":"forecast","label":"Forecast","role":"forecast"}]\''
-)
-FORECAST_BANDS = (
-    'bands=\'[{"for":"forecast","lower":"lo80","upper":"hi80","label":"80% interval"},'
-    '{"for":"forecast","lower":"lo95","upper":"hi95","label":"95% interval"}]\''
-)
-
 
 def forecast_of(**arguments: Any) -> Script:
     """Call forecast_timeseries on the dataset the previous tool returned."""
@@ -1283,10 +1274,12 @@ async def test_weekly_forecast_end_to_end_with_bands_and_a_note(harness):
     notes: list[str] = []
 
     def chart(messages):
-        notes.append(json.loads(tool_messages(messages)[-1])["summary"]["note"])
-        tags.append(
-            f'<line_chart ref="{latest_cache_id(messages)}" label_key="date" {FORECAST_SERIES} {FORECAST_BANDS} />'
-        )
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        notes.append(summary["note"])
+        # The summary hands the agent a ready-to-use view tag bound to its own cache id; shown as-is.
+        assert summary["view_tag"].startswith(f'<line_chart ref="{latest_cache_id(messages)}"')
+        assert summary["view_instructions"] == "Show this as-is, adjusting only title and formatting."
+        tags.append(summary["view_tag"])
         return f"Forecast: {notes[-1]}\n{tags[-1]}", None
 
     await harness.turn(
@@ -1410,4 +1403,53 @@ async def test_forecast_with_group_key_and_too_short_history(harness):
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert {row["group"] for row in dataset["rows"]} == set(REGIONS)
     assert dataset["total_rows"] == len(REGIONS) * (51 + 4)
-    assert "no seasonality" in dataset["note"] and dataset["note"].count("fitted on 51 weeks") == len(REGIONS)
+    # One compact line for all groups, not one note per group.
+    assert "\n" not in dataset["note"]
+    assert dataset["note"].startswith(
+        f"Holt's damped trend per region ({len(REGIONS)} models), 51 weeks; holdout MAPE "
+    )
+    assert dataset["note"].endswith("; 80% intervals")
+
+
+async def test_forecast_columns_drawn_without_bands_are_fed_back_and_long_horizons_rejected(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    errors: list[str] = []
+    plain = (
+        'series=\'[{"key":"forecast","label":"Forecast"},{"key":"lo95","label":"Low"},{"key":"hi95","label":"High"}]\''
+    )
+
+    def too_long(messages):
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages), "date_key": "period", "value_key": "revenue", "horizon": 30},
+        )
+
+    def valid(messages):
+        errors.append(tool_messages(messages)[-1])
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages[:-2]), "date_key": "period", "value_key": "revenue", "horizon": 6},
+        )
+
+    def hint(messages):
+        feedback.extend(_feedbacks(messages))
+        return json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue for the next 30 months.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        too_long,
+        valid,
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {plain} />'),
+        hint,
+    )
+    assert "horizon 30 exceeds the limit of 24 months" in errors[0]
+    assert "at most as many periods as the history" in errors[0]
+    assert "This dataset is a forecast" in feedback[0]
+    assert 'a band for "forecast" with lower "lo80" and upper "hi80"' in feedback[0]
+    assert 'the "actual" series with role "actual"' in feedback[0]
+    assert "remove hi95, lo95 from series" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert "bands=" in tag and '"role":"forecast"' in tag

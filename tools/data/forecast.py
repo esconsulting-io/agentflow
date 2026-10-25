@@ -21,6 +21,14 @@ import pandas as pd
 from pydantic import Field
 
 from framework import ToolRuntimeContext
+from framework.artifacts.forecast_views import (
+    ACTUAL_COLUMN,
+    DATE_COLUMN,
+    FORECAST_COLUMN,
+    GROUP_COLUMN,
+    band_columns,
+    forecast_view_tag,
+)
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.services.dataset_service import DatasetNotDeclaredError, resolve_dataset
@@ -39,7 +47,11 @@ _SEASON_NAME: dict[str, str] = {"hour": "daily", "day": "weekly", "week": "yearl
 _MONTH_LABEL = re.compile(r"^\d{4}-\d{2}$")
 
 CacheId = Annotated[str, Field(pattern=r"^cr_[a-f0-9]{12}$", description="cache_id of the dataset to forecast.")]
-Horizon = Annotated[int, Field(ge=1, le=104, description="Number of future periods to forecast (1-104).")]
+MAX_HORIZON = 104
+Horizon = Annotated[
+    int,
+    Field(ge=1, description="Future periods to forecast: at most 104 and at most the number of history periods."),
+]
 Levels = Annotated[
     list[Annotated[int, Field(ge=50, le=99)]],
     Field(min_length=1, max_length=3, description="Prediction-interval levels in percent, 50-99."),
@@ -148,6 +160,10 @@ def _forecast_series(
     return mean, intervals, model, mape, len(history)
 
 
+def _short_model(model: str) -> str:
+    return model.split(" (")[0]
+
+
 def _rows_for(
     axis: _Axis,
     values: list[float],
@@ -161,18 +177,25 @@ def _rows_for(
     for index, (label, value) in enumerate(zip(axis.labels, values, strict=True)):
         # The forecast and its bands start at the last actual point so the line and bands connect.
         at_join = index == last
-        row: dict[str, Any] = {"date": label, **group, "actual": value, "forecast": value if at_join else None}
+        row: dict[str, Any] = {
+            DATE_COLUMN: label,
+            **group,
+            ACTUAL_COLUMN: value,
+            FORECAST_COLUMN: value if at_join else None,
+        }
         for level in levels:
-            row[f"lo{level}"] = value if at_join else None
-            row[f"hi{level}"] = value if at_join else None
+            lower_key, upper_key = band_columns(level)
+            row[lower_key] = value if at_join else None
+            row[upper_key] = value if at_join else None
         rows.append(row)
     for step, label in enumerate(axis.future(len(mean))):
         # Cents precision; floor/ceil keep lower <= forecast <= upper and the nesting after rounding.
-        row = {"date": label, **group, "actual": None, "forecast": round(mean[step], 2)}
+        row = {DATE_COLUMN: label, **group, ACTUAL_COLUMN: None, FORECAST_COLUMN: round(mean[step], 2)}
         for level in levels:
             lower, upper = intervals[level]
-            row[f"lo{level}"] = math.floor(min(lower[step], mean[step]) * 100) / 100
-            row[f"hi{level}"] = math.ceil(max(upper[step], mean[step]) * 100) / 100
+            lower_key, upper_key = band_columns(level)
+            row[lower_key] = math.floor(min(lower[step], mean[step]) * 100) / 100
+            row[upper_key] = math.ceil(max(upper[step], mean[step]) * 100) / 100
         rows.append(row)
     return rows
 
@@ -200,8 +223,7 @@ def _forecast(
         raise _error(
             f"{group_key} has {len(groups)} groups; forecasting supports at most {MAX_GROUPS}", "ForecastTooManyGroups"
         )
-    output: list[dict[str, Any]] = []
-    notes: list[str] = []
+    prepared: list[tuple[str | None, _Axis, list[float]]] = []
     for group, group_rows in groups.items():
         ordered = sorted(group_rows, key=lambda row: str(row.get(date_key)))
         axis = _axis([row.get(date_key) for row in ordered], date_key)
@@ -216,24 +238,62 @@ def _forecast(
                 f"provide at least {MIN_HISTORY}",
                 "ForecastHistoryTooShort",
             )
-        mean, intervals, model, mape, fitted = _forecast_series([float(v) for v in values], axis, horizon, levels)
-        output.extend(_rows_for(axis, values, mean, intervals, levels, {"group": group} if group else {}))
-        accuracy = f"holdout MAPE {mape:.1f}%" if mape is not None else "holdout MAPE unavailable (history too short)"
-        notes.append(f"{group + ': ' if group else ''}{model} fitted on {fitted} {axis.grain}s; {accuracy}")
+        prepared.append((group, axis, [float(v) for v in values]))
+    shortest = min(len(values) for _, _, values in prepared)
+    limit = min(MAX_HORIZON, shortest)
+    if horizon > limit:
+        grain = prepared[0][1].grain
+        raise _error(
+            f"horizon {horizon} exceeds the limit of {limit} {grain}s. A forecast may extend at most as many "
+            f"periods as the history it is fitted on ({shortest} {grain}s here) and never more than {MAX_HORIZON}. "
+            f"Choose a horizon of {limit} or fewer, or tell the user the longest forecast this history supports.",
+            "ForecastHorizonTooLong",
+        )
+    output: list[dict[str, Any]] = []
+    models: list[str] = []
+    mapes: list[float] = []
+    fitted_counts: list[int] = []
+    for group, axis, values in prepared:
+        mean, intervals, model, mape, fitted = _forecast_series(values, axis, horizon, levels)
+        output.extend(_rows_for(axis, values, mean, intervals, levels, {GROUP_COLUMN: group} if group else {}))
+        models.append(model)
+        fitted_counts.append(fitted)
+        if mape is not None:
+            mapes.append(mape)
+    grain = prepared[0][1].grain
+    if group_key is None:
+        accuracy = f"holdout MAPE {mapes[0]:.1f}%" if mapes else "holdout MAPE unavailable (history too short)"
+        summary = f"{models[0]} fitted on {fitted_counts[0]} {grain}s; {accuracy}"
+    else:
+        names = "/".join(dict.fromkeys(_short_model(model) for model in models))
+        history = (
+            f"{fitted_counts[0]} {grain}s"
+            if len(set(fitted_counts)) == 1
+            else f"{min(fitted_counts)}–{max(fitted_counts)} {grain}s"
+        )
+        accuracy = (
+            f"holdout MAPE {min(mapes):.1f}–{max(mapes):.1f}%"
+            if len(mapes) > 1
+            else (f"holdout MAPE {mapes[0]:.1f}%" if mapes else "holdout MAPE unavailable")
+        )
+        summary = f"{names} per {group_key} ({len(models)} models), {history}; {accuracy}"
     level_text = "/".join(f"{level}%" for level in levels)
-    columns = [{"name": "date", "type_family": "temporal"}]
+    columns = [{"name": DATE_COLUMN, "type_family": "temporal"}]
     if group_key:
-        columns.append({"name": "group", "type_family": "string"})
-    columns += [{"name": "actual", "type_family": "numeric"}, {"name": "forecast", "type_family": "numeric"}]
+        columns.append({"name": GROUP_COLUMN, "type_family": "string"})
+    columns += [
+        {"name": ACTUAL_COLUMN, "type_family": "numeric"},
+        {"name": FORECAST_COLUMN, "type_family": "numeric"},
+    ]
     for level in levels:
-        columns += [{"name": f"lo{level}", "type_family": "numeric"}, {"name": f"hi{level}", "type_family": "numeric"}]
+        columns += [{"name": name, "type_family": "numeric"} for name in band_columns(level)]
     exclusion = f"; partial periods {', '.join(excluded)} excluded" if excluded else ""
     return {
         "rows": output,
         "columns": columns,
         "horizon": horizon,
         "levels": levels,
-        "note": f"{'; '.join(notes)}; {level_text} intervals{exclusion}",
+        "note": f"{summary}; {level_text} intervals{exclusion}",
     }
 
 
@@ -242,8 +302,11 @@ def _forecast(
     label="Forecast Time Series",
     description=(
         "Forecast a cached time-series dataset (a cr_ id from this conversation) with exponential smoothing. "
-        "Returns a dataset with date, actual, forecast and lo<level>/hi<level> interval columns, ready for a "
-        "line_chart with bands. The grain is inferred from regular date spacing (hour, day, week or month)."
+        "Fit on history up to the end of the source's available_range (re-query the source tool for its full "
+        "range first) unless the user asks for a specific window. The grain is inferred from regular date "
+        "spacing (hour, day, week or month). horizon may be at most 104 periods and at most the number of "
+        "history periods; a longer request is rejected so you can explain or choose a valid horizon. The "
+        "result's summary includes view_tag: show that line_chart as-is, adjusting only title and formatting."
     ),
     tags=["forecast", "timeseries", "statistics", "dataset"],
     group="Data Processing",
@@ -266,7 +329,7 @@ async def forecast_timeseries(
         dataset: cache_id (cr_...) of a dataset from this conversation.
         date_key: Column holding the regularly spaced period labels (ISO dates/times or YYYY-MM).
         value_key: Numeric column to forecast.
-        horizon: Number of future periods to forecast, 1-104.
+        horizon: Future periods to forecast: at most 104 and at most the number of history periods.
         levels: Prediction-interval levels in percent (default [80, 95]; each 50-99).
         group_key: Optional string column splitting the rows into at most 8 series, forecast separately.
     """
@@ -295,10 +358,14 @@ async def forecast_timeseries(
 
 
 def _summarize_forecast(result: dict[str, Any]) -> dict[str, Any]:
-    return {
+    summary = {
         **profile_dataset(parse_dataset(result, items_key="rows", columns_key="columns")),
         "note": result["note"],
     }
+    if not any(column["name"] == GROUP_COLUMN for column in result["columns"]):
+        summary["view_tag"] = forecast_view_tag(result["levels"])
+        summary["view_instructions"] = "Show this as-is, adjusting only title and formatting."
+    return summary
 
 
 register_cached_tool(
@@ -307,4 +374,5 @@ register_cached_tool(
     items_key="rows",
     dataset_columns_key="columns",
     dataset_note_key="note",
+    dataset_forecast_levels_key="levels",
 )

@@ -821,7 +821,13 @@ class ArtifactMiddleware:
             try:
                 title, spec = parse_view_attributes(view, attribute_text)
                 validate_view_spec(
-                    view, title, spec, resolved.dataset.rows, resolved.dataset.columns, bound_by_ref=True
+                    view,
+                    title,
+                    spec,
+                    resolved.dataset.rows,
+                    resolved.dataset.columns,
+                    bound_by_ref=True,
+                    forecast_levels=resolved.forecast_levels,
                 )
             except ValueError as exc:
                 issue = str(exc)
