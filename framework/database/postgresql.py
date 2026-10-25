@@ -2577,6 +2577,15 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get attachment {attachment_id}: {e}")
             raise
 
+    async def get_attachments_by_ids(
+        self, attachment_ids: Sequence[str], *, session: AsyncSession
+    ) -> list[AttachmentData]:
+        """Read an attachment batch without opening nested sessions."""
+        if not attachment_ids:
+            return []
+        result = await session.execute(select(Attachment).where(Attachment.id.in_(attachment_ids)))
+        return [self._attachment_to_data(row) for row in result.scalars().all()]
+
     async def update_attachment_metadata(self, attachment_id: str, metadata: dict[str, Any]) -> bool:
         """Replace attachment metadata while preserving the durable original row."""
         try:

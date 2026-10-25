@@ -60,6 +60,17 @@ async def verify_conversation_access(
     )
 
 
+async def get_accessible_conversation_ids(
+    conversation_ids: list[str], user_id: str, *, session: AsyncSession
+) -> set[str]:
+    """Authorize one tenant-local attachment batch under the current runtime partition."""
+    validated_ids = [_validate_conversation_id(value) for value in conversation_ids]
+    db = await get_database()
+    return await db.get_accessible_conversation_ids(
+        validated_ids, user_id, scope_partition_key=current_runtime_scope_partition(), session=session
+    )
+
+
 async def require_conversation_access(
     conversation_id: str,
     user_id: str,

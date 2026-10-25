@@ -366,6 +366,27 @@ class _GrantsMixin:
             )
             raise
 
+    async def get_accessible_conversation_ids(
+        self,
+        conversation_ids: Sequence[str],
+        user_id: str,
+        *,
+        scope_partition_key: str | None = None,
+        session: AsyncSession,
+    ) -> set[str]:
+        """Check the existing viewer-grant policy once for a bounded attachment batch."""
+        if not conversation_ids:
+            return set()
+        _, validated_user_id, _ = validate_conversation_grant_values("user", user_id, "viewer")
+        stmt = select(Conversation.id).where(
+            Conversation.id.in_(conversation_ids),
+            self._conversation_grant_exists(user_id=validated_user_id, required_access_level="viewer"),
+        )
+        if scope_partition_key is not None:
+            stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
+        result = await session.execute(stmt)
+        return set(result.scalars().all())
+
     async def mark_conversation_read(
         self,
         conversation_id: str,

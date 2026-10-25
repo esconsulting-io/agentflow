@@ -1,5 +1,6 @@
 """Attachment reads preserve live visibility without constructing execution graphs."""
 
+from contextlib import suppress
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -43,7 +44,7 @@ async def attachment_catalog(processing_tenant):
             await session.execute(
                 delete(Attachment).where(Attachment.extra_metadata["agent_id"].as_string() == agent_id)
             )
-            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            await session.execute(delete(Conversation).where(Conversation.agent_id == agent_id))
             await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.commit()
 
@@ -211,4 +212,171 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: ContentStore())
     response = await attachments.download_attachment(id=agent_id, file_id=row.id, current_user=user)
     assert response.body == b"Fixture text"
+    assert db.engine.sync_engine.pool.checkedout() == 0
+
+
+@pytest.mark.parametrize("size", [1, 25])
+@pytest.mark.parametrize("linked", [False, True])
+async def test_chat_attachment_batch_has_one_lease_and_bounded_queries(attachment_catalog, monkeypatch, size, linked):
+    from app.endpoints import attachment_access
+
+    db, agent_id, conversation_id, suffix, user = attachment_catalog
+    conversation_ids = [conversation_id, *(str(uuid4()) for _ in range(size - 1))] if linked else [None] * size
+    rows = [attachment_row(agent_id, suffix, user.user_id, conversation_id=value) for value in conversation_ids]
+    async with db.async_session_factory() as session:
+        if linked:
+            session.add_all(
+                [
+                    Conversation(id=value, agent_id=agent_id, owner_user_id=user.user_id)
+                    for value in conversation_ids[1:]
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    ConversationGrant(
+                        id=str(uuid4()),
+                        conversation_id=value,
+                        grantee_type="user",
+                        grantee_id=user.user_id,
+                        access_level="owner",
+                        grant_source="owner",
+                    )
+                    for value in conversation_ids[1:]
+                ]
+            )
+        session.add_all(rows)
+        await session.commit()
+    engine = db.engine.sync_engine
+    queries, checkouts = [], []
+
+    def query(_connection, _cursor, sql, *_args):
+        queries.append(sql)
+
+    def checkout(*_args):
+        checkouts.append(1)
+
+    event.listen(engine, "before_cursor_execute", query)
+    event.listen(engine, "checkout", checkout)
+    try:
+        ids = [row.id for row in rows]
+        metadata = await attachment_access.gather_authorized_attachment_metadata_by_file_id(ids, user)
+        assert list(metadata) == ids
+        assert all(metadata[row.id]["conversation_id"] == row.conversation_id for row in rows)
+        assert len(queries) == (2 if linked else 1)
+        assert len(checkouts) == 1 and engine.pool.checkedout() == 0
+        queries.clear()
+        checkouts.clear()
+        assert await attachment_access.gather_authorized_attachment_metadata_by_file_id([], user) == {}
+        assert not queries and not checkouts
+    finally:
+        event.remove(engine, "before_cursor_execute", query)
+        event.remove(engine, "checkout", checkout)
+
+    async def content(_ids, *, authorized_metadata_by_file_id, **_kwargs):
+        assert engine.pool.checkedout() == 0
+        assert list(authorized_metadata_by_file_id) == ids
+        return [{"content": "Fixture text"} for _ in ids]
+
+    monkeypatch.setattr(attachment_access, "gather_attachment_contents", content)
+    assert len(await attachment_access.gather_authorized_attachment_contents(ids, user)) == size
+    if linked:
+        async with db.async_session_factory() as session:
+            await session.execute(delete(ConversationGrant).where(ConversationGrant.conversation_id == conversation_id))
+            await session.commit()
+        with pytest.raises(HTTPException) as revoked:
+            await attachment_access.gather_authorized_attachment_contents(ids, user)
+        assert revoked.value.status_code == 404
+    else:
+        missing = str(uuid4())
+        with pytest.raises(HTTPException) as absent:
+            await attachment_access.gather_authorized_attachment_contents([*ids[:-1], missing], user)
+        assert absent.value.status_code == 404
+    assert engine.pool.checkedout() == 0
+
+
+async def test_chat_attachment_batch_checks_each_conversation_and_partition(attachment_catalog):
+    from app.endpoints import attachment_access
+    from framework.context.tool_context import current_auth_principal
+
+    db, agent_id, conversation_id, suffix, user = attachment_catalog
+    owned = attachment_row(agent_id, suffix, user.user_id)
+    linked = attachment_row(agent_id, suffix, user.user_id, conversation_id=conversation_id)
+    hidden = attachment_row(agent_id, suffix, "another-uploader")
+    async with db.async_session_factory() as session:
+        session.add_all([owned, linked, hidden])
+        await session.execute(
+            update(Conversation).where(Conversation.id == conversation_id).values(scope_partition_key="agent_lab:test")
+        )
+        await session.commit()
+    for partition, allowed in (("agent_lab:other", False), ("agent_lab:test", True)):
+        principal = authenticated_principal_fixture(
+            identity=user.identity,
+            tenant_name=user.tenant_name,
+            token_use="runtime_session",
+            token_claims={"scope_partition": partition, "scope_partition_enforced": True},
+        )
+        token = current_auth_principal.set(principal)
+        try:
+            if allowed:
+                assert (
+                    len(
+                        await attachment_access.gather_authorized_attachment_metadata_by_file_id(
+                            [owned.id, linked.id], principal
+                        )
+                    )
+                    == 2
+                )
+            else:
+                with pytest.raises(HTTPException) as partition_denied:
+                    await attachment_access.gather_authorized_attachment_metadata_by_file_id(
+                        [owned.id, linked.id], principal
+                    )
+                assert partition_denied.value.status_code == 404
+        finally:
+            current_auth_principal.reset(token)
+    with pytest.raises(HTTPException) as uploader_denied:
+        await attachment_access.gather_authorized_attachment_metadata_by_file_id([owned.id, hidden.id], user)
+    assert uploader_denied.value.status_code == 404
+    assert db.engine.sync_engine.pool.checkedout() == 0
+
+
+async def test_chat_attachment_batch_cancellation_returns_lease_and_allows_next_read(attachment_catalog, monkeypatch):
+    import asyncio
+
+    from sqlalchemy import text
+
+    from app.endpoints import attachment_access
+
+    db, agent_id, _conversation_id, suffix, user = attachment_catalog
+    row = attachment_row(agent_id, suffix, user.user_id)
+    async with db.async_session_factory() as session:
+        session.add(row)
+        await session.commit()
+    original = db.get_attachments_by_ids
+    started = asyncio.Event()
+
+    async def stalled_batch(file_ids, *, session):
+        await original(file_ids, session=session)
+        started.set()
+        await session.execute(text("SELECT pg_sleep(10)"))
+        raise AssertionError("Cancelled read continued")
+
+    monkeypatch.setattr(db, "get_attachments_by_ids", stalled_batch)
+    task = asyncio.create_task(attachment_access.gather_authorized_attachment_metadata_by_file_id([row.id], user))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert db.engine.sync_engine.pool.checkedout() == 0
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        monkeypatch.setattr(db, "get_attachments_by_ids", original)
+    assert (await attachment_access.gather_authorized_attachment_metadata_by_file_id([row.id], user))[row.id][
+        "file_id"
+    ] == row.id
     assert db.engine.sync_engine.pool.checkedout() == 0
