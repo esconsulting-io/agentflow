@@ -1515,3 +1515,31 @@ async def test_ordinary_group_key_charts_keep_the_one_series_rule(harness):
         explain,
     )
     assert "group_key requires exactly one value series" in feedback[0]
+
+
+async def test_forecast_bounds_stay_non_negative_and_zero_series_are_clipped_with_a_note(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=26),
+        lambda messages: (json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None),
+    )
+    positive = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    lowers = [row[key] for row in positive["rows"] for key in ("lo80", "lo95") if row[key] is not None]
+    assert min(lowers) > 0
+    assert "multiplicative error" in positive["note"] and "clipped" not in positive["note"]
+
+    # Hourly order counts contain zeros: additive errors, with lower bounds clipped at 0 and said so.
+    await harness.turn(
+        conversation_id,
+        "Forecast hourly orders.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-12-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="orders", horizon=48),
+        lambda messages: (json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None),
+    )
+    zeros = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    lowers = [row[key] for row in zeros["rows"] for key in ("lo80", "lo95") if row[key] is not None]
+    assert min(lowers) == 0
+    assert "additive error" in zeros["note"] and zeros["note"].endswith("lower bounds clipped at 0")

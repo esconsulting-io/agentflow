@@ -112,12 +112,12 @@ def _axis(labels: list[Any], date_key: str) -> _Axis:
     return _Axis(grains[next(iter(steps))], labels, month_labels=False)  # type: ignore[arg-type]
 
 
-def _fit(values: np.ndarray, season: int | None) -> Any:
+def _fit(values: np.ndarray, season: int | None, error: Literal["add", "mul"] = "add") -> Any:
     from statsmodels.tsa.exponential_smoothing.ets import ETSModel
 
     model = ETSModel(
         pd.Series(values),
-        error="add",
+        error=error,
         trend="add",
         damped_trend=True,
         seasonal="add" if season else None,
@@ -129,35 +129,64 @@ def _fit(values: np.ndarray, season: int | None) -> Any:
         return model.fit(disp=False)
 
 
-def _forecast_series(
-    values: list[float], axis: _Axis, horizon: int, levels: list[int]
-) -> tuple[list[float], dict[int, tuple[list[float], list[float]]], str, float | None, int]:
+@dataclass(frozen=True, slots=True)
+class _SeriesForecast:
+    mean: list[float]
+    intervals: dict[int, tuple[list[float], list[float]]]
+    model: str
+    mape: float | None
+    fitted: int
+    clipped: bool
+
+
+def _fit_preferring_multiplicative(history: np.ndarray, season: int | None) -> tuple[Any, str]:
+    """Multiplicative error keeps intervals proportional (and positive) for strictly positive series."""
+    if bool((history > 0).all()):
+        try:
+            fitted = _fit(history, season, "mul")
+            if bool(np.isfinite(fitted.params).all()):
+                return fitted, "multiplicative error"
+        except (ValueError, np.linalg.LinAlgError):
+            pass
+    return _fit(history, season, "add"), "additive error"
+
+
+def _forecast_series(values: list[float], axis: _Axis, horizon: int, levels: list[int]) -> _SeriesForecast:
     history = np.asarray(values[-MAX_FITTED_HISTORY:], dtype=float)
     season_length = _SEASON_LENGTH[axis.grain]
     season = season_length if len(history) >= 2 * season_length else None
-    fitted = _fit(history, season)
+    fitted, error_kind = _fit_preferring_multiplicative(history, season)
     prediction = fitted.get_prediction(start=len(history), end=len(history) + horizon - 1)
     mean = [float(value) for value in prediction.predicted_mean]
+    # A series that never goes negative must not get a negative bound (additive errors can produce one).
+    non_negative = bool((history >= 0).all())
+    clipped = False
     intervals: dict[int, tuple[list[float], list[float]]] = {}
     for level in levels:
         frame = prediction.summary_frame(alpha=1 - level / 100)
-        intervals[level] = ([float(v) for v in frame["pi_lower"]], [float(v) for v in frame["pi_upper"]])
+        lower = [float(v) for v in frame["pi_lower"]]
+        if non_negative and any(v < 0 for v in lower):
+            clipped = True
+            lower = [max(v, 0.0) for v in lower]
+        intervals[level] = (lower, [float(v) for v in frame["pi_upper"]])
+    if non_negative:
+        mean = [max(v, 0.0) for v in mean]
     holdout = max(1, min(horizon, int(0.2 * len(history))))
     mape: float | None = None
     if len(history) - holdout >= MIN_HISTORY:
         train = history[:-holdout]
         train_season = season if season and len(train) >= 2 * season else None
-        predicted = np.asarray(_fit(train, train_season).forecast(holdout), dtype=float)
+        predicted = np.asarray(_fit_preferring_multiplicative(train, train_season)[0].forecast(holdout), dtype=float)
         actual = history[-holdout:]
         nonzero = actual != 0
         if nonzero.any():
             mape = float(np.mean(np.abs((actual[nonzero] - predicted[nonzero]) / actual[nonzero])) * 100)
     model = (
-        f"Holt-Winters (additive, {_SEASON_NAME[axis.grain]} seasonality)"
+        f"Holt-Winters ({error_kind}, additive {_SEASON_NAME[axis.grain]} seasonality)"
         if season
-        else f"Holt's damped trend (no seasonality: fewer than 2 full {_SEASON_NAME[axis.grain]} seasons)"
+        else f"Holt's damped trend ({error_kind}; no seasonality: fewer than 2 full {_SEASON_NAME[axis.grain]} seasons)"
     )
-    return mean, intervals, model, mape, len(history)
+    return _SeriesForecast(mean, intervals, model, mape, len(history), clipped)
 
 
 def _short_model(model: str) -> str:
@@ -254,13 +283,17 @@ def _forecast(
     models: list[str] = []
     mapes: list[float] = []
     fitted_counts: list[int] = []
+    clipped = False
     for group, axis, values in prepared:
-        mean, intervals, model, mape, fitted = _forecast_series(values, axis, horizon, levels)
-        output.extend(_rows_for(axis, values, mean, intervals, levels, {GROUP_COLUMN: group} if group else {}))
-        models.append(model)
-        fitted_counts.append(fitted)
-        if mape is not None:
-            mapes.append(mape)
+        result = _forecast_series(values, axis, horizon, levels)
+        output.extend(
+            _rows_for(axis, values, result.mean, result.intervals, levels, {GROUP_COLUMN: group} if group else {})
+        )
+        models.append(result.model)
+        fitted_counts.append(result.fitted)
+        clipped = clipped or result.clipped
+        if result.mape is not None:
+            mapes.append(result.mape)
     grain = prepared[0][1].grain
     if group_key is None:
         accuracy = f"holdout MAPE {mapes[0]:.1f}%" if mapes else "holdout MAPE unavailable (history too short)"
@@ -287,6 +320,9 @@ def _forecast(
     value_names = [ACTUAL_COLUMN, FORECAST_COLUMN, *(name for level in levels for name in band_columns(level))]
     columns += [{"name": name, "type_family": "numeric", **money} for name in value_names]
     exclusion = f"; partial periods {', '.join(excluded)} excluded" if excluded else ""
+    if clipped:
+        floor = "$0" if currency == "USD" else (f"0 {currency}" if currency else "0")
+        exclusion += f"; lower bounds clipped at {floor}"
     return {
         "rows": output,
         "columns": columns,
@@ -301,9 +337,11 @@ def _forecast(
     label="Forecast Time Series",
     description=(
         "Forecast a cached time-series dataset (a cr_ id from this conversation) with exponential smoothing. "
-        "Fit on history up to the end of the source's available_range (re-query the source tool for its full "
-        "range first) unless the user asks for a specific window. The grain is inferred from regular date "
-        "spacing (hour, day, week or month). horizon may be at most 104 periods and at most the number of "
+        "Fit on all available history up to the end of the source's available_range, and at least 2 full "
+        "seasons when they exist (re-query the source tool for its full range first), unless the user asks for "
+        "a specific window. Strictly positive series use multiplicative errors so intervals stay positive; "
+        "otherwise lower bounds are clipped at 0 for non-negative series and the note says so. "
+        "The grain is inferred from regular date spacing (hour, day, week or month). horizon may be at most 104 periods and at most the number of "
         "history periods; a longer request is rejected so you can explain or choose a valid horizon. The "
         "result's summary includes view_tag: show that line_chart as-is, adjusting only title and formatting."
     ),
