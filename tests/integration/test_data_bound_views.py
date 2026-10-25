@@ -1152,6 +1152,15 @@ async def test_ref_line_chart_binds_a_long_hourly_series_and_the_endpoint_return
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert dataset["total_rows"] == len(dataset["rows"]) == 17_544
     assert dataset["rows"] == hourly
+    # The manifest's incident spikes are their day's peak hour and the outage hours are near zero, so a
+    # downsampled chart can be checked for keeping them.
+    manifest = json.loads(MANIFEST_PATH.read_text())
+    revenue = {row["period"]: row["revenue"] for row in dataset["rows"]}
+    for spike in manifest["hourly_spikes"]:
+        day = [value for period, value in revenue.items() if period.startswith(spike[:10])]
+        assert revenue[spike] == max(day)
+    for hour in manifest["hourly_outage"]:
+        assert revenue[hour] < 0.05 * max(v for p, v in revenue.items() if p.startswith(hour[:10]))
 
 
 async def test_ref_line_chart_with_group_key_binds_long_rows(harness):

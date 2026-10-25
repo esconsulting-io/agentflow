@@ -75,13 +75,50 @@ def _daily_orders(region_index: int, day: date) -> list[int]:
     return [bounds[i + 1] - bounds[i] for i in range(count)]
 
 
-_HOURLY_SHAPE = tuple(1 + round(4 * math.sin(math.pi * max(hour - 6, 0) / 16) ** 2) for hour in range(24))
+# Hourly behaviour. Each region-day total is redistributed across its 24 hours, so every coarser grain keeps
+# its exact totals; only the within-day shape is synthetic. Regions trade in different time zones, so their
+# business-hours peaks are offset; weekends are flatter with a later, smaller peak.
+_REGION_HOUR_OFFSET = (0, 1, 3, -2, 8)
+# (date, hour) -> weight multiplier: incident spikes and one short outage, applied to every region.
+HOURLY_SPIKES: tuple[tuple[date, int], ...] = (
+    (date(2024, 3, 14), 14),
+    (date(2024, 7, 4), 19),
+    (date(2024, 11, 29), 10),
+    (date(2025, 2, 11), 9),
+    (date(2025, 9, 22), 15),
+)
+HOURLY_OUTAGE: tuple[date, tuple[int, ...]] = (date(2025, 6, 3), (13, 14, 15))
+_SPIKE_MULTIPLIER = 7.0
+_OUTAGE_MULTIPLIER = 0.01
+
+
+def _hour_weights(region_index: int, day: date) -> list[float]:
+    rng = random.Random(_SEED * 13 + region_index * 100_000 + (day - FIXTURE_START).days)
+    weekend = day.weekday() >= 5
+    weights = []
+    for hour in range(24):
+        local = (hour + _REGION_HOUR_OFFSET[region_index]) % 24
+        if weekend:
+            shape = 0.2 + 0.6 * math.exp(-(((local - 14) / 4.0) ** 2)) + 0.3 * math.exp(-(((local - 20) / 2.0) ** 2))
+        else:
+            shape = (
+                0.08
+                + math.exp(-(((local - 11) / 2.6) ** 2))
+                + 0.75 * math.exp(-(((local - 16) / 2.4) ** 2))
+                + 0.2 * math.exp(-(((local - 20) / 1.8) ** 2))
+            )
+        weight = shape * (0.9 + 0.2 * rng.random())
+        if (day, hour) in HOURLY_SPIKES:
+            weight *= _SPIKE_MULTIPLIER
+        if day == HOURLY_OUTAGE[0] and hour in HOURLY_OUTAGE[1]:
+            weight *= _OUTAGE_MULTIPLIER
+        weights.append(weight)
+    return weights
 
 
 def _split_by_hour(total: int, region_index: int, day: date) -> list[int]:
     """Split one region-day amount into 24 deterministic hourly parts that sum to it exactly."""
-    rng = random.Random(_SEED * 13 + region_index * 100_000 + (day - FIXTURE_START).days)
-    weights = [shape * (1 + rng.random()) for shape in _HOURLY_SHAPE]
+    weights = _hour_weights(region_index, day)
     scale = total / sum(weights)
     parts = [int(weight * scale) for weight in weights]
     remainders = sorted(range(24), key=lambda hour: weights[hour] * scale - parts[hour], reverse=True)
@@ -272,6 +309,8 @@ def sales_fixture_manifest() -> dict[str, Any]:
         "peak_month": peak(monthly),
         "weekly_partial_periods": sales_timeseries("week", *full, "none", False)["partial_periods"],
         "hourly_2025_q1": _hourly_summary(sales_timeseries("hour", "2025-01-01", "2025-03-31", "none", False)["rows"]),
+        "hourly_spikes": [f"{day.isoformat()}T{hour:02d}:00" for day, hour in HOURLY_SPIKES],
+        "hourly_outage": [f"{HOURLY_OUTAGE[0].isoformat()}T{hour:02d}:00" for hour in HOURLY_OUTAGE[1]],
         "row_counts": {
             "day": len(daily),
             "day_by_region": len(daily) * len(REGIONS),
