@@ -1016,6 +1016,47 @@ class ConversationRootTurnLease(Base):
     )
 
 
+class NonblockingQuestion(Base):
+    """A root-agent ``ask_question(wait_for_answer=false)`` request and its answer.
+
+    The asking tool call completes immediately, so the answer can arrive after
+    the turn ended or after a restart. The row is addressable by the wire
+    request id alone and owns the single pending -> answered transition.
+    ``delivered_root_call_id`` records the running root turn that received the
+    answer mid-turn, so the after-turn follow-up does not answer it twice.
+    """
+
+    __tablename__ = "nonblocking_questions"
+
+    id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(255), nullable=False)
+    call_id = Column(String(255), nullable=False)
+    root_call_id = Column(String(255), nullable=False)
+    questions = Column(JSONB, nullable=False)
+    status = Column(String(16), nullable=False, server_default="pending")
+    answers = Column(JSONB, nullable=True)
+    responder = Column(String(255), nullable=True)
+    answer_part_id = Column(String(255), nullable=True)
+    delivered_root_call_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    answered_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'answered')", name="check_nonblocking_question_status"),
+        CheckConstraint("jsonb_typeof(questions) = 'array'", name="check_nonblocking_question_questions_array"),
+        CheckConstraint(
+            "(status = 'pending' AND answers IS NULL AND responder IS NULL AND answer_part_id IS NULL "
+            "AND answered_at IS NULL AND delivered_root_call_id IS NULL) OR "
+            "(status = 'answered' AND jsonb_typeof(answers) = 'object' AND responder IS NOT NULL "
+            "AND answer_part_id IS NOT NULL AND answered_at IS NOT NULL)",
+            name="check_nonblocking_question_answer_complete",
+        ),
+        Index("idx_nonblocking_questions_conversation", "conversation_id"),
+        Index("idx_nonblocking_questions_answer_part", "answer_part_id", unique=True),
+    )
+
+
 class ConversationRun(Base):
     """Root execution lifecycle for a conversation turn."""
 

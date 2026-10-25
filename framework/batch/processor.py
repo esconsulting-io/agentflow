@@ -2630,7 +2630,7 @@ async def process_artifact_goal_follow_up_job(
     tenant_id: str | None,
     user_id: str | None,
 ) -> None:
-    """Run a persisted artifact-triggered goal continuation from worker state."""
+    """Run a persisted hidden root follow-up (artifact action, goal progress, or question answer)."""
     from framework.artifacts.follow_up import (
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
@@ -2640,6 +2640,10 @@ async def process_artifact_goal_follow_up_job(
         trigger_goal_progress_after_artifact_action,
     )
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+    from framework.services.question_answer_follow_up import (
+        QUESTION_ANSWER_FOLLOW_UP_OPERATION,
+        trigger_question_answer_follow_up,
+    )
 
     ownership = await mark_processing(job_id)
     if ownership is None:
@@ -2704,8 +2708,13 @@ async def process_artifact_goal_follow_up_job(
                 ),
                 knowledge_base_scope=knowledge_base_scope,
             )
+        elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
+            await trigger_question_answer_follow_up(
+                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+            )
         else:
-            raise ValueError(f"Unsupported artifact goal operation {operation!r}")
+            raise ValueError(f"Unsupported root follow-up operation {operation!r}")
 
         completed = await mark_completed(ownership)
         if not completed:

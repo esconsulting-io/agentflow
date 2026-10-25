@@ -7,7 +7,7 @@ LLM features and retry logic handled by dedicated modules.
 
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -137,6 +137,12 @@ USER_INTERACTION_WAIT_START_EVENTS: frozenset[EventType] = frozenset(
         EventType.QUESTION_REQUIRED,
     }
 )
+
+
+def is_nonblocking_question_content(event_type: str, content: Mapping[str, Any]) -> bool:
+    """Whether an interaction payload is a question the agent asked without waiting for its answer."""
+    return event_type == EventType.QUESTION_REQUIRED.value and content.get("wait_for_answer") is False
+
 
 USER_INTERACTION_WAIT_TERMINAL_EVENTS: frozenset[EventType] = frozenset(
     {
@@ -501,6 +507,13 @@ class Event:
         if not isinstance(request_id, str) or not request_id or request_id != request_id.strip():
             raise ValueError(f"{self.type.value} event requires content['id'] as a non-empty unpadded string")
         return content
+
+    @property
+    def starts_user_interaction_wait(self) -> bool:
+        """Whether this event suspends its tool until the user responds."""
+        return self.type in USER_INTERACTION_WAIT_START_EVENTS and not is_nonblocking_question_content(
+            self.type.value, self.interaction_content
+        )
 
     @classmethod
     def start(

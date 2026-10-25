@@ -1749,24 +1749,28 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
             raise
 
-    async def get_root_artifact_action_parts_after_seq(
+    async def get_root_deliverable_system_event_parts_after_seq(
         self,
         conversation_id: str,
         after_seq: int,
+        trigger_types: frozenset[str],
         exclude_part_ids: set[str] | None = None,
     ) -> list[ConversationPartData]:
-        """Root-scope user-authored artifact-action parts after ``after_seq``.
+        """Root-scope user-authored system events of ``trigger_types`` after ``after_seq``.
 
         Returns active ``system_event`` parts scoped to the root conversation
-        (``parent_call_id IS NULL``) whose ``extra_metadata.trigger_type`` is
-        ``artifact_action`` and whose ``seq`` is strictly greater than
+        (``parent_call_id IS NULL``) whose ``extra_metadata.trigger_type`` is one
+        of ``trigger_types`` and whose ``seq`` is strictly greater than
         ``after_seq``, ordered by seq and excluding ``exclude_part_ids``.
 
-        These are per-action user events (records-table row actions, plan actions)
-        that must reach a running root agent mid-turn. ``artifact_summary``
-        upserts are excluded: they mutate in place at their original seq and are
-        not new-information events.
+        The caller passes the registry's mid-turn deliverable kinds (artifact
+        actions, non-blocking question answers): user input that must reach a
+        running root agent before its next model call. ``artifact_summary``
+        upserts are never deliverable: they mutate in place at their original
+        seq and are not new-information events.
         """
+        if not trigger_types:
+            raise ValueError("trigger_types must name at least one deliverable system-event trigger type")
         try:
             async with self.async_session_factory() as session:
                 stmt = (
@@ -1777,7 +1781,7 @@ class _ConversationPartsMixin:
                         ConversationPart.parent_call_id.is_(None),
                         ConversationPart.part_type == "system_event",
                         ConversationPart.seq > after_seq,
-                        text("extra_metadata->>'trigger_type' = 'artifact_action'"),
+                        ConversationPart.extra_metadata["trigger_type"].astext.in_(sorted(trigger_types)),
                     )
                     .order_by(ConversationPart.seq)
                 )
@@ -1787,7 +1791,7 @@ class _ConversationPartsMixin:
                     parts = [p for p in parts if p.id not in exclude_part_ids]
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get new artifact-action events after seq {after_seq} in {conversation_id}: {e}")
+            logger.error(f"Failed to get deliverable system events after seq {after_seq} in {conversation_id}: {e}")
             raise
 
     async def get_latest_conversation_part_by_id_prefix(

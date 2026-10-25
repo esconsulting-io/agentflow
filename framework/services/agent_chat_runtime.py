@@ -19,7 +19,12 @@ import uuid
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
+from framework.models.executable import (
+    USER_INTERACTION_EVENT_TYPES,
+    Event,
+    EventType,
+    is_nonblocking_question_content,
+)
 from framework.models.question_models import QuestionPermissionError
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import error_payload_from_exception, redact_text
@@ -636,6 +641,10 @@ async def record_conversation_run_event_markers(
         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
     request_id = extract_event_request_id(event)
+    if is_nonblocking_question_content(raw_event_type, interaction_event_content(event)):
+        # The run keeps going and the durable question row owns pending state;
+        # a needs-reply marker would park the run as waiting_for_user.
+        return
 
     if raw_event_type in _ACTIVE_INTERACTION_EVENT_TYPE_VALUES:
         kind = _interaction_marker_kind(raw_event_type)

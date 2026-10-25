@@ -44,6 +44,7 @@ from framework.llm.model_registry import is_initial_catalog_refresh_complete, is
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
+from framework.services.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
 from framework.workers.base import PollingWorker, TenantWorker
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
@@ -56,10 +57,11 @@ DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 2.0
 DEFAULT_GOAL_RECONCILE_INTERVAL_SECONDS = 60.0
 CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 10.0
 _DISPATCH_FAILURE_ERRORS = (AgentRegistryUnavailable, ConnectionError, ProviderBatchError, TimeoutError)
-_ARTIFACT_GOAL_OPERATIONS = frozenset(
+_ROOT_FOLLOW_UP_OPERATIONS = frozenset(
     {
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
         GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+        QUESTION_ANSWER_FOLLOW_UP_OPERATION,
     }
 )
 
@@ -507,7 +509,7 @@ class BatchJobWorker(PollingWorker):
                         event="batch_job_async_dispatched",
                         data={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                     )
-            elif operation in _ARTIFACT_GOAL_OPERATIONS:
+            elif operation in _ROOT_FOLLOW_UP_OPERATIONS:
                 artifact_goal_request_payload = dict(request_payload)
                 artifact_goal_request_payload["operation"] = operation
                 dispatched = self._dispatch_background_job(

@@ -163,12 +163,14 @@ from framework.services.conversation_root_turn_service import check_current_root
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
+from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
 from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
+from framework.services.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES, SystemEventTriggerType
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import (
@@ -4573,8 +4575,9 @@ class Agent(PromptMixin, Executable):
         Mirrors the turn-top gates in ``_run_turn``. Used on the completion seam
         so input that arrived during the final turn is not stranded:
 
-        - Root scope: a user artifact action (``artifact_action`` event) appended
-          after the root user-message sequence.
+        - Root scope: a mid-turn deliverable user event (an ``artifact_action``
+          or a non-blocking ``question_answered``) appended after the root
+          user-message sequence.
         - Sub-agent scope: a non-blocking sub-agent with a scoped conversation
           can be a ``message_sub_agent`` target.
 
@@ -4587,19 +4590,22 @@ class Agent(PromptMixin, Executable):
             if run_state.root_user_message_seq is None:
                 return False, None
             try:
-                pending_artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
-                    conversation_id=context.conversation_id,
-                    after_seq=run_state.root_user_message_seq,
-                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                pending_root_user_event_parts = (
+                    await ConversationService.get_root_deliverable_system_event_parts_after_seq(
+                        conversation_id=context.conversation_id,
+                        after_seq=run_state.root_user_message_seq,
+                        trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
+                        exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
                 logger.warning(
-                    "Completion-seam artifact-action recheck failed",
+                    "Completion-seam root user-event recheck failed",
                     event="agent.completion_artifact_action_recheck.failed",
                     data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
                 )
                 return False, exc
-            return bool(pending_artifact_action_parts), None
+            return bool(pending_root_user_event_parts), None
         if run_state.is_blocking_sub_agent:
             return False, None
         assert context.conversation_id is not None
@@ -4771,44 +4777,57 @@ class Agent(PromptMixin, Executable):
                 # this context owns.
                 await adopt_owned_seq_block(context)
 
-        # Root scope: deliver user-authored artifact actions that landed mid-turn.
-        # The root history is rebuilt once at setup, so without this rail a
-        # sidebar plan/table action made while the agent is working is invisible
-        # until the next user message — and the agent can semantically revert it
-        # ("the plan state drifted again … so I'm closing it"). We read the
-        # ``artifact_action`` system events appended past the root user-message seq
-        # and append them as user-role continuations, exactly as sub-agent
-        # injections are appended above, so hydration/compaction handle them.
+        # Root scope: deliver user-authored events that landed mid-turn. The
+        # root history is rebuilt once at setup, so without this rail a sidebar
+        # plan/table action, or the answer to a non-blocking question, made while
+        # the agent is working is invisible until the next user message — and
+        # the agent can semantically revert an action ("the plan state drifted
+        # again … so I'm closing it"). We read the registry's mid-turn deliverable
+        # system events appended past the root user-message seq and append them
+        # as user-role continuations, exactly as sub-agent injections are
+        # appended above, so hydration/compaction handle them.
         turn_continuation_error: BaseException | None = None
         if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
             try:
-                artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
+                root_user_event_parts = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
                     conversation_id=context.conversation_id,
                     after_seq=run_state.root_user_message_seq,
+                    trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
                     exclude_part_ids=conversation_part_ids_appended_as_continuations,
                 )
-                for part in artifact_action_parts:
+                delivered_question_answer_part_ids: list[str] = []
+                for part in root_user_event_parts:
                     # ``INJECTED_CONTINUATION_KEY`` keeps the hydration sweep from
                     # treating this as a fresh user turn; ``_seq`` rides on the
                     # dict so compaction/checkpoint coverage tracks it. The
                     # content is already a ``<system_events>`` envelope — deliver
                     # verbatim.
-                    artifact_action_continuation_message: dict[str, Any] = {
+                    root_user_event_continuation_message: dict[str, Any] = {
                         "role": "user",
                         "content": part.content,
                         INJECTED_CONTINUATION_KEY: True,
                     }
-                    stamp_user_message(artifact_action_continuation_message, part.started_at)
+                    stamp_user_message(root_user_event_continuation_message, part.started_at)
                     if isinstance(part.seq, int):
-                        artifact_action_continuation_message[SEQ_KEY] = part.seq
-                    context.conversation_history.append(artifact_action_continuation_message)
+                        root_user_event_continuation_message[SEQ_KEY] = part.seq
+                    context.conversation_history.append(root_user_event_continuation_message)
                     conversation_part_ids_appended_as_continuations.add(part.id)
+                    if part.extra_metadata.get("trigger_type") == SystemEventTriggerType.QUESTION_ANSWERED.value:
+                        delivered_question_answer_part_ids.append(part.id)
+                if delivered_question_answer_part_ids:
+                    # The run now owns reconciling these answers; the after-turn
+                    # follow-up reads this stamp and stands down.
+                    assert context.root_call_id is not None
+                    await mark_nonblocking_question_answers_delivered(
+                        answer_part_ids=delivered_question_answer_part_ids,
+                        root_call_id=context.root_call_id,
+                    )
             except asyncio.CancelledError as exc:
                 turn_continuation_error = exc
             except Exception as exc:  # noqa: BLE001 — must not crash the loop
                 turn_continuation_error = exc
                 logger.warning(
-                    "Mid-turn artifact-action delivery failed",
+                    "Mid-turn root user-event delivery failed",
                     event="agent.artifact_action_delivery.failed",
                     data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
                 )

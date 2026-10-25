@@ -35,6 +35,7 @@ class SystemEventKind(StrEnum):
     GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION_CONTEXT = "history_compaction_context"
     HISTORY_COMPACTION_VISIBLE = "history_compaction_visible"
+    QUESTION_ANSWERED_ASYNC = "question_answered_async"
     USER_CANCELLATION = "user_cancellation"
     WIKI_UPDATE = "wiki_update"
 
@@ -46,6 +47,7 @@ class SystemEventTriggerType(StrEnum):
     GOAL_COMPLETED = "goal_completed"
     GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION = "history_compaction"
+    QUESTION_ANSWERED = "question_answered"
     USER_CANCELLATION = "user_cancellation"
     WIKI_UPDATE = "wiki_update"
 
@@ -129,7 +131,13 @@ class SystemEventDefinition:
     timeline_string_fields: tuple[str, ...] = ()
     timeline_integer_fields: tuple[str, ...] = ()
     required_timeline_fields: frozenset[str] = frozenset()
+    # User-authored input a running root agent must see before its next model
+    # call rather than at the next user message.
+    delivers_to_running_root: bool = False
 
+
+QUESTION_REQUEST_ID_METADATA_KEY = "question_request_id"
+QUESTION_ANSWERS_METADATA_KEY = "question_answers"
 
 _CHAT_CONFIGURATION_TIMELINE_FIELDS = (
     "chat_change_kind",
@@ -154,6 +162,7 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
         show_in_timeline=True,
         show_in_history=True,
         allowed_internal_actions=frozenset({SystemEventInternalActionType.OPEN_ARTIFACT}),
+        delivers_to_running_root=True,
     ),
     SystemEventKind.ARTIFACT_SUMMARY: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.ARTIFACT_SUMMARY,
@@ -207,6 +216,15 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
         timeline_integer_fields=("covered_until_seq", "compacted_count"),
         required_timeline_fields=frozenset({"covered_until_seq", "compacted_count"}),
     ),
+    SystemEventKind.QUESTION_ANSWERED_ASYNC: SystemEventDefinition(
+        trigger_type=SystemEventTriggerType.QUESTION_ANSWERED,
+        block_name="question_answered",
+        show_in_timeline=True,
+        show_in_history=True,
+        timeline_string_fields=(QUESTION_REQUEST_ID_METADATA_KEY,),
+        required_timeline_fields=frozenset({QUESTION_REQUEST_ID_METADATA_KEY}),
+        delivers_to_running_root=True,
+    ),
     SystemEventKind.USER_CANCELLATION: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.USER_CANCELLATION,
         block_name="user_cancellation",
@@ -238,6 +256,12 @@ for _definition in SYSTEM_EVENT_REGISTRY.values():
         raise RuntimeError(
             f"System-event variants for {_definition.trigger_type.value} must share one timeline contract"
         )
+
+ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES: frozenset[str] = frozenset(
+    definition.trigger_type.value
+    for definition in SYSTEM_EVENT_REGISTRY.values()
+    if definition.delivers_to_running_root
+)
 
 _RESERVED_METADATA_KEYS = frozenset(
     {
@@ -447,6 +471,9 @@ __all__ = [
     "OpenConversationGoalSystemEventAction",
     "OpenWikiPageSystemEventAction",
     "BuiltSystemEvent",
+    "QUESTION_ANSWERS_METADATA_KEY",
+    "QUESTION_REQUEST_ID_METADATA_KEY",
+    "ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES",
     "SYSTEM_EVENT_REGISTRY",
     "SYSTEM_EVENT_VERSION",
     "SystemEventDefinition",

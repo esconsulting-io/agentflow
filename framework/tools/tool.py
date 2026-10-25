@@ -48,7 +48,6 @@ from framework.models.approval_models import ApprovalConfig, RequiredApproval
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
-    USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
     Event,
     EventMetadata,
@@ -1931,10 +1930,7 @@ class Tool(Executable):
                             # User-interaction tools (for example ask_question) have their own
                             # request-level timeout semantics and should not be pre-empted by the
                             # generic tool async-generator timeout while waiting for user input.
-                            if (
-                                chunk_type in USER_INTERACTION_WAIT_START_EVENTS
-                                and interaction_timeout_pause_started_at is None
-                            ):
+                            if chunk.starts_user_interaction_wait and interaction_timeout_pause_started_at is None:
                                 interaction_timeout_pause_started_at = time.monotonic()
                             elif (
                                 chunk_type in USER_INTERACTION_WAIT_TERMINAL_EVENTS

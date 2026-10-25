@@ -67,7 +67,6 @@ from framework.memory.recall import (
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
-    USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
     Event,
     EventMetadata,
@@ -988,7 +987,7 @@ async def _consume_runner_events(
                 tool_result_artifact_ids(event_with_seq.content.get("result"))
 
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
-            if event_with_seq.type in USER_INTERACTION_WAIT_START_EVENTS:
+            if event_with_seq.starts_user_interaction_wait:
                 pending_runner_interactions.add(_interaction_wait_key(event_with_seq))
             elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
                 pending_runner_interactions.discard(_interaction_wait_key(event_with_seq))
@@ -2146,7 +2145,7 @@ class ToolExecutor:
                     break
                 if event is None:
                     break
-                if event.type in USER_INTERACTION_WAIT_START_EVENTS:
+                if event.starts_user_interaction_wait:
                     pending_user_interactions.add(_interaction_wait_key(event))
                 elif event.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
                     pending_user_interactions.discard(_interaction_wait_key(event))

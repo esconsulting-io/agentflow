@@ -38,6 +38,7 @@ from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.models.executable import is_nonblocking_question_content
 from framework.security.redaction import redact_value
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
@@ -48,7 +49,10 @@ from framework.services.execution_contract import (
     validate_terminal_outcome,
 )
 from framework.services.system_events import (
+    QUESTION_ANSWERS_METADATA_KEY,
+    QUESTION_REQUEST_ID_METADATA_KEY,
     SystemEventTimelinePosition,
+    SystemEventTriggerType,
     project_system_event_timeline_metadata,
     system_event_timeline_position,
 )
@@ -478,6 +482,7 @@ class TimelineBuilder:
         self._compare_group_root_counts: dict[str, int] = {}
         self._system_generated: bool = False
         self._first_user_part_id: str | None = None
+        self._nonblocking_question_answers: dict[str, dict[str, Any]] = {}
         self._prepared = False
 
     # ------------------------------------------------------------------
@@ -564,6 +569,13 @@ class TimelineBuilder:
         for p in self._parts:
             if p.parent_call_id is None:
                 self._root_parts.append(p)
+                if (
+                    p.part_type in SYSTEM_EVENT_PART_TYPES
+                    and p.extra_metadata.get("trigger_type") == SystemEventTriggerType.QUESTION_ANSWERED.value
+                ):
+                    self._nonblocking_question_answers[p.extra_metadata[QUESTION_REQUEST_ID_METADATA_KEY]] = (
+                        p.extra_metadata[QUESTION_ANSWERS_METADATA_KEY]
+                    )
                 if p.part_type == "user":
                     self._chat_configuration_user_seqs_by_event_id[chat_configuration_event_part_id(p.id, "model")] = (
                         p.seq
@@ -1550,8 +1562,8 @@ class TimelineBuilder:
     # Terminal event helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
     def _interaction_event(
+        self,
         part: ConversationPartData,
         *,
         event_type: str,
@@ -1570,6 +1582,15 @@ class TimelineBuilder:
             interaction_payload = extra.get("approval_payload")
         if interaction_payload is None:
             interaction_payload = {}
+        if is_nonblocking_question_content(event_type, interaction_payload):
+            # A non-blocking question stays answerable after its turn ends, so
+            # the reload contract carries its durable answer state.
+            answers = self._nonblocking_question_answers.get(interaction_payload["id"])
+            interaction_payload = {
+                **interaction_payload,
+                "status": "pending" if answers is None else "answered",
+                "answers": answers,
+            }
         event = {
             "type": event_type,
             "call_id": call_id,

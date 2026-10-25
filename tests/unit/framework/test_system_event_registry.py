@@ -158,6 +158,7 @@ def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
         "goal_completed",
         "goal_transition",
         "history_compaction",
+        "question_answered",
         "user_cancellation",
         "wiki_update",
     }

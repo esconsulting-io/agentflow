@@ -2037,19 +2037,25 @@ class ConversationService:
         return await db.get_pending_injections(conversation_id, parent_call_id, exclude_part_ids)
 
     @staticmethod
-    async def get_root_artifact_action_parts_after_seq(
+    async def get_root_deliverable_system_event_parts_after_seq(
         conversation_id: str,
         after_seq: int,
+        trigger_types: frozenset[str],
         exclude_part_ids: set[str] | None = None,
     ) -> list[ConversationPartData]:
-        """Root-scope user artifact-action parts after ``after_seq``.
+        """Root-scope user-authored system events of ``trigger_types`` after ``after_seq``.
 
-        Delivers per-action ``artifact_action`` system events (records-table row
-        actions, plan actions) to a running root agent mid-turn, excluding
-        already-appended part IDs and ``artifact_summary`` upserts.
+        Delivers per-action ``artifact_action`` events (records-table row
+        actions, plan actions) and non-blocking ``question_answered`` events to
+        a running root agent mid-turn, excluding already-appended part IDs.
         """
         db = await get_database()
-        return await db.get_root_artifact_action_parts_after_seq(conversation_id, after_seq, exclude_part_ids)
+        return await db.get_root_deliverable_system_event_parts_after_seq(
+            conversation_id,
+            after_seq,
+            trigger_types,
+            exclude_part_ids,
+        )
 
     @staticmethod
     async def mark_parent_reply_consumed_inline(part_id: str) -> None:

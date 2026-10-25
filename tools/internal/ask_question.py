@@ -19,6 +19,7 @@ from framework.models.executable import Event, EventMetadata, EventType
 from framework.models.question_models import QuestionItem, QuestionRequest, QuestionResponse
 from framework.security.redaction import redact_text
 from framework.services.execution_contract import TERMINAL_OUTCOME_QUESTION_ANSWERED, TERMINAL_OUTCOME_QUESTION_TIMEOUT
+from framework.services.nonblocking_questions import create_nonblocking_question
 from framework.services.question_manager import get_question_manager
 
 logger = get_logger()
@@ -72,6 +73,78 @@ async def _wait_for_response_or_cancellation(
     finally:
         if not cancellation_wait.done():
             cancellation_wait.cancel()
+
+
+def _require_nonblocking_caller(runtime: ToolRuntimeContext) -> tuple[str, str, str]:
+    """Return (conversation_id, user_id, root_call_id) or explain why waiting is required."""
+    execution = runtime.execution
+    if execution.root_call_id is None or execution.parent_call_id != execution.root_call_id:
+        raise ToolError(
+            tool_name="ask_question",
+            message=(
+                "wait_for_answer=false is only available to the root agent talking directly to the user. "
+                "A delegated agent cannot address the user; return the question to your caller instead."
+            ),
+            error_type="VALIDATION_ERROR",
+            inputs={"wait_for_answer": False},
+        )
+    if not runtime.client.interactive:
+        raise ToolError(
+            tool_name="ask_question",
+            message=(
+                "wait_for_answer=false requires an interactive client that can answer later. "
+                "Call ask_question without wait_for_answer, or state your assumption and continue."
+            ),
+            error_type="VALIDATION_ERROR",
+            inputs={"wait_for_answer": False},
+        )
+    conversation_id = runtime.conversation.conversation_id
+    user_id = runtime.identity.user_id
+    if conversation_id is None or user_id is None:
+        raise ToolError(
+            tool_name="ask_question",
+            message="wait_for_answer=false requires a persisted conversation and an authenticated user.",
+            error_type="VALIDATION_ERROR",
+            inputs={"wait_for_answer": False},
+        )
+    return conversation_id, user_id, execution.root_call_id
+
+
+async def _ask_without_waiting(
+    parsed_questions: list[QuestionItem],
+    *,
+    runtime: ToolRuntimeContext,
+) -> AsyncGenerator[Any, None]:
+    conversation_id, user_id, root_call_id = _require_nonblocking_caller(runtime)
+    call_id = runtime.execution.call_id
+    request = QuestionRequest(
+        tool_name="ask_question",
+        questions=parsed_questions,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        call_id=call_id,
+    )
+    # Durable before visible: the user can answer as soon as the event renders.
+    await create_nonblocking_question(request, root_call_id=root_call_id)
+    yield Event(
+        type=EventType.QUESTION_REQUIRED,
+        call_id=call_id,
+        parent_call_id=runtime.execution.parent_call_id,
+        root_call_id=root_call_id,
+        content={
+            "id": request.id,
+            "tool_name": request.tool_name,
+            "questions": [q.model_dump() for q in parsed_questions],
+            "conversation_id": conversation_id,
+            "call_id": call_id,
+            "wait_for_answer": False,
+        },
+        metadata=_BASE_METADATA.with_description("Question asked — continuing"),
+    )
+    yield {
+        "status": "pending",
+        "message": "State your assumption, continue, and adjust when the answer arrives.",
+    }
 
 
 class QuestionOptionPayload(TypedDict):
@@ -137,7 +210,10 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
         "status answered (answers maps each question id to the chosen option id(s) or the typed text), "
         "skipped or timeout (answers empty, with a message: proceed on a stated assumption). With no live "
         "client it returns at once {status: needs_user_response, questions, message}: end your turn and "
-        "restate the questions in your reply. In an active goal, ask through checkpoint_goal(ask_user) when "
+        "restate the questions in your reply. Set wait_for_answer=false for an optional question whose answer "
+        "would improve the result but does not block it: it returns at once {status: pending, message}; state "
+        "your assumption, keep working, and the answer arrives later as a question_answered system event. "
+        "In an active goal, ask through checkpoint_goal(ask_user) when "
         "you have it; to have the user review a draft, use create_artifact_for_review; tool approvals are "
         "requested automatically, so never ask for them here."
     ),
@@ -145,6 +221,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 )
 async def ask_question(
     questions: Annotated[list[QuestionPayload], Field(min_length=1, max_length=_MAX_QUESTIONS)],
+    wait_for_answer: bool = True,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
@@ -156,10 +233,16 @@ async def ask_question(
             question, up to 500 chars), and optionally options (2-8 real {id, label} choices), allow_multiple
             (pick several options) and allow_freeform (accept typed text; use it with no options for a text
             question). A choice-only question needs at least two options.
+        wait_for_answer: False to ask an optional question and continue immediately
+            on a stated assumption; the answer arrives later as a system event.
     """
     parsed_questions = _validate_questions(questions)
 
     call_id = runtime.execution.call_id
+    if not wait_for_answer:
+        async for item in _ask_without_waiting(parsed_questions, runtime=runtime):
+            yield item
+        return
 
     request = QuestionRequest(
         tool_name="ask_question",
