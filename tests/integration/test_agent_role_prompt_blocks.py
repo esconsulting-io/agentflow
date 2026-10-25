@@ -2,11 +2,12 @@
 
 A registered block that declares ``agents=[...]`` (``research_role`` and the
 other ``*_role`` blocks, MainAgent's ``company_context``) belongs to that
-agent's default prompt. A static block with an empty ``agents=`` list
-(``soul``, ``role``, ``constitution``, ``action_guidance``, ``ui_core``) is
-global and belongs to every agent's default prompt; its ``direct_only``
-frontmatter keeps it out of DELEGATED renders. These tests bootstrap a disposable, freshly migrated
-tenant and render each system agent's real system prompt from its persisted
+agent's default prompt, and a shared row that retargets the block moves it.
+A static block with an empty ``agents=`` list (``soul``, ``role``,
+``constitution``, ``action_guidance``, ``ui_core``) is global and belongs to
+every agent's default prompt; its ``direct_only`` frontmatter keeps it out of
+DELEGATED renders. These tests bootstrap a disposable, freshly migrated tenant
+and render each system agent's real system prompt from its persisted
 ``prompt_configs`` row, then prove that bootstrap converges an existing
 tenant's ``system_default`` configs while leaving customized configs alone.
 """
@@ -138,12 +139,46 @@ async def test_fresh_tenant_assigns_company_context_to_main_agent_only() -> None
         assert "company_context" not in block_ids
 
 
+async def test_shared_row_retarget_moves_an_agent_targeted_block_into_defaults() -> None:
+    await _bootstrap()
+    db = await get_database()
+    retarget = await db.create_prompt_block(
+        name="company_context",
+        description="Company context retargeted to ResearchAgent",
+        message="system",
+        block_type="dynamic",
+        mode="cached",
+        scope="conversation",
+        tags=[],
+        order=None,
+        ttl=1800,
+        agents=["ResearchAgent"],
+        body=None,
+        enabled=True,
+        created_by_user_id=None,
+    )
+    try:
+        await _bootstrap()
+
+        _, research_block_ids = await _tenant_prompt_config("ResearchAgent")
+        _, slack_block_ids = await _tenant_prompt_config("SlackAgent")
+        assert "company_context" in research_block_ids
+        assert "company_context" not in slack_block_ids
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("DELETE FROM prompt_blocks WHERE id = :id"), {"id": retarget.id})
+            await session.commit()
+        await _bootstrap()
+
+    _, research_block_ids = await _tenant_prompt_config("ResearchAgent")
+    assert "company_context" not in research_block_ids
+
+
 async def test_bootstrap_converges_existing_defaults_and_keeps_customized_configs() -> None:
     await _bootstrap()
     _, research_block_ids = await _tenant_prompt_config("ResearchAgent")
     _, slack_block_ids = await _tenant_prompt_config("SlackAgent")
-    # The composition every system agent was seeded with before agent-targeted
-    # blocks joined the defaults.
+    # A stale system_default composition that predates the agent's role block.
     pre_fix_block_ids = [block_id for block_id in research_block_ids if block_id != "research_role"]
     customized_block_ids = ["execution_protocol", "communication", "citations"]
     await _set_tenant_prompt_config("ResearchAgent", configuration_source="system_default", block_ids=pre_fix_block_ids)

@@ -46,7 +46,7 @@ The list exposed to clients after resolving an agent's prompt-chip override agai
 
 ## Agent prompt composition
 
-The ordered prompt blocks saved for one agent. New agents start from one invocation-neutral composition; direct and delegated behavior is added at runtime rather than persisted as agent identity.
+The ordered prompt blocks saved for one agent. New agents start from one invocation-neutral composition: the shared default blocks, every global static block, and the registered blocks whose `agents=` targeting names the agent (such as its `*_role` block). Direct and delegated behavior is added at runtime rather than persisted as agent identity; `direct_only` blocks stay in the composition and are suppressed at delegated position.
 
 ## Data provenance block
 

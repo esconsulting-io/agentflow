@@ -1,13 +1,9 @@
 """Tenant company name, website, and overview, sourced from brand settings.
 
-Lightweight always-on counterpart to the templated ``brand`` skill.
-The skill exposes only its name + description via ``available_skills``;
-the actual company identity strings (and the rest of the brand body)
-require a ``load_skill("brand")`` call before the model can read them.
-This block puts company name, website, and overview directly in the assigned agent's
-system prompt so they're always visible without that round trip; the rich
-brand details (colors, typography, hierarchy) stay on the
-progressive-disclosure path.
+Always-on counterpart to the templated ``brand`` skill and the single
+prompt source for these three facts: the skill's references omit them so
+``load_skill("brand")`` never repeats them. The rich brand details (links,
+colors, typography, hierarchy) stay on the progressive-disclosure path.
 
 Values are HTML-escaped so a tenant admin can't terminate the wrapper
 by pasting ``</company_context>`` into a company field.

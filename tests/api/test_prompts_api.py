@@ -569,6 +569,7 @@ def prompt_api_harness(monkeypatch):
                         can_duplicate=block_type == "static",
                         can_change_placement=block_type == "static",
                     ),
+                    target_agents=[],
                 )
             )
         return items

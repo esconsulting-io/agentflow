@@ -252,8 +252,8 @@ def _prompt_blocks_response(blocks: list[PromptBlockCatalogItem], *, agent_name:
 def _get_default_prompt_config(catalog: list[PromptBlockCatalogItem], *, agent_name: str) -> dict[str, list[str]]:
     """Get configurable defaults in canonical cross-lane slot order.
 
-    The catalog must be built with the tenant's DB rows so unregistered
-    tenant blocks (including dynamic template blocks) enter the defaults.
+    Build the catalog with the tenant's shared DB rows so their metadata
+    overrides, including ``agents`` retargeting, shape the defaults.
     """
     return {"block_ids": default_prompt_block_ids(catalog, agent_name=agent_name)}
 
