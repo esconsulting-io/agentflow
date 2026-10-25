@@ -237,3 +237,15 @@ export async function call_api() {
     )
     assert resolved.integration_dependencies == [{"integration_id": reference, "mode": "required"}]
     assert resolved.network_allowlist == ["api.example.com"]
+    assert resolved.supports_async is False
+
+
+@requires_deno
+def test_background_execution_requires_explicit_registration_capability() -> None:
+    resolved = resolve_deno_tool_registration(
+        name="add_a_number",
+        description="Add two numbers",
+        function_code=_ADD_SOURCE,
+        supports_async=True,
+    )
+    assert resolved.supports_async is True

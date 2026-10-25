@@ -13,16 +13,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
-async def test_preview_surfaces_extraction_failure_instead_of_silent_empty_chunks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _NoLLM:
-        @staticmethod
-        def get(*_args: object, **_kwargs: object) -> object:
-            raise ValueError("LLM suggestions disabled in test")
-
-    monkeypatch.setattr(preview, "ServiceRegistry", _NoLLM)
-
+async def test_preview_surfaces_extraction_failure_instead_of_silent_empty_chunks() -> None:
     payload = await preview.preview_knowledge_base(
         files=[UploadFile(file=io.BytesIO(b"this is not a spreadsheet"), filename="bad.xlsx")],
         chunk_size=800,

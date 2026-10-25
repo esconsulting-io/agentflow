@@ -147,18 +147,29 @@ def _oauth_token_expires_at(*, auth_type: str, payload: dict[str, Any] | None) -
     return parsed.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _catalog_status_for_imported_tool(
-    *,
-    latest_tool_digests: dict[str, str],
-    remote_tool_name: str,
-    imported_tool_digest: str,
-) -> CatalogStatus:
-    latest_digest = latest_tool_digests.get(remote_tool_name)
-    if latest_digest is None:
-        return "unavailable"
-    if latest_digest != imported_tool_digest:
-        return "needs_review"
-    return "active"
+def _validated_catalog_tools(server_id: str, discovery: McpDiscoveryResult) -> dict[str, McpToolConfiguration]:
+    """Validate the whole catalog before any persisted definition or access changes."""
+    tools: dict[str, McpToolConfiguration] = {}
+    errors: list[str] = []
+    for tool in discovery.tools:
+        try:
+            config = McpToolConfiguration(
+                server_id=server_id,
+                remote_tool_name=tool.remote_tool_name,
+                input_schema=tool.input_schema,
+                output_schema=tool.output_schema,
+                tool_digest=tool.digest,
+                credential_scope_policy="tenant_required",
+                catalog_status="active",
+            )
+            if config.remote_tool_name in tools:
+                raise ValueError("duplicate remote tool name")
+            tools[config.remote_tool_name] = config
+        except (TypeError, ValueError) as exc:
+            errors.append(f"tool {tool.remote_tool_name!r}: {exc}")
+    if errors:
+        raise McpServiceError(redact_text(f"MCP server {server_id!r} catalog validation failed: " + "; ".join(errors)))
+    return tools
 
 
 def _index_imported_tools(tools: Iterable[Any]) -> dict[str, ImportedMcpTool]:
@@ -1798,7 +1809,7 @@ class McpService:
     ) -> None:
         server_uuid = _require_uuid(server_id, field_name="server_id")
         payload = discovery.catalog_payload()
-        latest_tool_digests = {tool.remote_tool_name: tool.digest for tool in discovery.tools}
+        discovered_tools = _validated_catalog_tools(server_uuid, discovery)
         latest_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def update(write_session: AsyncSession) -> None:
@@ -1848,13 +1859,11 @@ class McpService:
             indexed_tools = _index_imported_tools(rows.fetchall())
             updates: list[dict[str, Any]] = []
             for remote_tool_name, imported_tool in indexed_tools.items():
-                next_status = _catalog_status_for_imported_tool(
-                    latest_tool_digests=latest_tool_digests,
-                    remote_tool_name=remote_tool_name,
-                    imported_tool_digest=imported_tool.mcp.tool_digest,
-                )
+                discovered_schema = discovered_tools.get(remote_tool_name)
                 configuration = imported_tool.configuration_with_catalog_metadata(
-                    next_status, title=latest_titles.get(remote_tool_name)
+                    "active" if discovered_schema is not None else "unavailable",
+                    title=latest_titles.get(remote_tool_name),
+                    discovered_schema=discovered_schema,
                 )
                 if imported_tool.configuration == configuration:
                     continue
@@ -1883,7 +1892,7 @@ class McpService:
     ) -> None:
         """Merge one user's observations without treating absence as tenant-wide removal."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
-        observed_digests = {tool.remote_tool_name: tool.digest for tool in discovery.tools}
+        discovered_tools = _validated_catalog_tools(server_uuid, discovery)
         observed_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def merge(write_session: AsyncSession) -> None:
@@ -1962,14 +1971,11 @@ class McpService:
             indexed_tools = _index_imported_tools(rows.fetchall())
             updates: list[dict[str, Any]] = []
             for remote_tool_name, imported_tool in indexed_tools.items():
-                observed_digest = observed_digests.get(remote_tool_name)
-                if observed_digest is None:
+                discovered_schema = discovered_tools.get(remote_tool_name)
+                if discovered_schema is None:
                     continue
-                next_status: CatalogStatus = (
-                    "active" if observed_digest == imported_tool.mcp.tool_digest else "needs_review"
-                )
                 configuration = imported_tool.configuration_with_catalog_metadata(
-                    next_status, title=observed_titles.get(remote_tool_name)
+                    "active", title=observed_titles.get(remote_tool_name), discovered_schema=discovered_schema
                 )
                 if imported_tool.configuration == configuration:
                     continue
@@ -2060,29 +2066,19 @@ class McpService:
             raise McpServiceError(str(exc)) from exc
 
     @classmethod
-    async def provision_catalog_tools_to_agent(
+    async def import_catalog_tools(
         cls,
         *,
         server: McpServerRecord,
         discovery: McpDiscoveryResult,
         created_by_user_id: str,
         credential_scope_policy: CredentialScopePolicy,
-        agent_name: str,
     ) -> list[str]:
-        """Import, globally enable, and assign freshly-discovered MCP tools to ``agent_name``.
+        """Import and enable new catalog tools without assigning them to any agent.
 
-        Only catalog tools that are not already imported for this server are touched, so
-        an admin who later disables or unassigns a tool is not overridden when a credential
-        is reconnected or rotated. Import, the global enable flag, and the agent assignment
-        are each individually idempotent. Returns the agentflow tool names that were freshly
-        provisioned (empty when the catalog had no new tools or the target agent is absent).
+        Existing imports and their administrator choices remain untouched on refresh.
+        Agent access is granted only through explicit assignment.
         """
-        database = await get_database()
-        agent = await database.get_agent_by_name(agent_name)
-        if agent is None or not agent.id:
-            logger.warning(f"Skipping MCP auto-provision: agent '{agent_name}' was not found")
-            return []
-
         existing = await cls.list_imported_tools(server.id)
         existing_remote_names = _index_imported_tools(existing)
 
@@ -2107,18 +2103,13 @@ class McpService:
             except IntegrityError:
                 # Raced with a concurrent import; the row now exists, leave it untouched.
                 continue
-            # Enable + assign per tool so one tool's failure neither aborts the batch nor
-            # leaves a half-provisioned tool counted as provisioned. A tool that imports but
-            # fails to enable/assign is logged for manual follow-up; the rest still land.
             try:
                 await ToolService.set_tool_active(tool_data.id, True)
-                await database.assign_tool_to_agent(agent.id, tool_data.id)
             except Exception as exc:  # noqa: BLE001 - one tool must not abort provisioning the rest
                 logger.warning(
-                    f"MCP auto-provision imported '{tool_data.name}' but could not enable/assign it: "
-                    f"{redact_text(str(exc))}",
+                    f"MCP auto-provision imported '{tool_data.name}' but could not enable it: {redact_text(str(exc))}",
                     event="mcp.auto_provision_tool_failed",
-                    data={"server_id": server.id, "tool_name": tool_data.name, "agent_name": agent_name},
+                    data={"server_id": server.id, "tool_name": tool_data.name},
                 )
                 continue
             provisioned.append(tool_data.name)

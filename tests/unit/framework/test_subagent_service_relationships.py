@@ -84,6 +84,7 @@ class _DbAgent:
     style: str = "default"
     verbosity: str = "medium"
     enable_reflection: bool = False
+    retrieval_mode: str = "both"
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
     reflection_criteria: str | None = None
@@ -1088,8 +1089,8 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
 async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "pii_detection", "id": "uuid-pii", "available_in_catalog": True},
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "pii_detection", "id": "uuid-pii", "enabled": True, "available_in_catalog": True},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = ["roost_open_safety"]
 
@@ -1108,7 +1109,7 @@ async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_h
 async def test_validate_guardrail_ids_rejects_new_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = []
 
@@ -1216,6 +1217,7 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
     assert created.llm_config == DEFAULT_AGENT_LLM_CONFIG
+    assert created.max_turns == 25
     assert fake_database.replaced_tool_assignments == [(created.id, [kept_tool_id, new_tool_id])]
     assert fake_database.tool_approval_overrides == {kept_tool_id: True}
     assert "parent_agent_id" not in created.metadata

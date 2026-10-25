@@ -1,7 +1,6 @@
 """Reciprocal Rank Fusion (RRF) for combining semantic and lexical results."""
 
 from collections import defaultdict
-import hashlib
 from typing import Any
 
 import numpy as np
@@ -172,7 +171,7 @@ class ReciprocalRankFusion:
         if semantic_w > 0.0:
             semantic_rank = 0
             for doc, _score in semantic_results:
-                doc_id = self._get_doc_id(doc)
+                doc_id = doc.id
                 if doc_id in seen_semantic:
                     continue
                 seen_semantic.add(doc_id)
@@ -186,7 +185,7 @@ class ReciprocalRankFusion:
         if keyword_w > 0.0:
             keyword_rank = 0
             for doc, _score in keyword_results:
-                doc_id = self._get_doc_id(doc)
+                doc_id = doc.id
                 if doc_id in seen_keyword:
                     continue
                 seen_keyword.add(doc_id)
@@ -218,31 +217,8 @@ class ReciprocalRankFusion:
             fused_results.append((doc, rrf_score))
 
         # Deterministic sort: score desc, document id asc
-        fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
+        fused_results.sort(key=lambda x: (-float(x[1] or 0.0), x[0].id))
         return fused_results
-
-    def _get_doc_id(self, doc: Document) -> str:
-        return _chunk_dedup_key(doc)
-
-
-def _chunk_dedup_key(doc: Document) -> str:
-    """
-    Stable chunk identity for within-KB and cross-KB dedup.
-
-    The same chunk ingested into multiple KBs must collapse to one entry.
-    ``document_id`` + ``chunk_index`` is the canonical chunk identity (set at
-    ingestion in knowledge_base.py). When either is absent the per-KB
-    ``Document.id`` is a fresh UUID and cannot match across KBs, so fall back
-    to a content hash, which is stable for byte-identical chunks.
-    """
-    metadata = doc.metadata or {}
-    document_id = metadata.get("document_id")
-    chunk_index = metadata.get("chunk_index")
-    if chunk_index is None:
-        chunk_index = metadata.get("chunk_number")
-    if document_id not in (None, "") and chunk_index is not None:
-        return f"docid::{document_id}::{chunk_index}"
-    return f"content::{hashlib.sha256((doc.content or '').encode('utf-8')).hexdigest()}"
 
 
 def fuse_cross_kb_results(
@@ -264,8 +240,9 @@ def fuse_cross_kb_results(
     ``k`` is the same RRF constant used for within-KB fusion
     (``ReciprocalRankFusion().k``) — one source of truth.
 
-    Chunks are deduplicated by stable identity (see ``_chunk_dedup_key``);
-    the best-RRF-positioned instance is kept and KB provenance is unioned into
+    Repeated hits are deduplicated only by stored ``Document.id``. Distinct
+    rows retain their evidence even when text or document metadata matches.
+    The best-RRF-positioned instance is kept and KB provenance is unioned into
     ``fusion_sources``. A single KB through this path is an order-preserving
     no-op (one rank list → RRF is strictly monotonic in rank).
 
@@ -290,7 +267,7 @@ def fuse_cross_kb_results(
         seen_in_kb: set[str] = set()
         kb_rank = 0
         for doc in docs:
-            key = _chunk_dedup_key(doc)
+            key = doc.id
             if key in seen_in_kb:
                 continue
             seen_in_kb.add(key)
@@ -320,8 +297,8 @@ def fuse_cross_kb_results(
         }
         fused.append(doc)
 
-    # Deterministic tie-break: RRF score desc, then stable dedup key asc.
-    fused.sort(key=lambda d: (-float(d.metadata.get("rrf_score", 0.0)), _chunk_dedup_key(d)))
+    # Deterministic tie-break: RRF score desc, then stored chunk ID asc.
+    fused.sort(key=lambda d: (-float(d.metadata.get("rrf_score", 0.0)), d.id))
     return fused
 
 
@@ -347,12 +324,12 @@ def fuse_multi_query_results(
     for query_results in query_groups.values():
         sorted_results = sorted(
             query_results,
-            key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))),
+            key=lambda x: (-float(x[1] or 0.0), x[0].id),
         )
         seen_in_query: set[str] = set()
         query_rank = 0
         for doc, _score in sorted_results:
-            doc_id = rrf._get_doc_id(doc)
+            doc_id = doc.id
             if doc_id in seen_in_query:
                 continue
             seen_in_query.add(doc_id)
@@ -362,5 +339,5 @@ def fuse_multi_query_results(
             rrf_scores[doc_id] += 1.0 / (rrf.k + query_rank)
 
     fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
-    fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
+    fused_results.sort(key=lambda x: (-float(x[1] or 0.0), x[0].id))
     return fused_results

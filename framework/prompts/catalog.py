@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import hashlib
 import json
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,6 +14,7 @@ from framework.prompts.block_registry import PromptBlockRegistration, PromptBloc
 from framework.prompts.configuration import project_prompt_composition
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
+from framework.prompts.scope_policy import can_manage_prompt_block
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
 
 logger = get_logger()
@@ -40,6 +41,7 @@ DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "available_artifacts",
     "available_skills",
     "available_wiki",
+    "available_knowledge_bases",
 )
 
 
@@ -72,6 +74,8 @@ class PromptBlockCatalogItem(BaseModel):
     category: str
     block_type: Literal["static", "dynamic"]
     source_kind: Literal["literal", "template", "managed_runtime"]
+    owner_scope: dict[str, str] | None = None
+    can_manage: bool = False
     ownership: Literal["framework", "tenant", "agent"]
     lane: PromptBlockLane
     body: str | None
@@ -94,6 +98,7 @@ class PromptBlockCatalogItem(BaseModel):
 
 
 class PromptBlockSnapshot(TypedDict):
+    owner_scope: NotRequired[dict[str, str] | None]
     block_id: str
     body: str | None
     description: str
@@ -174,6 +179,8 @@ def prompt_block_catalog_item(
         block_type=block_type,
         source_kind=source_kind,
         ownership=ownership,
+        owner_scope=row_value("owner_scope", None),
+        can_manage=can_manage_prompt_block({"owner_scope": row_value("owner_scope", None)}),
         lane=prompt_block_lane(block_type=block_type, message=message, tags=tags),
         body=body if isinstance(body, str) else None,
         message=message,
@@ -401,8 +408,12 @@ def prompt_block_snapshots(
     request data remains live while their assignment and placement are frozen.
     """
     by_id = {item.id: item for item in items}
-    return [
-        {
+    snapshots: list[PromptBlockSnapshot] = []
+    for block_id in project_prompt_block_ids(items, selected_block_ids):
+        item = by_id[block_id]
+        if not item.enabled:
+            continue
+        snapshot: PromptBlockSnapshot = {
             "block_id": block_id,
             "body": item.body,
             "description": item.description,
@@ -415,9 +426,10 @@ def prompt_block_snapshots(
             "ttl": item.ttl,
             "enabled": item.enabled,
         }
-        for block_id in project_prompt_block_ids(items, selected_block_ids)
-        if (item := by_id[block_id]).enabled
-    ]
+        if item.owner_scope is not None:
+            snapshot["owner_scope"] = item.owner_scope
+        snapshots.append(snapshot)
+    return snapshots
 
 
 def resolve_effective_prompt_block_ids(

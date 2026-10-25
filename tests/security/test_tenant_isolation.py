@@ -817,7 +817,7 @@ class TestPromptConfigIsolation:
         )
 
     async def test_cross_tenant_put_does_not_touch_other_tenants_row(
-        self, isolated_tenants: tuple[str, str], asgi_client_as
+        self, isolated_tenants: tuple[str, str], asgi_client_as, monkeypatch
     ):
         """Tenant B's PUT on its agent prompt config must not write into tenant A's DB.
 
@@ -840,6 +840,10 @@ class TestPromptConfigIsolation:
             custom_instructions=None,
         )
 
+        async def forbidden_runtime(*_args, **_kwargs):
+            raise AssertionError("Prompt settings writes must not build an execution graph")
+
+        monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", forbidden_runtime)
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         blocks_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/blocks")
         assert blocks_resp.status_code == 200, (
@@ -860,6 +864,12 @@ class TestPromptConfigIsolation:
             f"Tenant B PUT must succeed against its own tenant so the probe exercises a real write "
             f"({resp.status_code}) body={resp.text!r}"
         )
+
+        assert resp.json()["revision"] == config_resp.json()["revision"] + 1
+        saved_b = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        assert saved_b.status_code == 200, saved_b.text
+        assert saved_b.json()["revision"] == resp.json()["revision"]
+        assert saved_b.json()["block_ids"] == []
 
         set_current_tenant(tenant_a)
         try:

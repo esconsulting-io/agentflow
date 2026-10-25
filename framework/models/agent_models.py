@@ -19,6 +19,7 @@ from config.settings import (
     REFLECTION_ATTEMPTS_CEILING,
     REFLECTION_CRITERIA_MAX_CHARS,
 )
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import JsonSchemaModelId, build_llm_config, validate_top_p_capability
 from framework.models.core_models import BaseAgentInfo
 from framework.models.memory_policy import MemoryPolicy
@@ -112,6 +113,7 @@ class AgentConfig(BaseAgentInfo):
     llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
     _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
+    retrieval_mode: RetrievalMode = "both"
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
     voice: str = DEFAULT_VOICE
@@ -141,7 +143,9 @@ class AgentConfig(BaseAgentInfo):
     @field_validator("llm_config", mode="before")
     @classmethod
     def validate_llm_config(cls, value: Any) -> dict[str, Any]:
-        validated = build_llm_config(value)
+        # Stored agents must remain readable after catalog capabilities change.
+        # Authoring and dispatch enforce model compatibility.
+        validated = build_llm_config(value, check_response_format_model=False)
         if validated.get("top_p") is not None and "model" not in validated:
             validate_top_p_capability(DEFAULT_AGENT_LLM_CONFIG.get("model"), field_name="llm_config")
         return validated
@@ -297,6 +301,7 @@ class AgentInfo(BaseModel):
     id: str
     name: str
     display_name: str
+    retrieval_mode: RetrievalMode = "both"
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None

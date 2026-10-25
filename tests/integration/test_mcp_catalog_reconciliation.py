@@ -213,13 +213,149 @@ async def test_concurrent_mcp_import_and_catalog_discovery_preserve_import_and_s
 
         imported = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
         assert set(imported) == {"alpha", "beta"}
-        assert imported["alpha"].mcp.catalog_status == "needs_review"
-        assert imported["alpha"].mcp.tool_digest == "a" * 64
+        assert imported["alpha"].mcp.catalog_status == "active"
+        assert imported["alpha"].mcp.tool_digest == "c" * 64
         assert imported["beta"].tool.id == imported_beta.id
         assert imported["beta"].mcp.catalog_status == "active"
         assert imported["beta"].mcp.tool_digest == "b" * 64
     finally:
         await McpService.delete_server(server.id)
+
+
+@pytest.mark.parametrize("refresh_method", ["update_server_catalog", "merge_user_discovery_into_catalog"])
+async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_without_losing_user_choices(
+    monkeypatch: pytest.MonkeyPatch, refresh_method: str
+) -> None:
+    """Protect refresh -> persisted catalog -> Tools page, including repeat refresh and re-add."""
+    from unittest.mock import AsyncMock
+
+    from app.endpoints import management
+    from framework.database.migration_models import Agent, AgentTools
+    from framework.services.tool_service import tool_runtime_from_data
+
+    server = await _create_server(uuid.uuid4().hex[:12])
+    agent_id = f"mcp-refresh-{uuid.uuid4().hex}"
+    old_schema = {
+        "type": "object",
+        "properties": {"_confirm": {"type": "boolean"}},
+        "required": ["_confirm"],
+        "additionalProperties": False,
+    }
+    new_schema = {
+        "type": "object",
+        "properties": {"_count": {"type": "integer", "minimum": 1}},
+        "required": ["_count"],
+        "additionalProperties": False,
+    }
+    initial = _discovery(("_confirm", "a" * 64), ("retained", "b" * 64), catalog_digest="1" * 64)
+    initial = replace(initial, tools=[replace(tool, input_schema=old_schema) for tool in initial.tools])
+    db = await get_database()
+    try:
+        await McpService.update_server_catalog(server.id, discovery=initial)
+        for tool in initial.tools:
+            await McpService.import_tool(
+                server_id=server.id,
+                remote_tool_name=tool.remote_tool_name,
+                created_by_user_id=canonical_test_user_id("svc|mcp-reconciliation", kind="service"),
+                credential_scope_policy="tenant_required",
+            )
+        before = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
+        await ToolService.set_tool_active(before["_confirm"].tool.id, True)
+        retained_id = before["retained"].tool.id
+        await ToolService.update_tool(
+            retained_id, configuration_patch={"display_name": "User label", "require_approval": True}
+        )
+        async with db.async_session_factory() as session:
+            session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+            await session.flush()
+            session.add(
+                AgentTools(
+                    agent_id=agent_id,
+                    tool_id=uuid.UUID(retained_id),
+                    is_active=False,
+                    assignment_source="user",
+                    config={"require_approval": False},
+                )
+            )
+            await session.commit()
+        before = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
+
+        changed = _discovery(("retained", "c" * 64), catalog_digest="2" * 64)
+        changed = replace(changed, tools=[replace(changed.tools[0], input_schema=new_schema, output_schema=new_schema)])
+        await getattr(McpService, refresh_method)(server.id, discovery=changed)
+        # Every service read opens another session, proving reconciliation is durable.
+        after = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
+        assert set(after) == {"_confirm", "retained"}
+        retained = after["retained"]
+        assert retained.tool.id == retained_id
+        assert retained.mcp.input_schema == new_schema
+        assert retained.mcp.output_schema == new_schema
+        assert retained.mcp.tool_digest == "c" * 64
+        assert retained.mcp.catalog_status == "active"
+        assert retained.configuration["require_approval"] is True
+        assert retained.configuration["display_name"] == "User label"
+        assert retained.tool.is_active is False
+        assert retained.mcp.credential_scope_policy == "tenant_required"
+        async with db.async_session_factory() as session:
+            assignment = (
+                await session.execute(
+                    sa.text("SELECT is_active, config, assignment_source FROM agent_tools WHERE agent_id = :id"),
+                    {"id": agent_id},
+                )
+            ).one()
+        assert assignment.is_active is False
+        assert assignment.config == {"require_approval": False}
+        assert assignment.assignment_source == "user"
+
+        removed = after["_confirm"]
+        assert removed.mcp.catalog_status == ("unavailable" if refresh_method == "update_server_catalog" else "active")
+        monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
+        monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", AsyncMock())
+        tools_page = await management.list_global_tools(include_disabled=True, current_user=None)
+        expected_ids = {retained_id}
+        if refresh_method == "merge_user_discovery_into_catalog":
+            expected_ids.add(removed.tool.id)
+        assert {tool.id for tool in tools_page if tool.id in {retained_id, removed.tool.id}} == expected_ids
+        runtime = tool_runtime_from_data(retained.tool)
+        assert runtime.input_schema_openai == new_schema
+        assert runtime.validate_parameters({"_count": 2}) == {"_count": 2}
+
+        await getattr(McpService, refresh_method)(server.id, discovery=changed)
+        repeated = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
+        assert {name: tool.configuration for name, tool in repeated.items()} == {
+            name: tool.configuration for name, tool in after.items()
+        }
+        assert {name: tool.tool.updated_at for name, tool in repeated.items()} == {
+            name: tool.tool.updated_at for name, tool in after.items()
+        }
+
+        rediscovered = replace(changed, tools=[initial.tools[0], *changed.tools])
+        await getattr(McpService, refresh_method)(server.id, discovery=rediscovered)
+        restored = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
+        assert restored["_confirm"].tool.id == before["_confirm"].tool.id
+        assert restored["_confirm"].mcp.catalog_status == "active"
+        assert restored["_confirm"].tool.is_active is True
+
+        old_server_id = server.id
+        await McpService.delete_server(old_server_id)
+        assert await McpService.list_imported_tools(old_server_id) == []
+        server = await McpService.create_server(
+            name=server.name, display_name=server.display_name, endpoint_url=server.endpoint_url
+        )
+        await McpService.update_server_catalog(server.id, discovery=changed)
+        readded = await McpService.import_tool(
+            server_id=server.id,
+            remote_tool_name="retained",
+            created_by_user_id=canonical_test_user_id("svc|mcp-reconciliation", kind="service"),
+            credential_scope_policy="tenant_required",
+        )
+        assert readded.id != retained_id
+        assert [tool.name for tool in await McpService.list_imported_tools(server.id)] == [retained.tool.name]
+    finally:
+        await McpService.delete_server(server.id)
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+            await session.commit()
 
 
 @pytest.mark.parametrize("refresh_method", ["update_server_catalog", "merge_user_discovery_into_catalog"])
@@ -387,7 +523,6 @@ async def test_oauth_title_repair_preserves_captured_execution_authority(monkeyp
     get_encryption_service.cache_clear()
     suffix = uuid.uuid4().hex[:12]
     agent_id = f"title-repair-{suffix}"
-    monkeypatch.setattr("framework.mcp.projection_refresh.MAIN_AGENT_NAME", agent_id)
     user_id = canonical_test_user_id(f"oauth-title-{suffix}")
     server = await McpService.create_server(
         name=f"oauth_title_{suffix}",

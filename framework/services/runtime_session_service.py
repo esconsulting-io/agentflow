@@ -201,7 +201,7 @@ def _tenant_mapping_payload(mapping: TenantMapping | None) -> dict[str, Any] | N
     )
 
 
-def _effective_config_payload(effective_config: EffectiveScopedConfig | None) -> dict[str, Any] | None:
+def runtime_effective_config_payload(effective_config: EffectiveScopedConfig | None) -> dict[str, Any] | None:
     if effective_config is None:
         return None
     try:
@@ -436,7 +436,7 @@ def build_runtime_scoped_context(
     budget_context: BudgetContext,
     warnings: list[str],
 ) -> dict[str, Any]:
-    effective_payload = _effective_config_payload(effective_config)
+    effective_payload = runtime_effective_config_payload(effective_config)
     fallback_reason = warnings[0] if warnings and scope_path is None else None
     account_id = _account_id(principal, scope_path)
     return jsonable_encoder(

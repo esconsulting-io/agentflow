@@ -103,7 +103,8 @@ async def _row_count(db, table: str) -> int:
 
 
 @pytest.mark.asyncio
-async def test_create_without_composition_snapshots_current_defaults() -> None:
+@pytest.mark.parametrize("enabled", [None, False])
+async def test_create_without_composition_snapshots_current_defaults(enabled: bool | None) -> None:
     set_current_tenant(TENANT)
     try:
         db = await get_database()
@@ -114,8 +115,23 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
             user_id=TEST_USER_ID,
             name=f"NoComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
+            **({"enabled": enabled} if enabled is not None else {}),
             **_EMPTY_CREATE_RESOURCES,
         )
+        assert await SubAgentService.get_relationship_enabled(parent_id, created.id) is (enabled is not False)
+        listed = await SubAgentService.list_sub_agents(parent_id, include_system_agents=False)
+        assert (created.id in {agent.id for agent in listed}) is (enabled is not False)
+        admin_list = await SubAgentService.list_sub_agents(
+            parent_id, include_system_agents=False, include_disabled=True
+        )
+        assert created.id in {agent.id for agent in admin_list}
+        if enabled is False:
+            await SubAgentService.update_sub_agent(
+                created.id, {"description": "Configured while unavailable"}, parent_agent_id=parent_id
+            )
+            assert await SubAgentService.get_relationship_enabled(parent_id, created.id) is False
+            assert await SubAgentService.set_relationship_enabled(parent_id, created.id, True)
+            assert await SubAgentService.get_relationship_enabled(parent_id, created.id) is True
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
         assert config.revision == 1
@@ -352,6 +368,7 @@ async def test_create_with_unknown_block_id_rolls_back_atomically() -> None:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
         name = f"UnknownBlock {uuid.uuid4().hex}"
+        relationships_before = await _row_count(db, "agent_subagents")
         guardrails_before = await _row_count(db, "agent_guardrails")
         configs_before = await _row_count(db, "prompt_configs")
         with pytest.raises(InvalidPromptCompositionError):
@@ -361,11 +378,13 @@ async def test_create_with_unknown_block_id_rolls_back_atomically() -> None:
                 name=name,
                 description="temporary integration-test sub-agent",
                 block_ids=["__does_not_exist__"],
+                enabled=False,
                 **_EMPTY_CREATE_RESOURCES,
             )
         # The whole create rolled back: no agent row, and none of the in-session
         # writes (guardrail seeding, prompt-config publish) survived.
         assert await _agent_id_by_name(db, name) is None
+        assert await _row_count(db, "agent_subagents") == relationships_before
         assert await _row_count(db, "agent_guardrails") == guardrails_before
         assert await _row_count(db, "prompt_configs") == configs_before
     finally:

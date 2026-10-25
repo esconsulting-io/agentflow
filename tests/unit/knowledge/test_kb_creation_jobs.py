@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -27,9 +28,20 @@ class _KB:
 
         self.saved_is_active: bool | None = None
 
-    async def save_to_database(self, *, is_active: bool | None = None) -> None:
+    async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
         self.saved_is_active = is_active
         self.id = self._id
+
+
+@pytest.fixture(autouse=True)
+def _generated_storage_boundary(monkeypatch):
+    """Durable prefix leases are proved with real PostgreSQL in integration tests."""
+    monkeypatch.setattr(creation, "claim_generated_resources", AsyncMock())
+
+    async def run(work, _lease):
+        return await work
+
+    monkeypatch.setattr(creation, "run_with_generated_resource_heartbeat", run)
 
 
 async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_path) -> None:
@@ -78,6 +90,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
         object_key=str(source),
         checksum_sha256=creation.hashlib.sha256(source.read_bytes()).hexdigest(),
         source_definition={},
+        media_type="text/plain",
     )
     kb = _KB()
     stages: list[str] = []
@@ -105,7 +118,15 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
 
     monkeypatch.setattr(creation_runtime, "create_kb_instance", _create_kb_instance)
 
-    async def _rebuild(_kb):
+    async def _rebuild(_kb, *, file_sources, creation_ownership):
+        assert len(file_sources) == 1
+        retained = file_sources[str(source)]
+        assert retained.object_key == f"knowledge_bases/{target_kb_id}/source.txt"
+        assert retained.source_file == retained.object_key
+        assert retained.original_filename is None
+        assert retained.checksum_sha256 == manifest.checksum_sha256
+        assert retained.size_bytes == source.stat().st_size
+        assert retained.media_type == "text/plain"
         rebuild_budget_contexts.append(get_current_budget_context())
         principal = get_auth_principal()
         rebuild_tool_contexts.append((get_tenant_id(), principal.tenant_name if principal is not None else None))
@@ -129,7 +150,8 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     assert stages == ["validating", "publishing"]
     creation.publish_operation.assert_awaited_once()
     creation.finalize_ready_operation.assert_awaited_once_with(operation_id, "tenant-1")
-    creation_runtime.rebuild_provisional_kb.assert_awaited_once_with(kb)
+    creation_runtime.rebuild_provisional_kb.assert_awaited_once()
+    assert creation_runtime.rebuild_provisional_kb.call_args.args == (kb,)
     assert rebuild_budget_contexts == [budget_context]
     assert rebuild_tool_contexts == [("tenant-1", "tenant-1")]
     job_store.mark_completed.assert_awaited_once_with(ownership)
@@ -137,22 +159,33 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("processing_fails", [False, True])
-async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path, processing_fails) -> None:
+async def test_worker_retains_same_basename_sources_and_removes_owned_downloads(monkeypatch, processing_fails) -> None:
     from framework.services import s3_service
 
     operation_id = str(uuid.uuid4())
     target_kb_id = uuid.uuid4()
     attempt_id = str(uuid.uuid4())
-    settings = {"name": "Enterprise KB", "source_type": "file", "vector_db_type": "pgvector"}
+    settings = {
+        "name": "Enterprise KB",
+        "description": "Retained sources",
+        "source_type": "file",
+        "vector_db_type": "pgvector",
+    }
     operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
     source_bytes = b"enterprise readiness"
-    manifest = SimpleNamespace(
-        object_key="temp/kb_creation_operations/operation-1/sources/source.txt",
-        checksum_sha256=creation.hashlib.sha256(source_bytes).hexdigest(),
-        source_definition={"storage": "s3"},
-    )
+    manifests = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            object_key=f"temp/kb_creation_operations/operation-1/{number}/source.txt",
+            checksum_sha256=creation.hashlib.sha256(source_bytes).hexdigest(),
+            source_definition={"storage": "s3", "filename": "source.txt"},
+            media_type="text/plain",
+        )
+        for number in range(2)
+    ]
     kb = _KB()
     downloaded_paths: list[Path] = []
+    retained_sources = []
 
     class _S3Service:
         async def download_file(self, _object_key: str, local_file_path: str) -> str:
@@ -162,12 +195,14 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
             return str(path)
 
     def create_kb_instance(**kwargs):
-        assert kwargs["source_paths"] == [str(downloaded_paths[0])]
+        assert kwargs["source_paths"] == []
         kb._id = kwargs["kb_id"]
         return kb
 
-    async def rebuild_provisional_kb(_kb):
-        assert downloaded_paths[0].exists()
+    async def rebuild_provisional_kb(_kb, *, file_sources, creation_ownership):
+        assert all(path.read_bytes() == source_bytes for path in downloaded_paths)
+        assert set(file_sources) == {str(path) for path in downloaded_paths}
+        retained_sources.extend(file_sources.values())
         if processing_fails:
             raise RuntimeError("indexing failed")
         return {"doc-1"}
@@ -186,7 +221,7 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
         "lease_operation",
         AsyncMock(return_value=({"attempt": {"id": attempt_id}}, settings)),
     )
-    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
+    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, manifests)))
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
     monkeypatch.setattr(creation_runtime, "create_kb_instance", create_kb_instance)
@@ -204,8 +239,17 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
         tenant_id="tenant-1",
     )
 
-    assert len(downloaded_paths) == 1
-    assert not downloaded_paths[0].parent.exists()
+    assert len(downloaded_paths) == 2
+    assert len({source.object_key for source in retained_sources}) == 2
+    assert len({source.document_id for source in retained_sources}) == 2
+    assert [source.object_key for source in retained_sources] == [
+        f"knowledge_bases/{target_kb_id}/{manifest.id}.txt" for manifest in manifests
+    ]
+    assert [source.original_filename for source in retained_sources] == ["source.txt", "source.txt"]
+    assert creation.publish_operation.await_count == (0 if processing_fails else 1)
+    assert job_store.mark_completed.await_count == (0 if processing_fails else 1)
+    assert creation.fail_operation.await_count == (1 if processing_fails else 0)
+    assert all(not path.parent.exists() for path in downloaded_paths)
 
 
 class _FakeLLMService:
@@ -244,6 +288,7 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
         object_key=str(source),
         checksum_sha256=creation.hashlib.sha256(source.read_bytes()).hexdigest(),
         source_definition={"filename": "Quarterly Report.pdf"},
+        media_type="application/pdf",
     )
     kb = _KB()
     create_kwargs: dict = {}
@@ -270,6 +315,33 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
     monkeypatch.setattr(creation, "publish_operation", AsyncMock())
     monkeypatch.setattr(creation, "finalize_ready_operation", AsyncMock())
     return operation_id, target_kb_id, kb, create_kwargs
+
+
+@pytest.mark.parametrize("exceeded", [False, True])
+async def test_budget_failure_retains_inputs_and_reports_recovery_instead_of_generic_cleanup(
+    monkeypatch, tmp_path, exceeded
+) -> None:
+    from framework.llm.litellm_service import BudgetEnforcementUnavailable, TenantBudgetExceeded
+
+    operation_id, _, _, _ = _patch_worker_happy_path(
+        monkeypatch, tmp_path, {"name": "Budget QA", "source_type": "file"}
+    )
+    error = (
+        TenantBudgetExceeded(tenant_id="tenant-1", current_spend=Decimal("2"), limit=Decimal("1"))
+        if exceeded
+        else BudgetEnforcementUnavailable("private financial details")
+    )
+    monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(side_effect=error))
+    monkeypatch.setattr(creation, "get_operation", AsyncMock(return_value={"status": "processing"}))
+    monkeypatch.setattr(creation, "fail_operation", AsyncMock())
+    monkeypatch.setattr(creation, "compensate_operation", AsyncMock())
+    await creation.process_kb_creation_job(operation_id=operation_id, tenant_id="tenant-1", job_id="budget-job")
+    category = "budget_exceeded" if exceeded else "budget_unavailable"
+    assert creation.fail_operation.await_args.kwargs["category"] == category
+    assert creation.fail_operation.await_args.kwargs["retain_inputs"] is True
+    assert "private financial details" not in creation.SAFE_ERROR_MESSAGES[category]
+    creation.compensate_operation.assert_awaited_once()
+    creation.publish_operation.assert_not_awaited()
 
 
 async def test_worker_generates_description_for_published_kb_from_original_filenames(monkeypatch, tmp_path) -> None:
@@ -475,9 +547,10 @@ async def test_prelease_conflict_with_active_worker_does_not_mutate_attempt(monk
     job_store.mark_failed.assert_awaited_once()
 
 
-async def test_rebuild_provisional_kb_bypasses_chunk_cache_without_persisting() -> None:
+async def test_rebuild_provisional_kb_persists_completed_outcome_without_publishing() -> None:
     kb = SimpleNamespace(
         name="Recovered KB",
+        source_type="file",
         id="kb-1",
         save_to_database=AsyncMock(),
         initialize=AsyncMock(),
@@ -487,14 +560,17 @@ async def test_rebuild_provisional_kb_bypasses_chunk_cache_without_persisting() 
     indexed = await creation_runtime.rebuild_provisional_kb(kb)
 
     kb.initialize.assert_awaited_once_with(load_source=False)
-    kb.build_or_load.assert_awaited_once_with(force_rebuild=True)
-    kb.save_to_database.assert_not_awaited()
+    kb.build_or_load.assert_awaited_once_with(
+        force_rebuild=True, allow_partial_website_crawl=False, creation_ownership=None
+    )
+    kb.save_to_database.assert_awaited_once_with(is_active=False, creation_ownership=None)
     assert indexed == {"document-1"}
 
 
 async def test_rebuild_provisional_kb_rejects_an_empty_rebuilt_index() -> None:
     kb = SimpleNamespace(
         name="Recovered KB",
+        source_type="file",
         id="kb-1",
         save_to_database=AsyncMock(),
         initialize=AsyncMock(),
@@ -504,16 +580,18 @@ async def test_rebuild_provisional_kb_rejects_an_empty_rebuilt_index() -> None:
     with pytest.raises(ValueError, match="empty_source"):
         await creation_runtime.rebuild_provisional_kb(kb)
 
+    kb.save_to_database.assert_not_awaited()
+
 
 async def test_process_and_index_kb_persists_then_reports_indexed_documents() -> None:
     """``process_and_index_kb`` saves first, then returns exactly what ``initialize`` indexed."""
-    calls: list[str] = []
+    calls: list[tuple[str, bool | None]] = []
 
-    async def _save_to_database() -> None:
-        calls.append("save_to_database")
+    async def _save_to_database(*, is_active: bool) -> None:
+        calls.append(("save_to_database", is_active))
 
     async def _initialize() -> set[str]:
-        calls.append("initialize")
+        calls.append(("initialize", None))
         return {"doc-parsed.txt"}
 
     kb = SimpleNamespace(
@@ -525,8 +603,23 @@ async def test_process_and_index_kb_persists_then_reports_indexed_documents() ->
 
     indexed = await creation_runtime.process_and_index_kb(kb)
 
-    assert calls == ["save_to_database", "initialize"]
+    assert calls == [("save_to_database", False), ("initialize", None), ("save_to_database", True)]
     assert indexed == {"doc-parsed.txt"}
+
+
+@pytest.mark.parametrize("failure", [None, ConnectionError("embedding provider unavailable")])
+async def test_process_and_index_kb_never_publishes_an_empty_or_failed_index(failure) -> None:
+    kb = SimpleNamespace(
+        name="Unreadable sources",
+        id="550e8400-e29b-41d4-a716-446655440000",
+        save_to_database=AsyncMock(),
+        initialize=AsyncMock(side_effect=failure, return_value=set()),
+    )
+
+    with pytest.raises(ConnectionError if failure else ValueError):
+        await creation_runtime.process_and_index_kb(kb)
+
+    kb.save_to_database.assert_awaited_once_with(is_active=False)
 
 
 async def test_strict_runtime_registration_propagates_failures(monkeypatch) -> None:

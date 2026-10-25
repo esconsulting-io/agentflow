@@ -1,12 +1,24 @@
 """Runtime helpers shared by synchronous and durable KB creation flows."""
 
+import hashlib
+import mimetypes
 from pathlib import Path
 from typing import Any
 import uuid
 
 from framework.budget.context import BudgetContext
 from framework.knowledge import kb_registry
+from framework.knowledge.creation_ownership import CreationWorkerOwnership
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.source_files import (
+    SourceFileInput,
+    SourceProcessingFailure,
+    admit_initial_source_files,
+    begin_source_processing,
+    fail_source_processing,
+    verify_local_source_file,
+)
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -70,12 +82,76 @@ async def generate_and_persist_kb_description(
     invalidate_tenant_prompt_block_cache(tenant_id)
 
 
-async def rebuild_provisional_kb(kb: KnowledgeBase) -> set[str]:
+async def rebuild_provisional_kb(
+    kb: KnowledgeBase,
+    *,
+    file_sources: dict[str, SourceFileInput] | None = None,
+    creation_ownership: CreationWorkerOwnership | None = None,
+) -> set[str]:
     """Build a provisional KB from source without accepting cached chunks."""
+    if file_sources is not None and not kb._db_backed:
+        raise ValueError("Managed creation requires a persisted provisional knowledge base")
     await kb.initialize(load_source=False)
-    indexed_documents = await kb.build_or_load(force_rebuild=True)
+    if file_sources is None:
+        indexed_documents = await kb.build_or_load(
+            force_rebuild=True,
+            allow_partial_website_crawl=kb.source_type == "website",
+            creation_ownership=creation_ownership,
+        )
+    else:
+        from framework.services.s3_service import get_s3_service
+
+        versions = await admit_initial_source_files(
+            kb_id=uuid.UUID(kb.id),
+            sources=list(file_sources.values()),
+            processing_fingerprint=build_kb_cache_fingerprint(kb),
+            creation_ownership=creation_ownership,
+        )
+        records = await begin_source_processing(
+            kb_id=uuid.UUID(kb.id),
+            versions=versions,
+            processing_fingerprint=build_kb_cache_fingerprint(kb),
+            creation_ownership=creation_ownership,
+        )
+        by_id = {record.document_id: record for record in records}
+        pending = {
+            path: by_id[source.document_id]
+            for path, source in file_sources.items()
+            if by_id[source.document_id].state == "processing"
+        }
+        try:
+            for path, record in pending.items():
+                verify_local_source_file(path, record)
+            storage = get_s3_service(kb._storage_tenant())
+            for path, record in pending.items():
+                uploaded_key = await storage.upload_kb_file(
+                    kb_id=kb.id, local_file_path=path, original_filename=record.original_filename
+                )
+                if uploaded_key != record.object_key:
+                    raise ValueError("Source storage returned a different object identity")
+            indexed_documents = {record.document_id for record in records if record.state == "indexed"}
+            if pending:
+                indexed_documents |= await kb.build_or_load(
+                    force_rebuild=True, managed_sources=pending, creation_ownership=creation_ownership
+                )
+        except Exception:
+            await fail_source_processing(
+                kb_id=uuid.UUID(kb.id),
+                creation_ownership=creation_ownership,
+                failures=[
+                    SourceProcessingFailure(
+                        document_id=record.document_id,
+                        generation=record.generation,
+                        error_message="File processing could not finish. Retry processing.",
+                    )
+                    for record in pending.values()
+                ],
+            )
+            raise
     if not indexed_documents:
         raise ValueError("empty_source")
+    if file_sources is None:
+        await kb.save_to_database(is_active=False, creation_ownership=creation_ownership)
     return indexed_documents
 
 
@@ -117,7 +193,7 @@ def create_kb_instance(
         tenant=tenant,
         tags=tags_list,
         group=group,
-        icon=icon or "circle_stack",
+        icon=icon or "database",
         icon_color=icon_color or "blue",
         icon_variant="outline",
         animation_type=animation_type or "none",
@@ -147,12 +223,57 @@ def create_kb_instance(
 
 async def process_and_index_kb(
     kb: KnowledgeBase,
+    *,
+    original_filenames: list[str] | None = None,
 ) -> set[str]:
     """Persist the KB, build its initial index, and return indexed document IDs."""
-    await kb.save_to_database()
-    indexed_documents = await kb.initialize()
+    file_sources = None
+    if original_filenames is not None:
+        file_sources = {
+            path: prepare_creation_source(
+                kb_id=kb.id,
+                source_path=path,
+                original_filename=filename,
+                media_type=mimetypes.guess_type(filename)[0],
+            )
+            for path, filename in zip(kb.source_paths, original_filenames, strict=True)
+        }
+        kb.source_paths = []
+    await kb.save_to_database(is_active=False)
+    indexed_documents = (
+        await rebuild_provisional_kb(kb, file_sources=file_sources)
+        if file_sources is not None
+        else await kb.initialize()
+    )
+    if not indexed_documents:
+        raise ValueError("empty_source")
+    # Completed extraction outcomes must survive the connection-only reload
+    # used by search, including files which produced no readable content.
+    await kb.save_to_database(is_active=True)
     logger.info(f"KB '{kb.name}' indexed {len(indexed_documents)} source files")
     return indexed_documents
+
+
+def prepare_creation_source(
+    *, kb_id: str, source_path: str, original_filename: str | None, media_type: str | None
+) -> SourceFileInput:
+    """Bind a staged original to its exact retained object and byte identity."""
+    from framework.knowledge.knowledge_base import _document_id_for_source_identity
+    from framework.services.s3_service import build_s3_key
+
+    path = Path(source_path)
+    object_key = build_s3_key("knowledge_bases", kb_id, path.name)
+    with path.open("rb") as source_file:
+        checksum = hashlib.file_digest(source_file, "sha256").hexdigest()
+    return SourceFileInput(
+        document_id=_document_id_for_source_identity(object_key),
+        object_key=object_key,
+        source_file=object_key,
+        original_filename=original_filename,
+        media_type=media_type,
+        size_bytes=path.stat().st_size,
+        checksum_sha256=checksum,
+    )
 
 
 async def assign_kb_to_main_agent(kb_id: str) -> None:

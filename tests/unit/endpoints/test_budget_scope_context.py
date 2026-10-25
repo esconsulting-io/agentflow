@@ -11,8 +11,15 @@ from starlette.requests import Request
 
 from app.endpoints import admin_scopes, budget, scope_selection
 from framework.budget import BudgetContext, BudgetSubject
+from framework.database.connection import get_current_tenant
+from framework.execution.scoped_runtime import runtime_resource_decisions
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from framework.services.scoped_config_effective_service import (
+    EffectiveResourceDecision,
+    EffectiveScopedConfig,
+    ScopedConfigEffectiveService,
+)
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -27,6 +34,42 @@ def _principal() -> AuthenticatedPrincipal:
         tenant_name="tenant-a",
         token_scopes=["agentflow:admin"],
     )
+
+
+def _effective_policy(provider, path, count=0) -> EffectiveScopedConfig:
+    return EffectiveScopedConfig(
+        provider=provider,
+        path=tuple(path),
+        config={"settings": {"capabilities": {"memoryEnabled": False}}},
+        sources=(),
+        resource_bindings=(),
+        effective_resource_bindings=(),
+        resource_binding_sources=(),
+        resource_decisions=tuple(
+            EffectiveResourceDecision(
+                version="v1",
+                resource_type="integration",
+                resource_id=f"qa-api-{index}",
+                strategy="enablement",
+                binding_action="remove",
+                enabled=False,
+                binding_document={},
+                source_type="local",
+                provider=provider,
+                scope_type=path[-1].scope_type,
+                scope_id=path[-1].scope_id,
+                binding_id=None,
+            )
+            for index in range(count)
+        ),
+    )
+
+
+@pytest.fixture(autouse=True)
+def selected_policy_store(monkeypatch):
+    loader = AsyncMock(side_effect=lambda *, provider, path: _effective_policy(provider, path))
+    monkeypatch.setattr(ScopedConfigEffectiveService, "get_effective_config", loader)
+    return loader
 
 
 def _request(
@@ -116,7 +159,10 @@ async def test_unselected_admin_scope_keeps_tenant_budget_context() -> None:
     assert resolved is principal
 
 
-async def test_admin_execution_uses_verified_selected_funder(monkeypatch) -> None:
+@pytest.mark.parametrize("resource_count", [1, 25])
+async def test_admin_execution_uses_verified_selected_funder_and_policy(
+    monkeypatch, selected_policy_store, resource_count
+) -> None:
     from app.endpoints import execution_principal
 
     resolver = _Resolver()
@@ -128,12 +174,54 @@ async def test_admin_execution_uses_verified_selected_funder(monkeypatch) -> Non
         policyTemplateId="xplor-independent-account",
     )
     monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
+
+    def load_policy(*, provider, path):
+        assert get_current_tenant() == "tenant-a"
+        return _effective_policy(provider, path, resource_count)
+
+    selected_policy_store.side_effect = load_policy
     resolved = await execution_principal.get_execution_principal(
         _request(scope_type="account", scope_id="account-a"), _principal()
     )
     assert resolver.validated
     assert resolved.runtime_budget_context == context
     assert resolved.runtime_scope_path[-1]["scopeId"] == "account-a"
+    assert resolved.runtime_effective_config == {"settings": {"capabilities": {"memoryEnabled": False}}}
+    decisions = runtime_resource_decisions(resolved)
+    assert len(decisions) == resource_count
+    assert all(decision.enabled is False for decision in decisions.values())
+    selected_policy_store.assert_awaited_once_with(
+        provider="xplor",
+        path=(
+            ScopeRef(provider="xplor", scope_type="product", scope_id="product-a"),
+            ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),
+        ),
+    )
+
+
+@pytest.mark.parametrize("missing_policy", [False, True])
+async def test_selected_execution_fails_closed_when_policy_cannot_be_loaded(
+    monkeypatch, selected_policy_store, missing_policy
+) -> None:
+    from app.endpoints import execution_principal
+
+    resolver = _Resolver()
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
+    context = BudgetContext(
+        provider="xplor",
+        primarySubject=BudgetSubject(provider="xplor", subjectType="account", subjectId="account-a"),
+    )
+    monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
+    selected_policy_store.side_effect = None if missing_policy else RuntimeError("storage unavailable")
+    selected_policy_store.return_value = None
+    with pytest.raises(HTTPException) as exc:
+        await execution_principal.get_execution_principal(
+            _request(scope_type="account", scope_id="account-a"), _principal()
+        )
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "Selected runtime policy could not be resolved."
+    selected_policy_store.assert_awaited_once()
 
 
 async def test_admin_personal_scope_verification_does_not_resolve_budget(monkeypatch) -> None:
@@ -389,6 +477,9 @@ async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, 
     assert response.status_code == 200, response.text
     assert response.json() == {"accepted": True}
     assert execute.await_args.kwargs["current_user"].runtime_budget_context == context
+    assert execute.await_args.kwargs["current_user"].runtime_effective_config == {
+        "settings": {"capabilities": {"memoryEnabled": False}},
+    }
     assert resolver.validated
 
 

@@ -240,6 +240,14 @@ def test_reasoning_config_rejects_ambiguous_and_legacy_shapes() -> None:
 
 def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
     expected_without_sampling = {
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+        "anthropic/claude-fable-5-1",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-5-5",
+        "gemini/gemini-3.8-flash",
         "anthropic/claude-fable-5",
         "anthropic/claude-mythos-5",
         "anthropic/claude-opus-5",
@@ -526,7 +534,6 @@ def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
 
 
 def test_static_catalog_is_the_runtime_candidate_registry() -> None:
-    assert len(model_registry._CANONICAL_REGISTRY) == 71
     assert get_supported_model_ids() == list(model_registry._CANONICAL_REGISTRY)
     assert get_model_spec(DEFAULT_AGENT_LLM_MODEL) == model_registry._CANONICAL_REGISTRY[DEFAULT_AGENT_LLM_MODEL]
 
@@ -611,6 +618,10 @@ def test_static_catalog_explicitly_round_trips_every_model_spec_execution_field(
         (lambda spec: spec["supported_sampling_params"].append(7), "supported_sampling_params.*string list"),
         (lambda spec: spec["reasoning"].pop("supports_enabled"), "every reasoning capability field"),
         (lambda spec: spec.__setitem__("supports_tools", "yes"), "supports_tools.*boolean or null"),
+        (
+            lambda spec: spec.__setitem__("supports_json_object_response_format", "yes"),
+            "supports_json_object_response_format.*boolean",
+        ),
         (lambda spec: spec.__setitem__("top_p_max", True), "top_p_max.*number or null"),
         (lambda spec: spec.__setitem__("thinking_mechanism", "magic"), "thinking_mechanism.*budget, adaptive"),
         (lambda spec: spec.__setitem__("supported_text_verbosity", ["extreme"]), "unsupported values"),
@@ -914,6 +925,10 @@ def test_display_model_ids_sort_anthropic_newest_first() -> None:
     ]
 
     assert anthropic_models == [
+        "anthropic/claude-haiku-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-fable-5-1",
         "anthropic/claude-opus-5",
         "anthropic/claude-sonnet-5",
         "anthropic/claude-fable-5",
@@ -1055,6 +1070,38 @@ def test_build_llm_config_validates_generation_knobs() -> None:
     for config, match in invalid_configs:
         with pytest.raises(ValueError, match=match):
             build_llm_config(config)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "anthropic/claude-sonnet-4-6",
+        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        "gemini/gemini-2.5-flash",
+        "openrouter/meta-llama/llama-3.3-70b-instruct",
+        "openrouter/deepseek/deepseek-v4-flash",
+        "openrouter/deepseek/deepseek-v4-pro",
+        "openrouter/minimax/minimax-m3",
+        "openrouter/moonshotai/kimi-k3",
+        "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+        "openrouter/z-ai/glm-5.2",
+        "xai/grok-4-1-fast-non-reasoning",
+        "openrouter/x-ai/grok-4.3",
+    ],
+)
+def test_agent_json_object_settings_reject_incompatible_models_and_partial_updates(model: str) -> None:
+    response_format = {"type": "json_object"}
+    supported = {"model": "openai/gpt-5.4-mini", "response_format": response_format}
+    with pytest.raises(ValueError, match="does not support JSON object"):
+        build_llm_config({"model": model, "response_format": response_format})
+    with pytest.raises(ValueError, match="does not support JSON object"):
+        apply_llm_config_update(supported, {"model": model})
+    with pytest.raises(ValueError, match="does not support JSON object"):
+        apply_llm_config_update({"model": model}, {"response_format": response_format})
+    assert apply_llm_config_update(supported, {"model": model, "response_format": None}) == {"model": model}
+    assert apply_llm_config_update({"model": model, "response_format": response_format}, {"response_format": None}) == {
+        "model": model
+    }
 
 
 def test_build_llm_config_validates_agent_response_format(

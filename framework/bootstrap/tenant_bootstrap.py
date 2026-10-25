@@ -20,12 +20,11 @@ import uuid
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.llm.model_registry import build_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -112,9 +111,10 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "voice": config.get("voice", "default"),
         "style": config.get("style", "default"),
         "verbosity": config.get("verbosity", "medium"),
+        "retrieval_mode": config.get("retrieval_mode", "both"),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),
-        "max_turns": config.get("max_turns", 10),
+        "max_turns": config.get("max_turns", DEFAULT_MAX_TURNS),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
         "reflection_model": config.get("reflection_model"),
         "reflection_criteria": config.get("reflection_criteria"),
@@ -141,7 +141,7 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, retrieval_mode, "
                 "max_reflection_attempts, reflection_model, reflection_criteria "
                 "FROM agents WHERE lower(name) = lower(:name)"
             ),
@@ -242,6 +242,7 @@ async def _upsert_system_agents(db: Any) -> int:
             # materialized. Bootstrap continues converging code-owned fields,
             # but must not undo user choices made in Agent Configuration.
             agent_data["enable_reflection"] = existing.enable_reflection
+            agent_data["retrieval_mode"] = existing.retrieval_mode
             agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
             agent_data["reflection_model"] = existing.reflection_model
             agent_data["reflection_criteria"] = existing.reflection_criteria
@@ -571,6 +572,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.database.connection import get_current_tenant
     from framework.extensions.contributions import extension_contribution_registry
+    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
     from framework.skills.defaults import load_skill_defaults
 
     skill_defaults = load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
@@ -621,62 +623,16 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             )
             name_to_agent_id = _system_agent_ids_by_name(rows)
 
-    synced_skill_defaults = []
-    for default in skill_defaults:
-        try:
-            await db.upsert_db_skill(
-                id=default.id,
-                name=default.name,
-                description=default.description,
-                body=rendered_overrides.get(default.id, (default.body, default.files))[0],
-                tags=default.tags,
-                required_tools=default.required_tools,
-                files=rendered_overrides.get(default.id, (default.body, default.files))[1],
-                is_system_skill=True,
-            )
-        except IntegrityError as exc:
-            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
-                raise
-            logger.warning(
-                f"Skipping system skill default '{default.name}' because a tenant row already uses that name"
-            )
-            continue
-        synced_skill_defaults.append(default)
+    from framework.bootstrap.resource_catalog import sync_resource_defaults
 
+    synced_skill_defaults, synced_artifact_defaults = await sync_resource_defaults(
+        db, skill_defaults, artifact_defaults, rendered_overrides
+    )
     retired_skill_count = await _retire_removed_system_skills(
-        db,
-        active_skill_ids=[default.id for default in synced_skill_defaults],
+        db, active_skill_ids=[default.id for default in synced_skill_defaults]
     )
     if retired_skill_count:
         logger.info(f"Retired {retired_skill_count} removed system skill(s)")
-
-    synced_artifact_defaults = []
-    for default in artifact_defaults:
-        try:
-            await db.upsert_db_artifact(
-                id=default.id,
-                name=default.name,
-                description=default.description,
-                body=default.body,
-                label=default.label,
-                icon=default.icon,
-                default_status=default.default_status,
-                in_progress_status=default.in_progress_status,
-                actions=default.actions,
-                requires_review=default.requires_review,
-                review_resolves_on=default.review_resolves_on,
-                supports_streaming=default.supports_streaming,
-                display_mode=default.display_mode,
-                summarizer_name=default.summarizer_name,
-            )
-        except IntegrityError as exc:
-            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
-                raise
-            logger.warning(
-                f"Skipping system artifact default '{default.name}' because a tenant row already uses that name"
-            )
-            continue
-        synced_artifact_defaults.append(default)
 
     skill_grants: list[tuple[str, str]] = []
     for default in synced_skill_defaults:
@@ -713,6 +669,8 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
         skill_assignments=skill_grants,
         artifact_assignments=resolved_artifact_grants,
     )
+    await db.remove_main_agent_authoring_assignments()
+    invalidate_tenant_prompt_block_cache(get_current_tenant())
 
     # Convergence upserts ``artifacts`` rows and grants ``agent_artifacts`` rows,
     # so any entry this process already holds for the tenant is now stale. A
@@ -735,7 +693,6 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     _assert_tenant_scoped_database(db)
 
     from framework.guardrails.definitions import load_guardrail_definitions
-    from framework.guardrails.seeding import seed_default_guardrails_for_agent
 
     definitions = load_guardrail_definitions()
     if not definitions:
@@ -809,8 +766,9 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     # above already committed, so the guardrails.id FK targets exist.
     if agent_ids:
         async with db.async_session_factory() as session:
-            for agent_id in agent_ids:
-                await seed_default_guardrails_for_agent(db, agent_id, session=session)
+            default_ids = [definition.id for definition in definitions if definition.assigned_by_default]
+            for offset in range(0, len(agent_ids), 256):
+                await db.assign_guardrails_if_absent_in_session(session, agent_ids[offset : offset + 256], default_ids)
             await session.commit()
 
     return len(definitions)
@@ -880,6 +838,17 @@ async def load_tenant_system_kb_specs(tenant_name: str) -> list[SystemKBSpec]:
         return list(SYSTEM_KB_SPECS.values())
 
 
+async def _initialize_budget_policies(db: Any) -> None:
+    from framework.budget.policy_initialization import initialize_budget_policies_in_session
+    from framework.extensions import load_configured_extensions, snapshot_budget_policy_defaults
+
+    load_configured_extensions()
+    defaults = snapshot_budget_policy_defaults()
+    async with db.async_session_factory() as session:
+        await initialize_budget_policies_in_session(session, defaults)
+        await session.commit()
+
+
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
@@ -895,6 +864,12 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     except (RuntimeError, ValueError, OSError) as e:
         result.errors.append(f"Agent upsert failed: {e}")
         logger.warning(f"Tenant bootstrap: agent upsert failed: {e}")
+
+    try:
+        await _initialize_budget_policies(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Budget policy initialization failed: {e}")
+        logger.warning(f"Tenant bootstrap: budget policy initialization failed: {e}")
 
     try:
         result.orphans_deleted = await _delete_orphaned_system_agents(db)

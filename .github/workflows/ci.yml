@@ -9,7 +9,7 @@ on:
       - "docs/**"
       - ".cursor/**"
   pull_request:
-    branches: [ main, dev ]
+    branches: [ main, dev, "codex/kb-*" ]
     paths-ignore:
       - "*.md"
       - "**/*.md"
@@ -243,7 +243,9 @@ jobs:
           PY
 
       - name: Dependency vulnerability scan
-        run: uv run safety check --full-report
+        run: |
+          uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
+          uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
 
       - name: Static security scan
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
@@ -345,11 +347,13 @@ jobs:
         run: uv sync --locked
 
       - name: Run pyright (regression gate)
+        env:
+          NODE_OPTIONS: --max-old-space-size=3072
         run: |
           BASELINE=0
           # || true: pyright exits non-zero when errors exist; without this,
           # set -e kills the step before we can parse and print diagnostics.
-          OUTPUT=$(uv run pyright --outputjson 2>/dev/null || true)
+          OUTPUT=$(uv run pyright --outputjson || true)
           if [ -z "$OUTPUT" ]; then
             echo "::error::Pyright produced no JSON output (possible crash)."
             exit 1
@@ -388,7 +392,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build production sandbox-builder stage
-        run: docker build --target sandbox-builder --tag agentflow-sandbox-builder:ci .
+        run: docker build --pull --no-cache --target sandbox-builder --tag agentflow-sandbox-builder:ci .
 
       - name: Verify bundled sandbox runner artifacts
         run: |
@@ -397,7 +401,7 @@ jobs:
           docker run --rm --entrypoint "" agentflow-sandbox-builder:ci test -x /build/agentflow-sandbox-smoke
 
       - name: Build production image
-        run: docker build --target production --tag agentflow-production:ci .
+        run: docker build --pull --no-cache --target production --tag agentflow-production:ci .
 
       - name: Verify production image includes sandbox runtime
         run: |
@@ -446,7 +450,8 @@ jobs:
         uses: denoland/setup-deno@v2
         with:
           deno-version: 2.8.3
-          cache: true
+          # Some shards never create a Deno dependency cache; saving it then fails the job.
+          cache: false
 
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
@@ -547,7 +552,8 @@ jobs:
         uses: denoland/setup-deno@v2
         with:
           deno-version: 2.8.3
-          cache: true
+          # Some shards never create a Deno dependency cache; saving it then fails the job.
+          cache: false
 
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
@@ -671,7 +677,8 @@ jobs:
         uses: denoland/setup-deno@v2
         with:
           deno-version: 2.8.3
-          cache: true
+          # Some shards never create a Deno dependency cache; saving it then fails the job.
+          cache: false
 
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"

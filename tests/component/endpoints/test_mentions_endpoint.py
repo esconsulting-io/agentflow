@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import mention_types, request_context
+from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.mentions import providers as mention_providers
 from framework.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,
@@ -16,6 +21,7 @@ from framework.mentions.models import (
     MentionOptionHoverField,
 )
 from framework.mentions.providers import MentionSearchProvider
+from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
@@ -140,3 +146,202 @@ def test_hover_route_awaits_request_context_and_returns_live_fields():
     assert response.status_code == 200
     assert response.json() == {"fields": [{"label": "Owner", "value": "Ada"}]}
     admin.assert_awaited_once_with(user)
+
+
+class _SearchDb:
+    def __init__(self, catalog_size=1):
+        self.reads = Counter()
+        self.rows = [
+            {
+                "id": str(uuid4()),
+                "key": f"choice_{index}",
+                "label": f"Choice {index}",
+                "description": "",
+                "trigger": "@",
+                "icon": "keyword-tag",
+                "icon_color": "gray",
+                "provider_key": "static",
+                "source_config": {"options": [{"id": "ada", "name": "Ada Smith"}]},
+                "display_config": {},
+                "drawer_config": {},
+                "hover_config": {},
+                "enrichment_config": {},
+                "created_by_user_id": _test_user().user_id,
+            }
+            for index in range(catalog_size)
+        ]
+        self.agent = AgentConfig(
+            id=str(uuid4()), name="Mention Agent", metadata={"mention_type_keys": [self.rows[0]["key"]]}
+        )
+        self.availability = {}
+        self.session_leases = 0
+        self.unleased_reads = Counter()
+
+    @asynccontextmanager
+    async def async_session_factory(self):
+        self.session_leases += 1
+        yield self
+
+    async def connection(self, **_kwargs):
+        return self
+
+    def _count(self, name, session):
+        self.reads[name] += 1
+        if session is None:
+            self.unleased_reads[name] += 1
+
+    async def get_agent(self, agent_id, *, session=None):
+        self._count("agent", session)
+        return self.agent if self.agent is not None and self.agent.id == agent_id else None
+
+    async def get_db_mention_type(self, *, id=None, key=None):
+        self.reads["definition"] += 1
+        return next((row for row in self.rows if row["id"] == id or row["key"] == key), None)
+
+    async def list_db_mention_types(self, *, session=None):
+        self._count("catalog", session)
+        return self.rows
+
+    async def list_db_mention_type_availability(self, *, session=None):
+        self._count("availability_list", session)
+        return self.availability
+
+    async def get_db_mention_type_availability(self, mention_type_key):
+        self.reads["availability"] += 1
+        return self.availability.get(mention_type_key)
+
+
+@pytest.mark.parametrize("catalog_size", [1, 50])
+@pytest.mark.parametrize("endpoint", ["search", "manifest"])
+def test_agent_mentions_load_without_unrelated_runtime_setup(catalog_size, endpoint):
+    db = _SearchDb(catalog_size)
+    agent_id = db.agent.id
+    definition = db.rows[0]
+    path = (
+        f"/api/v1/agents/{agent_id}/mentions/{definition['id']}/search?q=ada&limit=6"
+        if endpoint == "search"
+        else f"/api/v1/agents/{agent_id}/mentions/manifest"
+    )
+    with (
+        patch.object(mention_types, "get_database", new=AsyncMock(return_value=db)),
+        patch.object(
+            mention_types,
+            "get_agent_by_id",
+            new=AsyncMock(side_effect=HTTPException(status_code=503, detail="Unrelated runtime unavailable")),
+            create=True,
+        ),
+        patch.object(request_context, "resolve_request_tool_context_admin", new=AsyncMock(return_value=False)),
+    ):
+        response = TestClient(_build_test_app()).get(path)
+
+    assert response.status_code == 200
+    if endpoint == "search":
+        assert [(item["id"], item["name"]) for item in response.json()] == [("ada", "Ada Smith")]
+    else:
+        assert response.json()["agent_id"] == agent_id
+        assert [item["key"] for item in response.json()["mention_types"]] == [definition["key"]]
+    # Both routes read the agent row and the mention catalog on one lease.
+    assert db.reads == {"agent": 1, "catalog": 1, "availability_list": 1}
+    assert db.session_leases == 1
+    assert db.unleased_reads == {}
+
+
+@pytest.mark.parametrize("endpoint", ["search", "manifest"])
+@pytest.mark.parametrize("state", ["missing", "inactive"])
+def test_agent_mentions_reject_unavailable_agents(endpoint, state):
+    db = _SearchDb()
+    agent_id = db.agent.id
+    if state == "missing":
+        db.agent = None
+    else:
+        db.agent.is_active = False
+    path = f"/api/v1/agents/{agent_id}/mentions/"
+    path += f"{db.rows[0]['id']}/search?q=ada" if endpoint == "search" else "manifest"
+    with (
+        patch.object(mention_types, "get_database", new=AsyncMock(return_value=db)),
+        patch.object(request_context, "resolve_request_tool_context_admin", new=AsyncMock(return_value=False)),
+    ):
+        response = TestClient(_build_test_app()).get(path)
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"Agent with ID '{agent_id}' not found"}
+    assert db.reads == {"agent": 1}
+
+
+def test_agent_mention_search_observes_assignment_and_enablement_changes():
+    db = _SearchDb(2)
+    agent_id = db.agent.id
+    row = db.rows[0]
+    path = f"/api/v1/agents/{agent_id}/mentions/{row['id']}/search?q=ada"
+    with (
+        patch.object(mention_types, "get_database", new=AsyncMock(return_value=db)),
+        patch.object(request_context, "resolve_request_tool_context_admin", new=AsyncMock(return_value=False)),
+    ):
+        client = TestClient(_build_test_app())
+        assert client.get(path).status_code == 200
+        db.agent.metadata = {"mention_type_keys": [db.rows[1]["key"]]}
+        response = client.get(path)
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"Mention type '{row['id']}' not found for agent '{agent_id}'."}
+        db.agent.metadata = {"mention_type_keys": [row["key"]]}
+        db.availability[row["key"]] = False
+        response = client.get(path)
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"Mention type '{row['id']}' not found."}
+
+
+def test_agent_mention_search_ignores_unrelated_mention_integration_failure(monkeypatch):
+    db = _SearchDb(2)
+    db.agent.metadata = {"mention_type_keys": [row["key"] for row in db.rows]}
+    db.rows[1]["provider_key"] = "unrelated"
+    provider = _Provider()
+    provider.key = "unrelated"
+    provider.integration_id = "unrelated"
+    monkeypatch.setitem(mention_providers._PROVIDERS, "unrelated", provider)
+
+    async def unavailable_provider(provider):
+        if provider.key == "unrelated":
+            raise HTTPException(status_code=503, detail="Unrelated integration unavailable")
+        return None
+
+    monkeypatch.setattr(mention_providers, "_mention_provider_unavailable_reason", unavailable_provider)
+    with (
+        patch.object(mention_types, "get_database", new=AsyncMock(return_value=db)),
+        patch.object(request_context, "resolve_request_tool_context_admin", new=AsyncMock(return_value=False)),
+    ):
+        response = TestClient(_build_test_app()).get(
+            f"/api/v1/agents/{db.agent.id}/mentions/{db.rows[0]['id']}/search?q=ada"
+        )
+    assert response.status_code == 200
+    assert [(item["id"], item["name"]) for item in response.json()] == [("ada", "Ada Smith")]
+
+
+@pytest.mark.parametrize("endpoint", ["search", "manifest"])
+@pytest.mark.parametrize("available", [True, False])
+def test_agent_mentions_enforce_requested_provider_availability_in_user_context(monkeypatch, endpoint, available):
+    db = _SearchDb()
+    row = db.rows[0]
+    provider = mention_providers.get_provider("static")
+    monkeypatch.setattr(provider, "integration_id", "requested")
+
+    async def availability_in_user_context(_provider):
+        assert get_tenant_id() == _test_user().tenant_name
+        assert get_user_id() == _test_user().user_id
+        return None if available else "Requested integration unavailable"
+
+    monkeypatch.setattr(mention_providers, "_mention_provider_unavailable_reason", availability_in_user_context)
+    path = f"/api/v1/agents/{db.agent.id}/mentions/"
+    path += f"{row['id']}/search?q=ada" if endpoint == "search" else "manifest"
+    with (
+        patch.object(mention_types, "get_database", new=AsyncMock(return_value=db)),
+        patch.object(request_context, "resolve_request_tool_context_admin", new=AsyncMock(return_value=False)),
+    ):
+        response = TestClient(_build_test_app()).get(path)
+    if endpoint == "manifest":
+        assert response.status_code == 200
+        assert [item["key"] for item in response.json()["mention_types"]] == ([row["key"]] if available else [])
+    elif available:
+        assert response.status_code == 200
+        assert [(item["id"], item["name"]) for item in response.json()] == [("ada", "Ada Smith")]
+    else:
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"Mention type '{row['id']}' not found for agent '{db.agent.id}'."}

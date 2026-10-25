@@ -30,7 +30,7 @@ class JSDocToolParserError(ValueError):
 class ParsedToolParam:
     name: str
     description: str
-    ts_type: str
+    ts_type: dict[str, Any] | None
     required: bool
 
 
@@ -59,7 +59,7 @@ class ParsedSandboxTool:
         properties: dict[str, Any] = {}
         required: list[str] = []
         for param in self.params:
-            schema = _ts_type_repr_to_schema(param.ts_type)
+            schema = _deno_param_type_to_schema(param.ts_type)
             if param.description:
                 schema = {**schema, "description": param.description}
             properties[param.name] = schema
@@ -337,16 +337,44 @@ def _parse_params_from_discovered(
             continue
         if not _CUSTOMER_TOOL_NAME_RE.fullmatch(name):
             raise JSDocToolParserError(f"Tool {tool_name!r} has an invalid parameter name {name!r}")
-        ts_type = _deno_param_type_repr(raw.get("tsType"))
+        ts_type = raw.get("tsType")
         params.append(
             ParsedToolParam(
                 name=name,
                 description=param_descriptions.get(name, ""),
-                ts_type=ts_type,
+                ts_type=ts_type if isinstance(ts_type, dict) else None,
                 required=not defaulted and not bool(raw.get("optional")),
             )
         )
     return tuple(params)
+
+
+def _deno_param_type_to_schema(ts_type: Any) -> dict[str, Any]:
+    if not isinstance(ts_type, dict):
+        return {"type": "string"}
+    kind = ts_type.get("kind")
+    value = ts_type.get("value")
+    if kind == "array":
+        return {"type": "array", "items": _deno_param_type_to_schema(value)}
+    if kind == "typeLiteral" and isinstance(value, dict):
+        properties: dict[str, Any] = {}
+        required: list[str] = []
+        for prop in value.get("properties", []):
+            name = prop.get("name")
+            if not isinstance(name, str):
+                continue
+            properties[name] = _deno_param_type_to_schema(prop.get("tsType"))
+            if not prop.get("optional"):
+                required.append(name)
+        schema: dict[str, Any] = {"type": "object", "properties": properties}
+        if required:
+            schema["required"] = required
+        return schema
+    if kind == "typeRef" and isinstance(value, dict) and value.get("typeName") == "Record":
+        params = value.get("typeParams")
+        if isinstance(params, list) and len(params) == 2 and _deno_param_type_repr(params[0]) == "string":
+            return {"type": "object", "additionalProperties": _deno_param_type_to_schema(params[1])}
+    return _ts_type_repr_to_schema(_deno_param_type_repr(ts_type))
 
 
 def _deno_param_type_repr(ts_type: Any) -> str:

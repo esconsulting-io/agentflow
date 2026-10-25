@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 import inspect
+import re
 import threading
 from typing import Generic, Literal, Protocol, TypeVar
 
@@ -58,23 +59,36 @@ class BudgetGuardrailIdentityContributor(Protocol):
 
 
 class BudgetReportingEntitlement(BaseModel):
-    """Current authorization boundary for immutable budget rollups."""
+    """Provider-owned authorization for ledger rows and operational chats.
+
+    Conversation partitions include empty chats that have no ledger event.
+    Providers supply the complete authorized set, including descendants.
+    """
 
     mode: Literal["all", "attribution_subjects"] = "all"
     attribution_subjects: tuple[BudgetSubject, ...] = Field(default=(), alias="attributionSubjects", max_length=10_000)
     required_lineage_subject: BudgetSubject | None = Field(default=None, alias="requiredLineageSubject")
+    conversation_scope_partition_keys: tuple[str, ...] = Field(default=(), max_length=10_000)
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
     @model_validator(mode="after")
     def _validate_mode(self) -> BudgetReportingEntitlement:
-        if self.mode == "all" and (self.attribution_subjects or self.required_lineage_subject is not None):
+        if self.mode == "all" and (
+            self.attribution_subjects
+            or self.required_lineage_subject is not None
+            or self.conversation_scope_partition_keys
+        ):
             raise ValueError("unrestricted reporting entitlement cannot contain filters")
         if self.mode == "attribution_subjects" and not self.attribution_subjects:
             raise ValueError("filtered reporting entitlement requires attribution subjects")
         identities = {subject.identity_key for subject in self.attribution_subjects}
         if len(identities) != len(self.attribution_subjects):
             raise ValueError("reporting entitlement subjects must be unique")
+        if any(
+            re.fullmatch(r"scope:v1:sha256:[0-9a-f]{64}", key) is None for key in self.conversation_scope_partition_keys
+        ):
+            raise ValueError("reporting conversation partitions must be canonical scope keys")
         return self
 
     @classmethod
@@ -87,11 +101,13 @@ class BudgetReportingEntitlement(BaseModel):
         subjects: tuple[BudgetSubject, ...],
         *,
         required_lineage_subject: BudgetSubject | None = None,
+        conversation_scope_partition_keys: tuple[str, ...] = (),
     ) -> BudgetReportingEntitlement:
         return cls(
             mode="attribution_subjects",
             attributionSubjects=subjects,
             requiredLineageSubject=required_lineage_subject,
+            conversation_scope_partition_keys=conversation_scope_partition_keys,
         )
 
 
@@ -348,6 +364,20 @@ def attach_budget_actor(*, principal: AuthPrincipal, context: BudgetContext) -> 
     return context.model_copy(update={"actor_subject": actor})
 
 
+def snapshot_budget_policy_defaults() -> tuple[tuple[str, BudgetPolicyDocument], ...]:
+    """Validated, detached defaults for this composition, in template order."""
+    from framework.budget.policy_store import registered_budget_policy_default
+
+    with _policy_template_defaults_lock:
+        defaults = dict(_policy_template_defaults)
+    if budget_primary_context_provider_registry.get() is None and "default" not in defaults:
+        defaults["default"] = registered_budget_policy_default("default")
+    return tuple(
+        (template_id, BudgetPolicyDocument.model_validate(document.model_dump()))
+        for template_id, document in sorted(defaults.items())
+    )
+
+
 def get_budget_policy_template_default(template_id: str) -> BudgetPolicyDocument | None:
     with _policy_template_defaults_lock:
         return _policy_template_defaults.get(template_id)
@@ -506,4 +536,5 @@ __all__ = [
     "resolve_budget_reporting_subject_labels",
     "restore_budget_contributions",
     "snapshot_budget_contributions",
+    "snapshot_budget_policy_defaults",
 ]

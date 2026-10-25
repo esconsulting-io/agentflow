@@ -233,7 +233,7 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
         events.append("prepare_maintenance")
         return claim
 
-    async def _embed_memory_query(query, *, on_provider_dispatch=None):  # noqa: ARG001 — paid provider boundary
+    async def _embed_memory_query(query, *, model, on_provider_dispatch=None):  # noqa: ARG001 — paid provider boundary
         # The real embedder arms the callback immediately before handing the
         # request to the provider; mirror that so the recorded order is honest.
         if on_provider_dispatch is not None:
@@ -343,7 +343,7 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
         events.append("prepare_maintenance")
         return claim
 
-    async def _embed_memory_query(query, *, on_provider_dispatch=None):  # noqa: ARG001
+    async def _embed_memory_query(query, *, model, on_provider_dispatch=None):  # noqa: ARG001
         if on_provider_dispatch is not None:
             on_provider_dispatch()
         events.append("embed_memory_query")

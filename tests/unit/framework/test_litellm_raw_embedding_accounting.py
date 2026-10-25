@@ -97,6 +97,7 @@ async def test_raw_embedding_usage_prices_served_model_and_preserves_remap_ident
     served_model = "openai/text-embedding-3-small-2026-08-01"
     response = SimpleNamespace(
         model="text-embedding-3-small-2026-08-01",
+        id="embedding-response-evidence",
         usage=SimpleNamespace(prompt_tokens=7, total_tokens=7),
     )
 
@@ -123,6 +124,8 @@ async def test_raw_embedding_usage_prices_served_model_and_preserves_remap_ident
     assert payload["billing_provider"] == "openai"
     assert payload["total_cost_usd"] == Decimal("0.0000014")
     assert payload["execution_charge"].lines[0].unit_price == Decimal("0.0000002")
+    assert payload["metadata"]["provider_response_model"] == "text-embedding-3-small-2026-08-01"
+    assert payload["metadata"]["provider_response_id"] == "embedding-response-evidence"
 
 
 async def test_raw_embedding_usage_fails_when_success_response_omits_billable_usage():

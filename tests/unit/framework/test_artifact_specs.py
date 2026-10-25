@@ -547,17 +547,19 @@ class TestArtifactDefaults:
         for field, value in expected.items():
             assert getattr(spec, field) == value, f"{name}.{field}: expected {value!r}, got {getattr(spec, field)!r}"
 
-    def test_active_framework_artifacts_target_main_agent(self):
+    def test_customer_artifacts_target_main_agent(self):
         missing = sorted(
             name
             for name, spec in _by_name().items()
-            if name != "draft_artifact_renderer" and spec.default_agents and "MainAgent" not in spec.default_agents
+            if name not in {"draft_artifact_renderer", "draft_skill", "draft_tool"}
+            and spec.default_agents
+            and "MainAgent" not in spec.default_agents
         )
 
         assert missing == []
 
     def test_custom_artifact_draft_targets_dedicated_authoring_agent(self):
-        assert _by_name()["draft_artifact_renderer"].default_agents == ["ArtifactAuthorAgent"]
+        assert _by_name()["draft_artifact_renderer"].default_agents == ["ArtifactAuthorAgent", "ResourceAuthorAgent"]
 
     def test_specialist_artifacts_target_specialist_agents(self):
         defaults = _by_name()

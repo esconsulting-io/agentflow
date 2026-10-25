@@ -2,7 +2,7 @@ name: API Contract Impact
 
 on:
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, "codex/kb-*"]
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -48,7 +48,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          version: "0.11.7"
+          version: "0.13.4"
           enable-cache: true
           cache-dependency-glob: |
             base/uv.lock
@@ -59,8 +59,10 @@ jobs:
         env:
           AGENTFLOW_ALLOW_NO_DATABASE: "true"
         run: |
-          uv sync --locked
-          PYTHONPATH=. uv run python ../candidate/scripts/export_openapi.py \
+          # Use the patched verifier with the base's immutable dependency lock,
+          # even when that historical checkout requires an older uv version.
+          uv sync --frozen --no-config
+          PYTHONPATH=. uv run --frozen --no-config python ../candidate/scripts/export_openapi.py \
             ../api-contract-impact/base-openapi.json \
             --path-prefix /api/v1
 

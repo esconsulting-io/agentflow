@@ -35,7 +35,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
-- **uv**: CI and Docker pin `uv==0.11.7`; keep local uv aligned before regenerating `uv.lock`.
+- **uv**: CI and Docker pin `uv==0.13.4`; keep local uv aligned before regenerating `uv.lock`.
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
 - **Datadog LLM Observability**: Keep `ddtrace>=4.8.2` for the W3C baggage-header DoS fix as well as `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
@@ -89,7 +89,7 @@ small recommended set preselected by new-agent and new-sub-agent creation UIs. T
 or eligibility rule, and the submitted user selection remains authoritative. Flag-only internal capabilities such as
 reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
 their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
-capabilities and related sub-agents. Resources converge their required tools: KBs require `list_knowledge_bases` and
+capabilities and related sub-agents. Resources converge their required tools: KBs require `read_kb_document` and
 `retrieval`, skills require `load_skill` plus declared skill tool requirements, and artifacts require
 `load_artifact_spec`.
 

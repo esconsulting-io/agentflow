@@ -10,7 +10,7 @@ from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.message_seq import SEQ_KEY
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
@@ -553,7 +553,7 @@ async def test_prompt_block_sources_build_root_snapshot_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
+async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_summary(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     checkpoint_store = _install_checkpoint_store(monkeypatch)
@@ -592,6 +592,23 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         enable_reflection=False,
     )
     agent._db_agent_id = "agent-db-id"
+    prompt_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        prompt_configs={"agent-db-id": {"block_ids": ["role"]}},
+    )
+    owned_role = {
+        "name": "role",
+        "type": "static",
+        "enabled": True,
+        "agents": [],
+        "owner_agent_id": "agent-db-id",
+        "body": "Only this agent's role.",
+    }
+    prompt_rows = [
+        owned_role,
+        {**owned_role, "owner_agent_id": "sibling-id", "body": "Only the sibling's role."},
+        {**owned_role, "owner_agent_id": None, "body": "Shared role."},
+    ]
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), agent
@@ -630,13 +647,20 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         return {}
 
     async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
-        return []
+        return prompt_rows
 
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
-        return {}, []
+        from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
+
+        return {}, filter_db_prompt_blocks_for_agent(
+            prompt_rows,
+            agent.name,
+            owner_agent_id=agent._db_agent_id,
+            include_disabled=True,
+        )
 
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
@@ -702,7 +726,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         "prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
-    monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(prep_mod, "_build_request_context", lambda **_kwargs: prompt_context)
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
@@ -730,6 +754,10 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
     _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-rollout")
+    system_prompt = agent._build_system_messages(request_context=prompt_context)[0]["content"]
+    assert "Only this agent's role." in system_prompt
+    assert "Only the sibling's role." not in system_prompt
+    assert "Shared role." not in system_prompt
     for _ in range(40):
         if fake_llm.prompts and "conv_test" in checkpoint_store:
             break
@@ -755,6 +783,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         config = SimpleNamespace(
             keep_messages=5,
             memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
         )
         _db_agent_id: str | None = None
 

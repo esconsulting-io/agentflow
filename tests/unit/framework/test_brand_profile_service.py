@@ -160,6 +160,8 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
         name="brand",
         description="Brand skill",
         tags=["brand"],
+        required_tools=["load_skill"],
+        frontmatter={"license": "MIT", "metadata": {"author": "example"}},
         is_templated=True,
     )
     invalidate_cache = Mock()
@@ -188,6 +190,8 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
             "description": "Brand skill",
             "body": "Rendered brand",
             "tags": ["brand"],
+            "required_tools": ["load_skill"],
+            "frontmatter": {"license": "MIT", "metadata": {"author": "example"}},
             "files": {"SKILL.md": "Rendered brand"},
             "is_system_skill": True,
         }

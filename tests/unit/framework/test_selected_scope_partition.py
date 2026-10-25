@@ -1,0 +1,195 @@
+"""Admin chat and settings requests share one verified personal partition."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.context.tool_context import clear_context, set_auth_principal
+from framework.execution import runtime_partition
+from framework.execution.runtime_partition import (
+    PersonalScopePartitionRequired,
+    bound_scope_partition,
+    current_personal_scope_partition,
+    current_runtime_scope_partition,
+)
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.memory import memory_service
+from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+from framework.wiki import wiki_service
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_PRODUCT = {"provider": "xplor", "scopeType": "product", "scopeId": "mariana-tek"}
+_HQ = {"provider": "xplor", "scopeType": "hq", "scopeId": "mt-xplor-studios-hq"}
+_EAST_RIVER = (_PRODUCT, _HQ, {"provider": "xplor", "scopeType": "account", "scopeId": "mt-east-river-studio"})
+_NORTH_LOOP = (_PRODUCT, _HQ, {"provider": "xplor", "scopeType": "account", "scopeId": "mt-north-loop-studio"})
+
+
+def _admin(scope_path: tuple[dict[str, str], ...] = (), *, token_use: str | None = None) -> AuthenticatedPrincipal:
+    """An admin bearer principal as ``principal_with_verified_scope`` leaves it for chat."""
+    return AuthenticatedPrincipal(
+        identity=PrincipalRef(provider="xplor-admin", issuer="https://issuer.test", subject="admin-1", kind="human"),
+        tenant_name="mariana_tek",
+        token_use=token_use,
+        runtime_provider="xplor" if scope_path else None,
+        runtime_scope_path=scope_path,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _reset_context():
+    clear_context()
+    runtime_partition.clear_request_selected_scope()
+    yield
+    clear_context()
+    runtime_partition.clear_request_selected_scope()
+
+
+@pytest.fixture
+def activated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+
+
+@pytest.mark.usefixtures("activated")
+def test_activated_admin_chat_uses_the_settings_partition_and_isolates_siblings() -> None:
+    set_auth_principal(_admin(_EAST_RIVER))
+    east_river = current_personal_scope_partition()
+
+    assert east_river == canonical_scope_partition("mariana_tek", list(_EAST_RIVER))
+    assert current_runtime_scope_partition() == east_river
+
+    set_auth_principal(_admin(_NORTH_LOOP))
+    assert current_personal_scope_partition() == canonical_scope_partition("mariana_tek", list(_NORTH_LOOP))
+    assert current_personal_scope_partition() != east_river
+
+
+def test_admin_chat_keeps_legacy_storage_while_activation_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    set_auth_principal(_admin(_EAST_RIVER))
+
+    assert current_runtime_scope_partition() is None
+    assert current_personal_scope_partition() is None
+
+
+@pytest.mark.usefixtures("activated")
+@pytest.mark.parametrize(
+    "scope_path",
+    [(), (_PRODUCT,)],
+    ids=["no-selected-scope", "product-leaf"],
+)
+def test_activated_personal_access_without_verified_account_or_hq_fails_closed(
+    scope_path: tuple[dict[str, str], ...],
+) -> None:
+    set_auth_principal(_admin(scope_path))
+
+    with pytest.raises(PersonalScopePartitionRequired):
+        current_personal_scope_partition()
+
+
+@pytest.mark.usefixtures("activated")
+def test_activated_personal_access_without_any_principal_fails_closed() -> None:
+    with pytest.raises(PersonalScopePartitionRequired):
+        current_personal_scope_partition()
+
+
+@pytest.mark.usefixtures("activated")
+def test_signed_runtime_session_ignores_selected_scope_resolution() -> None:
+    partition = "scope:v1:sha256:" + "b" * 64
+    principal = _admin(_EAST_RIVER, token_use="runtime_session").model_copy(
+        update={"token_claims": {"scope_partition": partition, "scope_partition_enforced": True}}
+    )
+    set_auth_principal(principal)
+
+    assert current_runtime_scope_partition() == partition
+    assert current_personal_scope_partition() == partition
+
+
+@pytest.mark.usefixtures("activated")
+def test_background_binding_wins_and_restores_the_ambient_partition() -> None:
+    set_auth_principal(_admin())
+    scoped = canonical_scope_partition("mariana_tek", list(_NORTH_LOOP))
+
+    with bound_scope_partition(scoped):
+        assert current_runtime_scope_partition() == scoped
+        assert current_personal_scope_partition() == scoped
+    # A legacy conversation binds the legacy namespace explicitly instead of failing closed.
+    with bound_scope_partition(None):
+        assert current_runtime_scope_partition() is None
+        assert current_personal_scope_partition() is None
+
+    assert current_runtime_scope_partition() is None
+    with pytest.raises(PersonalScopePartitionRequired):
+        current_personal_scope_partition()
+
+
+@pytest.mark.parametrize("value", ["", " padded"])
+def test_background_binding_rejects_inexact_partitions(value: str) -> None:
+    with pytest.raises(ValueError), bound_scope_partition(value):
+        pass
+
+
+@pytest.mark.usefixtures("activated")
+async def test_admin_chat_memory_and_wiki_writes_land_in_the_selected_partition() -> None:
+    set_auth_principal(_admin(_EAST_RIVER))
+    expected = canonical_scope_partition("mariana_tek", list(_EAST_RIVER))
+    memory_db = AsyncMock()
+    wiki_db = AsyncMock()
+
+    with (
+        patch.object(memory_service, "get_database", AsyncMock(return_value=memory_db)),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+        patch.object(wiki_service, "get_database", AsyncMock(return_value=wiki_db)),
+    ):
+        await memory_service.list_core_memories("admin-1")
+        await wiki_service.get_wiki_page("admin-1", "ops/notes.md")
+
+    assert memory_db.list_memories.await_args.kwargs["scope_partition_key"] == expected
+    assert wiki_db.get_wiki_page.await_args.kwargs["scope_partition_key"] == expected
+
+
+@pytest.mark.usefixtures("activated")
+async def test_unscoped_activated_chat_memory_access_never_reaches_storage() -> None:
+    set_auth_principal(_admin())
+    memory_db = AsyncMock()
+
+    with (
+        patch.object(memory_service, "get_database", AsyncMock(return_value=memory_db)),
+        pytest.raises(PersonalScopePartitionRequired),
+    ):
+        await memory_service.list_core_memories("admin-1")
+
+    memory_db.list_memories.assert_not_called()
+
+
+@pytest.mark.usefixtures("activated")
+def test_request_selected_scope_survives_reauthentication_but_not_other_principals() -> None:
+    from framework.execution.runtime_partition import bind_request_selected_scope
+
+    bind_request_selected_scope(_admin(_EAST_RIVER))
+    expected = canonical_scope_partition("mariana_tek", list(_EAST_RIVER))
+
+    # Endpoint authentication rebinds the unscoped principal for the same caller.
+    set_auth_principal(_admin())
+    assert current_runtime_scope_partition() == expected
+    assert current_personal_scope_partition() == expected
+
+    other = _admin().model_copy(
+        update={
+            "identity": PrincipalRef(
+                provider="xplor-admin", issuer="https://issuer.test", subject="admin-2", kind="human"
+            )
+        }
+    )
+    set_auth_principal(other)
+    assert current_runtime_scope_partition() is None
+
+
+def test_request_selected_scope_rejects_unverified_or_signed_principals() -> None:
+    from framework.execution.runtime_partition import bind_request_selected_scope
+
+    with pytest.raises(ValueError):
+        bind_request_selected_scope(_admin())
+    with pytest.raises(ValueError):
+        bind_request_selected_scope(_admin(_EAST_RIVER, token_use="runtime_session"))

@@ -9,7 +9,6 @@ conversation turn, so later catalog edits do not rewrite an agent.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -24,6 +23,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
 )
 from framework.guardrails.definition import GuardrailCadence
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.tenant_config_service import (
     _agent_guardrail_setting_payload,
     _guardrail_setting_with_model_options,
@@ -56,6 +56,7 @@ class AgentGuardrail(BaseModel):
     allowed_models: list[str]
     cadence: Literal["every_turn", "first_message"]
     enabled: bool
+    mandatory: bool = False
     available_in_catalog: bool
     assigned: bool
     is_custom: bool
@@ -112,6 +113,7 @@ def _agent_guardrail_response(
                 "config_schema",
                 "cadence",
                 "enabled",
+                "mandatory",
                 "available_in_catalog",
                 "is_custom",
             )
@@ -142,13 +144,12 @@ async def get_agent_guardrails(
     the SPA can render available-vs-selected and edit the effective instance
     from a single call.
     """
-    agent = await get_agent_by_id(id)
     db = await get_database()
-    agent_db_id = _resolve_agent_db_id(agent, id)
-    instance_rows, catalog = await asyncio.gather(
-        db.list_agent_guardrail_instances(agent_db_id),
-        get_guardrail_settings(),
-    )
+    async with agent_metadata_read_session(db, agent_id=id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        agent_db_id = _resolve_agent_db_id(agent, id)
+        instance_rows = await db.list_agent_guardrail_instances(agent_db_id, session=session)
+        catalog = await get_guardrail_settings(session=session)
     instances = {row["guardrail_slug"]: row for row in instance_rows}
     catalog_slugs = {setting["id"] for setting in catalog}
     available_models = next(

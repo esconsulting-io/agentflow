@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
@@ -53,6 +54,61 @@ class ToolManager:
         self._approval_overrides: dict[str, ApprovalConfig | None] = {}
         # Per-agent sandbox execution timeout overrides from agent_tools.config.
         self._execution_timeout_overrides: dict[str, float] = {}
+
+    def apply_catalog_policies(self, agent_id: str, rows) -> None:
+        from framework.models.approval_models import ApprovalConfig
+
+        for row in rows:
+            tool_name = str(row.name)
+            try:
+                cfg = {} if row.configuration is None else row.configuration
+                if not isinstance(cfg, dict):
+                    raise ValueError("tool catalog configuration must be an object")
+                if "require_approval" not in cfg:
+                    continue
+                require_approval = cfg["require_approval"]
+                if not isinstance(require_approval, bool):
+                    raise ValueError("require_approval must be a boolean")
+                if require_approval:
+                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
+                    self.set_approval_override(tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout))
+                else:
+                    self.set_approval_override(tool_name, None)
+            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
+                self.remove_tool(tool_name)
+                self.logger.error(
+                    f"Disabled tool '{tool_name}' for agent {agent_id} because its catalog config is invalid: {e}"
+                )
+
+    def apply_assignment_policies(self, agent_id: str, tool_configs: dict[str, Any]) -> None:
+        from framework.models.approval_models import ApprovalConfig
+
+        for tool_name, cfg in tool_configs.items():
+            try:
+                if not isinstance(cfg, dict):
+                    raise ValueError("tool config must be an object")
+                if "require_approval" in cfg:
+                    require_approval = cfg["require_approval"]
+                    if not isinstance(require_approval, bool):
+                        raise ValueError("require_approval must be a boolean")
+                    if require_approval:
+                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
+                        self.set_approval_override(tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout))
+                    else:
+                        self.set_approval_override(tool_name, None)
+                if "execution_timeout" in cfg:
+                    timeout = cfg["execution_timeout"]
+                    if timeout is None:
+                        self.clear_execution_timeout_override(tool_name)
+                    elif isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+                        raise ValueError("execution_timeout must be a positive number")
+                    else:
+                        self.set_execution_timeout_override(tool_name, float(timeout))
+            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
+                self.remove_tool(tool_name)
+                self.logger.error(
+                    f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
+                )
 
     def set_approval_override(self, tool_name: str, config: ApprovalConfig | None) -> None:
         """Set a per-agent approval override for a tool."""
@@ -126,6 +182,7 @@ class ToolManager:
         # via :func:`framework.agents.display_name.resolve_tool_display_name`.
         # We keep it inline here because ``list_tools(format="api")`` is
         # called from synchronous code paths that can't await the resolver.
+        approval_config = self.get_effective_approval_config(tool.name)
         result: dict[str, Any] = {
             "id": getattr(tool, "id", None),
             "name": tool.name,
@@ -143,6 +200,7 @@ class ToolManager:
             "icon_color": getattr(tool, "icon_color", None),
             "animation_type": getattr(tool, "animation_type", None),
             "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
+            "requires_approval": approval_config is not None and approval_config.enabled,
             "auth": getattr(tool, "auth", None),
             "supports_async": getattr(tool, "supports_async", False),
             "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
