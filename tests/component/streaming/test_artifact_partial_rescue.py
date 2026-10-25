@@ -20,11 +20,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 import pytest
 
 from framework.streaming.artifact_middleware import MAX_BUFFER_SIZE, ArtifactMiddleware
+from framework.streaming.artifact_parsers import get_artifact_types
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.unit,
 ]
+
+
+def _known_artifact_types() -> frozenset[str]:
+    """Allow every artifact type registered at construction time, as an agent assigned all of them."""
+    return frozenset(get_artifact_types())
 
 
 def artifact_marker(
@@ -112,6 +118,7 @@ class TestRescueOnException:
         return ArtifactMiddleware(
             conversation_id="conv_rescue_exception",
             message_id="msg_rescue_exception",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -228,6 +235,7 @@ class TestRescueOnStreamEnd:
         return ArtifactMiddleware(
             conversation_id="conv_rescue_stream_end",
             message_id="msg_rescue_stream_end",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -286,6 +294,7 @@ class TestRescueOnStreamEnd:
             conversation_id="conv_rescue_stream_end",
             message_id="msg_rescue_stream_end",
             force_streaming_artifact_types={"draft_email"},
+            allowed_artifact_types=_known_artifact_types(),
         )
 
         await middleware.process_chunk("Draft begins: <draft_email>")
@@ -343,6 +352,7 @@ class TestRescueOnBufferOverflow:
         return ArtifactMiddleware(
             conversation_id="conv_rescue_overflow",
             message_id="msg_rescue_overflow",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio

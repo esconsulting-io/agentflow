@@ -336,6 +336,7 @@ async def render_and_persist_brand_skill() -> None:
                 # Rendering must retain the metadata and requirements seeded at bootstrap.
                 tags=brand_default.tags,
                 required_tools=brand_default.required_tools,
+                required_artifacts=brand_default.required_artifacts,
                 frontmatter=brand_default.frontmatter,
                 files=files,
                 is_system_skill=True,

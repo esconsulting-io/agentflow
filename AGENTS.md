@@ -91,7 +91,10 @@ reflection are not tool-catalog entries or `agent_tools` assignments; they are r
 their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
 capabilities and related sub-agents. Resources converge their required tools: KBs require `read_kb_document` and
 `retrieval`, skills require `load_skill` plus declared skill tool requirements, and artifacts require
-`load_artifact_spec`.
+`load_artifact_spec`. Artifact assignment is the only artifact gate: skills (`required_artifacts:` frontmatter) and
+tools (`@tool(required_artifacts=...)`) that teach or produce a type are hidden unless that type is assigned and
+runtime-enabled for the run, and unassigned artifact tags are removed from the stream. See "Artifact assignment is the
+only gate" in `.cursor/rules/02-agents-and-tools.mdc`.
 
 ## Extension Layout (Content Primitives)
 | Kind | Folder | Canonical file | Discovery |

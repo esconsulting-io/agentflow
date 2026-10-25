@@ -68,6 +68,7 @@ def _validate_steps(steps: Any) -> list[str]:
     tags=["planning"],
     group="Plan Management",
     icon="queue_list",
+    required_artifacts=(PLAN_ARTIFACT_TYPE,),
 )
 async def planning(
     title: PlanTitle,

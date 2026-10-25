@@ -348,6 +348,28 @@ runs the conversation's root agent, and is idempotent on duplicate seeds. Genera
 manifests (`framework/artifacts/manifest.py`) expose per-action `triggers_follow_up` so frontends
 and docs can reflect the wake-up contract.
 
+### Artifact assignment is the only gate
+
+An agent learns about and emits only the artifact types assigned to it for the current run.
+`framework/artifacts/catalog.py::resolve_runtime_artifact_types` is the single answer: the agent's available
+`agent_artifacts` rows, intersected with the request's artifact-id scope and the signed runtime policy. An agent
+without a database id gets the empty set. `Agent.bind_runtime_artifact_types(request_context)` binds it
+(`set_runtime_artifact_types`) before tools resolve and prompt blocks render. Prompt previews, chat tool preflight and
+prewarm bind it the same way. Everything below reads that one set:
+- Skills declare the artifact types they teach with `required_artifacts:` frontmatter (`skills.required_artifacts`).
+  `<available_skills>` lists a skill, and `load_skill` loads it, only when every declared type is in the set.
+- Tools declare the artifact types they produce with `@tool(required_artifacts=(...))`. The runtime tool filter hides
+  the tool unless every type is in the set. Turning a tool-produced artifact off therefore turns its producer off.
+- The stream parser allow-list is the LLM-authored subset. `ArtifactMiddleware` requires it, buffers every known
+  artifact tag, and fails closed on an unassigned one (closed, unclosed at stream end, or `ref="cr_..."`). Its single
+  seam, `_strip_unassigned_artifact`, logs the type and replaces the tag with a short `UNASSIGNED_ARTIFACT_NOTE`, so
+  raw tag text never reaches the user or the saved response.
+
+Convergence fills assignments but never overrides a user's choice. Tenant bootstrap grants the artifact types needed by
+each default skill and default tool grant (insert-if-absent, so a disabled row stays disabled). Attaching one skill
+(`attach_agent_resource_with_required_tools`) adds the types it teaches. A full assignment snapshot treats the
+submitted artifact selection as authoritative, so a dependent skill or tool goes dormant instead of re-adding the type.
+
 Sandboxed HTML artifacts (`html_canvas`, `motion_html_canvas`) validate generated documents
 through `framework/artifacts/html_safety.py::validate_html_canvas_document` before persistence:
 512 KiB cap, banned tags (`script`, `iframe`, `form`, ...), no inline event handlers, only
@@ -432,7 +454,8 @@ SKILL.md body or one named support file (404 on unknown path).
 
 Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`
 and optional `.md.j2` support files. `framework/skills/defaults.py` strips `.j2` from rendered support-file paths,
-sets `is_templated=True`, and allows only `description`, `agents`, and `tags` frontmatter. Tags are kebab-case labels
+sets `is_templated=True`, and allows only `description`, `agents`, `tags`, `enabled_env`, `required_tools`, and
+`required_artifacts` runtime frontmatter. Tags are kebab-case labels
 stored in the `skills.tags` JSONB column for catalog filtering/grouping.
 
 `app/endpoints/skills.py` exposes the DB-backed skill catalog plus per-agent attach/detach through `agent_skills`;

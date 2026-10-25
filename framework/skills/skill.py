@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.services.agent_tool_assignment_service import session_scope
 from framework.skills.frontmatter import validate_skill_frontmatter
-from framework.skills.validation import validate_skill_required_tools
+from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
 
 
 @dataclass(slots=True)
@@ -38,6 +38,7 @@ class Skill:
     body: str
     tags: list[str] = field(default_factory=list)
     required_tools: frozenset[str] = field(default_factory=frozenset)
+    required_artifacts: frozenset[str] = field(default_factory=frozenset)
     is_available_in_catalog: bool = True
     is_registered_to_agent: bool | None = None
     created_by_user_id: str | None = None
@@ -53,9 +54,11 @@ class Skill:
             return self.is_available_in_catalog
         return self.is_available_in_catalog and self.is_registered_to_agent
 
-    def is_available_for_tools(self, available_tool_names: frozenset[str]) -> bool:
-        """Return whether this skill's required tools are callable this turn."""
-        return self.required_tools <= available_tool_names
+    def is_available_for_runtime(
+        self, available_tool_names: frozenset[str], available_artifact_types: frozenset[str]
+    ) -> bool:
+        """Return whether this skill's required tools are callable and its artifacts available this run."""
+        return self.required_tools <= available_tool_names and self.required_artifacts <= available_artifact_types
 
     async def load_content(self, db, file_path: str | None = None) -> str:
         """Return the SKILL.md body, or the contents of a support file."""
@@ -167,8 +170,10 @@ def _row_to_skill(row) -> Skill:
     mapping = getattr(row, "_mapping", None)
     if mapping is None:
         required_tools = frozenset()
+        required_artifacts = frozenset()
     else:
         required_tools = frozenset(validate_skill_required_tools(mapping.get("required_tools")))
+        required_artifacts = frozenset(validate_skill_required_artifacts(mapping.get("required_artifacts")))
     return Skill(
         id=str(_row_value(row, "id", 0)),
         name=_row_value(row, "name", 1),
@@ -176,6 +181,7 @@ def _row_to_skill(row) -> Skill:
         body=_row_value(row, "body", 3) or "",
         tags=list(_row_value(row, "tags", 4, []) or []),
         required_tools=required_tools,
+        required_artifacts=required_artifacts,
         is_available_in_catalog=bool(_row_value(row, "is_available_in_catalog", 6, True)),
         is_registered_to_agent=_row_value(row, "is_registered_to_agent", 7),
         created_by_user_id=_row_value(row, "created_by_user_id", 8),
@@ -189,9 +195,11 @@ def _row_to_skill(row) -> Skill:
     )
 
 
-def filter_skills_for_available_tools(skills: Sequence[Skill], available_tool_names: frozenset[str]) -> list[Skill]:
-    """Keep only skills whose requirements are satisfied by this turn's tools."""
-    return [skill for skill in skills if skill.is_available_for_tools(available_tool_names)]
+def filter_skills_for_runtime(
+    skills: Sequence[Skill], available_tool_names: frozenset[str], available_artifact_types: frozenset[str]
+) -> list[Skill]:
+    """Keep only skills whose tool and artifact requirements are satisfied by this run."""
+    return [skill for skill in skills if skill.is_available_for_runtime(available_tool_names, available_artifact_types)]
 
 
 async def count_skills_by_agent_ids(db, agent_ids: Sequence[str], *, session=None) -> dict[str, int]:
@@ -236,7 +244,7 @@ async def list_skills(
             disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
             result = await scoped_session.execute(
                 sa_text(
-                    "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, "
+                    "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, s.required_artifacts, "
                     "s.enabled AS is_available_in_catalog, "
                     "a.is_active AS is_registered_to_agent, s.created_by_user_id, "
                     "s.is_system_skill, s.created_at, s.updated_at, s.revision "
@@ -252,7 +260,7 @@ async def list_skills(
             disabled_filter = "" if include_disabled else "AND enabled = true"
             result = await scoped_session.execute(
                 sa_text(
-                    "SELECT id, name, description, '' AS body, tags, required_tools, "
+                    "SELECT id, name, description, '' AS body, tags, required_tools, required_artifacts, "
                     "enabled AS is_available_in_catalog, "
                     "NULL AS is_registered_to_agent, "
                     "created_by_user_id, is_system_skill, created_at, updated_at, revision "
@@ -274,7 +282,7 @@ async def get_skill(db, id_or_name: str, *, include_disabled: bool = False) -> S
     async with db.async_session_factory() as session:
         disabled_filter = "" if include_disabled else "AND enabled = true"
         select_sql = (
-            "SELECT id, name, description, body, tags, required_tools, "
+            "SELECT id, name, description, body, tags, required_tools, required_artifacts, "
             "enabled AS is_available_in_catalog, "
             "NULL AS is_registered_to_agent, "
             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter FROM skills "

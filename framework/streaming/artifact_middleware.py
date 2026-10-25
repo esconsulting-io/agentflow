@@ -72,6 +72,8 @@ _EXPIRED_CACHE_MSG = (
 )
 
 
+UNASSIGNED_ARTIFACT_NOTE = "\n\n*A {label} was left out because it is not enabled for this agent.*\n\n"
+
 _NON_TABULAR_CACHE_MSG = "\n\n*The cached result ({cache_id}) is not a single table and cannot be expanded inline.*\n\n"
 
 
@@ -346,7 +348,7 @@ class ArtifactMiddleware:
         message_id: str,
         *,
         expand_cache_refs: bool = True,
-        allowed_artifact_types: set[str] | frozenset[str] | None = None,
+        allowed_artifact_types: set[str] | frozenset[str],
         force_streaming_artifact_types: set[str] | frozenset[str] | None = None,
     ):
         """Initialize the middleware.
@@ -359,8 +361,8 @@ class ArtifactMiddleware:
                 intact to the parent agent and are only expanded in the
                 client-facing stream.
             allowed_artifact_types: Artifact type names this stream is allowed
-                to create or surface. ``None`` preserves legacy behavior for
-                non-agent callers that do not have an assigned artifact catalog.
+                to create or surface. Any other known artifact tag fails closed:
+                its raw text is removed and replaced with a short note.
             force_streaming_artifact_types: Artifact types this middleware
                 instance should stream even when the global artifact catalog does
                 not expose them as LLM-authored streaming XML artifacts. This is
@@ -371,7 +373,9 @@ class ArtifactMiddleware:
         self._tool_draft_rejected = False
         self.message_id = message_id
         self.expand_cache_refs = expand_cache_refs
-        self.allowed_artifact_types = frozenset(allowed_artifact_types) if allowed_artifact_types is not None else None
+        self.allowed_artifact_types = frozenset(allowed_artifact_types)
+        # Unassigned artifact types already replaced by a note in this stream.
+        self._stripped_artifact_types: set[str] = set()
         self.force_streaming_artifact_types = frozenset(force_streaming_artifact_types or ())
         self._allowed_tag_open_pattern: re.Pattern | None = None
         self.buffer = ""
@@ -442,9 +446,7 @@ class ArtifactMiddleware:
     def _artifact_type_is_allowed(self, artifact_type: str | None) -> bool:
         if not artifact_type:
             return False
-        if artifact_type in self.force_streaming_artifact_types:
-            return True
-        return self.allowed_artifact_types is None or artifact_type in self.allowed_artifact_types
+        return artifact_type in self.force_streaming_artifact_types or artifact_type in self.allowed_artifact_types
 
     def _can_handle_artifact_type(self, artifact_type: str | None) -> bool:
         return bool(
@@ -454,14 +456,11 @@ class ArtifactMiddleware:
         )
 
     def _buffered_tags(self) -> set[str]:
-        tags = set(_get_buffered_tags()) | set(self.force_streaming_artifact_types)
-        if self.allowed_artifact_types is None:
-            return tags
-        artifact_tags = self._known_artifact_types()
-        return {tag for tag in tags if tag not in artifact_tags or self._artifact_type_is_allowed(tag)}
+        # Unassigned artifact tags are buffered too, so they can be removed instead of streaming as text.
+        return set(_get_buffered_tags()) | set(self.force_streaming_artifact_types)
 
     def _tag_open_pattern(self) -> re.Pattern | None:
-        if self.allowed_artifact_types is None and not self.force_streaming_artifact_types:
+        if not self.force_streaming_artifact_types:
             return _get_tag_open_pattern()
         if self._allowed_tag_open_pattern is None:
             buffered_tags = self._buffered_tags()
@@ -472,9 +471,15 @@ class ArtifactMiddleware:
             )
         return self._allowed_tag_open_pattern
 
-    def _log_artifact_not_allowed(self, artifact_type: str | None, *, event: str) -> None:
+    def _strip_unassigned_artifact(self, artifact_type: str, *, event: str) -> str:
+        """Fail closed on a known artifact type this run may not emit.
+
+        The caller drops the tag's raw text and emits the returned note in its
+        place, so neither the user nor the saved response ever sees the tag.
+        This is the single seam for unassigned tags.
+        """
         logger.warning(
-            f"Artifact type {artifact_type!r} is not available to this agent; ignoring stream artifact tag",
+            f"Artifact type {artifact_type!r} is not assigned to this agent for this run; removing the tag",
             event=event,
             data={
                 "artifact_type": artifact_type,
@@ -482,6 +487,10 @@ class ArtifactMiddleware:
                 "message_id": self.message_id,
             },
         )
+        if artifact_type in self._stripped_artifact_types:
+            return ""
+        self._stripped_artifact_types.add(artifact_type)
+        return UNASSIGNED_ARTIFACT_NOTE.format(label=artifact_type.replace("_", " "))
 
     def drain_live_stream_payloads(self) -> list[dict[str, Any]]:
         """Return and clear live stream payloads produced while processing chunks."""
@@ -632,14 +641,15 @@ class ArtifactMiddleware:
         fetch_tasks: list[tuple[int, str, str, re.Match, asyncio.Task]] = []
         prefetched: dict[int, Any] = {}
         invalid_refs: set[int] = set()
-        unauthorized_refs: set[int] = set()
+        unauthorized_refs: dict[int, str] = {}
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
                 continue
             tag_name = match.group(1)
             if tag_name in self._known_artifact_types() and not self._artifact_type_is_allowed(tag_name):
-                self._log_artifact_not_allowed(tag_name, event="artifact.cache_ref.unauthorized_type")
-                unauthorized_refs.add(i)
+                unauthorized_refs[i] = self._strip_unassigned_artifact(
+                    tag_name, event="artifact.cache_ref.unauthorized_type"
+                )
                 continue
             cache_id = match.group(3)
             if RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) is None:
@@ -686,7 +696,9 @@ class ArtifactMiddleware:
         for i, match in enumerate(matches):
             parts.append(self.buffer[last_end : match.start()])
 
-            if i in invalid_refs or i in unauthorized_refs:
+            if i in unauthorized_refs:
+                parts.append(unauthorized_refs[i])
+            elif i in invalid_refs:
                 pass
             elif i not in fetched:
                 parts.append(match.group(0))
@@ -1500,6 +1512,11 @@ class ArtifactMiddleware:
             tag_end = closing_idx + self._closing_tag_length(closing_tag, closing_idx)
             tag_xml = self.buffer[:tag_end]
             remaining = self.buffer[tag_end:]
+            if self.tag_type in self._known_artifact_types() and not self._artifact_type_is_allowed(self.tag_type):
+                note = self._strip_unassigned_artifact(self.tag_type, event="artifact.create.unauthorized_type")
+                self.buffer = remaining
+                self._reset_current_tag_state()
+                return note + await self._process_normal_buffer()
             if self.tag_type == "magazine":
                 tag_xml = await self._resolve_magazine_payload(tag_xml)
 
@@ -2341,6 +2358,12 @@ class ArtifactMiddleware:
         existing non-artifact components can finish cleanly. Also resets the
         middleware tag state so subsequent chunks are treated as top-level text.
         """
+        if self.tag_type in self._known_artifact_types() and not self._artifact_type_is_allowed(self.tag_type):
+            note = self._strip_unassigned_artifact(self.tag_type, event="artifact.rescue.unauthorized_type")
+            self.buffer = ""
+            self._clear_pending_partial_tag_scan()
+            self._reset_current_tag_state()
+            return note
         await self._await_partial_artifact_write()
         await self._persist_partial_artifact_content(failure_reason)
         error_marker = await self._mark_incomplete_streaming_artifact_as_error(
@@ -2465,7 +2488,7 @@ class ArtifactMiddleware:
         if not artifact_type:
             return ""
         if not self._artifact_type_is_allowed(artifact_type):
-            self._log_artifact_not_allowed(artifact_type, event="artifact.stream.unauthorized_type")
+            # The tag stays buffered so the close (or stream end) can remove it whole.
             return ""
 
         initial_state: dict[str, Any] = {"stream_status": "in_progress"}
@@ -2606,8 +2629,7 @@ class ArtifactMiddleware:
         if not self.tag_type:
             raise ValueError("Artifact tag type is required before create/update")
         if not self._artifact_type_is_allowed(self.tag_type):
-            self._log_artifact_not_allowed(self.tag_type, event="artifact.create.unauthorized_type")
-            return artifact_xml
+            raise RuntimeError(f"Unassigned artifact type {self.tag_type!r} reached create/update")
 
         stream_status_to_emit = self._normalize_stream_status(stream_status) if stream_status else "complete"
         should_assert_stream_transition = self._is_streaming_artifact() and (

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_skills, set_tools
+from framework.context.tool_context import clear_context, set_runtime_artifact_types, set_skills, set_tools
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
 from framework.skills import Skill
@@ -34,6 +34,7 @@ def _bind_agent_context():
         agent_id="agent-main",
     )
     set_tools({"load_skill"})
+    set_runtime_artifact_types(frozenset())
     yield
     clear_context()
 
@@ -108,6 +109,7 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
         bearer_token=None, tenant_id="t", user_id=principal.user_id, agent_id="agent-main", auth_principal=principal
     )
     set_tools({"load_skill"})
+    set_runtime_artifact_types(frozenset())
     request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
     apply_runtime_effective_resources_to_request(request, principal)
     if request.skills is not None:

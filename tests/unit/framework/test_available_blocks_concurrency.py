@@ -25,6 +25,7 @@ from framework.context.tool_context import (
     set_artifacts,
     set_is_tenant_admin,
     set_knowledge_bases,
+    set_runtime_artifact_types,
     set_skills,
     set_tenant_context,
 )
@@ -97,6 +98,7 @@ class TestAvailableSkillsConcurrency:
         from prompts.dynamic.available_skills import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
+        set_runtime_artifact_types(frozenset())
 
         async def _list_skills(*, db, agent_id, scope):
             observed_scopes.append(list(scope) if scope is not None else None)
@@ -140,6 +142,7 @@ class TestAvailableSkillsConcurrency:
         from framework.prompts.block_registry import PromptBlockEmpty
         from prompts.dynamic.available_skills import PROMPT as block_module
 
+        set_runtime_artifact_types(frozenset())
         # No set_agent_id() — block must signal empty without touching the DB.
         with (
             patch.object(block_module, "list_skills", side_effect=AssertionError("DB must not be hit")),

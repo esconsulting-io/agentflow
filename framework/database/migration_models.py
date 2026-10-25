@@ -1368,6 +1368,7 @@ class SkillModel(Base):
     body = Column(Text, nullable=False, server_default="")
     tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    required_artifacts = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)

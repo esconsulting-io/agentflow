@@ -47,6 +47,7 @@ def _expected_skill_fields(
     )
     return {
         "required_tools": sorted(skill.required_tools),
+        "required_artifacts": sorted(skill.required_artifacts),
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
         "registered_to_agent": skill.is_registered_to_agent,

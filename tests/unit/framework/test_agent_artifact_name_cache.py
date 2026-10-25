@@ -1,6 +1,6 @@
 """The per-(tenant, agent) artifact-name cache and its invalidation.
 
-``Agent._resolve_allowed_artifact_types`` decides which artifact types the model
+``resolve_runtime_artifact_types`` decides which artifact types the model
 is told it may hand-author. Serving a wrong answer from this cache is not a
 performance bug: a leaked entry tells an agent it may author another tenant's or
 another agent's artifact type, and a missed invalidation tells a user that the

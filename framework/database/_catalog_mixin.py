@@ -168,6 +168,7 @@ class _ContentCatalogMixin:
         body: str,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        required_artifacts: list[str] | None = None,
         frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
@@ -190,6 +191,7 @@ class _ContentCatalogMixin:
                         "body": body,
                         "tags": json.dumps(list(tags or [])),
                         "required_tools": json.dumps(list(required_tools or [])),
+                        "required_artifacts": json.dumps(list(required_artifacts or [])),
                         "frontmatter": json.dumps(
                             validate_skill_frontmatter({} if frontmatter is None else frontmatter)
                         ),
@@ -198,7 +200,7 @@ class _ContentCatalogMixin:
                         "enabled": True,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"tags", "required_tools", "frontmatter"}),
+                    jsonb_fields=frozenset({"tags", "required_tools", "required_artifacts", "frontmatter"}),
                     update_fields=frozenset(
                         {
                             "name",
@@ -206,6 +208,7 @@ class _ContentCatalogMixin:
                             "body",
                             "tags",
                             "required_tools",
+                            "required_artifacts",
                             "frontmatter",
                             "is_system_skill",
                             "is_active",
@@ -285,7 +288,7 @@ class _ContentCatalogMixin:
                 if id:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, required_tools, "
+                            "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
                             "enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
@@ -295,7 +298,7 @@ class _ContentCatalogMixin:
                 else:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, required_tools, "
+                            "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
                             "enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
@@ -314,7 +317,7 @@ class _ContentCatalogMixin:
                 enabled_filter = "" if include_disabled else " AND enabled = true"
                 result = await session.execute(
                     text(
-                        "SELECT id::text, name, description, body, tags, required_tools, enabled, "
+                        "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, enabled, "
                         "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                         "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
                     )
@@ -332,6 +335,7 @@ class _ContentCatalogMixin:
         body: str,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        required_artifacts: list[str] | None = None,
         frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
@@ -344,6 +348,7 @@ class _ContentCatalogMixin:
             body=body,
             tags=tags,
             required_tools=required_tools,
+            required_artifacts=required_artifacts,
             frontmatter=frontmatter,
             files=files,
             created_by_user_id=created_by_user_id,

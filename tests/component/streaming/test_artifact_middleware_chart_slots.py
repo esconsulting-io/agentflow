@@ -17,8 +17,14 @@ from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     ArtifactService,
 )
+from framework.streaming.artifact_parsers import get_artifact_types
 
 pytestmark = [pytest.mark.component, pytest.mark.unit]
+
+
+def _known_artifact_types() -> frozenset[str]:
+    """Allow every artifact type registered at construction time, as an agent assigned all of them."""
+    return frozenset(get_artifact_types())
 
 
 class FakeResultCache:
@@ -48,6 +54,7 @@ def make_middleware(monkeypatch):
         mw = ArtifactMiddleware(
             conversation_id="conv_chart_slot",
             message_id="msg_chart_slot",
+            allowed_artifact_types=_known_artifact_types(),
         )
         mw._fake_artifact_store = artifact_store
 

@@ -7,12 +7,18 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from framework import tool
-from framework.context.tool_context import get_agent_id, get_auth_principal, get_skills, get_tools
+from framework.context.tool_context import (
+    get_agent_id,
+    get_auth_principal,
+    get_runtime_artifact_types,
+    get_skills,
+    get_tools,
+)
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.services.brand_profile_service import render_runtime_brand_skill
-from framework.skills import Skill, filter_skills_for_available_tools, get_skill, list_skills
+from framework.skills import Skill, filter_skills_for_runtime, get_skill, list_skills
 
 SkillLoadAction = Literal["read", "list", "search"]
 SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
@@ -209,7 +215,16 @@ async def load_skill(
             is_retryable=False,
             inputs=inputs,
         )
-    available_skills = filter_skills_for_available_tools(bound_skills, available_tool_names)
+    available_artifact_types = get_runtime_artifact_types()
+    if available_artifact_types is None:
+        raise ToolError(
+            message="load_skill requires a resolved runtime artifact catalog.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+    available_skills = filter_skills_for_runtime(bound_skills, available_tool_names, available_artifact_types)
     skill = next((s for s in bound_skills if s.name == skill_name), None)
     if skill is None:
         raise ToolError(
@@ -224,9 +239,20 @@ async def load_skill(
             inputs=inputs,
         )
 
-    if "load_skill" not in available_tool_names or not skill.is_available_for_tools(available_tool_names):
+    if "load_skill" not in available_tool_names or not skill.required_tools <= available_tool_names:
         raise ToolError(
             message=f"Skill '{skill_name}' is unavailable because its required tools are not enabled.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+    if not skill.required_artifacts <= available_artifact_types:
+        raise ToolError(
+            message=(
+                f"Skill '{skill_name}' is unavailable because the artifacts it teaches are not assigned to this "
+                f"agent for this run.{_format_available_skills(available_skills)}"
+            ),
             tool_name="load_skill",
             error_type="SKILL_LOAD_ERROR",
             is_retryable=False,
@@ -249,7 +275,7 @@ async def load_skill(
             if hydrated_skill is None:
                 raise ValueError(f"Skill '{skill.name}' no longer exists")
             skill = hydrated_skill
-            if not skill.is_available_for_tools(available_tool_names):
+            if not skill.is_available_for_runtime(available_tool_names, available_artifact_types):
                 raise ValueError(f"Skill '{skill_name}' requirements changed and are not available in this run")
         return await skill.load_content(db, file_path=file_path)
     except ValueError as e:

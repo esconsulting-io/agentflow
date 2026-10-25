@@ -39,6 +39,10 @@ current_tools: ContextVar[frozenset[str] | None] = ContextVar(
     "current_tools",
     default=None,
 )
+current_runtime_artifact_types: ContextVar[frozenset[str] | None] = ContextVar(
+    "current_runtime_artifact_types",
+    default=None,
+)
 current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=True)
 _REQUEST_CACHE_UPDATE_LOCK = RLock()
 
@@ -562,6 +566,18 @@ def get_tools() -> frozenset[str] | None:
     return current_tools.get()
 
 
+def set_runtime_artifact_types(artifact_types: frozenset[str] | None) -> None:
+    """Set the exact artifact type names the agent may produce or be taught in this run."""
+    current_runtime_artifact_types.set(
+        None if artifact_types is None else _validate_context_string_set(artifact_types, "artifact_types")
+    )
+
+
+def get_runtime_artifact_types() -> frozenset[str] | None:
+    """Return this run's assigned, runtime-enabled artifact type names, if resolved."""
+    return current_runtime_artifact_types.get()
+
+
 def _clear_request_scoped_state() -> None:
     """Reset data that must not leak between request roots."""
     current_agent_name.set(None)
@@ -572,6 +588,7 @@ def _clear_request_scoped_state() -> None:
     current_personalization.set(None)
     current_memory_policy.set(None)
     current_tools.set(None)
+    current_runtime_artifact_types.set(None)
 
 
 def clear_context() -> None:

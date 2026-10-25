@@ -712,6 +712,7 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.agents.agent.resolve_runtime_artifact_types", AsyncMock(return_value=frozenset()))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)

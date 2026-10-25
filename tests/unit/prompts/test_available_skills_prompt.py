@@ -5,7 +5,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_id, set_tools
+from framework.context.tool_context import clear_context, set_agent_id, set_runtime_artifact_types, set_tools
 from framework.prompts import catalog_block
 from framework.prompts.block_registry import SkipPromptBlockCache
 from framework.skills import Skill
@@ -24,6 +24,7 @@ def _clean_context():
         user_id=canonical_test_user_id("u1"),
         agent_id="agent-main",
     )
+    set_runtime_artifact_types(frozenset())
     yield
     clear_context()
 
@@ -93,6 +94,7 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
         agent_id="agent-main",
         auth_principal=principal,
     )
+    set_runtime_artifact_types(frozenset())
 
     async def _list_skills(*, db, agent_id, scope):  # noqa: ARG001
         return [

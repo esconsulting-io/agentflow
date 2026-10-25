@@ -55,6 +55,7 @@ from framework.context.tool_context import (
     set_knowledge_bases,
     set_memory_policy,
     set_personalization,
+    set_runtime_artifact_types,
     set_skills,
     set_tools,
 )
@@ -68,7 +69,7 @@ from framework.execution.request_preparation import (
     _load_prompt_configs,
     _load_user_settings,
 )
-from framework.execution.runtime_context import AgentInvocationMode
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
@@ -143,7 +144,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService, tool_runtime_from_data
-from framework.skills import filter_skills_for_available_tools, list_skills
+from framework.skills import filter_skills_for_runtime, list_skills
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -739,6 +740,7 @@ async def get_prompt_preview(
     set_agent_name(agent.name)
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
+    await agent.bind_runtime_artifact_types(RuntimeContext())
     set_tools(agent.resolve_selected_tool_names(None))
     return await _build_prompt_preview(agent.name, request, agent_id=config_key, role=_role(agent))
 
@@ -861,10 +863,21 @@ async def _build_draft_preview_agent(
     if saved_agent is not None:
         agent.register_sub_agents(list(saved_agent.sub_agents.values()))
     agent.register_tools([tool_registry.get_tool(tool.name) or tool_runtime_from_data(tool) for tool in tool_rows])
+    available_artifact_types = frozenset(
+        artifact.name
+        for artifact in artifacts
+        if runtime_resource_is_enabled(
+            current_user,
+            resource_type="artifact_type",
+            resource_name=artifact.name,
+            resource_id=artifact.id,
+        )
+    )
+    set_runtime_artifact_types(available_artifact_types)
     available_tool_names = frozenset(agent.resolve_selected_tool_names(None))
     prospective_context_blocks: dict[str, str] = {}
     if skills and "load_skill" in available_tool_names:
-        available_skills = filter_skills_for_available_tools(skills, available_tool_names)
+        available_skills = filter_skills_for_runtime(skills, available_tool_names, available_artifact_types)
         if available_skills:
             prospective_context_blocks["available_skills"] = wrap_prompt_block(
                 "available_skills", render_skill_catalog(available_skills)
@@ -929,8 +942,11 @@ async def _preview_system_prompt_for_agent(
             set_agent_id(agent._db_agent_id)
         set_agent_name(agent.name)
         retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, None)
-        # Bind the agent's enabled tool catalog so tool-gated blocks render
-        # exactly as the live prompt does.
+        # Bind the agent's artifact and tool catalogs so gated blocks render
+        # exactly as the live prompt does. A draft preview bound its prospective
+        # artifact selection while building the draft agent.
+        if preview_definition is None:
+            await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=request.artifacts))
         set_tools(agent.resolve_selected_tool_names(None))
         agent_db_id = _resolve_agent_db_id(agent, id)
 
@@ -1483,6 +1499,7 @@ async def get_subagent_prompt_preview(
     set_agent_name(sub_agent.name)
     if sub_agent_id := getattr(sub_agent, "_db_agent_id", None):
         set_agent_id(sub_agent_id)
+    await sub_agent.bind_runtime_artifact_types(RuntimeContext())
     set_tools(sub_agent.resolve_selected_tool_names(None))
     return await _build_prompt_preview(
         sub_agent.name,

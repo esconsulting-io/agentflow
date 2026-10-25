@@ -48,6 +48,7 @@ def middleware() -> ArtifactMiddleware:
     return ArtifactMiddleware(
         conversation_id="conv_auto_attach",
         message_id="msg_auto_attach",
+        allowed_artifact_types=frozenset({"draft_email", "magazine", "something_new"}),
     )
 
 

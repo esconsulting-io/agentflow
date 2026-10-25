@@ -57,6 +57,7 @@ def preview_db(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         name="PreviewAgent",
         role=ExecutionType.AGENT,
         _db_agent_id="agent-1",
+        bind_runtime_artifact_types=AsyncMock(return_value=frozenset()),
         resolve_selected_tool_names=Mock(return_value=set()),
     )
     monkeypatch.setattr(endpoints, "get_agent_by_id", AsyncMock(return_value=agent))

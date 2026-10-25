@@ -1555,6 +1555,7 @@ async def _stream_rapporteur_synthesis(
     group="Reasoning",
     icon="chats",
     timeout=900,
+    required_artifacts=(_ARTIFACT_TYPE,),
 )
 async def model_council(
     question: str,

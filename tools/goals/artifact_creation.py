@@ -9,6 +9,7 @@ from pydantic import Field
 from framework import ToolRuntimeContext
 from framework.artifacts import list_artifacts
 from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
+from framework.context.tool_context import get_runtime_artifact_types
 from framework.database.connection import get_database
 from framework.decorators.tool import tool
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
@@ -76,8 +77,11 @@ async def create_artifact_for_review(
         ),
         None,
     )
-    if spec is None:
-        raise _tool_error(_TOOL_NAME, f"Artifact type {artifact_type!r} is not assigned to this agent")
+    runtime_artifact_types = get_runtime_artifact_types()
+    if runtime_artifact_types is None:
+        raise _tool_error(_TOOL_NAME, "create_artifact_for_review requires a resolved runtime artifact catalog")
+    if spec is None or artifact_type not in runtime_artifact_types:
+        raise _tool_error(_TOOL_NAME, f"Artifact type {artifact_type!r} is not assigned to this agent for this run")
     if not spec.requires_review:
         raise _tool_error(_TOOL_NAME, f"Artifact type {artifact_type!r} does not require user review")
 

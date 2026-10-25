@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.agent import Agent
+from framework.context.tool_context import set_runtime_artifact_types
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
@@ -187,6 +188,11 @@ class _ReflectionDraftAgent(Agent):
         self._reflect_outcomes = list(reflect_outcomes)
         # No real DB: history management is a pass-through.
         self.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
+
+    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:  # noqa: ARG002
+        # No real DB: the scenario's agent is assigned exactly the report artifact.
+        set_runtime_artifact_types(frozenset({"report"}))
+        return frozenset({"report"})
 
     async def reflect(
         self,

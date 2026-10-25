@@ -7,6 +7,9 @@ tags:
   - html
   - design
   - template
+required_artifacts:
+  - html_canvas
+  - motion_html_canvas
 ---
 
 # HTML Template Registry

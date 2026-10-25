@@ -163,7 +163,7 @@ async def list_artifacts(
 
 # Per-``(tenant_id, agent_id)`` cache of one agent's artifact catalog.
 #
-# ``Agent._resolve_allowed_artifact_types`` reads this during prompt assembly on
+# ``resolve_runtime_artifact_types`` reads this during run preparation on
 # every agent turn. Each tenant owns an independent SQLAlchemy engine whose held
 # floor is ``pool_size`` (default 5) with burst capacity in ``max_overflow``
 # (default 10) — see the connection-math comment in
@@ -401,6 +401,36 @@ async def list_artifact_names(
         artifacts = await _read_agent_artifacts(db, agent_id)
         _agent_artifact_names_cache.set(key, (artifacts, generation))
     return _scoped_names(artifacts, scope)
+
+
+async def resolve_runtime_artifact_types(*, agent_id: str | None, scope: list[str] | None) -> frozenset[str]:
+    """Artifact type names an agent may produce or be taught about in this run.
+
+    The single answer to "is this artifact available to this run": the agent's
+    available ``agent_artifacts`` assignments, intersected with the request's
+    artifact-id ``scope`` and the signed runtime policy. Skills declaring
+    ``required_artifacts``, tools declaring ``required_artifacts`` and the
+    artifact parser's allow-list are all gated on this set. An agent without a
+    database id has no assignments and therefore no artifacts.
+    """
+    if not agent_id:
+        return frozenset()
+    from framework.context.tool_context import get_auth_principal
+    from framework.database.connection import get_current_tenant, get_database
+    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+
+    names = await list_artifact_names(
+        db=await get_database(),
+        tenant_id=get_current_tenant(),
+        agent_id=agent_id,
+        scope=scope,
+    )
+    principal = get_auth_principal()
+    return frozenset(
+        name
+        for name in names
+        if runtime_resource_is_enabled(principal, resource_type="artifact_type", resource_name=name)
+    )
 
 
 def _scoped_names(artifacts: frozenset[tuple[str, str]], scope: list[str] | None) -> frozenset[str]:

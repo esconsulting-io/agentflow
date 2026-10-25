@@ -16,7 +16,7 @@ The retry must converge on actual agent state, not the request delta:
    409, agent unchanged, but the row now stores the new set.
 3. Activate that tool for the tenant.
 4. Re-PUT the SAME ``required_tools`` → 200, the agent now holds the tool, and
-   the skill renders in ``filter_skills_for_available_tools``.
+   the skill renders in ``filter_skills_for_runtime``.
 
 Runs against a real tenant Postgres (``DATABASE_URL`` required).
 """
@@ -35,7 +35,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
-from framework.skills import filter_skills_for_available_tools, get_skill
+from framework.skills import filter_skills_for_runtime, get_skill
 from framework.tools.catalog import SKILL_LOADER_TOOL_NAME
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -220,7 +220,7 @@ async def test_same_value_retry_after_activation_converges_agent(admin_client):
 
         # And the skill renders in the agent's available-skills catalog.
         skill = await get_skill(db, skill_id, include_disabled=True)
-        assert filter_skills_for_available_tools([skill], frozenset(converged)) == [skill]
+        assert filter_skills_for_runtime([skill], frozenset(converged), frozenset()) == [skill]
     finally:
         await _delete_agent(db, agent_id)
         await _delete_skill(db, skill_id)

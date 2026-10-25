@@ -45,6 +45,7 @@ from typing import (
 import docstring_parser
 
 from framework.artifacts.defaults import normalize_progress_phrases
+from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client_dependencies, set_client_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -241,6 +242,7 @@ def tool(
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
+    required_artifacts: tuple[str, ...] = (),
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -274,6 +276,7 @@ def tool(
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
+    required_artifacts: tuple[str, ...] = (),
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -313,6 +316,9 @@ def tool(
         runtime_visibility: Whether the tool is always visible or only visible in goal-mode runs.
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so
             an agent with no sub-agents is never offered it.
+        required_artifacts: Artifact types the tool produces. The tool is offered and callable only in runs
+            where every one is assigned to the agent and runtime-enabled, and tenant convergence grants them
+            alongside the tool's system-default assignment.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
@@ -455,6 +461,9 @@ def tool(
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             tool_instance.configure_runtime_visibility(runtime_visibility)
             tool_instance.requires_sub_agents = requires_sub_agents
+            tool_instance.required_artifacts = frozenset(
+                validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {func_name!r}")
+            )
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -496,6 +505,7 @@ def tool(
                 supports_async=supports_async,
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
+                required_artifacts=required_artifacts,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

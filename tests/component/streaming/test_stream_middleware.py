@@ -33,6 +33,7 @@ from framework.streaming.artifact_middleware import (
     MAX_PARTIAL_CACHE_REF_OPENER_CHARS,
     PARTIAL_TAG_PATTERN,
     SELF_CLOSING_PATTERN,
+    UNASSIGNED_ARTIFACT_NOTE,
     ArtifactMiddleware,
     ArtifactService,
     _get_tag_open_pattern,
@@ -41,6 +42,7 @@ from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     UNBUFFERED_UI_COMPONENT_TAGS,
     get_all_buffered_tags,
+    get_artifact_types,
     invalidate_artifact_type_caches,
 )
 
@@ -53,6 +55,17 @@ pytestmark = [
 # Model deltas for `` ref="cr_123456abcdef" />\n\nDone.`` exactly as tiktoken
 # o200k_base and cl100k_base tokenize it: a cache-ref tag never arrives whole.
 _CACHE_REF_TOKENS = [" ref", '="', "cr", "_", "123", "456", "abcdef", '"', " />\n\n", "Done", "."]
+
+
+# Types the tests below register after a ``middleware`` fixture is built.
+_TEST_REGISTERED_ARTIFACT_TYPES = frozenset(
+    {"account_activity_timeline", "account_summary", "large_blob", "normalized_cache", "test_streaming_document"}
+)
+
+
+def _known_artifact_types() -> frozenset[str]:
+    """Allow every registered artifact type, as for an agent assigned all of them."""
+    return frozenset(get_artifact_types()) | _TEST_REGISTERED_ARTIFACT_TYPES
 
 
 @pytest.fixture(autouse=True)
@@ -214,6 +227,7 @@ class TestMiddlewareBasics:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -230,7 +244,7 @@ class TestMiddlewareBasics:
         assert result == markdown
 
     @pytest.mark.asyncio
-    async def test_disallowed_artifact_tag_passes_through_without_creating(self, monkeypatch):
+    async def test_disallowed_artifact_tag_is_removed_without_creating(self, monkeypatch):
         _register_test_artifact("restricted_artifact", supports_streaming=False)
         try:
 
@@ -248,9 +262,9 @@ class TestMiddlewareBasics:
             )
 
             xml = "<restricted_artifact><title>Secret</title></restricted_artifact>"
-            result = await middleware.process_chunk(xml)
+            result = await middleware.process_chunk(f"Before {xml} after")
 
-            assert result == xml
+            assert result == f"Before {UNASSIGNED_ARTIFACT_NOTE.format(label='restricted artifact')} after"
             assert middleware.in_tag is False
             assert middleware.streamed_artifact_ids == []
         finally:
@@ -334,19 +348,19 @@ class TestMiddlewareBasics:
             ref_tag = '<restricted_artifact ref="cr_abcdef123456" />'
             result = await middleware.process_chunk(f"Before {ref_tag} after")
 
-            assert result == "Before  after"
+            assert result == f"Before {UNASSIGNED_ARTIFACT_NOTE.format(label='restricted artifact')} after"
         finally:
             _unregister_test_artifact("restricted_artifact")
 
     @pytest.mark.asyncio
-    async def test_model_authored_non_llm_type_passes_through(self, monkeypatch):
+    async def test_model_authored_non_llm_type_is_removed(self, monkeypatch):
         """A non-LLM-authored type the model hand-writes in prose is never parsed.
 
-        ``Agent._resolve_allowed_artifact_types`` strips
+        ``Agent.bind_runtime_artifact_types`` strips
         artifact types declared with ``llm_authored=False`` (podcast_episode, model_council, ...)
         from the allowed set, so such a type is a known artifact yet absent from
         ``allowed_artifact_types``. A fabricated body the model emits in prose
-        must pass through as plain text rather than becoming a rendered artifact.
+        is removed rather than becoming a rendered artifact or raw text.
         This fixture stands in for one of those types.
         """
         _register_test_artifact("non_llm_authored_fixture", supports_streaming=False)
@@ -368,7 +382,7 @@ class TestMiddlewareBasics:
             xml = "<non_llm_authored_fixture><verdict>fabricated deliberation</verdict></non_llm_authored_fixture>"
             result = await middleware.process_chunk(xml)
 
-            assert result == xml
+            assert result == UNASSIGNED_ARTIFACT_NOTE.format(label="non llm authored fixture")
             assert middleware.in_tag is False
             assert middleware.streamed_artifact_ids == []
         finally:
@@ -487,7 +501,9 @@ class TestMiddlewareBasics:
 
         content = f"{fence}xml\n<company_news>\n{fence}\nDone."
         for split_at in range(1, len(content)):
-            middleware = ArtifactMiddleware(conversation_id="conv_test", message_id="msg_test")
+            middleware = ArtifactMiddleware(
+                conversation_id="conv_test", message_id="msg_test", allowed_artifact_types=_known_artifact_types()
+            )
             result = await middleware.process_chunk(content[:split_at])
             result += await middleware.process_chunk(content[split_at:])
             result += await middleware.flush()
@@ -511,6 +527,7 @@ class TestUIComponentBuffering:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -723,6 +740,7 @@ class TestSelfClosingTags:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -769,6 +787,7 @@ class TestPartialTagHandling:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -878,6 +897,7 @@ class TestBufferSafeguards:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -954,6 +974,7 @@ class TestEdgeCases:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -1019,6 +1040,7 @@ class TestStreamingArtifacts:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     def test_stream_status_transition_guard_rejects_regression(self, middleware):
@@ -1273,6 +1295,7 @@ class TestStreamingArtifacts:
             conversation_id="conv_test_123",
             message_id="msg_test_456",
             expand_cache_refs=False,
+            allowed_artifact_types=_known_artifact_types(),
         )
 
         class _Cache:
@@ -2144,6 +2167,7 @@ class TestUnbufferedStreamingTags:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -2321,6 +2345,7 @@ class TestChunkBoundaryInvariants:
                 conversation_id="conv_test_123",
                 message_id="msg_test_456",
                 force_streaming_artifact_types={"draft_plan"},
+                allowed_artifact_types=_known_artifact_types(),
             )
 
             create_count = {"value": 0}
@@ -2406,6 +2431,7 @@ class TestAllUIComponentTags:
         return ArtifactMiddleware(
             conversation_id="conv_test_123",
             message_id="msg_test_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     @pytest.mark.asyncio
@@ -2519,6 +2545,7 @@ class TestArtifactHotPathFixes:
         return ArtifactMiddleware(
             conversation_id="conv_hotpath_123",
             message_id="msg_hotpath_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     def _instrument_close_scan(self, middleware) -> dict:
@@ -2916,6 +2943,7 @@ class TestArtifactWorkflowHardeningRegression:
         return ArtifactMiddleware(
             conversation_id="conv_harden_123",
             message_id="msg_harden_456",
+            allowed_artifact_types=_known_artifact_types(),
         )
 
     def test_extract_artifact_id_reads_opening_tag_only(self, middleware):

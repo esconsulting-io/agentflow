@@ -249,6 +249,7 @@ def _skill_to_dict(
         "description": skill.description,
         "tags": list(skill.tags),
         "required_tools": sorted(skill.required_tools),
+        "required_artifacts": sorted(skill.required_artifacts),
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
         "registered_to_agent": skill.is_registered_to_agent,
@@ -488,7 +489,7 @@ async def update_skill(
     Whenever the caller asserts a ``required_tools`` set (``required_tools is
     not None``), this re-runs the idempotent skill→tool convergence for every
     agent currently holding the skill so a required tool is assigned (otherwise
-    ``filter_skills_for_available_tools`` would silently drop the skill from
+    ``filter_skills_for_runtime`` would silently drop the skill from
     those agents' ``<available_skills>`` catalog). Convergence is driven by
     actual agent state, not the request delta: the pass is a no-op for agents
     that already have the tools and adds any that are missing. The skill row is

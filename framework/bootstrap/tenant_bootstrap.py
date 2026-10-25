@@ -654,6 +654,18 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             default = artifacts_by_name.get(artifact_name)
             if default is not None:
                 artifact_grants.add((agent_name, default.id))
+    # A default skill or tool that teaches or produces an artifact type is only
+    # usable while that type is assigned, so its default grant brings the type
+    # with it. Like every default grant this only fills absent rows: a user who
+    # turned the artifact off keeps it off, and the dependent goes dormant.
+    for agent_name, artifact_name in _default_artifact_requirements(synced_skill_defaults):
+        default = artifacts_by_name.get(artifact_name)
+        if default is None:
+            logger.warning(
+                f"Skipping required artifact grant '{artifact_name}' for '{agent_name}': artifact type not synced"
+            )
+            continue
+        artifact_grants.add((agent_name, default.id))
 
     resolved_artifact_grants: list[tuple[str, str]] = []
     for agent_name, artifact_id in sorted(artifact_grants):
@@ -678,6 +690,26 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     invalidate_agent_artifact_names(get_current_tenant())
 
     return len(synced_skill_defaults), len(synced_artifact_defaults)
+
+
+def _default_artifact_requirements(skill_defaults: list[Any]) -> set[tuple[str, str]]:
+    """``(agent_name, artifact_name)`` pairs required by default skill and tool grants."""
+    from agents.tool_defaults import get_system_agent_tool_defaults
+    from framework.registry import tool_registry
+
+    requirements = {
+        (agent_name, artifact_name)
+        for default in skill_defaults
+        for agent_name in default.default_agents
+        for artifact_name in default.required_artifacts
+    }
+    for agent_name, tool_names in get_system_agent_tool_defaults().items():
+        for tool_name in tool_names:
+            tool = tool_registry.get_tool(tool_name)
+            if tool is None:
+                continue
+            requirements.update((agent_name, artifact_name) for artifact_name in tool.required_artifacts)
+    return requirements
 
 
 async def _sync_guardrail_catalog(db: Any) -> int:

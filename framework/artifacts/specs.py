@@ -59,18 +59,13 @@ from framework.artifacts.defaults import (
     register_default,
 )
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
+from framework.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
-# Snake-case, matching ``app/endpoints/artifact_types.py``.
-# Artifact names double as XML tag names the LLM emits (``<my_type>...``)
-# and as keys for the Python summarizer registry — underscores keep both
-# uses clean; hyphens would force tag quoting + block Python identifier pairing.
-ARTIFACT_TYPE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 _ACTION_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _POLICY_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-ARTIFACT_TYPE_MAX_LENGTH = 64
 _AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
 _DISPLAY_MODE_VALUES = {"panel", "inline"}
 

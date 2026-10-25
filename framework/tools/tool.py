@@ -25,6 +25,7 @@ import uuid
 from pydantic import BaseModel
 
 from framework.artifacts.defaults import normalize_progress_phrases
+from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
@@ -427,6 +428,8 @@ class Tool(Executable):
         runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
         # Whether the tool only acts on sub-agents the calling agent delegates to.
         requires_sub_agents: bool = False,
+        # Artifact types the tool produces; the tool is offered only when all are available to the run.
+        required_artifacts: Sequence[str] = (),
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -531,6 +534,9 @@ class Tool(Executable):
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
         self.configure_runtime_visibility(runtime_visibility)
         self.requires_sub_agents = requires_sub_agents
+        self.required_artifacts = frozenset(
+            validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {name!r}")
+        )
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
