@@ -341,8 +341,8 @@ def _forecast(
         "seasons when they exist (re-query the source tool for its full range first), unless the user asks for "
         "a specific window. Strictly positive series use multiplicative errors so intervals stay positive; "
         "otherwise lower bounds are clipped at 0 for non-negative series and the note says so. "
-        "The grain is inferred from regular date spacing (hour, day, week or month). horizon may be at most 104 periods and at most the number of "
-        "history periods; a longer request is rejected so you can explain or choose a valid horizon. The "
+        "The grain is inferred from regular date spacing (hour, day, week or month). "
+        "horizon may be at most 104 periods and at most the number of history periods; a longer request is rejected so you can explain or choose a valid horizon. The "
         "result's summary includes view_tag: show that line_chart as-is, adjusting only title and formatting."
     ),
     tags=["forecast", "timeseries", "statistics", "dataset"],
