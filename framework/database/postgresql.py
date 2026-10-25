@@ -2636,10 +2636,12 @@ class PostgreSQLDatabase(
         source: str | None = None,
         content_hash: str | None = None,
         uploaded_before: datetime | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[AttachmentData]:
         """Search attachments by various criteria."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(Attachment).where(
                     *self._attachment_search_filters(
                         query=query,
@@ -2657,7 +2659,7 @@ class PostgreSQLDatabase(
                 )
                 stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).offset(offset).limit(limit)
 
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 attachments = result.scalars().all()
 
                 return [self._attachment_to_data(att) for att in attachments]
@@ -2676,10 +2678,12 @@ class PostgreSQLDatabase(
         agent_id: str | None = None,
         viewer_user_id: str | None = None,
         scope_partition_key: str | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count attachments using the same filters as ``search_attachments``."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(func.count(Attachment.id)).where(
                     *self._attachment_search_filters(
                         query=query,
@@ -2693,7 +2697,7 @@ class PostgreSQLDatabase(
                     )
                 )
 
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return int(result.scalar_one())
         except SQLAlchemyError as e:
             logger.error(f"Failed to count attachments: {e}")

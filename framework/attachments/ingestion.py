@@ -15,6 +15,7 @@ from typing import Any
 import uuid
 
 import litellm
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.attachments.parsers import FileParser, get_parser
@@ -944,6 +945,8 @@ async def search_attachment_files(
     offset: int = 0,
     viewer_user_id: str | None = None,
     tenant: str | None = None,
+    *,
+    session: AsyncSession | None = None,
 ) -> list[dict[str, Any]]:
     """
     Search attachment files by various criteria.
@@ -972,6 +975,7 @@ async def search_attachment_files(
             agent_id=agent_id if agent_id else None,
             viewer_user_id=viewer_user_id,
             scope_partition_key=current_runtime_scope_partition(),
+            session=session,
             limit=limit,
             offset=offset,
         )
@@ -1013,6 +1017,8 @@ async def count_attachment_files(
     agent_id: str = "",
     viewer_user_id: str | None = None,
     tenant: str | None = None,
+    *,
+    session: AsyncSession | None = None,
 ) -> int:
     """Count attachments using the same search and visibility filters."""
     from framework.database.connection import get_database
@@ -1028,6 +1034,7 @@ async def count_attachment_files(
             agent_id=agent_id if agent_id else None,
             viewer_user_id=viewer_user_id,
             scope_partition_key=current_runtime_scope_partition(),
+            session=session,
         )
 
 
