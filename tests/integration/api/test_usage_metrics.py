@@ -547,12 +547,13 @@ async def test_usage_metrics_reports_complete_unless_a_deadline_is_configured(au
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_overlapping_slow_reports_complete_under_tenant_admission(authed_client, monkeypatch):
+async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lease(authed_client, monkeypatch):
     # Managed registry with its documented defaults: 12 leases per tenant and
-    # a 1 s admission wait. Five reports ask for 20 leases, so eight wait.
-    # Every query takes 0.55 s: a lease held for one query is released in
-    # time; held for two (1.1 s) the waiters fail with DatabaseBusyError and
-    # their reports return 500 "Failed to load usage metrics".
+    # a 1 s admission wait. Five reports can ask for 20 leases, so eight wait.
+    # Count queries on every checkout directly: two queries per lease must
+    # fail this contract regardless of connection startup or runner speed.
+    # Artificial pg_sleep pacing would also charge cold connection setup
+    # against the admission budget and make the result timing-dependent.
     monkeypatch.setenv("DB_POOL_SIZE", "5")
     monkeypatch.setenv("DB_MAX_OVERFLOW", "10")
     tenant_db = await get_database()
@@ -577,15 +578,14 @@ async def test_usage_metrics_overlapping_slow_reports_complete_under_tenant_admi
         record.info["usage_test_lease"] = len(checkouts)
         checkouts.append(0)
 
-    def slow_statement(conn, cursor, _statement, _parameters, _context, _many):
+    def record_statement(conn, _cursor, _statement, _parameters, _context, _many):
         checkouts[conn.info["usage_test_lease"]] += 1
-        cursor.execute("SELECT pg_sleep(0.55)")
 
     async def managed_database():
         return db
 
     sa.event.listen(db.engine.sync_engine, "checkout", checkout)
-    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", slow_statement)
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record_statement)
     monkeypatch.setattr(usage_endpoints, "get_database", managed_database)
     try:
         async with authed_client as client:
