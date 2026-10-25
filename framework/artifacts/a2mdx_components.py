@@ -686,11 +686,14 @@ def _validate_chart_series(
         raise ValueError(f"{name}.show_values must be true or false")
     group_key = attributes.get("group_key")
     size_key = attributes.get("size_key")
-    for field_key in (group_key, size_key):
+    for field_name, field_key in (("group_key", group_key), ("size_key", size_key)):
         if field_key is not None:
-            _string(field_key, f"{name} field key")
+            _string(field_key, f"{name} {field_name}")
             if "{{" in field_key or field_key in keys or field_key == label_key:
-                raise ValueError(f"{name} field keys must be literal and distinct")
+                raise ValueError(
+                    f"{name} field keys must be literal and distinct: {field_name} {field_key!r} must differ "
+                    "from label_key and every series key"
+                )
     if group_key is not None and len(series) != 1:
         raise ValueError(f"{name}.group_key requires exactly one value series")
     if group_key is not None and group_key == size_key:

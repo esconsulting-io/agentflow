@@ -49,7 +49,8 @@ class DatasetPeriods(NamedTuple):
     ``column`` is the row key holding each period label. ``start_key`` / ``end_key`` name the
     first and last dates the rows actually cover; ``partial_periods_key`` names the list of period
     labels the tool reports as not fully covered. ``requested_start_key`` / ``requested_end_key``,
-    when declared, name the range the caller asked for.
+    when declared, name the range the caller asked for; ``available_start_key`` / ``available_end_key``
+    name the full range the source holds.
     """
 
     column: str
@@ -58,6 +59,8 @@ class DatasetPeriods(NamedTuple):
     partial_periods_key: str
     requested_start_key: str | None = None
     requested_end_key: str | None = None
+    available_start_key: str | None = None
+    available_end_key: str | None = None
 
 
 class DatasetContractError(ValueError):
@@ -173,13 +176,15 @@ def _date_range(result: Any, start_key: str, end_key: str) -> dict[str, str]:
 
 
 def period_coverage(result: Any, periods: DatasetPeriods) -> dict[str, Any]:
-    """The covered (and, when declared, requested) date range plus partial periods, validated exactly."""
+    """The covered date range (plus requested and available ranges when declared) and partial periods."""
     coverage: dict[str, Any] = {
         "covered_range": _date_range(result, periods.start_key, periods.end_key),
         "partial_periods": partial_period_labels(result, periods),
     }
     if periods.requested_start_key is not None and periods.requested_end_key is not None:
         coverage["requested_range"] = _date_range(result, periods.requested_start_key, periods.requested_end_key)
+    if periods.available_start_key is not None and periods.available_end_key is not None:
+        coverage["available_range"] = _date_range(result, periods.available_start_key, periods.available_end_key)
     return coverage
 
 

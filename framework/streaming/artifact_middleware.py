@@ -399,6 +399,8 @@ class ArtifactMiddleware:
         self.conversation_id = conversation_id
         self._authored_content = AuthoredArtifactContent(conversation_id)
         self.generation_feedback: str | None = None
+        # What the user is told if the owning agent's repairs run out on a rejected view tag.
+        self.generation_failure_explanation: str | None = None
         self.message_id = message_id
         self.expand_cache_refs = expand_cache_refs
         self.allowed_artifact_types = frozenset(allowed_artifact_types) if allowed_artifact_types is not None else None
@@ -838,6 +840,11 @@ class ArtifactMiddleware:
                 "cache_id": cache_id,
                 "reason": redact_text(issue, max_chars=4096),
             },
+        )
+        reason = redact_text(issue, max_chars=600).split("\n")[0]
+        self.generation_failure_explanation = (
+            f"I couldn't draw the requested {tag_name.replace('_', ' ')}, so I'm answering without it. "
+            f"The view could not be built from this data: {reason}"
         )
         self.generation_feedback = (
             f"The <{tag_name}> tag could not be rendered and was not shown to the user.\n"

@@ -61,6 +61,8 @@ class ChatTurnResult:
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
     generation_feedback: str | None = None
+    # User-facing explanation the turn ends with when its repairs run out (set for rejected view tags).
+    generation_failure_explanation: str | None = None
 
 
 @dataclasses.dataclass
@@ -83,6 +85,7 @@ class ChatTurnPayload:
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
     generation_feedback: str | None = None
+    generation_failure_explanation: str | None = None
 
 
 @dataclasses.dataclass

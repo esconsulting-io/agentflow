@@ -2754,6 +2754,9 @@ class Agent(PromptMixin, Executable):
                         generation_feedback=(
                             artifact_middleware_ref.generation_feedback if artifact_middleware_ref else None
                         ),
+                        generation_failure_explanation=(
+                            artifact_middleware_ref.generation_failure_explanation if artifact_middleware_ref else None
+                        ),
                     ),
                 )
                 if completion_phase is not None:
@@ -2997,6 +3000,7 @@ class Agent(PromptMixin, Executable):
         turn_streamed_artifact_ids: list[str] = []
         turn_stream_diagnostics: dict[str, Any] | None = None
         turn_generation_feedback: str | None = None
+        turn_generation_failure_explanation: str | None = None
         turn_completion_phase: TracePhase | None = None
         durable_text_part_id: str | None = None
         durable_finalized = False
@@ -3266,6 +3270,7 @@ class Agent(PromptMixin, Executable):
                         turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
                         turn_stream_diagnostics = payload.stream_diagnostics
                         turn_generation_feedback = payload.generation_feedback
+                        turn_generation_failure_explanation = payload.generation_failure_explanation
                         break
                     if event is None:
                         raise LLMProtocolError("Chat stream item must include an event or terminal payload")
@@ -3486,6 +3491,7 @@ class Agent(PromptMixin, Executable):
                 streamed_artifact_ids=turn_streamed_artifact_ids,
                 stream_diagnostics=turn_stream_diagnostics,
                 generation_feedback=turn_generation_feedback,
+                generation_failure_explanation=turn_generation_failure_explanation,
                 turn_completion_phase=turn_completion_phase,
             ),
         )
@@ -4996,6 +5002,15 @@ class Agent(PromptMixin, Executable):
                 data={"attempt": ts.generation_repair_attempts + 1, "call_id": context.call_id},
             )
             if not ts.grant_generation_repair():
+                if turn_result.generation_failure_explanation is not None:
+                    async for event in self._finish_with_generation_failure_explanation(
+                        context=context,
+                        run_state=run_state,
+                        explanation=turn_result.generation_failure_explanation,
+                    ):
+                        yield event, None
+                    yield None, TurnOutcome.COMPLETED
+                    return
                 yield _generated_content_validation_error_event(context), TurnOutcome.FAIL
                 return
             context.conversation_history.append(
@@ -6097,6 +6112,47 @@ class Agent(PromptMixin, Executable):
             description=f"response-guardrails:{context.call_id}",
         )
 
+    async def _finish_with_generation_failure_explanation(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+        explanation: str,
+    ) -> AsyncIterator[Event]:
+        """End a turn whose view repairs ran out with a streamed, persisted explanation instead of an error.
+
+        The model may keep emitting an infeasible view after the last-attempt instruction; the user must
+        still get an answer that says why the view is missing.
+        """
+        seq = context.next_seq()
+        result = ChatTurnResult(
+            content=explanation,
+            tool_calls=[],
+            reasoning="",
+            content_start_seq=seq,
+            reasoning_start_seq=None,
+            finish_reason="stop",
+        )
+        yield Event.delta(
+            call_id=context.call_id,
+            content=explanation,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=seq,
+        )
+        await self._persist_final_assistant_turn(
+            context=context,
+            run_state=run_state,
+            turn_result=result,
+            will_reflect=False,
+            phase_text="final",
+            phase_reasoning="final_reasoning",
+            is_final=True,
+        )
+        self._record_final_finish_reason(context, result.finish_reason)
+        run_state.turn_state.completed = True
+
     async def _persist_final_assistant_turn(
         self,
         *,
@@ -6279,6 +6335,14 @@ class Agent(PromptMixin, Executable):
                 self._record_turn_finish_reason(context, forced_result.finish_reason)
                 if forced_result.generation_feedback is not None:
                     if not run_state.turn_state.grant_generation_repair():
+                        if forced_result.generation_failure_explanation is not None:
+                            async for event in self._finish_with_generation_failure_explanation(
+                                context=context,
+                                run_state=run_state,
+                                explanation=forced_result.generation_failure_explanation,
+                            ):
+                                yield event
+                            return
                         yield _generated_content_validation_error_event(context)
                         return
                     repair_message = {

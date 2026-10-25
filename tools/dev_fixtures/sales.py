@@ -48,6 +48,8 @@ SALES_PERIODS = DatasetPeriods(
     partial_periods_key="partial_periods",
     requested_start_key="requested_start",
     requested_end_key="requested_end",
+    available_start_key="available_start",
+    available_end_key="available_end",
 )
 
 
@@ -107,13 +109,8 @@ def _period_bounds(day: date, grain: Grain) -> tuple[date, date]:
 
 
 def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge_cases: bool) -> dict[str, Any]:
-    requested_first, requested_last = _parse_range(start, end)
-    if grain == "total":
-        first, last = requested_first, requested_last
-    else:
-        # Whole periods only: widen the range to its periods' boundaries, clipped to the data.
-        first = max(_period_bounds(requested_first, grain)[0], FIXTURE_START)
-        last = min(_period_bounds(requested_last, grain)[1], FIXTURE_END)
+    # The requested range is honoured exactly: boundary buckets are clipped to it and reported as partial.
+    first, last = _parse_range(start, end)
     revenue: dict[tuple[str, int], int] = defaultdict(int)
     orders: dict[tuple[str, int], int] = defaultdict(int)
     periods: list[str] = []
@@ -157,7 +154,7 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
                 row[numeric_keys[0]] = None
             elif index % 53 == 7:
                 row[numeric_keys[0]] = -abs(row[numeric_keys[0]])
-    # Periods cut by the edge of the data (not by the request) cannot be whole; report them.
+    # Boundary periods cut by the requested range (or the edge of the data) are partial; report them.
     partial_periods = [
         period
         for period, bounds in ((_period(day, grain, first, last), _period_bounds(day, grain)) for day in (first, last))
@@ -170,8 +167,10 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
         "group_by": group_by,
         "start": first.isoformat(),
         "end": last.isoformat(),
-        "requested_start": requested_first.isoformat(),
-        "requested_end": requested_last.isoformat(),
+        "requested_start": start,
+        "requested_end": end,
+        "available_start": FIXTURE_START.isoformat(),
+        "available_end": FIXTURE_END.isoformat(),
         "partial_periods": sorted(set(partial_periods)),
     }
 
@@ -258,8 +257,8 @@ async def get_sales_timeseries(
     """Return synthetic sales revenue and order counts aggregated by time grain.
 
     Data covers 2024-01-01 through 2025-12-31 for five regions. Aggregate here, not in the view:
-    pick the grain and grouping the chart needs. Week and month ranges widen to whole periods; the
-    result's start/end are the dates actually covered and partial_periods lists periods cut by the data.
+    pick the grain and grouping the chart needs. The range is honoured exactly: week and month buckets at
+    either end are clipped to it and listed in partial_periods.
 
     Args:
         grain: Time bucket: day, week (labelled by its Monday), month (YYYY-MM), or total.

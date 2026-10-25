@@ -41,6 +41,11 @@ JSON_SPEC_KEYS = frozenset({"series", "columns"})
 # Data-source and identity attributes never belong in the presentation spec.
 RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
 _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
+# Series sharing one value axis must be comparable: when one series' largest magnitude exceeds another's
+# by more than this factor, the smaller one renders as a flat line at zero (revenue in dollars beside order
+# counts). 50x keeps genuinely related measures together while catching unit mismatches.
+SERIES_MAGNITUDE_RATIO_LIMIT = 50
+_SHARED_AXIS_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
 # Charts whose shared renderers draw null series values as gaps; donut, heatmap and metric reject nulls.
 _NULL_GAP_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
 
@@ -148,6 +153,31 @@ def _field_references(spec: dict[str, JsonValue]) -> list[str]:
     return [reference for reference in references if isinstance(reference, str)]
 
 
+def _require_comparable_series(view: str, series: list[JsonValue], rows: list[dict[str, JsonValue]]) -> None:
+    peaks: dict[str, float] = {}
+    for item in series:
+        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+            continue
+        key = item["key"]
+        magnitudes = [
+            abs(row[key])
+            for row in rows
+            if isinstance(row.get(key), (int, float)) and not isinstance(row.get(key), bool)
+        ]
+        if magnitudes and max(magnitudes) > 0:
+            peaks[key] = max(magnitudes)
+    if len(peaks) < 2:
+        return
+    largest = max(peaks, key=peaks.__getitem__)
+    smallest = min(peaks, key=peaks.__getitem__)
+    if peaks[largest] > SERIES_MAGNITUDE_RATIO_LIMIT * peaks[smallest]:
+        raise ValueError(
+            f"<{view}> series {largest!r} (up to {peaks[largest]:g}) and {smallest!r} (up to {peaks[smallest]:g}) "
+            f"differ by more than {SERIES_MAGNITUDE_RATIO_LIMIT}x, so {smallest!r} would be a flat line on the shared "
+            "axis. Use one unit or scale per chart: draw them as separate charts."
+        )
+
+
 def validate_view_spec(
     view: str,
     title: str | None,
@@ -191,6 +221,8 @@ def validate_view_spec(
     for key in numeric_fields:
         if isinstance(key, str) and families.get(key) not in {"numeric", None}:
             raise ValueError(f"Field {key!r} is {families[key]}, not numeric; plot a numeric column")
+    if view in _SHARED_AXIS_CHARTS:
+        _require_comparable_series(view, series_items, rows)
     component = VIEW_COMPONENTS[view]
     if view == "table":
         validate_table_view(attributes, rows)

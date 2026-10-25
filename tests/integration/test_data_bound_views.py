@@ -165,6 +165,30 @@ async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # n
             created.append(conversation_id)
             return conversation_id
 
+        async def streamed_turn(conversation_id: str, message: str, *steps: Script) -> list[dict[str, Any]]:
+            """Drive a turn through the streaming chat path the SPA uses and return its SSE events."""
+            llm.steps = list(steps)
+            events: list[dict[str, Any]] = []
+            async with client.stream(
+                "POST",
+                f"/internal/evals/{agent.id}/chat",
+                json={
+                    "message": message,
+                    "conversation_id": conversation_id,
+                    "message_id": RealTestDataFactory.create_unique_id("up"),
+                    "stream": True,
+                    "automated": False,
+                },
+            ) as response:
+                assert response.status_code == 200, await response.aread()
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        payload = line.removeprefix("data: ")
+                        if payload.startswith("{"):
+                            events.append(json.loads(payload))
+            assert not llm.steps, "the turn ended before every scripted model step ran"
+            return events
+
         async def turn(conversation_id: str, message: str, *steps: Script) -> dict[str, Any]:
             llm.steps = list(steps)
             response = await client.post(
@@ -186,7 +210,14 @@ async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # n
             assert response.status_code == status, response.text
             return response.json()
 
-        yield SimpleNamespace(llm=llm, new_conversation=new_conversation, turn=turn, dataset=dataset, client=client)
+        yield SimpleNamespace(
+            llm=llm,
+            new_conversation=new_conversation,
+            turn=turn,
+            streamed_turn=streamed_turn,
+            dataset=dataset,
+            client=client,
+        )
     shared_endpoint.set_agent_registry(previous_registry)
     set_tenant_context(os.environ["TENANT"])
     for conversation_id in created:
@@ -267,9 +298,9 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         (tool_output,) = tool_messages(messages)
         assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
         profile = json.loads(tool_output)["summary"]
-        # B4: the requested range widens to whole weeks; the week cut by the end of the data is flagged.
-        assert profile["covered_range"] == {"start": "2024-12-30", "end": "2025-12-31"}
-        assert profile["partial_periods"] == ["2025-12-29"] == manifest["weekly_partial_periods"]
+        # T3: the requested range is honoured exactly; both clipped boundary weeks are flagged.
+        assert profile["covered_range"] == {"start": "2025-01-01", "end": "2025-12-31"}
+        assert profile["partial_periods"] == ["2024-12-30", "2025-12-29"]
         peak = next(column for column in profile["columns"] if column["name"] == "revenue")["max_row"]
         tag = line_chart(latest_cache_id(messages))
         emitted.append(tag)
@@ -295,10 +326,11 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         {"name": "revenue", "type_family": "numeric"},
         {"name": "orders", "type_family": "numeric"},
     ]
-    # Ranges widen to whole weeks, so every week matches the fixture manifest exactly.
-    assert dataset["rows"][0]["period"] == "2024-12-30"
-    for row in dataset["rows"]:
+    # Interior weeks match the manifest exactly; the clipped weeks sum to the exact calendar-year total.
+    assert dataset["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
+    for row in dataset["rows"][1:]:
         assert manifest["weekly_revenue"][row["period"]] == row["revenue"]
+    assert sum(row["revenue"] for row in dataset["rows"]) == manifest["revenue_by_year"]["2025"]
 
     await harness.turn(
         conversation_id, "Thanks - what's our biggest region?", lambda _m: ("I will check regions next.", None)
@@ -986,9 +1018,16 @@ async def test_profile_states_requested_and_covered_range_and_endpoint_lists_par
         chart,
     )
     assert profiles[0]["requested_range"] == {"start": "2025-03-05", "end": "2025-12-31"}
-    assert profiles[0]["covered_range"] == {"start": "2025-03-03", "end": "2025-12-31"}
+    assert profiles[0]["covered_range"] == {"start": "2025-03-05", "end": "2025-12-31"}
+    # T4: what the source holds overall is declared, never inferred from the query window.
+    assert profiles[0]["available_range"] == {"start": "2024-01-01", "end": "2025-12-31"}
     weekly = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
-    assert weekly["partial_periods"] == {"column": "period", "values": ["2025-12-29"]}
+    # T3: both boundary weeks are clipped to the request and flagged, the first starting before it.
+    assert weekly["partial_periods"] == {"column": "period", "values": ["2025-03-03", "2025-12-29"]}
+    first = weekly["rows"][0]
+    assert first["period"] == "2025-03-03"
+    expected_first = sales_timeseries("day", "2025-03-05", "2025-03-09", "none", False)["rows"]
+    assert first["revenue"] == sum(row["revenue"] for row in expected_first)
 
     await harness.turn(
         conversation_id,
@@ -1023,3 +1062,61 @@ async def test_last_repair_attempt_asks_for_an_explanation_and_the_turn_ends_wit
     persisted = await agent_text(conversation_id)
     assert explanation in persisted and view_tags(persisted) == []
     assert "couldn't create a valid result" not in json.dumps(response)
+
+
+async def test_view_repairs_running_out_stream_and_persist_an_explanation_not_an_error(harness):
+    """T1: the model keeps emitting an infeasible view after the last-attempt instruction (as the live run did)."""
+    conversation_id = await harness.new_conversation()
+    impossible = 'series=\'[{"key":"revenue","label":"Revenue"}]\''
+
+    def bubble(cache_id: str) -> str:
+        return (
+            f'Here is the chart:\n<bubble_chart ref="{cache_id}" label_key="orders" size_key="revenue" {impossible} />'
+        )
+
+    events = await harness.streamed_turn(
+        conversation_id,
+        "Make a bubble chart of 2025 monthly orders (x) versus revenue (y), with bubble size by revenue.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(bubble),
+        emit(bubble),
+        emit(bubble),
+    )
+    assert "This is your last attempt" in json.dumps(harness.llm.requests[-1])
+    assert not [event for event in events if event.get("type") == "error"]
+    streamed = "".join(str(event["content"]) for event in events if event.get("type") == "delta")
+    assert "I couldn't draw the requested bubble chart" in streamed
+
+    # After a reload the explanation is the persisted answer; no view tag or generic error remains.
+    persisted = await agent_text(conversation_id)
+    assert "I couldn't draw the requested bubble chart" in persisted
+    assert "size_key 'revenue' must differ from label_key and every series key" in persisted
+    assert view_tags(persisted) == []
+    messages = (await harness.client.get(f"/api/v1/conversations/{conversation_id}/messages")).json()["messages"]
+    assistant = [m for m in messages if m["role"] == "assistant"]
+    assert assistant and "I couldn't draw the requested bubble chart" in assistant[-1]["content"]
+
+
+async def test_series_of_very_different_magnitude_are_fed_back_as_separate_charts(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
+    orders = 'series=\'[{"key":"orders","label":"Orders"}]\''
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        cache_id = latest_cache_id(messages)
+        return (
+            f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />\n'
+            f'<line_chart ref="{cache_id}" label_key="period" {orders} />'
+        ), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue and orders.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {both} />'),
+        repair,
+    )
+    assert "differ by more than 50x" in feedback[0] and "separate charts" in feedback[0]
+    assert len(view_tags(await agent_text(conversation_id))) == 2

@@ -36,8 +36,10 @@ add `group_key` naming the splitting column, with exactly one series and at most
 
 **Rules**
 - Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. Series must be numeric columns.
-- A calendar total (a year, quarter or month) must bind a dataset aligned to that period, such as daily or monthly
-  grain; never week buckets that cross its boundary. Check the profile's `covered_range` against the period you name.
+- A total for a named period (a year, quarter or month) must bind a dataset whose `covered_range` is exactly that
+  period; query the tool for that range rather than reusing a wider or shifted one.
+- One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;
+  draw separate charts.
 - Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
 - Use only the attributes shown for a tag; with `ref`, never add `rows`. Never describe a layout or style the tag
   does not express.

@@ -60,6 +60,7 @@ source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and t
 | Unknown field | Use a column name exactly as it appears in the profile. |
 | Unsupported attribute | Use only the valid attributes the feedback lists. |
 | Repeated label_key value | Add `group_key` for long-format rows, or aggregate in the tool. |
+| Series differ by more than 50× | Put each measure in its own chart (one unit or scale per chart). |
 | Non-numeric series | Choose a numeric column, or move the field to `label_key` / `group_key`. |
 | Over 2,000 rows | Re-run the tool at a coarser grain or with fewer groups, then bind the new `cache_id`. |
 | Nulls in donut/heatmap/metric | Use a chart that shows gaps, or query with nulls filtered at the source. |
