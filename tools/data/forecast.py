@@ -208,6 +208,7 @@ def _forecast(
     levels: list[int],
     group_key: str | None,
     partial_periods: frozenset[str] = frozenset(),
+    currency: str | None = None,
 ) -> dict[str, Any]:
     """Forecast each group; boundary periods the source flags as partial are left out of the fit."""
     groups: dict[str | None, list[dict[str, Any]]] = {}
@@ -278,15 +279,13 @@ def _forecast(
         )
         summary = f"{names} per {group_key} ({len(models)} models), {history}; {accuracy}"
     level_text = "/".join(f"{level}%" for level in levels)
-    columns = [{"name": DATE_COLUMN, "type_family": "temporal"}]
+    columns: list[dict[str, Any]] = [{"name": DATE_COLUMN, "type_family": "temporal"}]
     if group_key:
         columns.append({"name": GROUP_COLUMN, "type_family": "string"})
-    columns += [
-        {"name": ACTUAL_COLUMN, "type_family": "numeric"},
-        {"name": FORECAST_COLUMN, "type_family": "numeric"},
-    ]
-    for level in levels:
-        columns += [{"name": name, "type_family": "numeric"} for name in band_columns(level)]
+    # The forecast is in the source column's units; carry its declared currency to every value column.
+    money = {"currency": currency} if currency else {}
+    value_names = [ACTUAL_COLUMN, FORECAST_COLUMN, *(name for level in levels for name in band_columns(level))]
+    columns += [{"name": name, "type_family": "numeric", **money} for name in value_names]
     exclusion = f"; partial periods {', '.join(excluded)} excluded" if excluded else ""
     return {
         "rows": output,
@@ -352,8 +351,17 @@ async def forecast_timeseries(
         if resolved.partial_periods is not None and resolved.partial_periods.column == date_key
         else frozenset()
     )
+    value_column = next(column for column in resolved.dataset.columns if column.name == value_key)
     return await asyncio.to_thread(
-        _forecast, resolved.dataset.rows, date_key, value_key, horizon, chosen_levels, group_key, partial
+        _forecast,
+        resolved.dataset.rows,
+        date_key,
+        value_key,
+        horizon,
+        chosen_levels,
+        group_key,
+        partial,
+        value_column.currency,
     )
 
 
@@ -362,9 +370,11 @@ def _summarize_forecast(result: dict[str, Any]) -> dict[str, Any]:
         **profile_dataset(parse_dataset(result, items_key="rows", columns_key="columns")),
         "note": result["note"],
     }
-    if not any(column["name"] == GROUP_COLUMN for column in result["columns"]):
-        summary["view_tag"] = forecast_view_tag(result["levels"])
-        summary["view_instructions"] = "Show this as-is, adjusting only title and formatting."
+    by_name = {column["name"]: column for column in result["columns"]}
+    summary["view_tag"] = forecast_view_tag(
+        result["levels"], grouped=GROUP_COLUMN in by_name, currency=by_name[FORECAST_COLUMN].get("currency")
+    )
+    summary["view_instructions"] = "Show this as-is, adjusting only title and formatting."
     return summary
 
 

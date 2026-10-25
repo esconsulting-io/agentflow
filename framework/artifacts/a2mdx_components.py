@@ -10,11 +10,11 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from babel.numbers import list_currencies
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.attachments.policy import validate_attachment_file_id
+from framework.tools.datasets import ISO_4217_CODES
 
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
@@ -675,10 +675,6 @@ def _validate_metric_aggregate(attributes: dict[str, str], data: dict[str, JsonV
         raise ValueError("Metric aggregate magnitude must remain finite")
 
 
-# ISO 4217 codes (current and historical) from the CLDR data Babel ships.
-_CURRENCY_CODES = frozenset(list_currencies())
-
-
 def _validate_value_format(name: str, attributes: dict[str, str]) -> None:
     """Charts share one value format: number, percent (ratios) or currency with an ISO 4217 code."""
     value_format = attributes.get("value_format", "number")
@@ -688,7 +684,7 @@ def _validate_value_format(name: str, attributes: dict[str, str]) -> None:
     if value_format == "currency":
         if currency is None:
             raise ValueError(f'{name} value_format="currency" requires currency, an ISO 4217 code such as USD')
-        if currency not in _CURRENCY_CODES:
+        if currency not in ISO_4217_CODES:
             raise ValueError(
                 f"{name}.currency {currency!r} is not an ISO 4217 currency code (for example USD, EUR, JPY)"
             )
@@ -827,8 +823,12 @@ def _validate_chart_series(
                     f"{name} field keys must be literal and distinct: {field_name} {field_key!r} must differ "
                     "from label_key and every series key"
                 )
-    if group_key is not None and len(series) != 1:
-        raise ValueError(f"{name}.group_key requires exactly one value series")
+    grouped_forecast = name == "LineChart" and len(series) == 2 and sorted(roles.values()) == ["actual", "forecast"]
+    if group_key is not None and len(series) != 1 and not grouped_forecast:
+        raise ValueError(
+            f"{name}.group_key requires exactly one value series"
+            + (' (or, for a forecast, exactly two with roles "actual" and "forecast")' if name == "LineChart" else "")
+        )
     if group_key is not None and group_key == size_key:
         raise ValueError(f"{name} group_key and size_key must be distinct")
     groups: set[str] = set()
@@ -842,7 +842,15 @@ def _validate_chart_series(
         row_limit = CHART_ROW_LIMIT
     records = _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit)
     if bands:
-        _validate_band_rows(name, bands, roles, records)
+        if group_key is None:
+            _validate_band_rows(name, bands, roles, records)
+        else:
+            # Band, nesting and connection rules hold within each group's own series.
+            per_group: dict[JsonValue, list[dict[str, JsonValue]]] = {}
+            for record in records:
+                per_group.setdefault(record.get(group_key), []).append(record)
+            for group_records in per_group.values():
+                _validate_band_rows(name, bands, roles, group_records)
     for row in records:
         group: str | None = None
         if group_key is not None:

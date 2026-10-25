@@ -13,11 +13,15 @@ from dataclasses import dataclass
 import math
 from typing import Any, Literal, NamedTuple, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from babel.numbers import list_currencies
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 # Must stay in lockstep with the SPA's warehouse/data-view renderers.
 ColumnTypeFamily = Literal["numeric", "string", "temporal", "boolean", "variant", "binary"]
 COLUMN_TYPE_FAMILIES: frozenset[str] = frozenset(get_args(ColumnTypeFamily))
+
+# ISO 4217 codes (current and historical) from the CLDR data Babel ships.
+ISO_4217_CODES: frozenset[str] = frozenset(list_currencies())
 
 PROFILE_SAMPLE_ROWS = 5
 PROFILE_DISTINCT_VALUES = 20
@@ -31,6 +35,16 @@ class DatasetColumn(BaseModel):
 
     name: str = Field(min_length=1, description="Row key for this column.")
     type_family: ColumnTypeFamily | None = Field(description="Canonical type family; None when unmapped.")
+    currency: str | None = Field(
+        default=None, description="ISO 4217 code the source tool declares for a monetary numeric column."
+    )
+
+    @field_validator("currency")
+    @classmethod
+    def _iso_currency(cls, value: str | None) -> str | None:
+        if value is not None and value not in ISO_4217_CODES:
+            raise ValueError(f"{value!r} is not an ISO 4217 currency code")
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,10 +102,11 @@ def parse_dataset(result: Any, *, items_key: str, columns_key: str) -> Dataset:
     for raw_column in raw_columns:
         if not isinstance(raw_column, dict) or "name" not in raw_column or "type_family" not in raw_column:
             raise DatasetContractError("Dataset columns require name and type_family")
+        declared = {"name": raw_column["name"], "type_family": raw_column["type_family"]}
+        if "currency" in raw_column:
+            declared["currency"] = raw_column["currency"]
         try:
-            columns.append(
-                DatasetColumn.model_validate({"name": raw_column["name"], "type_family": raw_column["type_family"]})
-            )
+            columns.append(DatasetColumn.model_validate(declared))
         except ValidationError as exc:
             raise DatasetContractError(f"Invalid dataset column {raw_column.get('name')!r}: {exc}") from exc
     names = [column.name for column in columns]
@@ -125,6 +140,8 @@ def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[s
         "type_family": column.type_family,
         "null_count": len(values) - len(present),
     }
+    if column.currency is not None:
+        profile["currency"] = column.currency
     if column.type_family == "numeric":
         numbers = [value for value in present if _is_number(value)]
         profile["non_numeric_count"] = len(present) - len(numbers)
@@ -210,6 +227,7 @@ __all__ = [
     "Dataset",
     "DatasetColumn",
     "DatasetContractError",
+    "ISO_4217_CODES",
     "DatasetPeriods",
     "partial_period_labels",
     "period_coverage",

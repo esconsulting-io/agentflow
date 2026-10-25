@@ -149,6 +149,11 @@ def _parse_range(start: str, end: str) -> tuple[date, date]:
     return first, last
 
 
+def _column(name: str, family: str, *, monetary: bool) -> dict[str, str]:
+    """Revenue is in US dollars; the fixture declares it so views and forecasts format it as currency."""
+    return {"name": name, "type_family": family, **({"currency": "USD"} if monetary else {})}
+
+
 def _period_bounds(day: date, grain: Grain) -> tuple[date, date]:
     """First and last calendar day of the ``grain`` period containing ``day``."""
     if grain == "week":
@@ -196,6 +201,7 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
             for period in periods
         ]
         columns = [("period", period_family), ("revenue", "numeric"), ("orders", "numeric")]
+        monetary = {"revenue"}
     elif group_by == "region":
         rows = [
             {"period": period, "region": name, "revenue": revenue[(period, r)], "orders": orders[(period, r)]}
@@ -203,11 +209,13 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
             for r, name in enumerate(REGIONS)
         ]
         columns = [("period", period_family), ("region", "string"), ("revenue", "numeric"), ("orders", "numeric")]
+        monetary = {"revenue"}
     else:
         rows = [
             {"period": period, **{name: revenue[(period, r)] for r, name in enumerate(REGIONS)}} for period in periods
         ]
         columns = [("period", period_family), *((name, "numeric") for name in REGIONS)]
+        monetary = set(REGIONS)
     if edge_cases:
         # Nulls and negatives on fixed positions; never zero-filled.
         for index, row in enumerate(rows):
@@ -224,7 +232,7 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
     ]
     return {
         "rows": rows,
-        "columns": [{"name": name, "type_family": family} for name, family in columns],
+        "columns": [_column(name, family, monetary=name in monetary) for name, family in columns],
         "grain": grain,
         "group_by": group_by,
         "start": first.isoformat(),
@@ -255,6 +263,7 @@ def sales_orders(start: str, end: str) -> dict[str, Any]:
                             "units": 1 + amount % 9,
                         }
                     )
+    monetary = {"revenue"}
     columns = [
         ("order_id", "string"),
         ("date", "temporal"),
@@ -264,7 +273,7 @@ def sales_orders(start: str, end: str) -> dict[str, Any]:
     ]
     return {
         "rows": rows,
-        "columns": [{"name": name, "type_family": family} for name, family in columns],
+        "columns": [_column(name, family, monetary=name in monetary) for name, family in columns],
         "start": first.isoformat(),
         "end": last.isoformat(),
     }

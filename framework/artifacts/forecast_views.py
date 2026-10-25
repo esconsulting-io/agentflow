@@ -41,17 +41,19 @@ def required_bands(levels: list[int]) -> list[dict[str, str]]:
     ]
 
 
-def forecast_view_tag(levels: list[int], *, cache_id: str = CACHE_ID_TOKEN) -> str:
-    """A ready-to-use line_chart tag for a forecast dataset."""
+def forecast_view_tag(levels: list[int], *, grouped: bool, currency: str | None, cache_id: str = CACHE_ID_TOKEN) -> str:
+    """A ready-to-use line_chart tag for a forecast dataset (one forecast per group when grouped)."""
     series = json.dumps(required_series(), separators=(",", ":"))
     bands = json.dumps(required_bands(levels), separators=(",", ":"))
+    group = f' group_key="{GROUP_COLUMN}"' if grouped else ""
+    money = f' value_format="currency" currency="{currency}"' if currency else ""
     return (
-        f'<line_chart ref="{cache_id}" title="Forecast" label_key="{DATE_COLUMN}" '
+        f'<line_chart ref="{cache_id}" title="Forecast" label_key="{DATE_COLUMN}"{group}{money} '
         f"series='{series}' bands='{bands}' />"
     )
 
 
-def forecast_view_issue(levels: list[int], spec: dict[str, Any]) -> str | None:
+def forecast_view_issue(levels: list[int], spec: dict[str, Any], *, grouped: bool, currency: str | None) -> str | None:
     """Why a line_chart spec over a forecast dataset does not draw it as a forecast, or None when it does."""
     raw_series = spec.get("series")
     series = raw_series if isinstance(raw_series, list) else []
@@ -60,6 +62,8 @@ def forecast_view_issue(levels: list[int], spec: dict[str, Any]) -> str | None:
     bands = raw_bands if isinstance(raw_bands, list) else []
     drawn = {(band.get("for"), band.get("lower"), band.get("upper")) for band in bands if isinstance(band, dict)}
     missing: list[str] = []
+    if grouped and spec.get("group_key") != GROUP_COLUMN:
+        missing.append(f'group_key="{GROUP_COLUMN}" so each group gets its own forecast')
     if roles.get(ACTUAL_COLUMN) != "actual":
         missing.append(f'the "{ACTUAL_COLUMN}" series with role "actual"')
     if roles.get(FORECAST_COLUMN) != "forecast":
@@ -78,7 +82,7 @@ def forecast_view_issue(levels: list[int], spec: dict[str, Any]) -> str | None:
     return (
         "This dataset is a forecast. Draw it with "
         + "; ".join(missing)
-        + f". Use exactly: {forecast_view_tag(levels, cache_id='<this cache_id>')}"
+        + f". Use exactly: {forecast_view_tag(levels, grouped=grouped, currency=currency, cache_id='<this cache_id>')}"
     )
 
 

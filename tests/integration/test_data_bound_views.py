@@ -301,7 +301,9 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         # T3: the requested range is honoured exactly; both clipped boundary weeks are flagged.
         assert profile["covered_range"] == {"start": "2025-01-01", "end": "2025-12-31"}
         assert profile["partial_periods"] == ["2024-12-30", "2025-12-29"]
-        peak = next(column for column in profile["columns"] if column["name"] == "revenue")["max_row"]
+        revenue_profile = next(column for column in profile["columns"] if column["name"] == "revenue")
+        assert revenue_profile["currency"] == "USD"
+        peak = revenue_profile["max_row"]
         tag = line_chart(latest_cache_id(messages))
         emitted.append(tag)
         return f"Weekly revenue peaked at {peak['revenue']} in the week of {peak['period']}.\n\n{tag}", None
@@ -322,9 +324,9 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
     assert dataset["total_rows"] == 53 and dataset["truncated"] is False
     assert dataset["tool_name"] == "get_sales_timeseries"
     assert dataset["columns"] == [
-        {"name": "period", "type_family": "temporal"},
-        {"name": "revenue", "type_family": "numeric"},
-        {"name": "orders", "type_family": "numeric"},
+        {"name": "period", "type_family": "temporal", "currency": None},
+        {"name": "revenue", "type_family": "numeric", "currency": "USD"},
+        {"name": "orders", "type_family": "numeric", "currency": None},
     ]
     # Interior weeks match the manifest exactly; the clipped weeks sum to the exact calendar-year total.
     assert dataset["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
@@ -1453,3 +1455,63 @@ async def test_forecast_columns_drawn_without_bands_are_fed_back_and_long_horizo
     assert "remove hi95, lo95 from series" in feedback[0]
     (tag,) = view_tags(await agent_text(conversation_id))
     assert "bands=" in tag and '"role":"forecast"' in tag
+
+
+async def test_grouped_forecast_draws_bands_per_group_with_its_declared_currency(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    tags: list[str] = []
+
+    def plain(messages):
+        cache_id = latest_cache_id(messages)
+        series = 'series=\'[{"key":"forecast","label":"Forecast"}]\''
+        return f'<line_chart ref="{cache_id}" label_key="date" group_key="group" {series} />', None
+
+    def hinted(messages):
+        feedback.extend(_feedbacks(messages))
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        assert next(c for c in summary["columns"] if c["name"] == "forecast")["currency"] == "USD"
+        tags.append(summary["view_tag"])
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue per region with intervals.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28", group_by="region"),
+        forecast_of(date_key="period", value_key="revenue", horizon=4, group_key="region"),
+        plain,
+        hinted,
+    )
+    assert "This dataset is a forecast" in feedback[0] and 'a band for "forecast" with lower "lo80"' in feedback[0]
+    assert 'group_key="group"' in tags[0] and 'value_format="currency" currency="USD"' in tags[0]
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    currencies = {column["name"]: column["currency"] for column in dataset["columns"]}
+    assert currencies["forecast"] == currencies["lo95"] == currencies["actual"] == "USD"
+    assert currencies["date"] is None and currencies["group"] is None
+
+
+async def test_ordinary_group_key_charts_keep_the_one_series_rule(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = json.dumps(
+        [
+            {"m": "Jan", "team": "A", "won": 3, "lost": 2},
+            {"m": "Jan", "team": "B", "won": 4, "lost": 1},
+            {"m": "Feb", "team": "A", "won": 5, "lost": 2},
+        ],
+        separators=(",", ":"),
+    )
+    both = json.dumps([{"key": "won", "label": "Won"}, {"key": "lost", "label": "Lost"}], separators=(",", ":"))
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "One series per grouped chart.", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot won and lost deals by team.",
+        lambda _m: (f"<line_chart rows='{rows}' label_key=\"m\" group_key=\"team\" series='{both}' />", None),
+        explain,
+    )
+    assert "group_key requires exactly one value series" in feedback[0]
