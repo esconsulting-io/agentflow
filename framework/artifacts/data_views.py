@@ -17,6 +17,7 @@ from typing import Literal
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_components import (
+    CHART_ROW_LIMIT,
     COMPONENT_ATTRIBUTES as _A2MDX_ATTRIBUTES,
     validate_component_values,
     validate_table_view,
@@ -65,7 +66,9 @@ def validate_inline_view(view: str, attribute_text: str) -> None:
         raise ValueError("rows must be a JSON array of objects")
     names = list(dict.fromkeys(key for row in rows for key in row))
     title, spec = _typed_spec(attributes)
-    validate_view_spec(view, title, spec, rows, [DatasetColumn(name=name, type_family=None) for name in names])
+    validate_view_spec(
+        view, title, spec, rows, [DatasetColumn(name=name, type_family=None) for name in names], bound_by_ref=False
+    )
 
 
 def view_attribute_names(view: str) -> frozenset[str]:
@@ -184,8 +187,14 @@ def validate_view_spec(
     spec: dict[str, JsonValue],
     rows: list[dict[str, JsonValue]],
     columns: list[DatasetColumn],
+    *,
+    bound_by_ref: bool,
 ) -> None:
-    """Validate a view spec against its dataset with the A2MDX component contracts."""
+    """Validate a view spec against its dataset with the A2MDX component contracts.
+
+    A ref-bound line chart has no row ceiling beyond the result-cache size cap, because its renderer
+    downsamples long series; every other chart, and any inline rows, keeps ``CHART_ROW_LIMIT``.
+    """
     dataset = parse_dataset(
         {"rows": rows, "columns": [column.model_dump() for column in columns]}, items_key="rows", columns_key="columns"
     )
@@ -240,7 +249,11 @@ def validate_view_spec(
         validate_component_values(component, donut_attributes, {"rows": slices})
         return
     validate_component_values(
-        component, {**attributes, "rows": "{{/rows}}"}, {"rows": rows}, null_series_gaps=view in _NULL_GAP_CHARTS
+        component,
+        {**attributes, "rows": "{{/rows}}"},
+        {"rows": rows},
+        null_series_gaps=view in _NULL_GAP_CHARTS,
+        row_limit=None if bound_by_ref and view == "line_chart" else CHART_ROW_LIMIT,
     )
 
 

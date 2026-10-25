@@ -35,7 +35,9 @@ add `group_key` naming the splitting column, with exactly one series and at most
 `average`, `min`, `max`.
 
 **Rules**
-- Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. Series must be numeric columns.
+- Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. A `line_chart` bound by `ref` is the
+  exception: it may bind a long series directly, so aggregate it only when the question needs a coarser grain.
+  Series must be numeric columns.
 - A total for a named period (a year, quarter or month) must bind a dataset whose `covered_range` is exactly that
   period; query the tool for that range rather than reusing a wider or shifted one.
 - One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;

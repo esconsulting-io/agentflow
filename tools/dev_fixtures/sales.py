@@ -36,7 +36,7 @@ _SEED = 20261024
 _BASE = (1200, 950, 700, 1500, 1100)
 _WEEKDAY_LIFT = (0, 50, 80, 60, 120, 200, -150)
 
-Grain = Literal["day", "week", "month", "total"]
+Grain = Literal["hour", "day", "week", "month", "total"]
 GroupBy = Literal["none", "region", "region_columns"]
 TIMESERIES_TOOL_NAME = "get_sales_timeseries"
 ORDERS_TOOL_NAME = "get_sales_orders"
@@ -73,6 +73,21 @@ def _daily_orders(region_index: int, day: date) -> list[int]:
     cuts = sorted(rng.sample(range(1, revenue), count - 1))
     bounds = [0, *cuts, revenue]
     return [bounds[i + 1] - bounds[i] for i in range(count)]
+
+
+_HOURLY_SHAPE = tuple(1 + round(4 * math.sin(math.pi * max(hour - 6, 0) / 16) ** 2) for hour in range(24))
+
+
+def _split_by_hour(total: int, region_index: int, day: date) -> list[int]:
+    """Split one region-day amount into 24 deterministic hourly parts that sum to it exactly."""
+    rng = random.Random(_SEED * 13 + region_index * 100_000 + (day - FIXTURE_START).days)
+    weights = [shape * (1 + rng.random()) for shape in _HOURLY_SHAPE]
+    scale = total / sum(weights)
+    parts = [int(weight * scale) for weight in weights]
+    remainders = sorted(range(24), key=lambda hour: weights[hour] * scale - parts[hour], reverse=True)
+    for hour in remainders[: total - sum(parts)]:
+        parts[hour] += 1
+    return parts
 
 
 def _period(day: date, grain: Grain, start: date, end: date) -> str:
@@ -116,6 +131,16 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
     periods: list[str] = []
     for day in _days():
         if not first <= day <= last:
+            continue
+        if grain == "hour":
+            hours = [f"{day.isoformat()}T{hour:02d}:00" for hour in range(24)]
+            periods.extend(hours)
+            for region_index in range(len(REGIONS)):
+                hourly_revenue = _split_by_hour(_daily_revenue(region_index, day), region_index, day)
+                hourly_orders = _split_by_hour(len(_daily_orders(region_index, day)), region_index, day)
+                for hour, period in enumerate(hours):
+                    revenue[(period, region_index)] += hourly_revenue[hour]
+                    orders[(period, region_index)] += hourly_orders[hour]
             continue
         period = _period(day, grain, first, last)
         if not periods or periods[-1] != period:
@@ -208,6 +233,15 @@ def sales_orders(start: str, end: str) -> dict[str, Any]:
     }
 
 
+def _hourly_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    top = max(rows, key=lambda row: row["revenue"])
+    return {
+        "row_count": len(rows),
+        "total_revenue": sum(row["revenue"] for row in rows),
+        "peak_hour": {"period": top["period"], "revenue": top["revenue"]},
+    }
+
+
 def sales_fixture_manifest() -> dict[str, Any]:
     """Exact expected answers for live verification, computed from the same generator."""
     full = (FIXTURE_START.isoformat(), FIXTURE_END.isoformat())
@@ -237,9 +271,11 @@ def sales_fixture_manifest() -> dict[str, Any]:
         "peak_week": peak(weekly),
         "peak_month": peak(monthly),
         "weekly_partial_periods": sales_timeseries("week", *full, "none", False)["partial_periods"],
+        "hourly_2025_q1": _hourly_summary(sales_timeseries("hour", "2025-01-01", "2025-03-31", "none", False)["rows"]),
         "row_counts": {
             "day": len(daily),
             "day_by_region": len(daily) * len(REGIONS),
+            "hour": len(daily) * 24,
             "week": len(weekly),
             "month": len(monthly),
             "orders": len(orders),
@@ -261,7 +297,7 @@ async def get_sales_timeseries(
     either end are clipped to it and listed in partial_periods.
 
     Args:
-        grain: Time bucket: day, week (labelled by its Monday), month (YYYY-MM), or total.
+        grain: Time bucket: hour (YYYY-MM-DDTHH:00), day, week (labelled by its Monday), month (YYYY-MM), or total.
         start: First date to include, YYYY-MM-DD.
         end: Last date to include, YYYY-MM-DD.
         group_by: none for all regions combined; region for one row per period and region; region_columns
