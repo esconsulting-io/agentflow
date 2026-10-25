@@ -353,7 +353,7 @@ async def _load_editor_state(agent_id: str, *, parent_id: str | None = None) -> 
         role=_role(agent),
         rows=validate_prompt_block_rows([prompt_block_data_to_dict(row, include_body=True) for row in rows]),
     )
-    blocks_response = _prompt_blocks_response(catalog)
+    blocks_response = _prompt_blocks_response(catalog, agent_name=agent.name)
     return PromptEditorStateResponse(
         catalog=blocks_response,
         configuration=await _configuration_response(
