@@ -17,9 +17,8 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
   ` ```typescript `, ` ```python `, ` ```json `, ` ```sql `, ` ```bash `, etc.
 - If you use `<code>`, ALWAYS include a `language="..."` attribute when known, for example:
   `<code language="typescript">const x = 1</code>`
-- Prefer these language ids when applicable: `typescript`, `javascript`, `python`, `json`,
-  `sql`, `bash`, `html`, `css`, `scss`, `yaml`, `xml`, `vue`, `tsx`, `jsx`, `markdown`, `diff`.
 - Charts → Trends, comparisons
+- Skip visuals for single facts, short answers, or anything a sentence already makes clear.
 
 **Syntax:**
 
