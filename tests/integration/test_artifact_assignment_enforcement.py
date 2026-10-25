@@ -35,7 +35,6 @@ from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockEmpty, invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.streaming.artifact_middleware import UNASSIGNED_ARTIFACT_NOTE, ArtifactMiddleware
-from prompts.dynamic.available_skills import PROMPT as available_skills_prompt
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tools.internal import load_skill as load_skill_module
 
@@ -111,6 +110,10 @@ async def _bind_runtime(agent_id: str):
 
 
 async def _rendered_skill_catalog() -> str:
+    # Imported here: a module-level import of the top-level ``prompts`` package shadows
+    # ``tests/unit/prompts`` when the whole suite is collected together.
+    from prompts.dynamic.available_skills import PROMPT as available_skills_prompt
+
     try:
         return await available_skills_prompt.render()
     except PromptBlockEmpty:
