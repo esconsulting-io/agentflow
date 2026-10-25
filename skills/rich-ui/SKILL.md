@@ -28,8 +28,8 @@ source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and t
 `<donut_chart ref="cr_…" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' />`
 `<scatter_chart ref="cr_…" label_key="deals" group_key="region" y_scale="log" series='[{"key":"revenue","label":"Revenue"}]' />`
 
-- `value_format` (`number` | `percent`; percent takes ratios, 0.25 = 25%) applies only to scatter, bubble and heatmap.
-  No chart takes `format` or `currency`.
+- `value_format` (`number` | `percent` | `currency`) works on every chart; percent takes ratios (0.25 = 25%) and
+  `currency` needs `currency="USD"` (an ISO 4217 code). Charts never take `format`.
 - Log axes need strictly positive values. Never invent observations to align groups.
 - Null series values are gaps in line, bar, scatter and bubble charts and are rejected in donut, heatmap and metric.
   Labels, group values and bubble sizes are never null.

@@ -1204,3 +1204,52 @@ async def test_inline_rows_over_the_chart_limit_are_rejected(harness):
     assert "cannot contain more than 2000 rows" in feedback[0]
     (tag,) = re.findall(r"<line_chart rows=[^>]*/>", await agent_text(conversation_id))
     assert '"label":"a"' in tag
+
+
+async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    tags: list[str] = []
+
+    def capture(script: Script) -> Script:
+        def step(messages):
+            feedback.append(_feedbacks(messages)[-1])
+            return script(messages)
+
+        return step
+
+    def accepted(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" currency="USD" '
+                f"{SERIES_REVENUE} />",
+                f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="JPY" '
+                f"{SERIES_REVENUE} />",
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue in dollars.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" {SERIES_REVENUE} />'
+            )
+        ),
+        capture(
+            emit(
+                lambda cache_id: (
+                    f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="XYZ" '
+                    f"{SERIES_REVENUE} />"
+                )
+            )
+        ),
+        accepted,
+    )
+    assert 'value_format="currency" requires currency' in feedback[0]
+    assert "'XYZ' is not an ISO 4217 currency code" in feedback[1]
+    assert view_tags(await agent_text(conversation_id)) == tags

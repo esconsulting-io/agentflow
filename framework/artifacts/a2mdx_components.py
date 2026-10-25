@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from babel.numbers import list_currencies
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_diagram import DiagramGraph
@@ -36,8 +37,19 @@ _ATTRIBUTES: dict[str, set[str]] = {
     "Table": {"id", "columns", "rows", "row_key", "caption", "sortable", "searchable"},
     "Link": {"id", "label", "href"},
     "Accordion": {"id", "title", "open"},
-    "BarChart": {"id", "title", "rows", "series", "label_key", "stacked", "group_key", "horizontal"},
-    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key"},
+    "BarChart": {
+        "id",
+        "title",
+        "rows",
+        "series",
+        "label_key",
+        "stacked",
+        "group_key",
+        "horizontal",
+        "value_format",
+        "currency",
+    },
+    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key", "value_format", "currency"},
     "ScatterChart": {
         "id",
         "title",
@@ -50,6 +62,7 @@ _ATTRIBUTES: dict[str, set[str]] = {
         "x_label",
         "y_label",
         "value_format",
+        "currency",
     },
     "BubbleChart": {
         "id",
@@ -64,9 +77,10 @@ _ATTRIBUTES: dict[str, set[str]] = {
         "x_label",
         "y_label",
         "value_format",
+        "currency",
     },
-    "HeatmapChart": {"id", "title", "rows", "series", "label_key", "show_values", "value_format"},
-    "DonutChart": {"id", "title", "rows"},
+    "HeatmapChart": {"id", "title", "rows", "series", "label_key", "show_values", "value_format", "currency"},
+    "DonutChart": {"id", "title", "rows", "value_format", "currency"},
     "Threshold": {"id", "label", "rows", "min", "max", "step", "initial", "format", "currency"},
     "Tabs": {"id", "label", "initial"},
     "Tab": {"id", "title"},
@@ -661,6 +675,27 @@ def _validate_metric_aggregate(attributes: dict[str, str], data: dict[str, JsonV
         raise ValueError("Metric aggregate magnitude must remain finite")
 
 
+# ISO 4217 codes (current and historical) from the CLDR data Babel ships.
+_CURRENCY_CODES = frozenset(list_currencies())
+
+
+def _validate_value_format(name: str, attributes: dict[str, str]) -> None:
+    """Charts share one value format: number, percent (ratios) or currency with an ISO 4217 code."""
+    value_format = attributes.get("value_format", "number")
+    if value_format not in {"number", "percent", "currency"}:
+        raise ValueError(f"{name}.value_format must be number, percent, or currency")
+    currency = attributes.get("currency")
+    if value_format == "currency":
+        if currency is None:
+            raise ValueError(f'{name} value_format="currency" requires currency, an ISO 4217 code such as USD')
+        if currency not in _CURRENCY_CODES:
+            raise ValueError(
+                f"{name}.currency {currency!r} is not an ISO 4217 currency code (for example USD, EUR, JPY)"
+            )
+    elif currency is not None:
+        raise ValueError(f'{name}.currency is only allowed with value_format="currency"')
+
+
 def _validate_chart_series(
     name: str,
     attributes: dict[str, str],
@@ -687,8 +722,7 @@ def _validate_chart_series(
         keys.add(key)
         labels.add(label)
     numeric_x = name in {"ScatterChart", "BubbleChart"}
-    if attributes.get("value_format", "number") not in {"number", "percent"}:
-        raise ValueError(f"{name}.value_format must be number or percent")
+    _validate_value_format(name, attributes)
     for axis in ("x", "y"):
         if attributes.get(f"{axis}_scale", "linear") not in {"linear", "log"}:
             raise ValueError(f"{name}.{axis}_scale must be linear or log")
@@ -987,6 +1021,7 @@ def validate_component_values(
     elif name in {"BarChart", "LineChart", "DonutChart"}:
         if {"label_key", "stacked", "group_key", "horizontal"} & attributes.keys():
             raise ValueError(f"{name} label_key, stacked, group_key and horizontal require series metadata")
+        _validate_value_format(name, attributes)
         rows = _numeric_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit)
         if name == "DonutChart":
             values = [value for _, value in rows]

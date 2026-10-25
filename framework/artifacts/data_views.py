@@ -74,7 +74,7 @@ def validate_inline_view(view: str, attribute_text: str) -> None:
 def view_attribute_names(view: str) -> frozenset[str]:
     """Presentation attributes a ref-bound view accepts, besides ``ref`` and ``title``."""
     if view == "donut_chart":
-        return frozenset({"label_key", "series"})
+        return frozenset({"label_key", "series", "value_format", "currency"})
     allowed = _A2MDX_ATTRIBUTES[VIEW_COMPONENTS[view]] - {"id", "rows", "title"}
     return allowed - {"value"} if view == "metric" else allowed
 
@@ -201,10 +201,10 @@ def validate_view_spec(
     reserved = RESERVED_SPEC_KEYS & spec.keys()
     if reserved:
         raise ValueError(f"A ref-bound view takes its data only from ref; remove: {', '.join(sorted(reserved))}")
-    if view in _CHARTS and {"format", "currency"} & spec.keys():
+    if view in _CHARTS and "format" in spec:
         raise ValueError(
-            'Charts ignore format/currency; remove them. Use value_format="number" or "percent" on '
-            "scatter_chart, bubble_chart or heatmap_chart; format/currency apply only to table columns and metric."
+            'Charts take value_format="number", "percent" or "currency" (with currency="USD" or another ISO 4217 '
+            "code), not format; format applies only to table columns and metric."
         )
     valid = view_attribute_names(view)
     unknown = sorted(spec.keys() - valid)
@@ -245,7 +245,11 @@ def validate_view_spec(
         if not isinstance(label_key, str) or not isinstance(value_key, str):
             raise ValueError("A ref-bound donut_chart needs label_key and exactly one series")
         slices = [{"label": row.get(label_key), "value": row.get(value_key)} for row in rows]
-        donut_attributes = {"rows": "{{/rows}}", **({"title": title} if title is not None else {})}
+        donut_attributes = {
+            "rows": "{{/rows}}",
+            **({"title": title} if title is not None else {}),
+            **{key: attributes[key] for key in ("value_format", "currency") if key in attributes},
+        }
         validate_component_values(component, donut_attributes, {"rows": slices})
         return
     validate_component_values(

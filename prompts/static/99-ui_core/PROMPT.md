@@ -30,7 +30,8 @@ code fences, and never use raw HTML or markdown pipe tables.
 **line_chart and bar_chart**: `label_key` is the axis column (string or date values) and `series` lists 1–8 numeric
 columns (`key`, `label`). Each `label_key` value appears once; for long-format rows (one row per date and region)
 add `group_key` naming the splitting column, with exactly one series and at most 8 groups. `bar_chart` also takes
-`stacked="true"` and `horizontal="true"` (use horizontal for long category names). Table `columns` is optional
+`stacked="true"` and `horizontal="true"` (use horizontal for long category names). Any chart takes `value_format="currency"`
+with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` for ratios. Table `columns` is optional
 (`format`: `text`, `number`, `currency` with a 3-letter `currency`, or `percent`). Metric `aggregate`: `count`, `sum`,
 `average`, `min`, `max`.
 
@@ -51,7 +52,7 @@ add `group_key` naming the splitting column, with exactly one series and at most
   to pre-fill it.
 
 The forms above need nothing more. Only for `donut_chart`, `scatter_chart`, `bubble_chart`, `heatmap_chart`, log
-axes, `value_format`, table `row_key`/`sortable`, metric `tone`, `<split>`/`<carousel>` layout, or repairing quoting
+axes, table `row_key`/`sortable`, metric `tone`, `<split>`/`<carousel>` layout, or repairing quoting
 feedback: if `rich-ui` is in your available skills, load it with `load_skill("rich-ui")` first.
 
 **Code and metadata**
