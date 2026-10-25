@@ -15,6 +15,7 @@ import pytest
 
 from framework.artifacts import artifact
 from framework.artifacts.defaults import get_artifact_default, register_default
+from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database
@@ -215,3 +216,34 @@ async def test_artifact_ref_from_another_tool_or_a_type_without_sources_is_fed_b
         assert await _stream(middleware, [f"Before {tag} after"]) == ""
         assert expected in _feedback(middleware)
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
+
+
+def _report_with_chart(spec: dict[str, Any]) -> dict[str, Any]:
+    return {"title": "Pipeline", "content": "Summary\n\n```chart\n" + json.dumps(spec) + "\n```"}
+
+
+async def test_report_chart_blocks_accept_horizontal_only_on_bar_charts(conversation_id):
+    rows = [{"label": "Open", "deals": 12}, {"label": "Won", "deals": 8}]
+    series = [{"key": "deals", "label": "Deals"}]
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content=_report_with_chart({"type": "bar", "rows": rows, "series": series, "horizontal": True}),
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+    )
+    assert '"horizontal": true' in report.content["content"]
+
+    numeric = [{"x": 1, "deals": 12}, {"x": 2, "deals": 8}]
+    for spec, message in (
+        ({"type": "scatter", "rows": numeric, "series": series, "label_key": "x", "horizontal": True}, "horizontal"),
+        ({"type": "bar", "rows": rows, "series": series, "horizontal": "yes"}, "horizontal must be a boolean"),
+    ):
+        with pytest.raises(ArtifactContentValidationError) as rejected:
+            await ArtifactService.create_artifact_with_context(
+                conversation_id=conversation_id,
+                artifact_type="report",
+                content=_report_with_chart(spec),
+                created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+            )
+        assert message in rejected.value.feedback
+    assert [a.id for a in await ArtifactService.get_artifacts_by_conversation(conversation_id)] == [report.id]
