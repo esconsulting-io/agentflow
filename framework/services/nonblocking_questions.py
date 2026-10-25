@@ -149,19 +149,21 @@ async def answer_nonblocking_question(
 ) -> bool:
     """Record the single answer to a pending non-blocking question.
 
-    Returns ``False`` when no such question exists or it was already answered,
-    matching the blocking path's "not found, expired, or already processed".
-    Raises ``QuestionPermissionError`` for a responder other than the asking
-    user and ``ValueError`` for answers that do not fit the questions.
+    Resolves the request before judging the payload, in the same order as the
+    blocking path: unknown or already answered returns ``False`` ("not found,
+    expired, or already processed"), a responder other than the asking user
+    raises ``QuestionPermissionError``, and only an answerable request raises
+    ``ValueError`` for answers that do not fit its questions. The conditional
+    pending -> answered flip still decides a race between two valid answers.
     """
     record = await get_nonblocking_question(request_id)
     if record is None:
         return False
     if responder != record.user_id:
         raise QuestionPermissionError(responder, request_id)
-    normalized_answers = validate_question_answers(record.questions, answers)
     if record.status != "pending":
         return False
+    normalized_answers = validate_question_answers(record.questions, answers)
 
     part_id = question_answered_part_id(request_id)
     event = build_system_event(

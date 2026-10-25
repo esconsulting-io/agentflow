@@ -135,19 +135,21 @@ class QuestionManager:
         if request.user_id and responder != request.user_id:
             raise QuestionPermissionError(responder, request_id)
 
-        if skipped:
-            if answers:
-                raise ValueError("skipped responses must not include answers")
-            normalized_answers: dict[str, str | list[str]] = {}
-        else:
-            normalized_answers = validate_question_answers(request.questions, answers)
-
+        # Resolve the request before judging the payload: a late answer is
+        # "already processed" whether or not it would have been valid.
         if state.response_future.done():
             logger.info(
                 f"Ignoring late answer for resolved question {request_id} from {responder}",
             )
             await self._cleanup_request(state)
             return False
+
+        if skipped:
+            if answers:
+                raise ValueError("skipped responses must not include answers")
+            normalized_answers: dict[str, str | list[str]] = {}
+        else:
+            normalized_answers = validate_question_answers(request.questions, answers)
 
         response = QuestionResponse(
             request_id=request_id,

@@ -380,6 +380,17 @@ async def test_second_answer_and_wrong_user_are_rejected(chat):
     assert outbox[0]["n"] == 1
 
 
+async def test_invalid_payload_for_an_answered_question_is_already_processed(chat):
+    request_id = await _ask_directly(chat)
+    assert (await _respond(chat.user_id, request_id, {"format": "csv"})).status_code == 200
+
+    late = await _respond(chat.user_id, request_id, {"format": "docx"})
+    assert late.status_code == 404
+    assert late.json() == {"detail": "Question request not found, expired, or already processed"}
+    (row,) = await _question_rows(chat.id)
+    assert (row["status"], row["answers"]) == ("answered", {"format": "csv"})
+
+
 async def _ask_directly(chat: SimpleNamespace, *, parent_call_id: str = "root_call", interactive: bool = True) -> str:
     runtime = build_tool_runtime_context(
         call_id=f"call_{uuid4().hex[:8]}",
