@@ -1,0 +1,310 @@
+"""Forecast a cached time-series dataset with exponential smoothing (ETS / Holt-Winters).
+
+The input is a view-bindable dataset already cached in this conversation (a ``cr_…`` id). The output is a new
+declared dataset that a ``line_chart`` binds by ``ref``: an ``actual`` series, a ``forecast`` series that starts
+at the last actual row, and ``lo<level>`` / ``hi<level>`` prediction-interval columns per level. A ``note``
+describes the model and its holdout accuracy, and the dataset endpoint shows it under the chart.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+import math
+import re
+from typing import Annotated, Any, Literal
+import warnings
+
+import numpy as np
+import pandas as pd
+from pydantic import Field
+
+from framework import ToolRuntimeContext
+from framework.decorators import tool
+from framework.exceptions import ToolError
+from framework.services.dataset_service import DatasetNotDeclaredError, resolve_dataset
+from framework.tools.datasets import parse_dataset, profile_dataset
+from framework.tools.result_summarizers import register_cached_tool
+
+TOOL_NAME = "forecast_timeseries"
+MIN_HISTORY = 8
+# ETS fitting is O(n); the most recent periods carry the signal and bound request latency.
+MAX_FITTED_HISTORY = 2000
+MAX_GROUPS = 8
+
+Grain = Literal["hour", "day", "week", "month"]
+_SEASON_LENGTH: dict[str, int] = {"hour": 24, "day": 7, "week": 52, "month": 12}
+_SEASON_NAME: dict[str, str] = {"hour": "daily", "day": "weekly", "week": "yearly", "month": "yearly"}
+_MONTH_LABEL = re.compile(r"^\d{4}-\d{2}$")
+
+CacheId = Annotated[str, Field(pattern=r"^cr_[a-f0-9]{12}$", description="cache_id of the dataset to forecast.")]
+Horizon = Annotated[int, Field(ge=1, le=104, description="Number of future periods to forecast (1-104).")]
+Levels = Annotated[
+    list[Annotated[int, Field(ge=50, le=99)]],
+    Field(min_length=1, max_length=3, description="Prediction-interval levels in percent, 50-99."),
+]
+
+
+@dataclass(frozen=True, slots=True)
+class _Axis:
+    grain: Grain
+    labels: list[str]
+    month_labels: bool
+
+    def future(self, count: int) -> list[str]:
+        last = self.labels[-1]
+        if self.month_labels:
+            year, month = (int(part) for part in last.split("-"))
+            out = []
+            for _ in range(count):
+                month += 1
+                if month == 13:
+                    year, month = year + 1, 1
+                out.append(f"{year:04d}-{month:02d}")
+            return out
+        step = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(weeks=1)}[self.grain]
+        if "T" in last:
+            moment = datetime.fromisoformat(last)
+            return [(moment + step * (i + 1)).strftime("%Y-%m-%dT%H:%M") for i in range(count)]
+        day = date.fromisoformat(last)
+        return [(day + step * (i + 1)).isoformat() for i in range(count)]
+
+
+def _error(message: str, error_type: str) -> ToolError:
+    return ToolError(message, tool_name=TOOL_NAME, is_retryable=False, error_type=error_type)
+
+
+def _axis(labels: list[Any], date_key: str) -> _Axis:
+    if not all(isinstance(label, str) for label in labels):
+        raise _error(f"{date_key} must hold date strings", "ForecastInvalidDates")
+    if len(set(labels)) != len(labels):
+        raise _error(f"{date_key} values repeat; pass group_key for one series per group", "ForecastInvalidDates")
+    if all(_MONTH_LABEL.match(label) for label in labels):
+        months = [int(label[:4]) * 12 + int(label[5:7]) for label in labels]
+        if any(b - a != 1 for a, b in zip(months, months[1:], strict=False)):
+            raise _error(f"{date_key} is not regularly spaced by month", "ForecastIrregularSpacing")
+        return _Axis("month", labels, month_labels=True)
+    try:
+        moments = [datetime.fromisoformat(label) for label in labels]
+    except ValueError as exc:
+        raise _error(f"{date_key} must hold ISO dates or YYYY-MM months: {exc}", "ForecastInvalidDates") from exc
+    steps = {b - a for a, b in zip(moments, moments[1:], strict=False)}
+    grains = {timedelta(hours=1): "hour", timedelta(days=1): "day", timedelta(weeks=1): "week"}
+    if len(steps) != 1 or next(iter(steps)) not in grains:
+        raise _error(
+            f"{date_key} is not regularly spaced (found steps {sorted(str(step) for step in steps)}); forecasting "
+            "needs one hourly, daily, weekly or monthly step with no gaps",
+            "ForecastIrregularSpacing",
+        )
+    return _Axis(grains[next(iter(steps))], labels, month_labels=False)  # type: ignore[arg-type]
+
+
+def _fit(values: np.ndarray, season: int | None) -> Any:
+    from statsmodels.tsa.exponential_smoothing.ets import ETSModel
+
+    model = ETSModel(
+        pd.Series(values),
+        error="add",
+        trend="add",
+        damped_trend=True,
+        seasonal="add" if season else None,
+        seasonal_periods=season,
+    )
+    with warnings.catch_warnings():
+        # Optimiser convergence chatter is not actionable for the caller; the holdout error reports quality.
+        warnings.simplefilter("ignore")
+        return model.fit(disp=False)
+
+
+def _forecast_series(
+    values: list[float], axis: _Axis, horizon: int, levels: list[int]
+) -> tuple[list[float], dict[int, tuple[list[float], list[float]]], str, float | None, int]:
+    history = np.asarray(values[-MAX_FITTED_HISTORY:], dtype=float)
+    season_length = _SEASON_LENGTH[axis.grain]
+    season = season_length if len(history) >= 2 * season_length else None
+    fitted = _fit(history, season)
+    prediction = fitted.get_prediction(start=len(history), end=len(history) + horizon - 1)
+    mean = [float(value) for value in prediction.predicted_mean]
+    intervals: dict[int, tuple[list[float], list[float]]] = {}
+    for level in levels:
+        frame = prediction.summary_frame(alpha=1 - level / 100)
+        intervals[level] = ([float(v) for v in frame["pi_lower"]], [float(v) for v in frame["pi_upper"]])
+    holdout = max(1, min(horizon, int(0.2 * len(history))))
+    mape: float | None = None
+    if len(history) - holdout >= MIN_HISTORY:
+        train = history[:-holdout]
+        train_season = season if season and len(train) >= 2 * season else None
+        predicted = np.asarray(_fit(train, train_season).forecast(holdout), dtype=float)
+        actual = history[-holdout:]
+        nonzero = actual != 0
+        if nonzero.any():
+            mape = float(np.mean(np.abs((actual[nonzero] - predicted[nonzero]) / actual[nonzero])) * 100)
+    model = (
+        f"Holt-Winters (additive, {_SEASON_NAME[axis.grain]} seasonality)"
+        if season
+        else f"Holt's damped trend (no seasonality: fewer than 2 full {_SEASON_NAME[axis.grain]} seasons)"
+    )
+    return mean, intervals, model, mape, len(history)
+
+
+def _rows_for(
+    axis: _Axis,
+    values: list[float],
+    mean: list[float],
+    intervals: dict[int, tuple[list[float], list[float]]],
+    levels: list[int],
+    group: dict[str, str],
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    last = len(values) - 1
+    for index, (label, value) in enumerate(zip(axis.labels, values, strict=True)):
+        # The forecast and its bands start at the last actual point so the line and bands connect.
+        at_join = index == last
+        row: dict[str, Any] = {"date": label, **group, "actual": value, "forecast": value if at_join else None}
+        for level in levels:
+            row[f"lo{level}"] = value if at_join else None
+            row[f"hi{level}"] = value if at_join else None
+        rows.append(row)
+    for step, label in enumerate(axis.future(len(mean))):
+        # Cents precision; floor/ceil keep lower <= forecast <= upper and the nesting after rounding.
+        row = {"date": label, **group, "actual": None, "forecast": round(mean[step], 2)}
+        for level in levels:
+            lower, upper = intervals[level]
+            row[f"lo{level}"] = math.floor(min(lower[step], mean[step]) * 100) / 100
+            row[f"hi{level}"] = math.ceil(max(upper[step], mean[step]) * 100) / 100
+        rows.append(row)
+    return rows
+
+
+def _forecast(
+    rows: list[dict[str, Any]],
+    date_key: str,
+    value_key: str,
+    horizon: int,
+    levels: list[int],
+    group_key: str | None,
+    partial_periods: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Forecast each group; boundary periods the source flags as partial are left out of the fit."""
+    groups: dict[str | None, list[dict[str, Any]]] = {}
+    excluded = sorted({str(row.get(date_key)) for row in rows if row.get(date_key) in partial_periods})
+    for row in rows:
+        if row.get(date_key) in partial_periods:
+            continue
+        key = row.get(group_key) if group_key else None
+        if group_key is not None and not isinstance(key, str):
+            raise _error(f"{group_key} values must be strings", "ForecastInvalidGroups")
+        groups.setdefault(key, []).append(row)
+    if len(groups) > MAX_GROUPS:
+        raise _error(
+            f"{group_key} has {len(groups)} groups; forecasting supports at most {MAX_GROUPS}", "ForecastTooManyGroups"
+        )
+    output: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for group, group_rows in groups.items():
+        ordered = sorted(group_rows, key=lambda row: str(row.get(date_key)))
+        axis = _axis([row.get(date_key) for row in ordered], date_key)
+        values = [row.get(value_key) for row in ordered]
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values):
+            raise _error(
+                f"{value_key} must be a finite number on every history row (no nulls)", "ForecastInvalidValues"
+            )
+        if len(values) < MIN_HISTORY:
+            raise _error(
+                f"{len(values)} periods of history{f' for {group}' if group else ''} is too short to forecast; "
+                f"provide at least {MIN_HISTORY}",
+                "ForecastHistoryTooShort",
+            )
+        mean, intervals, model, mape, fitted = _forecast_series([float(v) for v in values], axis, horizon, levels)
+        output.extend(_rows_for(axis, values, mean, intervals, levels, {"group": group} if group else {}))
+        accuracy = f"holdout MAPE {mape:.1f}%" if mape is not None else "holdout MAPE unavailable (history too short)"
+        notes.append(f"{group + ': ' if group else ''}{model} fitted on {fitted} {axis.grain}s; {accuracy}")
+    level_text = "/".join(f"{level}%" for level in levels)
+    columns = [{"name": "date", "type_family": "temporal"}]
+    if group_key:
+        columns.append({"name": "group", "type_family": "string"})
+    columns += [{"name": "actual", "type_family": "numeric"}, {"name": "forecast", "type_family": "numeric"}]
+    for level in levels:
+        columns += [{"name": f"lo{level}", "type_family": "numeric"}, {"name": f"hi{level}", "type_family": "numeric"}]
+    exclusion = f"; partial periods {', '.join(excluded)} excluded" if excluded else ""
+    return {
+        "rows": output,
+        "columns": columns,
+        "horizon": horizon,
+        "levels": levels,
+        "note": f"{'; '.join(notes)}; {level_text} intervals{exclusion}",
+    }
+
+
+@tool(
+    name=TOOL_NAME,
+    label="Forecast Time Series",
+    description=(
+        "Forecast a cached time-series dataset (a cr_ id from this conversation) with exponential smoothing. "
+        "Returns a dataset with date, actual, forecast and lo<level>/hi<level> interval columns, ready for a "
+        "line_chart with bands. The grain is inferred from regular date spacing (hour, day, week or month)."
+    ),
+    tags=["forecast", "timeseries", "statistics", "dataset"],
+    group="Data Processing",
+    icon="presentation_chart_bar",
+    cache="always",
+)
+async def forecast_timeseries(
+    dataset: CacheId,
+    date_key: str,
+    value_key: str,
+    horizon: Horizon,
+    levels: Levels | None = None,
+    group_key: str | None = None,
+    *,
+    runtime: ToolRuntimeContext,
+) -> dict[str, Any]:
+    """Forecast one numeric column of a cached dataset over its date column.
+
+    Args:
+        dataset: cache_id (cr_...) of a dataset from this conversation.
+        date_key: Column holding the regularly spaced period labels (ISO dates/times or YYYY-MM).
+        value_key: Numeric column to forecast.
+        horizon: Number of future periods to forecast, 1-104.
+        levels: Prediction-interval levels in percent (default [80, 95]; each 50-99).
+        group_key: Optional string column splitting the rows into at most 8 series, forecast separately.
+    """
+    conversation_id = runtime.conversation.conversation_id
+    if not conversation_id:
+        raise _error("forecast_timeseries needs a conversation", "ForecastNoConversation")
+    try:
+        resolved = await resolve_dataset(conversation_id, dataset)
+    except DatasetNotDeclaredError as exc:
+        raise _error(str(exc), "ForecastDatasetNotDeclared") from exc
+    if resolved is None:
+        raise _error(f"{dataset} is not a cached dataset issued in this conversation", "ForecastDatasetNotFound")
+    names = set(resolved.dataset.column_names)
+    for key in (date_key, value_key, *([group_key] if group_key else [])):
+        if key not in names:
+            raise _error(f"Unknown column {key!r}; dataset columns are {sorted(names)}", "ForecastUnknownColumn")
+    chosen_levels = sorted(set(levels if levels is not None else [80, 95]))
+    partial = (
+        frozenset(resolved.partial_periods.values)
+        if resolved.partial_periods is not None and resolved.partial_periods.column == date_key
+        else frozenset()
+    )
+    return await asyncio.to_thread(
+        _forecast, resolved.dataset.rows, date_key, value_key, horizon, chosen_levels, group_key, partial
+    )
+
+
+def _summarize_forecast(result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **profile_dataset(parse_dataset(result, items_key="rows", columns_key="columns")),
+        "note": result["note"],
+    }
+
+
+register_cached_tool(
+    tool_name=TOOL_NAME,
+    summarizer=_summarize_forecast,
+    items_key="rows",
+    dataset_columns_key="columns",
+    dataset_note_key="note",
+)

@@ -59,6 +59,8 @@ class ResolvedDataset:
     truncated: bool
     # Period labels (in ``column``) the source tool reports as partial; None when it declares no periods.
     partial_periods: PartialPeriods | None
+    # Caption the source tool declares for views of this dataset; None when it declares none.
+    note: str | None
 
 
 async def _durable_source(conversation_id: str, cache_id: str) -> tuple[Any, str, str, datetime] | None:
@@ -98,6 +100,11 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
         if declaration.periods is not None
         else None
     )
+    note: str | None = None
+    if declaration.note_key is not None:
+        note = output.get(declaration.note_key) if isinstance(output, dict) else None
+        if not isinstance(note, str):
+            raise DatasetContractError(f"Dataset {declaration.note_key!r} must be a string")
     return ResolvedDataset(
         cache_id=cache_id,
         tool_name=tool_name,
@@ -106,6 +113,7 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
         dataset=parse_dataset(output, items_key=declaration.items_key, columns_key=declaration.columns_key),
         truncated=truncated,
         partial_periods=partial_periods,
+        note=note,
     )
 
 

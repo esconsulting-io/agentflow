@@ -38,7 +38,7 @@ VIEW_COMPONENTS: dict[str, str] = {
     "metric": "Metric",
 }
 BOOLEAN_SPEC_KEYS = frozenset({"stacked", "horizontal", "show_values", "sortable", "searchable"})
-JSON_SPEC_KEYS = frozenset({"series", "columns"})
+JSON_SPEC_KEYS = frozenset({"series", "columns", "bands"})
 # Data-source and identity attributes never belong in the presentation spec.
 RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
 _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
@@ -153,6 +153,11 @@ def _field_references(spec: dict[str, JsonValue]) -> list[str]:
         items = spec.get(key)
         if isinstance(items, list):
             references.extend(item["key"] for item in items if isinstance(item, dict) and "key" in item)
+    bands = spec.get("bands")
+    if isinstance(bands, list):
+        for band in bands:
+            if isinstance(band, dict):
+                references.extend(band[key] for key in ("lower", "upper") if key in band)
     return [reference for reference in references if isinstance(reference, str)]
 
 
@@ -257,7 +262,7 @@ def validate_view_spec(
         {**attributes, "rows": "{{/rows}}"},
         {"rows": rows},
         null_series_gaps=view in _NULL_GAP_CHARTS,
-        row_limit=None if bound_by_ref and view == "line_chart" else CHART_ROW_LIMIT,
+        row_limit=None if bound_by_ref and view == "line_chart" and "bands" not in spec else CHART_ROW_LIMIT,
     )
 
 
