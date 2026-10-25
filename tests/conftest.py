@@ -7,6 +7,7 @@ while eliminating duplicate setup code across the test suite.
 
 import asyncio
 import contextlib
+import gc
 import importlib.machinery
 import importlib.util
 import os
@@ -640,6 +641,21 @@ def pytest_collection_modifyitems(config, items):  # noqa: ARG001
         path_parts = Path(item_path).parts
         if "tests" in path_parts and "component" in path_parts:
             item.add_marker(pytest.mark.component)
+
+
+def pytest_collection_finish(session):  # noqa: ARG001
+    """Exclude the collection-time heap from every later full GC.
+
+    Collecting ``tests/`` imports the application and every test module, leaving
+    ~1.6M tracked objects that outlive the session. Each generation-2 collection
+    rescans all of them on the thread running the test's event loop; on 2-vCPU
+    CI runners that froze the loop for 1-2.4s, long enough to expire armed
+    asyncio timeouts (e.g. Redis' 2s connect timeout) in otherwise healthy tests.
+    Collecting once and freezing the survivors keeps later full collections
+    proportional to what tests allocate.
+    """
+    gc.collect()
+    gc.freeze()
 
 
 # Avoid overriding real aiohttp if installed; only stub when missing
