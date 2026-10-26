@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -139,6 +140,36 @@ async def test_reader_empty_filter_avoids_database_query() -> None:
 
     assert await get_active_agent_tool_assignments(db, []) == {}
     assert db.session.calls == []
+
+
+@pytest.mark.parametrize("status", ["active", "unavailable", "needs_review"])
+async def test_mcp_catalog_status_controls_hydration_and_dispatch_authority(status):
+    agent_id = str(uuid4())
+    row = _row(
+        agent_id,
+        "MainAgent",
+        "mcp_qa_lookup",
+        config={
+            "mcp": {
+                "server_id": str(uuid4()),
+                "remote_tool_name": "lookup",
+                "input_schema": {"type": "object", "properties": {}},
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "tenant_required",
+                "catalog_status": status,
+            }
+        },
+    )
+    row.tool_id = str(uuid4())
+    row.tool_contract["source"] = "mcp_server"
+    db = _Database([row])
+    snapshot = (await get_active_agent_tool_assignments(db, [agent_id]))[agent_id]
+    assert snapshot.tool_names == ((row.tool_name,) if status == "active" else ())
+    if status == "active":
+        await require_active_agent_tools(db, agent_id, [row.tool_name])
+    else:
+        with pytest.raises(AgentToolAuthorityError, match=row.tool_name):
+            await require_active_agent_tools(db, agent_id, [row.tool_name])
 
 
 @pytest.mark.asyncio

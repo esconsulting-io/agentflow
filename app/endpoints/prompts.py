@@ -26,6 +26,7 @@ from app.endpoints.shared import (
     PromptConfigurationDraft,
     PromptConfigurationRequest,
     PromptConfigurationResponse,
+    PromptEditorStateResponse,
     ProspectiveSystemPromptPreviewRequest,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
@@ -58,7 +59,7 @@ from framework.context.tool_context import (
     set_skills,
     set_tools,
 )
-from framework.database.base import ConversationRecallMatch
+from framework.database.base import ConversationRecallMatch, PromptConfigData
 from framework.database.connection import get_database
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
@@ -73,6 +74,7 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import list_knowledge_bases
 from framework.memory.auto_recall import (
@@ -101,9 +103,12 @@ from framework.prompts.context_aggregation import build_llm_input_with_context_t
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     build_registered_prompt_blocks,
+    invalidate_db_prompt_block_rows_cache,
     load_db_prompt_blocks,
+    prompt_block_data_to_dict,
     registered_prompt_block_overrides,
     runtime_db_prompt_blocks,
+    validate_prompt_block_rows,
 )
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.resource_catalogs import (
@@ -124,6 +129,12 @@ from framework.prompts.user_templates import (
 )
 from framework.registry import tool_registry
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_catalog_service import (
+    AgentCatalogEntry,
+    agent_metadata_read_session,
+    get_active_agent_catalog_entry,
+    get_active_sub_agent_catalog_entry,
+)
 from framework.services.agent_resource_tool_requirements import expand_required_tool_ids
 from framework.services.prompt_config_service import (
     PromptConfigReadTimeout,
@@ -213,7 +224,7 @@ async def _load_prompt_block_overrides(agent_name: str, agent_id: str) -> dict[s
     return registered_prompt_block_overrides(await _load_prompt_block_rows(agent_name, agent_id))
 
 
-def _role(agent: Agent) -> str | None:
+def _role(agent: Agent | AgentCatalogEntry) -> str | None:
     return validate_agent_execution_role(agent.role)
 
 
@@ -281,7 +292,19 @@ async def _load_config(
     prompt_config_service = await get_prompt_config_service()
     saved_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
     catalog = await _prompt_catalog(agent_name, config_key, role=role)
-    catalog_revision = prompt_catalog_revision(catalog)
+    return await _configuration_response(
+        saved_row, catalog, agent_name, catalog_revision=prompt_catalog_revision(catalog)
+    )
+
+
+async def _configuration_response(
+    saved_row: PromptConfigData | None,
+    catalog: list[PromptBlockCatalogItem],
+    agent_name: str,
+    *,
+    catalog_revision: str,
+) -> PromptConfigurationResponse:
+    prompt_config_service = await get_prompt_config_service()
     if saved_row is None:
         raise HTTPException(
             status_code=409,
@@ -310,6 +333,32 @@ async def _load_config(
         configuration_source=reconciled["configuration_source"],
         revision=reconciled["revision"],
         catalog_revision=catalog_revision,
+    )
+
+
+async def _load_editor_state(agent_id: str, *, parent_id: str | None = None) -> PromptEditorStateResponse:
+    db = await get_database()
+    async with agent_metadata_read_session(db, agent_id=agent_id) as session:
+        if parent_id is None:
+            agent = await get_active_agent_catalog_entry(agent_id, session=session)
+        else:
+            agent = await get_active_sub_agent_catalog_entry(parent_id, agent_id, session=session)
+        config_key = _resolve_agent_db_id(agent, agent_id)
+        saved_row = await db.get_prompt_config(config_key, None, session=session)
+        rows = await db.list_prompt_blocks(owner_agent_id=config_key, session=session)
+    # Both projections consume the same durable snapshot after returning the lease.
+    catalog = await _prompt_catalog(
+        agent.name,
+        config_key,
+        role=_role(agent),
+        rows=validate_prompt_block_rows([prompt_block_data_to_dict(row, include_body=True) for row in rows]),
+    )
+    blocks_response = _prompt_blocks_response(catalog)
+    return PromptEditorStateResponse(
+        catalog=blocks_response,
+        configuration=await _configuration_response(
+            saved_row, catalog, agent.name, catalog_revision=blocks_response.catalog_revision
+        ),
     )
 
 
@@ -478,6 +527,8 @@ async def _save_and_persist(
     *,
     role: Any = None,
 ) -> PromptConfigurationResponse:
+    # Catalog revisions fence writes, so a worker-local read cache is not authority.
+    await invalidate_db_prompt_block_rows_cache(current_user.tenant_name)
     catalog = await _prompt_catalog(agent_name, config_key, role=role)
     catalog_revision = prompt_catalog_revision(catalog)
     if request.expected_catalog_revision != catalog_revision:
@@ -586,13 +637,22 @@ async def _save_and_persist(
 # =============================================================================
 
 
+@router.get("/{id}/prompts/editor", response_model=PromptEditorStateResponse)
+async def get_prompt_editor_state(
+    id: str = Path(..., description="The agent ID"),
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
+):
+    """Load Prompt Builder's catalog and configuration in one consistent read."""
+    return await _load_editor_state(id)
+
+
 @router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse)
 async def get_prompt_blocks(
     id: str = Path(..., description="The agent ID"),
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get available prompt blocks for an agent."""
-    agent = await get_agent_by_id(id)
+    agent = await get_active_agent_catalog_entry(id)
     config_key = _resolve_agent_db_id(agent, id)
     blocks = await _prompt_catalog(agent.name, config_key, role=_role(agent))
     return _prompt_blocks_response(blocks)
@@ -617,7 +677,7 @@ async def get_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get current prompt configuration for an agent."""
-    agent = await get_agent_by_id(id)
+    agent = await get_active_agent_catalog_entry(id)
     config_key = _resolve_agent_db_id(agent, id)
     return await _load_config(config_key, agent.name, role=_role(agent))
 
@@ -629,7 +689,7 @@ async def save_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Save prompt configuration for an agent."""
-    agent = await get_agent_by_id(id)
+    agent = await get_active_agent_catalog_entry(id)
     config_key = _resolve_agent_db_id(agent, id)
     return await _save_and_persist(config_key, agent.name, request, current_user, role=_role(agent))
 
@@ -641,7 +701,7 @@ async def reset_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Reset agent prompt configuration to defaults."""
-    agent = await get_agent_by_id(id)
+    agent = await get_active_agent_catalog_entry(id)
     config_key = _resolve_agent_db_id(agent, id)
     try:
         await _reset_config(
@@ -871,6 +931,7 @@ async def _preview_system_prompt_for_agent(
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
         set_agent_name(agent.name)
+        retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, None)
         # Bind the agent's enabled tool catalog so tool-gated blocks render
         # exactly as the live prompt does.
         set_tools(agent.resolve_selected_tool_names(None))
@@ -916,7 +977,12 @@ async def _preview_system_prompt_for_agent(
                 return ContextRefResolution([], [])
 
         async def _search_kb() -> dict[str, Any] | None:
-            if not agent.config.automatic_kb_search or not allowed_kb_ids or not request.message:
+            if (
+                retrieval_mode == "tool_calls"
+                or not agent.config.automatic_kb_search
+                or not allowed_kb_ids
+                or not request.message
+            ):
                 return None
             try:
                 search_params = resolve_agent_retrieval_options(
@@ -1145,6 +1211,7 @@ async def _preview_system_prompt_for_agent(
             session_context=request.session_context,
         )
         request_context.agent_invocation_mode = request.invocation_mode
+        request_context.retrieval_mode = retrieval_mode
         if request.memory_policy:
             request_context.set_memory_policy(request.memory_policy.model_dump())
         prompt_block_overrides = render_prompt_block_templates(
@@ -1258,7 +1325,7 @@ async def validate_prompt_config(
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Validate prompt configuration."""
-    agent = await get_agent_by_id(id)
+    agent = await get_active_agent_catalog_entry(id)
     config_key = _resolve_agent_db_id(agent, id)
     prompt_block_overrides = await _load_prompt_block_overrides(agent.name, config_key)
     return validate_prompt_configuration(
@@ -1278,7 +1345,7 @@ async def get_prompt_block_details(
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get detailed information about a specific prompt block."""
-    agent = await get_agent_by_id(id)
+    agent = await get_active_agent_catalog_entry(id)
     config_key = _resolve_agent_db_id(agent, id)
     catalog = await _prompt_catalog(agent.name, config_key, role=_role(agent))
     details = next((item for item in catalog if item.id == block_id), None)
@@ -1312,6 +1379,16 @@ async def _require_prompt_sub_agent(parent_id: str, subagent_id: str) -> Agent:
         return await get_agent_by_id(subagent_id)
 
 
+@router.get("/{id}/subagents/{subagent_id}/prompts/editor", response_model=PromptEditorStateResponse)
+async def get_subagent_prompt_editor_state(
+    id: str,
+    subagent_id: str,
+    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
+):
+    """Load a permitted sub-agent's Prompt Builder state without runtime hydration."""
+    return await _load_editor_state(subagent_id, parent_id=id)
+
+
 @router.get(
     "/{id}/subagents/{subagent_id}/prompts/blocks",
     response_model=PromptBlocksResponse,
@@ -1322,7 +1399,7 @@ async def get_subagent_prompt_blocks(
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get available prompt blocks for a sub-agent."""
-    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
+    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     blocks = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
     return _prompt_blocks_response(blocks)
@@ -1336,7 +1413,7 @@ async def get_subagent_prompt_block_details(
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get detailed information about a specific prompt block for a sub-agent."""
-    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
+    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     catalog = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
     details = next((item for item in catalog if item.id == block_id), None)
@@ -1358,7 +1435,7 @@ async def get_subagent_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get current prompt configuration for a sub-agent."""
-    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
+    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
     config_agent_id = _resolve_agent_db_id(sub_agent, subagent_id)
     return await _load_config(config_agent_id, sub_agent.name, role=_role(sub_agent))
 
@@ -1374,7 +1451,7 @@ async def save_subagent_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Save prompt configuration for a sub-agent."""
-    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
+    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     return await _save_and_persist(config_key, sub_agent.name, request, current_user, role=_role(sub_agent))
 
@@ -1390,7 +1467,7 @@ async def reset_subagent_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Reset sub-agent prompt configuration to defaults."""
-    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
+    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     try:
         await _reset_config(

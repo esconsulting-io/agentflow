@@ -105,7 +105,9 @@ def _serialize_catalog_row(
     document_count = int(row["document_count"] or 0)
     source_config = config.get("source_config") or {}
     website_cfg = source_config.get("website") or {}
-    processing_status = website_cfg.get("processing_status") if source_type == "website" else "completed"
+    processing_status = (
+        website_cfg.get("processing_status") if source_type == "website" else row["source_processing_status"]
+    )
     processing_error = website_cfg.get("processing_error")
     searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
     searchable_index_version = website_cfg.get("searchable_index_version")

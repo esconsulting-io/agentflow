@@ -61,6 +61,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     ReasoningConfig,
@@ -1077,6 +1078,8 @@ class AgentRuntimeOverrides(BaseModel):
     reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
     enable_reflection: StrictBool | None = None
     memory_policy: MemoryPolicy | None = None
+    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
+
     response_format: ResponseFormat | None = None
 
     @field_validator("response_format")
@@ -1115,6 +1118,13 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     # Hard-breaking: reject unknown fields at the API boundary.
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
+
+    @field_validator("retrieval_mode", mode="before")
+    @classmethod
+    def reject_null_retrieval_mode(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("retrieval_mode cannot be null; omit it to use the agent setting")
+        return value
 
     message: str = Field(..., max_length=MESSAGE_MAX_CHARS)
     title: str | None = Field(default=None, max_length=255)
@@ -1805,6 +1815,7 @@ class AgentConfigResponse(BaseModel):
     icon_color: str | None = None
     llm_config: dict[str, Any]
     memory_policy: MemoryPolicy
+    retrieval_mode: RetrievalMode = "both"
     additional_context: dict[str, Any] | None
     max_turns: int
     voice: str
@@ -1841,6 +1852,7 @@ class AgentConfigUpdate(BaseModel):
     icon_color: str | SkipJsonSchema[None] = None
     llm_config: dict[str, Any] | SkipJsonSchema[None] = None
     memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
+    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
     additional_context: dict[str, Any] | SkipJsonSchema[None] = None
     max_turns: int | SkipJsonSchema[None] = None
     voice: str | SkipJsonSchema[None] = None
@@ -2259,6 +2271,15 @@ class PromptBlocksResponse(BaseModel):
     available_categories: list[str]
     catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     available_inputs: list[PromptTemplateInput]
+
+
+class PromptEditorStateResponse(BaseModel):
+    """One consistent catalog and saved configuration for Prompt Builder."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    catalog: PromptBlocksResponse
+    configuration: PromptConfigurationResponse
 
 
 # =============================================================================

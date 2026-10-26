@@ -115,7 +115,7 @@ async def test_executable_run_propagates_user_id_into_context():
 
 
 def test_get_display_metadata_returns_copy():
-    probe = _UserContextProbeExecutable(name="display-metadata-probe")
+    probe = _UserContextProbeExecutable(name="display-metadata-probe", label="Display metadata probe")
 
     first = probe.get_display_metadata()
     second = probe.get_display_metadata()
@@ -127,7 +127,7 @@ def test_get_display_metadata_returns_copy():
 
     third = probe.get_display_metadata()
     assert third["show_in_timeline"] is True
-    assert third["display_name"] == "display-metadata-probe"
+    assert third["display_name"] == "Display metadata probe"
 
 
 def test_tenant_tool_state_requires_active_assignment_for_user_tools():
@@ -507,12 +507,15 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         ),
         update_agent_configuration_in_session=AsyncMock(return_value=SimpleNamespace(id="agent-1")),
         async_session_factory=lambda: _FakeSessionFactory(),
-        get_knowledge_bases=AsyncMock(return_value=[kb_id]),
-        get_skills=AsyncMock(return_value=[skill_id]),
-        get_artifacts=AsyncMock(return_value=[artifact_id]),
-        get_guardrails=AsyncMock(return_value=[]),
+        get_knowledge_bases_by_agent_ids=AsyncMock(return_value={"agent-1": [kb_id]}),
+        get_skills_by_agent_ids=AsyncMock(return_value={"agent-1": [skill_id]}),
+        get_artifacts_by_agent_ids=AsyncMock(return_value={"agent-1": [artifact_id]}),
+        get_guardrails_by_agent_ids=AsyncMock(return_value={"agent-1": []}),
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(
+        management, "exposed_artifact_assignment_ids_by_agent", AsyncMock(return_value={"agent-1": [artifact_id]})
+    )
     monkeypatch.setattr(management, "validate_tool_ids", AsyncMock(return_value=[tool_id]))
     monkeypatch.setattr(management, "validate_knowledge_base_ids", AsyncMock(return_value=[kb_id]))
     monkeypatch.setattr(management, "validate_skill_ids", AsyncMock(return_value=[skill_id]))
@@ -532,6 +535,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         config=SimpleNamespace(
             llm_config={"model": "gpt-5.4", "temperature": 0.1},
             memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
             custom_instructions=None,
             additional_context=None,
             max_turns=10,

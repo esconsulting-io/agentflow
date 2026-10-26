@@ -43,20 +43,26 @@ async def read_catalog_rows(
                 indexed.chunk_count,
                 indexed.document_count,
                 indexed.total_characters, indexed.total_words, indexed.average_chunk_size,
+                originals.processing_status AS source_processing_status,
                 CASE WHEN originals.inventory_managed THEN originals.source_count
                      ELSE indexed.document_count END AS file_count
             FROM catalog k
             LEFT JOIN LATERAL (
                 SELECT EXISTS (SELECT 1 FROM kb_source_files WHERE kb_id = k.id) AS inventory_managed,
-                       COUNT(*) FILTER (
-                           WHERE s.state <> 'removed'
-                             AND NOT (s.document_id = ANY(CAST(:denied_files AS text[])))
-                             AND NOT (k.id::text || '/' || s.document_id = ANY(CAST(:denied_files AS text[])))
-                             AND NOT (s.source_file = ANY(CAST(:denied_files AS text[])))
-                             AND (s.original_filename IS NULL
-                                  OR NOT (s.original_filename = ANY(CAST(:denied_files AS text[]))))
-                       ) AS source_count
-                FROM kb_source_files s WHERE s.kb_id = k.id
+                       COUNT(*) AS source_count,
+                       CASE WHEN BOOL_OR(s.state = 'processing') THEN 'processing'
+                            WHEN BOOL_OR(s.state IN ('uploaded', 'queued')) THEN 'queued'
+                            WHEN BOOL_OR(s.state = 'failed') THEN 'failed'
+                            ELSE 'completed' END AS processing_status
+                FROM (
+                    SELECT s.state FROM kb_source_files s
+                    WHERE s.kb_id = k.id AND s.state <> 'removed'
+                      AND NOT (s.document_id = ANY(CAST(:denied_files AS text[])))
+                      AND NOT (k.id::text || '/' || s.document_id = ANY(CAST(:denied_files AS text[])))
+                      AND NOT (s.source_file = ANY(CAST(:denied_files AS text[])))
+                      AND (s.original_filename IS NULL
+                           OR NOT (s.original_filename = ANY(CAST(:denied_files AS text[]))))
+                ) s
             ) originals ON true
             LEFT JOIN LATERAL (
                 SELECT COUNT(*) AS chunk_count, COUNT(DISTINCT d.document_id) AS document_count,

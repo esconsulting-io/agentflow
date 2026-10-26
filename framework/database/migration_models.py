@@ -31,7 +31,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -254,7 +254,12 @@ class Agent(Base):
         ),
     )
     additional_context = Column(JSON)
-    max_turns = Column(Integer, default=10, nullable=False)
+    retrieval_mode = Column(
+        String(16),
+        nullable=False,
+        server_default="both",
+    )
+    max_turns = Column(Integer, default=DEFAULT_MAX_TURNS, nullable=False, server_default=str(DEFAULT_MAX_TURNS))
     voice = Column(String(50), default="default", nullable=False)
     style = Column(String(50), default="default", nullable=False)
     verbosity = Column(String(50), default="medium", nullable=False)
@@ -276,6 +281,7 @@ class Agent(Base):
 
     # Indexes
     __table_args__ = (
+        CheckConstraint("retrieval_mode IN ('automatic', 'tool_calls', 'both')", name="ck_agents_retrieval_mode"),
         Index("idx_agents_name", "name"),
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),

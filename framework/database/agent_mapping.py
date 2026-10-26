@@ -20,6 +20,7 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         sub_agent_count=db_agent.sub_agent_count,
         llm_config=db_agent.llm_config,
         memory_policy=db_agent.memory_policy,
+        retrieval_mode=db_agent.retrieval_mode,
         additional_context=db_agent.additional_context,
         max_turns=db_agent.max_turns,
         voice=getattr(db_agent, "voice", None) or DEFAULT_VOICE,

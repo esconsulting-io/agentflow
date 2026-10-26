@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import uuid
@@ -193,3 +193,221 @@ async def test_latency_stages_returns_typed_empty_response_for_every_range(
 
             assert response.status_code == 200
             assert response.json() == {"range": range_, "since": since, "stages": []}
+
+
+@pytest.mark.asyncio
+async def test_latency_stage_polls_share_metrics_gate_and_return_connections_after_lock_wait(
+    authed_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from framework.database.base import DatabaseConfig
+    from framework.database.postgresql import PostgreSQLDatabase
+
+    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=os.environ["DATABASE_URL"]))
+    await db.initialize()
+    assert db.engine is not None
+
+    async def local_database():
+        return db
+
+    monkeypatch.setattr(usage_endpoint, "get_database", local_database)
+    # The gate shared across requests is opt-in (USAGE_METRICS_SHARED_GATE).
+    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    held: set[int] = set()
+    peak = 0
+    occupied = asyncio.Event()
+    stage_queries = 0
+
+    def checkout(_connection, record, _proxy):
+        nonlocal peak
+        held.add(id(record))
+        peak = max(peak, len(held))
+        if len(held) == 4:
+            occupied.set()
+
+    def checkin(_connection, record):
+        held.discard(id(record))
+
+    def execute(_conn, _cursor, statement, _params, _context, _many):
+        nonlocal stage_queries
+        if "WITH stage_rows" in statement:
+            stage_queries += 1
+
+    tasks = []
+    try:
+        await _insert_execution_metric(timestamp=datetime.now(timezone.utc) - timedelta(days=20), duration_ms=42)
+        async with db.async_session_factory() as blocker:
+            await blocker.execute(sa.text("LOCK TABLE execution_metrics IN ACCESS EXCLUSIVE MODE"))
+            sa.event.listen(db.engine.sync_engine, "checkout", checkout)
+            sa.event.listen(db.engine.sync_engine, "checkin", checkin)
+            sa.event.listen(db.engine.sync_engine, "before_cursor_execute", execute)
+            # Include the actual /metrics helper's workers in the same load;
+            # a separate stage-only semaphore would permit eight leases.
+            tasks = [
+                asyncio.create_task(
+                    usage_endpoint._execute_usage_metric_query_batch(
+                        db, [("metrics", sa.text("SELECT count(*) FROM execution_metrics"), {}, "one")]
+                    )
+                )
+                for _ in range(4)
+            ]
+            tasks += [
+                asyncio.create_task(authed_client.get("/api/v1/admin/usage/latency-stages", params={"range": range_}))
+                for range_ in ["7d"] * 4 + ["all"] * 4
+            ]
+            await asyncio.wait_for(occupied.wait(), 5)
+            await blocker.rollback()
+            results = await asyncio.wait_for(asyncio.gather(*tasks), 10)
+            assert peak == 4
+            assert stage_queries == 2
+            assert held == set()
+            for response in results[4:8]:
+                assert response.status_code == 200
+                assert response.json()["stages"] == []
+            for response in results[8:]:
+                assert response.status_code == 200
+                assert response.json()["stages"] == [
+                    {
+                        "stage": "model",
+                        "samples": 1,
+                        "avg_duration_ms": 42.0,
+                        "p50_duration_ms": 42.0,
+                        "p95_duration_ms": 42.0,
+                    }
+                ]
+            sa.event.remove(db.engine.sync_engine, "checkout", checkout)
+            sa.event.remove(db.engine.sync_engine, "checkin", checkin)
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", execute)
+            # A completed result must not conceal subsequent writes.
+            await _insert_execution_metric(timestamp=datetime.now(timezone.utc), duration_ms=42)
+            fresh = await authed_client.get("/api/v1/admin/usage/latency-stages")
+            assert fresh.status_code == 200
+            assert fresh.json()["stages"] == [
+                {
+                    "stage": "model",
+                    "samples": 1,
+                    "avg_duration_ms": 42.0,
+                    "p50_duration_ms": 42.0,
+                    "p95_duration_ms": 42.0,
+                }
+            ]
+        assert db.engine.pool.checkedout() == 0
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for name, listener in [("checkout", checkout), ("checkin", checkin), ("before_cursor_execute", execute)]:
+            if sa.event.contains(db.engine.sync_engine, name, listener):
+                sa.event.remove(db.engine.sync_engine, name, listener)
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_latency_stages_deadline_cancels_real_postgres_lock_wait_and_returns_lease(
+    authed_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from framework.database.base import DatabaseConfig
+    from framework.database.postgresql import PostgreSQLDatabase
+
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql", connection_string=os.environ["DATABASE_URL"], pool_size=2, max_overflow=0
+        )
+    )
+    await db.initialize()
+    assert db.engine is not None
+
+    async def local_database():
+        return db
+
+    monkeypatch.setattr(usage_endpoint, "get_database", local_database)
+    # The deadline is opt-in (USAGE_METRICS_DEADLINE_SECONDS).
+    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", 0.05)
+    try:
+        async with db.async_session_factory() as blocker:
+            await blocker.execute(sa.text("LOCK TABLE execution_metrics IN ACCESS EXCLUSIVE MODE"))
+            response = await asyncio.wait_for(authed_client.get("/api/v1/admin/usage/latency-stages"), 3)
+            assert response.status_code == 504
+            assert response.json() == {"detail": "Usage reporting is taking too long. Please retry."}
+            assert response.headers["Retry-After"] == "30"
+            assert db.engine.pool.checkedout() == 1  # Only the owned blocker.
+            await blocker.rollback()
+        assert db.engine.pool.checkedout() == 0
+        async with db.async_session_factory() as session:
+            assert (await session.execute(sa.text("SELECT 42"))).scalar_one() == 42
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("callers", [1, 2])
+async def test_shared_latency_stage_read_caller_cancellation_drains_only_the_last_owner(
+    callers: int, authed_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from framework.database.base import DatabaseConfig
+    from framework.database.postgresql import PostgreSQLDatabase
+
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql", connection_string=os.environ["DATABASE_URL"], pool_size=2, max_overflow=0
+        )
+    )
+    await db.initialize()
+    assert db.engine is not None
+
+    async def local_database():
+        return db
+
+    monkeypatch.setattr(usage_endpoint, "get_database", local_database)
+    started = asyncio.Event()
+    queries = 0
+
+    def execute(_conn, _cursor, statement, _params, _context, _many):
+        nonlocal queries
+        if "WITH stage_rows" in statement:
+            queries += 1
+            started.set()
+
+    tasks = []
+    try:
+        async with db.async_session_factory() as blocker:
+            await blocker.execute(sa.text("LOCK TABLE execution_metrics IN ACCESS EXCLUSIVE MODE"))
+            sa.event.listen(db.engine.sync_engine, "before_cursor_execute", execute)
+            tasks = [
+                asyncio.create_task(authed_client.get("/api/v1/admin/usage/latency-stages")) for _ in range(callers)
+            ]
+            await asyncio.wait_for(started.wait(), 5)
+            tasks[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[0]
+            if callers == 1:
+                assert db.engine.pool.checkedout() == 1
+                assert not usage_endpoint._usage_stage_reads.get(db)
+            else:
+                assert not tasks[1].done()
+            await blocker.rollback()
+            if callers == 2:
+                response = await asyncio.wait_for(tasks[1], 5)
+                assert response.status_code == 200 and response.json()["stages"] == []
+            assert queries == 1
+        assert db.engine.pool.checkedout() == 0
+        assert not usage_endpoint._usage_stage_reads.get(db)
+        fresh = await authed_client.get("/api/v1/admin/usage/latency-stages")
+        assert fresh.status_code == 200 and fresh.json()["stages"] == []
+        assert queries == 2
+    finally:
+        for task in tasks:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if sa.event.contains(db.engine.sync_engine, "before_cursor_execute", execute):
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", execute)
+        await db.close()

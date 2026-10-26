@@ -23,7 +23,6 @@ from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.model_registry import ReasoningConfig, get_model_spec, resolve_reasoning
 from framework.models.enums import ExecutionType
-from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -168,8 +167,8 @@ class _FakeAgent:
 
 
 def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> None:
-    async def _init(*, current_user, credentials, agent_id):
-        return user_settings_fixture(), agent
+    async def _init(current_user, agent_id, timings_ms=None):
+        return agent, False
 
     async def _load_prompt_configs(_user_id):
         return {}
@@ -180,7 +179,8 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
     async def _resolve(tenant_id, model, *, allow_fallback=True, require_vision=False):
         return SimpleNamespace(model=model)
 
-    monkeypatch.setattr(execution, "_init_authenticated_request", _init)
+    monkeypatch.setattr(execution, "_load_authenticated_agent", _init)
+    monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)
     monkeypatch.setattr(execution, "_load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(execution, "resolve_tenant_model", _resolve)
@@ -207,6 +207,53 @@ async def _drain_background_warm() -> None:
     """Let the scheduled fire-and-forget warm task run to its first await/return."""
     for _ in range(5):
         await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_prewarm_bounds_backend_preparation_and_returns_capacity_on_cancel(monkeypatch):
+    agent = _FakeAgent("anthropic/claude-sonnet-4-5")
+    _patch_prewarm_dependencies(monkeypatch, agent)
+    first_wave, replacement, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started, active, peak = [], 0, 0
+
+    async def blocked_init(current_user, agent_id, timings_ms=None):
+        nonlocal active, peak
+        started.append(agent_id)
+        active += 1
+        peak = max(peak, active)
+        if len(started) == 2:
+            first_wave.set()
+        if len(started) == 3:
+            replacement.set()
+        try:
+            await release.wait()
+            raise HTTPException(status_code=400, detail="Invalid fixture configuration")
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(execution, "_load_authenticated_agent", blocked_init)
+    monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)
+    tasks = [
+        asyncio.create_task(prewarm_agent_cache(id=str(index), current_user=_fake_user(), credentials=None))
+        for index in range(5)
+    ]
+    try:
+        await asyncio.wait_for(first_wave.wait(), timeout=2)
+        assert len(started) == 2
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        await asyncio.wait_for(replacement.wait(), timeout=2)
+        release.set()
+        errors = await asyncio.gather(*tasks[1:], return_exceptions=True)
+        assert peak == 2 and active == 0
+        assert all(isinstance(error, HTTPException) and error.status_code == 400 for error in errors)
+        assert all(error.detail == "Invalid fixture configuration" for error in errors)
+    finally:
+        release.set()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -318,3 +365,28 @@ async def test_unsupported_provider_fails_loud(monkeypatch: pytest.MonkeyPatch) 
     assert exc_info.value.status_code == 400
     assert agent.llm_service.chat_kwargs == []
     assert agent.llm_service.response_kwargs == []
+
+
+async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admission(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    agent = _FakeAgent("openai/gpt-5.4-mini")
+    loader = execution._load_authenticated_agent
+    binder = execution._bind_authenticated_request_context
+    _patch_prewarm_dependencies(monkeypatch, agent)
+    monkeypatch.setattr(execution, "_load_authenticated_agent", loader)
+    monkeypatch.setattr(execution, "_bind_authenticated_request_context", binder)
+    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
+    admin = AsyncMock(return_value=True)
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", admin)
+    unused = AsyncMock(side_effect=AssertionError("Prewarm read unused user settings"))
+    monkeypatch.setattr(execution, "_load_user_settings", unused)
+    principal = authenticated_principal_fixture(user_id="warm-reader", tenant_name="tenant-x")
+    set_tenant_context("tenant-x")
+    result = await prewarm_agent_cache(id="agent-db-id", current_user=principal, credentials=None)
+    assert result["status"] in {"scheduled", "warm"}
+    admin.assert_awaited_once_with(principal)
+    unused.assert_not_awaited()
+    await _drain_background_warm()

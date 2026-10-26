@@ -91,8 +91,12 @@ class _FakeAgent:
         self.name = "TestAgent"
         self.role = ExecutionType.AGENT
         self.config = SimpleNamespace(
-            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
+
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
         self.run_kwargs: list[dict] = []
@@ -612,7 +616,10 @@ def _patch_direct_subagent_lock_dependencies(
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
-            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
 
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
@@ -1412,7 +1419,10 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
-            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
@@ -1541,7 +1551,10 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
-            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
@@ -5091,7 +5104,10 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
-            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
@@ -5156,7 +5172,10 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
-            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
@@ -5245,7 +5264,10 @@ def _patch_direct_subagent_execution_deps(
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
-            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
 
         def resolve_selected_tool_names(self, selected_tools, *, request_context=None):  # noqa: ANN001
