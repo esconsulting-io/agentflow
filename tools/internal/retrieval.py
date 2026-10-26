@@ -160,6 +160,8 @@ def _principal_can_read_record(record: KnowledgeBaseModel) -> bool:
 
 async def _list_readable_knowledge_base_records(
     requested_ids: Sequence[str] | None,
+    *,
+    agent_id: str | None = None,
 ) -> list[KnowledgeBaseModel]:
     """The KB rows the calling agent and principal may read, narrowed to ``requested_ids`` when given.
 
@@ -167,7 +169,7 @@ async def _list_readable_knowledge_base_records(
     must name its KBs through the run-scoped allowlist or ``requested_ids``.
     The run-scoped allowlist, when bound, narrows either.
     """
-    agent_id = get_agent_id()
+    agent_id = agent_id if agent_id is not None else get_agent_id()
     scoped_ids = get_knowledge_bases()
     if agent_id is None and scoped_ids is None and requested_ids is None:
         logger.warning(
@@ -203,8 +205,10 @@ def _uuid_strings(values: Sequence[str]) -> list[str]:
     return canonical
 
 
-async def _resolve_searchable_knowledge_bases(requested_ids: list[str] | None) -> _KnowledgeBaseResolution:
-    records = await _list_readable_knowledge_base_records(requested_ids)
+async def _resolve_searchable_knowledge_bases(
+    requested_ids: list[str] | None, *, agent_id: str | None = None
+) -> _KnowledgeBaseResolution:
+    records = await _list_readable_knowledge_base_records(requested_ids, agent_id=agent_id)
     knowledge_bases, load_failures = await resolve_knowledge_base_records(records)
     readable_ids = {str(record.id) for record in records}
     unresolved_ids = [kb_id for kb_id in requested_ids or [] if kb_id not in readable_ids]

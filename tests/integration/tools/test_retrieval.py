@@ -968,3 +968,22 @@ async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded)
             False,
             "Source is outside the selected readable knowledge bases.",
         )
+
+
+async def test_delegated_resolution_uses_child_assignments_and_preserves_explicit_empty_scope(seeded: Seeded) -> None:
+    from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
+
+    async with tenant_context(seeded.tenant):
+        # The ambient parent has no KB assignments. The child owns A, while B is readable but unassigned.
+        set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)
+        try:
+            context = RuntimeContext(retrieval_mode="tool_calls", knowledge_bases=[seeded.kb_a.id, seeded.kb_b.id])
+            await prepare_delegated_knowledge(seeded.agent_x, _WARRANTY_QUERY, context)
+            assert context.knowledge_bases == [seeded.kb_a.id]
+            assert context.user_prompt_prefix_blocks == []
+            empty = RuntimeContext(retrieval_mode="both", knowledge_bases=[])
+            await prepare_delegated_knowledge(seeded.agent_x, _WARRANTY_QUERY, empty)
+            assert empty.knowledge_bases == []
+            assert empty.user_prompt_prefix_blocks == []
+        finally:
+            clear_context()
