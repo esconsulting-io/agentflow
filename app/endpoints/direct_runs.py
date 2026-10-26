@@ -673,7 +673,7 @@ async def run_tool_directly(
             error_info=internal_error_info,
         )
         logger.exception("Error running tool")
-        raise HTTPException(status_code=500, detail=internal_error_info["error_message"]) from e
+        raise HTTPException(status_code=500, detail="Internal error") from e
 
 
 @router.post("/{id}/subagents/{subagent_id}/run", name="run_sub_agent")
@@ -1085,6 +1085,6 @@ async def run_sub_agent_directly(
                 error_info=internal_error_info,
                 root_call_id=lifecycle.runtime_call_id,
             )
-        raise HTTPException(status_code=500, detail=internal_error_info["error_message"]) from e
+        raise HTTPException(status_code=500, detail="Internal error") from e
     finally:
         await lifecycle.release_lock_if_unhanded()
