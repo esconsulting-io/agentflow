@@ -1059,6 +1059,7 @@ class TestResolveTenantApiKeyModuleLevel:
             "tenant-123",
             "openai/gpt-5.4-mini",
             credential_mode="byo",
+            provider_snapshot=None,
         )
 
 
