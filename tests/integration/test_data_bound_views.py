@@ -1750,8 +1750,20 @@ async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(harn
             [{"type": "event", "at": "2025-06-02", "label": "Launch", "color": "red"}],
             "Chart annotations must be one of",
         ),
+        (
+            [{"type": "event", "at": "2025-06-02T00:00:00+00:00", "label": "Launch"}],
+            "must not carry a UTC offset; the period labels have none",
+        ),
     ],
-    ids=["at_out_of_range", "from_not_before_to", "far_target", "label_too_long", "unknown_type", "extra_key"],
+    ids=[
+        "at_out_of_range",
+        "from_not_before_to",
+        "far_target",
+        "label_too_long",
+        "unknown_type",
+        "extra_key",
+        "offset_on_a_local_axis",
+    ],
 )
 async def test_invalid_annotations_are_fed_back(harness, entries, expected):
     conversation_id = await harness.new_conversation()
@@ -1773,6 +1785,27 @@ async def test_invalid_annotations_are_fed_back(harness, entries, expected):
         explain,
     )
     assert expected in feedback[0]
+
+
+async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps(
+        [{"at": f"2025-06-0{day}T00:00:00+00:00", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":")
+    )
+    marker = _annotations([{"type": "event", "at": "2025-06-03T00:00:00", "label": "Deploy"}])
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the deploy marker out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart daily revenue with the deploy marked.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"at\" {SERIES_REVENUE} {marker} />", None),
+        explain,
+    )
+    assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
 
 
 # ---------------------------------------------------------------------------
