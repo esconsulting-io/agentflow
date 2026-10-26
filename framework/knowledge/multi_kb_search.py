@@ -34,16 +34,6 @@ from framework.security.redaction import redact_text
 logger = get_logger()
 
 
-def log_retrieval_phase(phase: str, started: float, **data: object) -> None:
-    """Log one timed retrieval phase (``started`` is a ``time.monotonic()`` reading)."""
-    elapsed_ms = round((time.monotonic() - started) * 1000, 2)
-    logger.info(
-        f"[Retrieval] {phase} took {elapsed_ms}ms",
-        event="retrieval.phase",
-        data={"phase": phase, "ms": elapsed_ms, **data},
-    )
-
-
 def _get_kb_search_timeout() -> float:
     """Per-KB budget (init + search) in the multi-KB fan-out.
 
@@ -190,17 +180,13 @@ async def search_multiple_kbs(
         search_type == "keyword" or hasattr(processing_kb, "embedder")
     )
     if can_precompute_queries:
-        phase_started = time.monotonic()
         processed_query, precomputed_queries = await QueryProcessor(processing_kb).process_query(search_params)
-        log_retrieval_phase("query_processing", phase_started, query_count=len(precomputed_queries))
         precomputed_embeddings: dict[str, list[float]] | None = None
         shared_embedder = None
         if search_type != "keyword":
             shared_embedder = processing_kb.embedder
         if shared_embedder is not None and _all_kbs_share_embedder(knowledge_bases, shared_embedder):
-            phase_started = time.monotonic()
             embeddings = list(await shared_embedder.embed_queries(precomputed_queries))
-            log_retrieval_phase("query_embedding", phase_started, query_count=len(precomputed_queries))
             if len(embeddings) != len(precomputed_queries):
                 raise ValueError("Precomputed query embedding count does not match query count")
             precomputed_embeddings = {}
@@ -232,12 +218,8 @@ async def search_multiple_kbs(
 
                 async def _initialize_and_search() -> list[Document]:
                     if not kb._initialized:
-                        phase_started = time.monotonic()
                         await kb.initialize(load_source=False)
-                        log_retrieval_phase("kb_initialize", phase_started, kb_id=str(kb.id))
-                    phase_started = time.monotonic()
                     documents = await kb.search(query=query, params=search_params)
-                    log_retrieval_phase("kb_search", phase_started, kb_id=str(kb.id))
                     return documents
 
                 # ``asyncio.wait_for`` is the timeout boundary — ``kb.search``
@@ -442,9 +424,7 @@ async def _expand_final_documents(
         for doc in docs
         if doc.metadata.get("document_id")
     ]
-    phase_started = time.monotonic()
     fetched = await fetch_neighbor_chunks_across_kbs(requests)
-    log_retrieval_phase("neighbour_fetch", phase_started, kb_count=len(grouped), window_count=len(requests))
 
     expanded_documents: list[Document] = []
     for kb_id, docs in grouped.items():

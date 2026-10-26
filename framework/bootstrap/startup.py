@@ -400,10 +400,6 @@ class Application:
                 except (ImportError, RuntimeError, ValueError) as e:
                     raise RuntimeError(f"Error pre-warming tenant tool state: {e}") from e
 
-                from framework.knowledge.kb_prewarm import prewarm_knowledge_base_search
-
-                await prewarm_knowledge_base_search()
-
                 self.main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
 
                 if self.main_agent:

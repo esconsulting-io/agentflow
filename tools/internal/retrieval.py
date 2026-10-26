@@ -44,7 +44,7 @@ from framework.knowledge.kb_lookup import (
     resolve_knowledge_base_records,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import log_retrieval_phase, nest_context_chunks, search_multiple_kbs
+from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
 from framework.knowledge.scope_policy import owner_scope_from_columns, runtime_principal_can_read_owner
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
@@ -354,9 +354,7 @@ async def retrieval(
         # One budget covers KB resolution (including a cold KB load) and the search. It is sized for the
         # requested KBs up front and re-sized for the KBs actually searched once they are known.
         async with asyncio.timeout_at(budget_start + budget_seconds) as deadline:
-            phase_started = time.monotonic()
             resolution = await _resolve_searchable_knowledge_bases(requested_ids)
-            log_retrieval_phase("kb_resolution", phase_started, kb_count=len(resolution.knowledge_bases))
             available_kbs = resolution.knowledge_bases
 
             if document_scope is not None and not available_kbs and not resolution.load_failures:
