@@ -9,6 +9,7 @@ alwaysApply: true
 Agents register via `AgentFactory.register_implementation()` in `agents/__init__.py`:
 ```python
 from framework.agents.agent_factory import AgentFactory
+
 AgentFactory.register_implementation("MainAgent", MainAgent)
 ```
 
@@ -68,13 +69,14 @@ Configures SubAgent classes. **Does NOT register them** — registration is in `
 ```python
 from framework.decorators import sub_agent
 
+
 @sub_agent(
     name="ResearchAgent",
-    parents=[MAIN_AGENT_NAME],         # list[str] — parent agent(s) that can invoke me
+    parents=[MAIN_AGENT_NAME],  # list[str] — parent agent(s) that can invoke me
     description="Performs research tasks",
     enable_reflection=False,
 )
-class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
+class ResearchAgent(SubAgent):  # Must inherit SubAgent, NOT Agent
     pass
 ```
 
@@ -153,6 +155,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework import ToolRuntimeContext, tool
 # or: from framework.decorators import tool
 
+
 @tool(
     name="search_records",
     label="Search Records",
@@ -161,12 +164,11 @@ from framework import ToolRuntimeContext, tool
     group="records",
     icon="search",
     icon_type="lucide",
-    auth="service",                   # "user" | "service" | "internal" | None
-    supports_async=True,              # exposes blocking=false for worker dispatch
-    cache="threshold",                # "never" | "threshold" | "always"
+    auth="service",  # "user" | "service" | "internal" | None
+    supports_async=True,  # exposes blocking=false for worker dispatch
+    cache="threshold",  # "never" | "threshold" | "always"
 )
-async def search_records(query: str, limit: int = 10, *, runtime: ToolRuntimeContext) -> dict:
-    ...
+async def search_records(query: str, limit: int = 10, *, runtime: ToolRuntimeContext) -> dict: ...
 ```
 
 Supports bare usage (`@tool` with no args) for simple cases. Assign bundled consumers in `agents/tool_defaults.py`.
@@ -227,9 +229,9 @@ Registers a lazy async prompt-block builder that expands into the system prompt 
 ```python
 from framework.prompts.block_registry import PromptContext, prompt_block
 
+
 @prompt_block(scope="conversation", tags=["crm", "context"], ttl=1800)
-async def render(ctx: PromptContext) -> str:
-    ...
+async def render(ctx: PromptContext) -> str: ...
 ```
 - `name`: optional unique block id; during `prompts/dynamic/<name>/PROMPT.py` discovery it defaults to the folder name, and direct imports fall back to the function name
 - `agents`: `list[str] | None` — exact agent names that receive this block. Omit for all agents. On a
@@ -255,9 +257,9 @@ Resolves `@mention` refs in user messages to structured context dicts:
 ```python
 from framework.context.entity_resolvers import entity_resolver
 
+
 @entity_resolver("crm")
-async def resolve_crm_entities(refs: list[dict]) -> list[dict]:
-    ...
+async def resolve_crm_entities(refs: list[dict]) -> list[dict]: ...
 ```
 Files in `framework/context/resolvers/*.py` are auto-imported on startup. Built-in resolvers
 cover `crm` (`crm.py`), `slack` (`slack.py`), `emails` / `email_thread` (`emails.py`), and
@@ -284,7 +286,7 @@ system_kb(
     name="Playbook",
     description="Shared playbook content",
     agents=[MAIN_AGENT_NAME],
-    source_path="data/playbook.pdf",   # optional auto-ingest on first boot
+    source_path="data/playbook.pdf",  # optional auto-ingest on first boot
     icon="book",
 )
 ```
@@ -367,9 +369,9 @@ Prompt blocks live in per-folder directories under `prompts/static/` (markdown b
 # prompts/dynamic/crm_context/PROMPT.py
 from framework.prompts.block_registry import prompt_block
 
+
 @prompt_block(name="crm_context", agents=["MainAgent", "RecordsAgent"], tier="session", ttl=1800)
-async def render() -> str:
-    ...
+async def render() -> str: ...
 ```
 
 **Discovery + inclusion rules** — each block declares its own exact-name `agents=[...]` targeting or neither

@@ -216,7 +216,11 @@ class TenantProvisioner:
         tenant = validate_tenant_name(tenant)
 
         try:
-            from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+            from framework.bootstrap.tenant_bootstrap import (
+                TenantBootstrapDeferred,
+                TenantBootstrapError,
+                bootstrap_tenant,
+            )
             from framework.database.connection import get_database
 
             async with tenant_context(tenant):
@@ -226,6 +230,8 @@ class TenantProvisioner:
 
                 logger.info(f"Bootstrapping system data for tenant '{tenant}'...")
                 result = await bootstrap_tenant(db)
+                if result.deferred:
+                    raise TenantBootstrapDeferred(tenant)
 
                 logger.info(
                     f"Bootstrap result for '{tenant}': {result.agents_upserted} agents, "
@@ -246,14 +252,27 @@ class TenantProvisioner:
             logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
 
-    async def provision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
+    async def provision_s3_bucket(
+        self,
+        tenant: str,
+        *,
+        temp_object_retention_days: int | None = None,
+        create_if_missing: bool = True,
+        reconcile_bucket_hardening: bool = True,
+        configure_temp_lifecycle: bool | None = None,
+    ) -> tuple[str, bool]:
         """Provision the tenant-scoped S3 bucket used by AgentFlow file storage."""
         tenant = validate_tenant_name(tenant)
 
         from framework.services.s3_service import get_s3_service
 
         s3_service = get_s3_service(tenant)
-        bucket_created = await s3_service.ensure_bucket_provisioned()
+        bucket_created = await s3_service.ensure_bucket_provisioned(
+            temp_object_retention_days=temp_object_retention_days,
+            create_if_missing=create_if_missing,
+            reconcile_bucket_hardening=reconcile_bucket_hardening,
+            configure_temp_lifecycle=configure_temp_lifecycle,
+        )
         return s3_service.bucket_name, bucket_created
 
     async def deprovision_s3_bucket(self, tenant: str) -> tuple[str, bool]:

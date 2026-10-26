@@ -9,7 +9,7 @@ import pytest
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME, GOAL_MODE_PROMPT_BLOCK_NAME
+from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_progress_follow_up import (
@@ -166,26 +166,17 @@ async def test_run_goal_progress_follow_up_enforces_contract_when_judge_is_off(
     assert follow_up_kwargs["run_user_id"] == "auth0|editor_1"
     request_context = follow_up_kwargs["run_kwargs"]["request_context"]
     assert request_context.goal_mode_active is True
-    assert ACTIVE_GOAL_RUNTIME_BLOCK_NAME in request_context.runtime_prompt_blocks
-    assert any(
-        block.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>") for block in request_context.user_prompt_reminder_blocks
-    )
+    assert "active_goal" not in request_context.runtime_prompt_blocks
+    # The goal-mode guidance is the only prompt block a background goal turn
+    # carries, and it rides the session region of the system prefix rather than
+    # the user turn, so a rebuild of that turn cannot drop it.
+    assert list(request_context.runtime_prompt_blocks) == [GOAL_MODE_PROMPT_BLOCK_NAME]
+    assert request_context.user_prompt_reminder_blocks == []
     finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
     review_lookup.assert_not_awaited()
     evaluator.assert_not_awaited()
     assert result is terminal_snapshot
     enforce_contract.assert_awaited_once_with("goal_1", root_call_id)
-
-
-def test_goal_progress_follow_up_prompt_includes_tactful_wait_guidance() -> None:
-    prompt = goal_progress_follow_up_prompt(_snapshot())
-
-    assert "tactful timing" in prompt
-    assert "durable wait or delay" in prompt
-    assert "re-arm the durable wait" in prompt
-    assert "End this turn in a declared state" in prompt
-    assert "wait for another user message" not in prompt
-    assert "sleep" not in prompt
 
 
 def test_goal_progress_follow_up_prompt_includes_check_now_seed_note() -> None:

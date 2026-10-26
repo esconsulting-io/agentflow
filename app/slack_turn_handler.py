@@ -10,6 +10,7 @@ import httpx
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
 from config.settings import MAIN_AGENT_NAME, settings
+from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
@@ -561,6 +562,8 @@ class SlackAgentTurnHandler:
     ) -> list[str] | None:
         if not turn.file_ids:
             return None
+        if len(turn.file_ids) > MAX_ATTACHMENT_FILE_COUNT:
+            raise SlackFileIngestError(f"Slack turns support at most {MAX_ATTACHMENT_FILE_COUNT} attachments")
         resolved_agent_id = agent_id or await self._resolve_runtime_agent_id()
         attachment_ids: list[str] = []
         async with httpx.AsyncClient(timeout=30) as session:
@@ -575,13 +578,14 @@ class SlackAgentTurnHandler:
                         client=slack_client,
                         session=session,
                         bearer_token=bot_token,
-                        max_size_bytes=settings.SLACK_FILE_MAX_BYTES,
+                        max_size_bytes=MAX_ATTACHMENT_FILE_SIZE_BYTES,
                     )
                 except SlackFileIngestError:
                     raise
-                attachment_id = result.get("id") or result.get("attachment_id")
-                if isinstance(attachment_id, str) and attachment_id:
-                    attachment_ids.append(attachment_id)
+                attachment_id = result.get("file_id")
+                if not isinstance(attachment_id, str) or not attachment_id:
+                    raise SlackFileIngestError("Attachment ingestion returned no file_id")
+                attachment_ids.append(attachment_id)
         return attachment_ids or None
 
     async def _resolve_assistant_context(

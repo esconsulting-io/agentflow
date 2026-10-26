@@ -8,6 +8,7 @@ from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
     compute_effective_resource_bindings,
+    compute_effective_resource_decisions,
     merge_json_objects,
 )
 from framework.services.scoped_config_override_service import ScopedConfigOverride
@@ -92,6 +93,34 @@ def test_merge_json_objects_deep_merges_without_mutating_inputs() -> None:
     assert merged == {"theme": {"mode": "light", "density": "compact"}, "enabled": True}
     assert base == {"theme": {"mode": "light", "density": "comfortable"}, "enabled": False}
     assert override == {"theme": {"density": "compact"}, "enabled": True}
+
+
+def test_hq_knowledge_base_deny_cannot_be_resurrected_by_child_add() -> None:
+    bindings = [
+        _binding("hq", "hq-1", resource_id="kb-shared", binding_action="remove"),
+        _binding("account", "location-1", resource_id="kb-shared", binding_action="add"),
+    ]
+    leaf = ScopeRef(provider="external", scope_type="account", scope_id="location-1")
+
+    assert compute_effective_resource_bindings(bindings, leaf_scope=leaf) == ()
+    decisions = compute_effective_resource_decisions(bindings, leaf_scope=leaf)
+    assert len(decisions) == 1
+    assert decisions[0].resource_id == "kb-shared"
+    assert decisions[0].enabled is False
+    assert decisions[0].scope_type == "hq"
+
+
+def test_non_kb_resource_policy_remains_last_write_wins() -> None:
+    bindings = [
+        _binding("hq", "hq-1", resource_type="tool", binding_action="remove"),
+        _binding("account", "location-1", resource_type="tool", binding_action="add"),
+    ]
+    leaf = ScopeRef(provider="external", scope_type="account", scope_id="location-1")
+
+    assert [binding.resource_id for binding in compute_effective_resource_bindings(bindings, leaf_scope=leaf)] == [
+        "kb-1"
+    ]
+    assert compute_effective_resource_decisions(bindings, leaf_scope=leaf)[0].enabled is True
 
 
 @pytest.mark.asyncio
@@ -233,3 +262,59 @@ def test_effective_resource_bindings_apply_add_remove_and_override_in_path_order
     assert effective[0].binding_document == {"label": "Avery KB"}
     assert effective[1].source_type == "local"
     assert effective[1].binding_document == {"limits": {"top_k": 3}}
+
+
+def test_effective_resource_decisions_preserve_remove_empty_and_provenance_for_all_strategies() -> None:
+    leaf = ScopeRef(provider="external", scope_type="account", scope_id="athens")
+
+    decisions = compute_effective_resource_decisions(
+        [
+            _binding("product", "mt", resource_type="tool", resource_id="slack", binding_action="add"),
+            _binding("hq", "cousteau", resource_type="tool", resource_id="slack", binding_action="remove"),
+            _binding("product", "mt", resource_type="knowledge_base", resource_id="kb-1"),
+            _binding("hq", "cousteau", resource_type="knowledge_base", resource_id="kb-1", binding_action="remove"),
+            _binding(
+                "hq",
+                "cousteau",
+                resource_type="branding",
+                resource_id="default",
+                binding_action="override",
+                binding_document={
+                    "theme": {"accent": "blue"},
+                    "assets": {
+                        "logo_url": "https://cdn.example/hq-logo.svg",
+                        "icon_url": "https://cdn.example/hq-icon.svg",
+                    },
+                },
+            ),
+            _binding(
+                "account",
+                "athens",
+                resource_type="branding",
+                resource_id="default",
+                binding_action="override",
+                binding_document={
+                    "theme": {"density": "compact"},
+                    "assets": {"logo_url": "https://cdn.example/account-logo.svg"},
+                },
+            ),
+        ],
+        leaf_scope=leaf,
+    )
+
+    by_key = {(decision.resource_type, decision.resource_id): decision for decision in decisions}
+    assert by_key[("tool", "slack")].strategy == "enablement"
+    assert by_key[("tool", "slack")].enabled is False
+    assert by_key[("tool", "slack")].scope_type == "hq"
+    assert by_key[("knowledge_base", "kb-1")].strategy == "catalog"
+    assert by_key[("knowledge_base", "kb-1")].enabled is False
+    assert by_key[("knowledge_base", "kb-1")].binding_action == "remove"
+    assert by_key[("branding", "default")].strategy == "configuration"
+    assert by_key[("branding", "default")].binding_document == {
+        "theme": {"accent": "blue", "density": "compact"},
+        "assets": {
+            "logo_url": "https://cdn.example/account-logo.svg",
+            "icon_url": "https://cdn.example/hq-icon.svg",
+        },
+    }
+    assert by_key[("branding", "default")].source_type == "local"

@@ -49,24 +49,55 @@ class _FakePubSub:
         self.closed = True
 
 
+class _FakeScript:
+    """Stand-in for ``redis.asyncio``'s registered ``Script`` object.
+
+    The real one hashes the body once at registration and then dispatches
+    EVALSHA, falling back to EVAL only after a NOSCRIPT. Recording ``evalsha``
+    here is what pins that the script body stops travelling on every wake.
+    """
+
+    def __init__(self, redis: _FakeRedis, script: str) -> None:
+        assert "INCR" in script and "EXPIRE" in script and "PUBLISH" in script
+        self.redis = redis
+        self.script = script
+
+    async def __call__(self, *, keys: list[str], args: list[Any]) -> int:
+        self.redis.round_trips.append("evalsha")
+        assert len(keys) == 2, f"wake script expects 2 keys, got {len(keys)}"
+        counter_key, channel = keys[0], keys[1]
+        ttl = int(args[0])
+        self.redis.values[counter_key] = self.redis.values.get(counter_key, 0) + 1
+        generation = self.redis.values[counter_key]
+        self.redis.expirations[counter_key] = ttl
+        await self.redis.messages[channel].put({"channel": channel, "data": str(generation)})
+        return generation
+
+
 class _FakeRedis:
+    """Fake Redis that only speaks the commands the wake path actually uses.
+
+    The wake is one registered script: three awaited commands cost three round
+    trips per notification, roughly 25 per streamed response. ``incr`` /
+    ``expire`` / ``publish`` are deliberately absent so a regression back to
+    them fails here rather than passing quietly at three times the latency, and
+    ``eval`` is absent so a regression back to shipping the script body on every
+    wake fails here too.
+    """
+
     def __init__(self) -> None:
         self.values: dict[str, int] = {}
         self.messages: defaultdict[str, asyncio.Queue[dict[str, Any]]] = defaultdict(asyncio.Queue)
         self.pubsubs: list[_FakePubSub] = []
+        self.round_trips: list[str] = []
+        self.expirations: dict[str, int] = {}
 
     async def get(self, key: str) -> int:
+        self.round_trips.append("get")
         return self.values.get(key, 0)
 
-    async def incr(self, key: str) -> int:
-        self.values[key] = self.values.get(key, 0) + 1
-        return self.values[key]
-
-    async def expire(self, key: str, ttl: int) -> None:
-        _ = key, ttl
-
-    async def publish(self, channel: str, message: str) -> None:
-        await self.messages[channel].put({"channel": channel, "data": message})
+    def register_script(self, script: str) -> _FakeScript:
+        return _FakeScript(self, script)
 
     def pubsub(self) -> _FakePubSub:
         pubsub = _FakePubSub(self)
@@ -127,3 +158,41 @@ async def test_conversation_stream_notification_uses_explicit_tenant_scope(
 
     assert await asyncio.wait_for(wait_task, timeout=0.5) is True
     assert all(pubsub.closed for pubsub in redis.pubsubs)
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_notification_is_one_redis_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bump, TTL refresh, and publish must travel as a single Redis call.
+
+    They were three sequential awaits, and the notification is issued roughly
+    25 times per streamed response, so the wake alone cost ~75 round trips per
+    response. The generation PUBLISH carries still has to be the one INCR
+    returned, and the TTL still has to be refreshed.
+
+    That single call must be an EVALSHA dispatched through a registered
+    script, not an EVAL: the wake fires often enough that re-uploading the
+    script body every time is pure wasted bandwidth.
+    """
+    redis = _FakeRedis()
+
+    async def _redis() -> _FakeRedis:
+        return redis
+
+    monkeypatch.setattr(notifications, "get_shared_redis", _redis)
+
+    await notifications.notify_conversation_stream_changed("conv_single_trip", tenant_id="tenant_a")
+
+    assert redis.round_trips == ["evalsha"]
+
+    key = notifications._wake_key("conv_single_trip", tenant_id="tenant_a")
+    assert redis.values[notifications._redis_counter_key(key)] == 1
+    assert redis.expirations[notifications._redis_counter_key(key)] == notifications._REDIS_WAKE_TTL_SECONDS
+    published = await asyncio.wait_for(redis.messages[notifications._redis_channel(key)].get(), timeout=0.5)
+    assert published["data"] == "1"
+
+    await notifications.notify_conversation_stream_changed("conv_single_trip", tenant_id="tenant_a")
+    assert redis.round_trips == ["evalsha", "evalsha"]
+    published = await asyncio.wait_for(redis.messages[notifications._redis_channel(key)].get(), timeout=0.5)
+    assert published["data"] == "2"

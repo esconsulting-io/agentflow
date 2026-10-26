@@ -17,8 +17,14 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
-from config.settings import local_development_features_enabled
-from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled, parse_env_bool
+from framework.database.base import (
+    DB_MAX_OVERFLOW_DEFAULT,
+    DB_POOL_SIZE_DEFAULT,
+    DatabaseConfig,
+    db_pgbouncer_mode_enabled,
+    parse_env_bool,
+    parse_env_int,
+)
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
@@ -47,19 +53,6 @@ DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, OSError, SQLAlchemyError)
 _MISSING_TENANT_MESSAGE = "Tenant is required"
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _POSTGRESQL_IDENTIFIER_PREPARER = postgresql.dialect().identifier_preparer
-
-
-def _int_env(name: str, default: int, *, minimum: int) -> int:
-    raw = os.getenv(name)
-    try:
-        value = default if raw is None else int(raw)
-    except ValueError as exc:
-        logger.error(f"Invalid database pool configuration: {name} must be an integer")
-        raise ValueError(f"{name} must be an integer") from exc
-    if value < minimum:
-        logger.error(f"Invalid database pool configuration: {name} must be greater than or equal to {minimum}")
-        raise ValueError(f"{name} must be greater than or equal to {minimum}")
-    return value
 
 
 def validate_tenant_name(name: str) -> str:
@@ -189,17 +182,31 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
 
     # Connection math for multi-replica deployment:
     # Total worst-case PG connections = replicas * tenants * (pool_size + max_overflow)
-    # plus one readiness slot per process. Defaults favor slot conservation
-    # because each tenant has an independent SQLAlchemy engine/pool in every
-    # replica. Use DB_MAX_OVERFLOW only when the database's max_connections
-    # budget has been checked against tenant count and replica count.
+    # plus one readiness slot per process. Base pool slots are HELD while idle;
+    # overflow slots open for bursts and close on return, so burst capacity is
+    # deliberately carried in DB_MAX_OVERFLOW (default 10) over a small held
+    # floor (DB_POOL_SIZE default 5). The managed registry's
+    # DB_TENANT_ADMISSION_LIMIT (default 12) gates concurrent leases per tenant
+    # and MUST stay <= pool_size + max_overflow — validated when the managed
+    # registry is constructed with DB_TENANT_REGISTRY_ENABLED on — so
+    # saturation beyond the limit still fails fast with a retryable 503
+    # instead of queueing up to DB_POOL_TIMEOUT.
+    #
+    # Sizing recipe when tuning per environment: set the admission limit from
+    # demand (p95 concurrent in-flight turns for the busiest tenant x ~1.5
+    # connections per turn, plus ~30% headroom), set pool + overflow >= that
+    # limit with the growth in overflow, then check supply:
+    # replicas * warm tenants * pool_size (held) plus
+    # replicas * concurrently-bursting tenants * max_overflow (borrowed)
+    # must stay under ~80% of the server's max_connections. Past that,
+    # add pgbouncer rather than starving tenants.
     return DatabaseConfig(
         database_type="postgresql",
         connection_string=parsed.render_as_string(hide_password=False),
-        pool_size=_int_env("DB_POOL_SIZE", 5, minimum=1),
-        max_overflow=_int_env("DB_MAX_OVERFLOW", 0, minimum=0),
-        pool_timeout=_int_env("DB_POOL_TIMEOUT", 30, minimum=1),
-        pool_recycle=_int_env("DB_POOL_RECYCLE", 3600, minimum=1),
+        pool_size=parse_env_int("DB_POOL_SIZE", DB_POOL_SIZE_DEFAULT, minimum=1),
+        max_overflow=parse_env_int("DB_MAX_OVERFLOW", DB_MAX_OVERFLOW_DEFAULT, minimum=0),
+        pool_timeout=parse_env_int("DB_POOL_TIMEOUT", 30, minimum=1),
+        pool_recycle=parse_env_int("DB_POOL_RECYCLE", 3600, minimum=1),
         pool_pre_ping=parse_env_bool("DB_POOL_PRE_PING", True),
         pool_use_lifo=parse_env_bool("DB_POOL_USE_LIFO", True),
         echo=parse_env_bool("DB_ECHO", False),
@@ -254,6 +261,28 @@ async def _healthcheck_database() -> PostgreSQLDatabase:
         return _healthcheck_database_instance
 
 
+def resolved_tenant_name() -> str | None:
+    """Resolve the tenant identity exactly as ``get_database`` does.
+
+    Request contexts carry the tenant in the ContextVar; single-tenant and
+    operational entrypoints carry it in ``TENANT`` or, in any environment,
+    in the database name of ``DATABASE_URL``. Anything that must agree with
+    the storage layer about which tenant it is acting on (for example
+    tenant-namespaced cache invalidation) resolves through this one chain
+    rather than reading the ContextVar directly.
+    """
+    tenant_name = get_current_tenant() or os.getenv("TENANT")
+    if not tenant_name:
+        # Use the configured database when neither request context nor TENANT is set.
+        database_url = os.getenv("DATABASE_URL", "")
+        if database_url:
+            try:
+                tenant_name = make_url(database_url).database or None
+            except (ArgumentError, ValueError):
+                tenant_name = None
+    return tenant_name
+
+
 async def get_database() -> PostgreSQLDatabase:
     """
     Get a database instance, creating it if necessary.
@@ -268,16 +297,7 @@ async def get_database() -> PostgreSQLDatabase:
     Returns:
         Initialized database instance.
     """
-    tenant_name = get_current_tenant() or os.getenv("TENANT")
-    if not tenant_name and local_development_features_enabled():
-        # Local/dev convenience: if TENANT isn't explicitly set, default to the
-        # database name embedded in DATABASE_URL.
-        database_url = os.getenv("DATABASE_URL", "")
-        if database_url:
-            try:
-                tenant_name = make_url(database_url).database or None
-            except (ArgumentError, ValueError):
-                tenant_name = None
+    tenant_name = resolved_tenant_name()
     if not tenant_name:
         raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Set tenant via Auth0 request context or set TENANT env var.")
     tenant_name = validate_tenant_name(tenant_name)
@@ -382,7 +402,15 @@ async def _readiness_database() -> PostgreSQLDatabase:
 
 
 async def check_migrations_current() -> bool:
-    """Return whether core and every configured extension are at their exact heads."""
+    """Return whether the database satisfies every migration required by this code.
+
+    A revision known to this checkout but different from its head is behind or
+    divergent and is not ready. An unknown applied revision is a newer head
+    produced by a later deployment; accepting it keeps the previous task
+    revision available for ECS rolling-deployment rollback. Compatible
+    migrations must therefore remain backward-compatible with the immediately
+    previous application revision.
+    """
     try:
         plan = build_migration_plan()
         selects: list[str] = []
@@ -401,7 +429,43 @@ async def check_migrations_current() -> bool:
             applied_by_target: dict[int, set[str]] = {}
             for row in result.fetchall():
                 applied_by_target.setdefault(int(row.target_index), set()).add(str(row.version_num))
-        return all(applied_by_target.get(index, set()) == {target.head} for index, target in enumerate(plan.targets))
+        target_status: dict[str, str] = {}
+        current = True
+        for index, target in enumerate(plan.targets):
+            applied = applied_by_target.get(index, set())
+            if applied == {target.head}:
+                target_status[target.target_id] = "current"
+                continue
+            if len(applied) == 1 and applied.isdisjoint(target.known_revisions):
+                target_status[target.target_id] = "database_ahead"
+                continue
+            target_status[target.target_id] = "mismatch"
+            current = False
+        if not current:
+            logger.warning(
+                "Applied migration heads do not match the running code",
+                event="readiness.migrations_mismatch",
+                data={
+                    "expected": {target.target_id: target.head for target in plan.targets},
+                    "applied": {
+                        plan.targets[index].target_id: sorted(versions) for index, versions in applied_by_target.items()
+                    },
+                    "status": target_status,
+                },
+            )
+        elif any(status == "database_ahead" for status in target_status.values()):
+            logger.warning(
+                "Database migration heads are newer than the running code; readiness is preserved for rollback",
+                event="readiness.migrations_database_ahead",
+                data={
+                    "expected": {target.target_id: target.head for target in plan.targets},
+                    "applied": {
+                        plan.targets[index].target_id: sorted(versions) for index, versions in applied_by_target.items()
+                    },
+                    "status": target_status,
+                },
+            )
+        return current
     except ExtensionMigrationError as exc:
         logger.error(f"Migration readiness configuration is invalid: {exc}")
         return False

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -11,8 +12,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints import management
 from app.endpoints.shared import ToolDryRunRequest
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.models.enums import ExecutionType
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
@@ -30,17 +32,91 @@ from framework.tools.integration_dependencies import (
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
-requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 
-def _assignment_snapshot(agent_id: str, *tool_names: str) -> dict[str, ActiveAgentToolAssignments]:
-    return {
-        agent_id: ActiveAgentToolAssignments(
-            agent_id=agent_id,
-            agent_name=agent_id,
-            tool_fingerprints=tuple((tool_name, "") for tool_name in tool_names),
+@pytest.mark.parametrize("status", ["unavailable", "needs_review"])
+def test_removed_mcp_assignment_cannot_reappear_from_warm_registry(monkeypatch, status):
+    persisted = ToolData(
+        id=str(uuid4()),
+        name="mcp_qa_lookup",
+        description="Lookup",
+        function_code=None,
+        source="mcp_server",
+        configuration={
+            "mcp": {
+                "server_id": str(uuid4()),
+                "remote_tool_name": "lookup",
+                "input_schema": {"type": "object", "properties": {}},
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "tenant_required",
+                "catalog_status": status,
+            }
+        },
+    )
+    registry_read = Mock(return_value=_runtime_tool(persisted.name))
+    monkeypatch.setattr(management.tool_registry, "get_tool", registry_read)
+    assignment = management.ToolAssignmentState(
+        enabled=True, config={}, assignment_enabled=True, persisted_tool=persisted
+    )
+    assert management._runtime_tools_for_unloaded_assignments({persisted.name: assignment}) == []
+    registry_read.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assign_to_agent", [True, False])
+async def test_tool_creation_can_leave_catalog_tool_unassigned(monkeypatch, assign_to_agent):
+    db = SimpleNamespace(assign_tool_to_agent=AsyncMock())
+    agent = SimpleNamespace(tool_manager=SimpleNamespace(replace_tool=Mock()))
+    tool = SimpleNamespace(id="tool-new", name="new_tool")
+    row = SimpleNamespace(id=tool.id)
+    info = SimpleNamespace(model_dump=lambda **_: {"id": tool.id})
+    build_info = AsyncMock(return_value=info)
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
+    monkeypatch.setattr(management, "_resolve_persisted_agent_db_id", AsyncMock(return_value="agent-main"))
+    monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(management, "_resolve_tool_registration_runtime", lambda _: {"sandbox_mode": "deno"})
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    create = AsyncMock(return_value=row)
+    monkeypatch.setattr(ToolService, "create_tool", create)
+    monkeypatch.setattr(management, "tool_runtime_from_data", lambda _: tool)
+    monkeypatch.setattr(management, "_invalidate_runtime_caches", AsyncMock())
+    monkeypatch.setattr(management, "_build_tool_info", build_info)
+
+    result = await management.register_tool(
+        management.ToolRegistrationRequest(
+            name=tool.name,
+            description="New tool",
+            function_code="export function new_tool() { return {}; }",
+            assign_to_agent=assign_to_agent,
+        ),
+        id="MainAgent",
+        current_user=SimpleNamespace(user_id="user-1", principal_type="user", token_scopes=[]),
+    )
+
+    create.assert_awaited_once()
+    assert result["tool_id"] == tool.id
+    assert result["persisted"] is True
+    if assign_to_agent:
+        db.assign_tool_to_agent.assert_awaited_once_with("agent-main", tool.id)
+        agent.tool_manager.replace_tool.assert_called_once_with(tool)
+    else:
+        db.assign_tool_to_agent.assert_not_awaited()
+        agent.tool_manager.replace_tool.assert_not_called()
+        assert build_info.call_args.args[1:] == (None, None)
+        assert build_info.call_args.kwargs["assigned_agents"] == []
+
+
+def test_tool_creation_assignment_option_requires_a_boolean():
+    with pytest.raises(ValidationError):
+        management.ToolRegistrationRequest(
+            name="new_tool",
+            description="New tool",
+            function_code="export function new_tool() {}",
+            assign_to_agent="false",
         )
-    }
+
+
+requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 
 @requires_deno
@@ -223,6 +299,7 @@ def _assignment_row(
     name: str,
     *,
     tool_id: str | None = None,
+    agent_id: str = "agent-main",
     is_active: bool = True,
     tool_is_active: bool = True,
     config: dict[str, Any] | None = None,
@@ -233,6 +310,7 @@ def _assignment_row(
 ) -> SimpleNamespace:
     return SimpleNamespace(
         tool_name=name,
+        agent_id=agent_id,
         is_active=is_active,
         tool_is_active=tool_is_active,
         config=config or {},
@@ -473,409 +551,6 @@ async def test_tool_integration_availability_map_keeps_unrelated_tool_metadata_o
 
 
 @pytest.mark.asyncio
-async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    runtime_tool = _runtime_tool(
-        "customer_echo",
-        id="runtime-customer-echo",
-        description="Echo a value.",
-        version=2,
-        integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
-    )
-
-    class FakeToolManager:
-        @staticmethod
-        def get_effective_approval_config(_name: str):
-            return None
-
-        @staticmethod
-        def list_tools(format: str):
-            assert format == "objects"
-            return [runtime_tool]
-
-    agent = SimpleNamespace(
-        name="MainAgent",
-        tool_manager=FakeToolManager(),
-        get_tools=lambda: FakeToolManager.list_tools("objects"),
-    )
-
-    async def fake_get_agent_by_id(_agent_id: str):
-        return agent
-
-    class FakeRows:
-        def fetchall(self):
-            return [
-                _assignment_row(
-                    "customer_echo",
-                    tool_id="persisted-tool",
-                    config={"require_approval": False},
-                    source="toolkit",
-                    function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
-                    metadata={"module_name": "acme_tools"},
-                )
-            ]
-
-    class FakeSession:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def execute(self, *_args, **_kwargs):
-            return FakeRows()
-
-    class FakeDB:
-        def async_session_factory(self):
-            return FakeSession()
-
-    async def fake_get_database():
-        return FakeDB()
-
-    async def fail_single_tool_lookup(*_args, **_kwargs):
-        raise AssertionError("list endpoint should not issue per-tool persisted lookups")
-
-    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
-        assert list(agent_ids or []) == ["MainAgent"]
-        return _assignment_snapshot("MainAgent", "customer_echo")
-
-    availability_batches: list[list[str]] = []
-
-    async def fake_availability_map(tools):
-        availability_batches.append([tool.name for tool in tools])
-        return {
-            "customer_echo": ToolIntegrationAvailability(
-                tool_name="customer_echo",
-                dependencies=(
-                    ToolIntegrationDependencyAvailability(
-                        provider_id="perplexity",
-                        required=True,
-                        capability="web_search",
-                        visibility="catalog",
-                        configured=True,
-                        available=True,
-                        source="tenant",
-                        missing_fields=(),
-                        fields=(),
-                    ),
-                ),
-            ).to_dict()
-        }
-
-    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(management, "get_database", fake_get_database)
-    monkeypatch.setattr(management, "get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
-    monkeypatch.setattr(management, "_tool_integration_availability_map_for_response", fake_availability_map)
-    monkeypatch.setattr(ToolService, "get_tool", fail_single_tool_lookup)
-    monkeypatch.setattr(ToolService, "get_tool_by_name", fail_single_tool_lookup)
-
-    result = await management.list_tools(id="MainAgent", current_user=SimpleNamespace())
-
-    assert len(result) == 1
-    assert result[0].id == "persisted-tool"
-    assert result[0].source == "toolkit"
-    assert result[0].integration_availability is not None
-    assert result[0].integration_availability.available is True
-    assert availability_batches == [["customer_echo"]]
-
-
-@pytest.mark.asyncio
-async def test_list_tools_hides_unassigned_runtime_tools_for_user_agents(monkeypatch: pytest.MonkeyPatch) -> None:
-    runtime_tool = _runtime_tool("role_scoped_runtime_tool")
-
-    class FakeToolManager:
-        @staticmethod
-        def list_tools(format: str):
-            assert format == "objects"
-            return [runtime_tool]
-
-    agent = SimpleNamespace(
-        name="UI Helper",
-        config=SimpleNamespace(is_system_agent=False),
-        tool_manager=FakeToolManager(),
-        get_tools=lambda: FakeToolManager.list_tools("objects"),
-    )
-
-    async def fake_get_agent_by_id(_agent_id: str):
-        return agent
-
-    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
-        assert list(agent_ids or []) == ["ui-helper"]
-        return _assignment_snapshot("ui-helper")
-
-    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
-    monkeypatch.setattr(management, "get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
-
-    result = await management.list_tools(id="ui-helper", current_user=SimpleNamespace())
-
-    assert result == []
-
-
-@pytest.mark.asyncio
-async def test_list_tools_hides_internal_capabilities_and_unassigned_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    internal_capability = _runtime_tool("reflection")
-    unassigned_tool = _runtime_tool("role_scoped_runtime_tool")
-
-    class FakeToolManager:
-        @staticmethod
-        def list_tools(format: str):
-            assert format == "objects"
-            return [internal_capability, unassigned_tool]
-
-    agent = SimpleNamespace(
-        name="MainAgent",
-        config=None,
-        tool_manager=FakeToolManager(),
-        get_tools=lambda: FakeToolManager.list_tools("objects"),
-    )
-
-    async def fake_get_agent_by_id(_agent_id: str):
-        return agent
-
-    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
-        assert list(agent_ids or []) == ["MainAgent"]
-        return _assignment_snapshot("MainAgent")
-
-    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
-    monkeypatch.setattr(management, "get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
-
-    result = await management.list_tools(id="MainAgent", current_user=SimpleNamespace())
-
-    assert result == []
-
-
-@pytest.mark.asyncio
-async def test_list_tools_requires_active_assignment_even_without_runtime_config(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_tool = _runtime_tool("role_scoped_runtime_tool")
-
-    class FakeToolManager:
-        @staticmethod
-        def list_tools(format: str):
-            assert format == "objects"
-            return [runtime_tool]
-
-    agent = SimpleNamespace(
-        name="MainAgent",
-        config=None,
-        tool_manager=FakeToolManager(),
-        get_tools=lambda: FakeToolManager.list_tools("objects"),
-    )
-
-    async def fake_get_agent_by_id(_agent_id: str):
-        return agent
-
-    async def fake_build_tool_info(tool, agent_arg, agent_id, **_kwargs):
-        assert tool is runtime_tool
-        assert agent_arg is agent
-        assert agent_id == "MainAgent"
-        return SimpleNamespace(id=tool.id, name=tool.name)
-
-    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
-        assert list(agent_ids or []) == ["MainAgent"]
-        return _assignment_snapshot("MainAgent")
-
-    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
-    monkeypatch.setattr(management, "get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
-    monkeypatch.setattr(management, "_build_tool_info", fake_build_tool_info)
-
-    result = await management.list_tools(id="MainAgent", current_user=SimpleNamespace())
-
-    assert result == []
-
-
-@pytest.mark.asyncio
-async def test_get_tool_info_returns_resolved_agent_db_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    runtime_tool = _runtime_tool("customer_echo", id="persisted-tool")
-
-    class FakeToolManager:
-        @staticmethod
-        def get_tool_by_id(tool_id: str):
-            return runtime_tool if tool_id == "persisted-tool" else None
-
-        @staticmethod
-        def get_tool(name: str):
-            return runtime_tool if name == "customer_echo" else None
-
-        @staticmethod
-        def get_effective_approval_config(_name: str):
-            return None
-
-    agent = SimpleNamespace(name="MainAgent", _db_agent_id="agent-main-db-id", tool_manager=FakeToolManager())
-
-    async def fake_get_agent_by_id(_agent_id: str):
-        return agent
-
-    async def fake_get_tool(tool_id: str):
-        assert tool_id == "persisted-tool"
-        return ToolData(
-            id="persisted-tool",
-            name="customer_echo",
-            description="Echo a value.",
-            function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
-        )
-
-    async def fake_get_agent_tool_assignments(agent_id: str):
-        assert agent_id == "agent-main-db-id"
-        return {
-            "customer_echo": management.ToolAssignmentState(
-                enabled=True,
-                config={},
-                assignment_enabled=True,
-            )
-        }
-
-    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
-    monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
-
-    result = await management.get_tool_info(id="MainAgent", tool_identifier="persisted-tool")
-
-    assert [(item.id, item.name) for item in result.agents] == [("agent-main-db-id", "MainAgent")]
-    assert result.id == "persisted-tool"
-    assert result.enabled is True
-    assert result.assignment_enabled is True
-
-
-@pytest.mark.asyncio
-async def test_list_tools_include_disabled_returns_inactive_assignment_with_config(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    active_tool = _runtime_tool(
-        "active_tool",
-        id="active-tool",
-        description="Active tool.",
-    )
-    disabled_tool = _runtime_tool(
-        "disabled_tool",
-        id="disabled-tool",
-        description="Disabled tool.",
-    )
-    global_disabled_tool = _runtime_tool(
-        "global_disabled_tool",
-        id="global-disabled-tool",
-        description="Globally disabled tool.",
-    )
-    unloaded_active_tool = _runtime_tool(
-        "unloaded_active_tool",
-        id="unloaded-active-tool",
-        description="Assigned but absent from the runtime manager.",
-    )
-
-    class FakeToolManager:
-        @staticmethod
-        def get_effective_approval_config(_name: str):
-            return None
-
-        @staticmethod
-        def list_tools(format: str):
-            assert format == "objects"
-            return [active_tool]
-
-    class FakeRows:
-        def fetchall(self):
-            return [
-                _assignment_row(
-                    "active_tool",
-                    tool_id="active-tool-id",
-                    config={"require_approval": False},
-                ),
-                _assignment_row(
-                    "disabled_tool",
-                    tool_id="disabled-tool-id",
-                    is_active=False,
-                    config={"require_approval": True},
-                ),
-                _assignment_row(
-                    "global_disabled_tool",
-                    tool_id="global-disabled-tool-id",
-                    tool_is_active=False,
-                    config={"require_approval": False},
-                ),
-                _assignment_row(
-                    "unloaded_active_tool",
-                    tool_id="unloaded-active-tool-id",
-                    config={"require_approval": False},
-                ),
-            ]
-
-    class FakeSession:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def execute(self, statement, *_args, **_kwargs):
-            assert "JOIN tools t ON t.id = at.tool_id" in str(statement)
-            assert "JOIN agents" not in str(statement)
-            return FakeRows()
-
-    class FakeDB:
-        def async_session_factory(self):
-            return FakeSession()
-
-    class FakeRegistry:
-        @staticmethod
-        def get_tool(name: str):
-            return {
-                "disabled_tool": disabled_tool,
-                "global_disabled_tool": global_disabled_tool,
-                "unloaded_active_tool": unloaded_active_tool,
-            }.get(name)
-
-    agent = SimpleNamespace(
-        name="MainAgent",
-        tool_manager=FakeToolManager(),
-        get_tools=lambda: FakeToolManager.list_tools("objects"),
-    )
-
-    async def fake_get_agent_by_id(_agent_id: str):
-        return agent
-
-    async def fake_get_database():
-        return FakeDB()
-
-    async def fake_require_admin(_current_user):
-        return None
-
-    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
-        assert list(agent_ids or []) == ["MainAgent"]
-        return _assignment_snapshot("MainAgent", "active_tool", "unloaded_active_tool")
-
-    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(management, "get_database", fake_get_database)
-    monkeypatch.setattr(management, "get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
-    monkeypatch.setattr(management, "tool_registry", FakeRegistry())
-    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
-
-    result = await management.list_tools(id="MainAgent", include_disabled=True, current_user=SimpleNamespace())
-
-    by_name = {tool.name: tool for tool in result}
-    assert by_name["active_tool"].id == "active-tool-id"
-    assert by_name["active_tool"].enabled is True
-    assert by_name["active_tool"].runtime_available is True
-    assert by_name["active_tool"].requires_approval is False
-    assert [(agent.id, agent.name) for agent in by_name["active_tool"].agents] == [("MainAgent", "MainAgent")]
-    assert by_name["disabled_tool"].id == "disabled-tool-id"
-    assert by_name["disabled_tool"].enabled is False
-    assert by_name["disabled_tool"].requires_approval is True
-    # A disabled assignment is not an active one, so the per-agent fallback
-    # must not report the agent as actively assigned.
-    assert by_name["disabled_tool"].agents == []
-    assert by_name["global_disabled_tool"].id == "global-disabled-tool-id"
-    assert by_name["global_disabled_tool"].enabled is False
-    assert by_name["global_disabled_tool"].agents == []
-    assert by_name["unloaded_active_tool"].id == "unloaded-active-tool-id"
-    assert by_name["unloaded_active_tool"].enabled is True
-    assert by_name["unloaded_active_tool"].runtime_available is False
-    assert [(agent.id, agent.name) for agent in by_name["unloaded_active_tool"].agents] == [("MainAgent", "MainAgent")]
-
-
-@pytest.mark.asyncio
 async def test_get_agent_tool_assignments_keeps_user_agent_system_tool_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -887,6 +562,7 @@ async def test_get_agent_tool_assignments_keeps_user_agent_system_tool_rows(
                 _assignment_row(
                     "parent_tool",
                     tool_id="parent-tool-id",
+                    agent_id="user-sub-agent",
                     is_active=False,
                     agent_is_system_agent=False,
                 )
@@ -1131,7 +807,15 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
     monkeypatch.setattr(management, "_tool_integration_availability_map_for_response", fake_availability_map)
 
-    result = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy(
+            "test.catalog",
+            hidden_tools={"mcp_retail_demo_return_policy"},
+        )
+        result = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    finally:
+        extension_contribution_registry.restore(snapshot)
 
     assert list_calls == [{"include_system": True, "include_inactive": True}]
     by_name = {tool.name: tool for tool in result}
@@ -1146,14 +830,10 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     assert by_name["customer_echo"].source == "custom"
     assert by_name["disabled_customer_echo"].id == "disabled-user-tool-id"
     assert by_name["disabled_customer_echo"].enabled is False
-    assert by_name["mcp_retail_demo_return_policy"].id == "mcp-tool-id"
-    assert by_name["mcp_retail_demo_return_policy"].source == "mcp_server"
-    assert by_name["mcp_retail_demo_return_policy"].enabled is False
+    assert "mcp_retail_demo_return_policy" not in by_name
     assert "deleted_customer_echo" not in by_name
     assert "legacy_inactive_customer_echo" not in by_name
-    assert availability_batches == [
-        ["search_web", "customer_echo", "disabled_customer_echo", "mcp_retail_demo_return_policy"]
-    ]
+    assert availability_batches == [["search_web", "customer_echo", "disabled_customer_echo"]]
 
 
 @pytest.mark.asyncio

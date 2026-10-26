@@ -11,6 +11,7 @@ from app.endpoints import mcp as mcp_endpoint
 from framework.database.connection import get_database, set_current_tenant
 from framework.mcp.service import McpService
 from framework.services.tool_service import ToolService
+from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [
@@ -32,7 +33,11 @@ def _tenant_context():
         set_current_tenant(None)
 
 
-async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persistence_contracts() -> None:
+async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persistence_contracts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
     suffix = uuid.uuid4().hex[:12]
     principal = authenticated_principal_fixture(
         user_id=f"svc|batch-caller-{suffix}",
@@ -57,12 +62,15 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
         db = await get_database()
         async with db.async_session_factory() as session:
             for index in range(4):
+                auth_type = "static_headers" if index == 0 else "oauth"
+                credential_scope = "tenant" if index == 0 else "user"
                 server = await McpService.create_server(
                     name=f"batch_{suffix}_{index}",
                     display_name=f"Batch {suffix} {index}",
                     endpoint_url=f"https://batch-{suffix}-{index}.example.com/mcp",
-                    allowed_credential_scopes=("tenant", "user"),
-                    default_credential_scope="tenant",
+                    auth_type=auth_type,
+                    allowed_credential_scopes=(credential_scope,),
+                    default_credential_scope=credential_scope,
                     session=session,
                 )
                 servers.append(server)
@@ -71,49 +79,41 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
                 server_id=servers[0].id,
                 credential_scope="tenant",
                 user_id=None,
-                auth_type="none",
-                payload=None,
+                auth_type="static_headers",
+                payload={"headers": {"Authorization": "Bearer tenant-token"}},
                 background_safe=True,
                 session=session,
             )
             await McpService.upsert_credential(
-                server_id=servers[0].id,
+                server_id=servers[1].id,
                 credential_scope="user",
                 user_id=caller_user_id,
-                auth_type="none",
-                payload=None,
-                session=session,
-            )
-            await McpService.upsert_credential(
-                server_id=servers[0].id,
-                credential_scope="user",
-                user_id=other_user_id,
-                auth_type="none",
-                payload=None,
+                auth_type="oauth",
+                payload={"tokens": {"access_token": "caller-token-1", "token_type": "Bearer"}},
                 session=session,
             )
             await McpService.upsert_credential(
                 server_id=servers[1].id,
-                credential_scope="tenant",
-                user_id=None,
-                auth_type="none",
-                payload=None,
+                credential_scope="user",
+                user_id=other_user_id,
+                auth_type="oauth",
+                payload={"tokens": {"access_token": "other-token-1", "token_type": "Bearer"}},
                 session=session,
             )
             await McpService.upsert_credential(
                 server_id=servers[2].id,
                 credential_scope="user",
                 user_id=caller_user_id,
-                auth_type="none",
-                payload=None,
+                auth_type="oauth",
+                payload={"tokens": {"access_token": "caller-token-2", "token_type": "Bearer"}},
                 session=session,
             )
             await McpService.upsert_credential(
                 server_id=servers[3].id,
                 credential_scope="user",
                 user_id=other_user_id,
-                auth_type="none",
-                payload=None,
+                auth_type="oauth",
+                payload={"tokens": {"access_token": "other-token-3", "token_type": "Bearer"}},
                 session=session,
             )
 
@@ -189,9 +189,10 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
             servers[2].id: 0,
             servers[3].id: 1,
         }
-        assert [summary.credential_scope for summary in response_by_id[servers[0].id].credentials] == ["tenant", "user"]
-        assert [summary.user_id for summary in response_by_id[servers[0].id].credentials] == [None, caller_user_id]
-        assert [summary.credential_scope for summary in response_by_id[servers[1].id].credentials] == ["tenant"]
+        assert [summary.credential_scope for summary in response_by_id[servers[0].id].credentials] == ["tenant"]
+        assert [summary.user_id for summary in response_by_id[servers[0].id].credentials] == [None]
+        assert [summary.credential_scope for summary in response_by_id[servers[1].id].credentials] == ["user"]
+        assert [summary.user_id for summary in response_by_id[servers[1].id].credentials] == [caller_user_id]
         assert [summary.credential_scope for summary in response_by_id[servers[2].id].credentials] == ["user"]
         assert response_by_id[servers[3].id].credentials == []
         assert all(
@@ -202,3 +203,4 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
     finally:
         for server in servers:
             await McpService.delete_server(server.id)
+        get_encryption_service.cache_clear()

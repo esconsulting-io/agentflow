@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+from framework.evals.reference import CORE_FIXTURE_REFERENCE_DATETIME
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "core" / "objects"
 
@@ -92,22 +93,11 @@ def _contacts_for_account(account_id: str, contacts: dict[str, Any]) -> list[tup
     ]
 
 
-def _compact_fixture_contact(contact_id: str, contact: dict[str, Any]) -> dict[str, Any]:
-    payload: dict[str, Any] = {"id": contact_id, "name": contact["name"]}
-    if email := contact.get("email"):
-        payload["email"] = email
-    if account_id := contact.get("account_id"):
-        payload["accountId"] = account_id
-    if title := contact.get("title"):
-        payload["title"] = title
-    return payload
-
-
-_EVAL_SESSION_END = "2026-07-15T00:00:00+00:00"
+_EVAL_REFERENCE_ISO = CORE_FIXTURE_REFERENCE_DATETIME.isoformat()
 
 
 def _meeting_is_completed(meeting: dict[str, Any]) -> bool:
-    return meeting.get("end", "") < _EVAL_SESSION_END
+    return meeting.get("end", "") < _EVAL_REFERENCE_ISO
 
 
 def _meeting_search_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[bool, bool, bool, str]:
@@ -144,27 +134,36 @@ def _sort_meeting_matches(query: str, matches: list[tuple[str, dict[str, Any]]])
         matches.sort(key=lambda item: item[1]["start"], reverse=True)
 
 
+def _fixture_lookback_bounds(lookback_days: int) -> tuple[Any, Any]:
+    from datetime import timedelta, timezone
+
+    session_end = CORE_FIXTURE_REFERENCE_DATETIME
+    if session_end.tzinfo is None:
+        session_end = session_end.replace(tzinfo=timezone.utc)
+    return session_end - timedelta(days=lookback_days), session_end + timedelta(days=1)
+
+
+def _within_fixture_lookback(timestamp: str, *, lookback_days: int = 60) -> bool:
+    from datetime import datetime, timezone
+
+    window_start, window_end = _fixture_lookback_bounds(lookback_days)
+    parsed = datetime.fromisoformat(timestamp)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return window_start <= parsed <= window_end
+
+
 def _meetings_for_account(
     account_id: str,
     meetings: dict[str, Any],
     *,
     lookback_days: int = 60,
 ) -> list[tuple[str, dict[str, Any]]]:
-    from datetime import datetime, timedelta, timezone
-
-    session_end = datetime.fromisoformat(_EVAL_SESSION_END)
-    if session_end.tzinfo is None:
-        session_end = session_end.replace(tzinfo=timezone.utc)
-    window_start = session_end - timedelta(days=lookback_days)
-
     matches: list[tuple[str, dict[str, Any]]] = []
     for meeting_id, meeting in meetings.items():
         if meeting.get("account_id") != account_id:
             continue
-        meeting_start = datetime.fromisoformat(meeting["start"])
-        if meeting_start.tzinfo is None:
-            meeting_start = meeting_start.replace(tzinfo=timezone.utc)
-        if window_start <= meeting_start <= session_end + timedelta(days=1):
+        if _within_fixture_lookback(meeting["start"], lookback_days=lookback_days):
             matches.append((meeting_id, meeting))
     matches.sort(key=lambda item: item[1]["start"], reverse=True)
     return matches
@@ -213,7 +212,12 @@ def _account_search_queries(contact: dict[str, Any], accounts: dict[str, Any]) -
     return set(account.get("search_queries") or [])
 
 
-def _account_record_payload(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
+def _account_record_payload(
+    account_id: str,
+    account: dict[str, Any],
+    *,
+    metrics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "id": account_id,
         "name": account["name"],
@@ -227,6 +231,8 @@ def _account_record_payload(account_id: str, account: dict[str, Any]) -> dict[st
     if churn_likelihood := account.get("churn_likelihood"):
         payload["churnLikelihood"] = churn_likelihood
         payload["churnDrivers"] = account.get("churn_drivers", [])
+    if metrics:
+        payload["metrics"] = metrics
     return payload
 
 
@@ -259,13 +265,31 @@ def _account_information_payload(
     contacts: dict[str, Any],
 ) -> dict[str, Any]:
     key_contacts = [
-        _compact_fixture_contact(contact_id, contact)
+        _contact_record_payload(contact_id, contact)
         for contact_id, contact in _contacts_for_account(account_id, contacts)
     ]
     payload: dict[str, Any] = {"account": _account_record_payload(account_id, account)}
     if key_contacts:
         payload["key_contacts"] = key_contacts
     return payload
+
+
+def _account_summary_payload(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
+    name = account["name"]
+    health = account.get("health_flag")
+    owner = account.get("owner")
+    renewal = account.get("renewal_date")
+    details = [name]
+    if health:
+        details.append(f"health {health}")
+    if owner:
+        details.append(f"owner {owner}")
+    details.append(f"renewal {renewal}" if renewal else "no renewal date")
+    return {
+        "account_id": account_id,
+        "cache_id": f"acct-sum-{account_id}",
+        "summary": "; ".join(details) + ".",
+    }
 
 
 def _timeline_email_item(email_id: str, email: dict[str, Any]) -> dict[str, Any]:
@@ -309,32 +333,82 @@ def _timeline_item_from_ref(
             email = emails.get(email_id)
             if email:
                 return _timeline_email_item(email_id, email)
-        title = ref.get("title") or ref.get("summary")
-        if title:
-            item: dict[str, Any] = {
-                "type": "email",
-                "id": "email-placeholder",
-                "title": title,
-            }
-            if snippet := ref.get("snippet") or title:
-                item["snippet"] = snippet
-            return item
+        return None
     if ref.get("type") == "meeting":
         if meeting_id := ref.get("meeting_id"):
             meeting = meetings.get(meeting_id)
             if meeting:
                 return _timeline_meeting_item(meeting_id, meeting)
-        title = ref.get("title") or ref.get("summary")
-        if title:
-            item = {
-                "type": "meeting",
-                "id": "meeting-placeholder",
-                "title": title,
-            }
-            if snippet := ref.get("snippet") or title:
-                item["snippet"] = snippet
-            return item
+        return None
     return None
+
+
+def _emails_for_contact(
+    contact: dict[str, Any],
+    emails: dict[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    address = str(contact.get("email") or "").strip().lower()
+    if not address:
+        return []
+    matches = [
+        (email_id, email)
+        for email_id, email in emails.items()
+        if str(email.get("from") or "").strip().lower() == address
+    ]
+    matches.sort(key=lambda item: item[1]["timestamp"], reverse=True)
+    return matches
+
+
+def _meetings_for_contact(
+    contact_id: str,
+    contact: dict[str, Any],
+    meetings: dict[str, Any],
+    *,
+    lookback_days: int = 60,
+) -> list[tuple[str, dict[str, Any]]]:
+    address = str(contact.get("email") or "").strip().lower()
+    matches: list[tuple[str, dict[str, Any]]] = []
+    for meeting_id, meeting in meetings.items():
+        attendee_emails = {
+            str(attendee.get("email") or "").strip().lower()
+            for attendee in meeting.get("attendees", [])
+            if attendee.get("email")
+        }
+        linked = meeting.get("primary_contact_id") == contact_id or (address and address in attendee_emails)
+        if not linked:
+            continue
+        if _within_fixture_lookback(meeting["start"], lookback_days=lookback_days):
+            matches.append((meeting_id, meeting))
+    matches.sort(key=lambda item: item[1]["start"], reverse=True)
+    return matches
+
+
+def _derived_contact_activity_timeline_result(
+    contact_id: str,
+    contact: dict[str, Any],
+    *,
+    emails: dict[str, Any],
+    meetings: dict[str, Any],
+    days: int = 60,
+) -> dict[str, Any]:
+    items = [
+        _timeline_email_item(email_id, email)
+        for email_id, email in _emails_for_contact(contact, emails)
+        if _within_fixture_lookback(email["timestamp"], lookback_days=days)
+    ]
+    items.extend(
+        _timeline_meeting_item(meeting_id, meeting)
+        for meeting_id, meeting in _meetings_for_contact(contact_id, contact, meetings, lookback_days=days)
+    )
+    items.sort(key=lambda item: item.get("timestamp") or "", reverse=True)
+    return {
+        "items": items,
+        "total": len(items),
+        "scope": "contact",
+        "scope_id": contact_id,
+        "types": sorted({item["type"] for item in items}),
+        "days": days,
+    }
 
 
 def _contact_activity_timeline_result(
@@ -361,6 +435,49 @@ def _contact_activity_timeline_result(
     }
 
 
+def _account_activity_items(
+    account_id: str,
+    *,
+    emails: dict[str, Any],
+    meetings: dict[str, Any],
+    days: int = 60,
+) -> list[dict[str, Any]]:
+    items = [
+        _timeline_email_item(email_id, email)
+        for email_id, email in _emails_for_account(account_id, emails)
+        if _within_fixture_lookback(email["timestamp"], lookback_days=days)
+    ]
+    items.extend(
+        _timeline_meeting_item(meeting_id, meeting)
+        for meeting_id, meeting in _meetings_for_account(account_id, meetings, lookback_days=days)
+    )
+    items.sort(key=lambda item: item.get("timestamp") or "", reverse=True)
+    return items
+
+
+def _account_activity_timeline_result(
+    account_id: str,
+    *,
+    emails: dict[str, Any],
+    meetings: dict[str, Any],
+    days: int = 60,
+) -> dict[str, Any]:
+    items = _account_activity_items(account_id, emails=emails, meetings=meetings, days=days)
+    return {
+        "items": items,
+        "total": len(items),
+        "scope": "account",
+        "scope_id": account_id,
+        "types": sorted({item["type"] for item in items}),
+        "days": days,
+    }
+
+
+def _account_metric_payload(account_id: str, meetings: dict[str, Any]) -> dict[str, Any]:
+    meeting_count = len(_meetings_for_account(account_id, meetings, lookback_days=60))
+    return {"meetings_60d": {"value": meeting_count}}
+
+
 def build_records_initial_state(records: dict[str, Any]) -> dict[str, dict[str, Any]]:
     accounts: dict[str, dict[str, Any]] = {}
     for account_id, account in records["accounts"].items():
@@ -369,6 +486,8 @@ def build_records_initial_state(records: dict[str, Any]) -> dict[str, dict[str, 
             "health_flag": account.get("health_flag"),
             "owner": account["owner"],
         }
+        if search_queries := account.get("search_queries"):
+            entry["search_queries"] = list(search_queries)
         if primary_contact_id := account.get("primary_contact_id"):
             entry["primary_contact_id"] = primary_contact_id
         if (renewal_date := account.get("renewal_date")) is not None:
@@ -410,6 +529,8 @@ def build_task_initial_state(task_objects: dict[str, Any]) -> dict[str, dict[str
             entry["priority"] = priority
         if task.get("status") == "completed" and (completed_at := task.get("completed_at")):
             entry["completedAt"] = completed_at
+        if assignee_ids := task.get("assignee_user_ids"):
+            entry["assignee_user_ids"] = list(assignee_ids)
         state[task_id] = entry
     return state
 
@@ -627,6 +748,8 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
     contacts = records["contacts"]
     opportunities = records["opportunities"]
     config = records["crm_config"]
+    email_fixtures = load_email_objects()["emails"]
+    meeting_fixtures = load_meeting_objects()["meetings"]
     interactions: list[dict[str, Any]] = []
 
     for account_id, account in accounts.items():
@@ -722,9 +845,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
         )
     )
 
-    default_opps = [
-        _search_opportunity(opp_id, opp) for opp_id, opp in opportunities.items() if opp.get("is_default_opportunity")
-    ]
+    default_opps = [_search_opportunity(opp_id, opp) for opp_id, opp in opportunities.items()]
     interactions.append(
         read_interaction(
             "search_records",
@@ -786,7 +907,11 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "get_record",
                 {
                     "object_type": "accounts",
-                    "record": _account_record_payload(account_id, account),
+                    "record": _account_record_payload(
+                        account_id,
+                        account,
+                        metrics=_account_metric_payload(account_id, meeting_fixtures),
+                    ),
                 },
                 match_arguments={"object_type": "accounts", "record_id": account_id},
             )
@@ -815,7 +940,11 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             "get_record",
             {
                 "object_type": "accounts",
-                "record": _account_record_payload(default_get_record, default_get_record_data),
+                "record": _account_record_payload(
+                    default_get_record,
+                    default_get_record_data,
+                    metrics=_account_metric_payload(default_get_record, meeting_fixtures),
+                ),
             },
             match_arguments={"object_type": "accounts"},
             is_default=True,
@@ -866,6 +995,25 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
         read_interaction(
             "get_account_information",
             _account_information_payload(default_profile_id, default_profile_data, contacts),
+            is_default=True,
+        )
+    )
+
+    for account_id, account in accounts.items():
+        if not account.get("search_queries") and not account.get("is_default_account_profile"):
+            continue
+        summary = _account_summary_payload(account_id, account)
+        interactions.append(
+            read_interaction(
+                "account_summary",
+                summary,
+                match_arguments={"account_id": account_id},
+            )
+        )
+    interactions.append(
+        read_interaction(
+            "account_summary",
+            _account_summary_payload(default_profile_id, default_profile_data),
             is_default=True,
         )
     )
@@ -947,35 +1095,68 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 )
             )
 
-    email_fixtures = load_email_objects()["emails"]
-    meeting_fixtures = load_meeting_objects()["meetings"]
     account_names = {account_id: account["name"] for account_id, account in accounts.items()}
     adams_drilldown_meetings = [
         _metric_drilldown_meeting_item(meeting_id, meeting, account_names=account_names)
         for meeting_id, meeting in _meetings_for_account("acc-adams-001", meeting_fixtures, lookback_days=60)
     ]
 
+    for account_id in accounts:
+        interactions.append(
+            read_interaction(
+                "get_account_activity_timeline",
+                _account_activity_timeline_result(
+                    account_id,
+                    emails=email_fixtures,
+                    meetings=meeting_fixtures,
+                ),
+                match_arguments={"account_id": account_id},
+            )
+        )
+    interactions.append(
+        read_interaction(
+            "get_account_activity_timeline",
+            {
+                "items": [],
+                "total": 0,
+                "scope": "account",
+                "scope_id": "account-default",
+                "types": [],
+                "days": 60,
+            },
+            is_default=True,
+        )
+    )
+
     for contact_id, contact in contacts.items():
         if timeline := contact.get("activity_timeline"):
-            interactions.append(
-                read_interaction(
-                    "get_contact_activity_timeline",
-                    _contact_activity_timeline_result(
-                        contact_id,
-                        timeline,
-                        emails=email_fixtures,
-                        meetings=meeting_fixtures,
-                    ),
-                    match_arguments={"contact_id": contact_id},
-                )
+            result = _contact_activity_timeline_result(
+                contact_id,
+                timeline,
+                emails=email_fixtures,
+                meetings=meeting_fixtures,
             )
+        else:
+            result = _derived_contact_activity_timeline_result(
+                contact_id,
+                contact,
+                emails=email_fixtures,
+                meetings=meeting_fixtures,
+            )
+        interactions.append(
+            read_interaction(
+                "get_contact_activity_timeline",
+                result,
+                match_arguments={"contact_id": contact_id},
+            )
+        )
 
     interactions.append(
         read_interaction(
             "get_contact_activity_timeline",
             _contact_activity_timeline_result(
                 "contact-default",
-                config["default_contact_timeline"],
+                config.get("default_contact_timeline") or [],
                 emails=email_fixtures,
                 meetings=meeting_fixtures,
             ),
@@ -994,7 +1175,16 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                         {"name": "notes", "writable": True, "label": "Notes"},
                     ],
                     "fields": [],
-                    "metric_fields": [],
+                    "metric_fields": [
+                        {
+                            "id": "meetings_60d",
+                            "name": "meetings_60d",
+                            "label": "Meetings (60d)",
+                            "type": "number",
+                            "readonly": True,
+                            "is_metric": True,
+                        }
+                    ],
                     "writable_field_names": ["notes"],
                 },
                 is_default=True,
@@ -1004,11 +1194,32 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 {"views": config["list_views"], "count": len(config["list_views"])},
                 is_default=True,
             ),
+            *[
+                read_interaction(
+                    "get_view",
+                    {
+                        "view": {
+                            "uuid": view["uuid"],
+                            "name": view["name"],
+                            "object_type": view["object_type"],
+                            "access_type": view.get("access_type"),
+                            "locked": False,
+                            "columns": ["accountName", "healthFlag", "renewalDate"],
+                            "column_count": 3,
+                            "filter_count": 0,
+                            "filter_summaries": [],
+                            "sorting": None,
+                            "list_records_input": {"object_type": view["object_type"]},
+                        }
+                    },
+                    match_arguments={"view_uuid": view["uuid"]},
+                )
+                for view in config["list_views"]
+            ],
             read_interaction(
                 "record_metric_drilldown",
                 _record_metric_drilldown_result("meetings_60d", meetings=adams_drilldown_meetings),
                 match_arguments={
-                    "object_type": "accounts",
                     "record_id": "acc-adams-001",
                     "field_id": "meetings_60d",
                 },
@@ -1060,7 +1271,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
         )
     )
 
-    default_opp_id = next(opp_id for opp_id, opp in opportunities.items() if opp.get("is_default_opportunity"))
+    default_opp_id = "opp-henderson-1234"
     interactions.extend(
         [
             read_interaction(
@@ -1186,26 +1397,16 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 is_default=True,
             ),
             read_interaction(
-                "batch_delete_records",
+                "delete_record",
                 {
-                    "cache_id": "cr_batch_delete_record_ids_001",
-                    "tool_name": "batch_delete_records",
-                    "summary": {"title": "Batch delete complete", "subtitle": "2 records deleted"},
+                    "success": True,
+                    "object_type": "accounts",
+                    "record_id": "acc-smith-001",
+                    "message": "Smith-Sanders deleted successfully",
                 },
                 access="write",
-                state_updates={
-                    "_batch_delete_cache": {
-                        "cache_id": "cr_batch_delete_record_ids_001",
-                        "deleted_count": 2,
-                    }
-                },
-                match_arguments={
-                    "object_type": "accounts",
-                    "record_ids": [
-                        "4171d834-cc82-5969-8ecb-2f74ae7b76c7",
-                        "5c12f144-ba22-5b50-b311-d40528909c2a",
-                    ],
-                },
+                state_updates={"accounts": {"acc-smith-001": {"deleted": True}}},
+                match_arguments={"object_type": "accounts", "record_id": "acc-smith-001"},
             ),
         ]
     )
@@ -1402,13 +1603,6 @@ def build_knowledge_interactions(
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
 
-    interactions.append(
-        read_interaction(
-            "list_knowledge_bases",
-            {"knowledge_bases": knowledge["knowledge_bases"]},
-            is_default=True,
-        )
-    )
     launch_body = f"path: projects/launch.md\nupdated_at: {launch['updated_at']}\n\n{launch['content']}"
     interactions.extend(
         [
@@ -1492,21 +1686,26 @@ def build_research_interactions(
 ) -> list[dict[str, Any]]:
     interactions: list[dict[str, Any]] = []
     for spec in research["interactions"]:
-        kwargs: dict[str, Any] = {}
-        if query := spec.get("match_query_contains"):
-            kwargs["match_query_contains"] = query
-        if match_args := spec.get("match_arguments"):
-            kwargs["match_arguments"] = match_args
-        if spec.get("is_default"):
-            kwargs["is_default"] = True
-        interactions.append(
-            read_interaction(
-                spec["tool"],
-                spec["result"],
-                access=spec.get("access", "read"),
-                **kwargs,
+        queries = spec.get("match_query_contains_any")
+        if queries is None:
+            query = spec.get("match_query_contains")
+            queries = [query] if query else [None]
+        for query in queries:
+            kwargs: dict[str, Any] = {}
+            if query:
+                kwargs["match_query_contains"] = query
+            if match_args := spec.get("match_arguments"):
+                kwargs["match_arguments"] = match_args
+            if spec.get("is_default"):
+                kwargs["is_default"] = True
+            interactions.append(
+                read_interaction(
+                    spec["tool"],
+                    spec["result"],
+                    access=spec.get("access", "read"),
+                    **kwargs,
+                )
             )
-        )
     return interactions
 
 
@@ -1653,24 +1852,41 @@ def _email_detail_payload(email_id: str, email: dict[str, Any]) -> dict[str, Any
         "body": email.get("body", ""),
         "direction": email["direction"],
     }
+    if from_name := email.get("from_name"):
+        payload["from_name"] = from_name
     if attachments := email.get("attachments"):
         payload["attachments"] = [_email_attachment_metadata(attachment) for attachment in attachments]
     return payload
 
 
-def _thread_item(thread_id: str, emails: dict[str, Any]) -> dict[str, Any]:
+def _thread_item(
+    thread_id: str,
+    emails: dict[str, Any],
+    threads: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     thread_emails = [(email_id, email) for email_id, email in emails.items() if email.get("thread_id") == thread_id]
     latest = max((email for _, email in thread_emails), key=lambda item: item["timestamp"])
-    return {
+    item: dict[str, Any] = {
         "thread_id": thread_id,
         "email_count": len(thread_emails),
         "last_email_timestamp": latest["timestamp"],
+        "from": latest["from"],
+        "subject": latest["subject"],
         "emails": [{"email_id": email_id, "subject": email["subject"]} for email_id, email in thread_emails],
     }
+    if from_name := latest.get("from_name"):
+        item["from_name"] = from_name
+    if participants := ((threads or {}).get(thread_id) or {}).get("participants"):
+        item["participants"] = participants
+    return item
 
 
-def _threads_result(thread_ids: list[str], emails: dict[str, Any]) -> dict[str, Any]:
-    thread_items = [_thread_item(thread_id, emails) for thread_id in thread_ids]
+def _threads_result(
+    thread_ids: list[str],
+    emails: dict[str, Any],
+    threads: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    thread_items = [_thread_item(thread_id, emails, threads) for thread_id in thread_ids]
     thread_items.sort(key=lambda item: item["last_email_timestamp"], reverse=True)
     return {
         "threads": thread_items,
@@ -1704,11 +1920,45 @@ def build_email_interactions(
         )
     )
     for query in email_objects.get("empty_search_queries", []):
+        empty_emails = _emails_list_result([])
+        empty_threads = _threads_result([], emails)
         interactions.append(
             read_interaction(
                 "emails",
-                _emails_list_result([]),
+                empty_emails,
                 match_query_contains=query,
+            )
+        )
+        interactions.append(
+            read_interaction(
+                "email_threads",
+                empty_threads,
+                match_query_contains=query,
+            )
+        )
+
+    for account_id in email_objects.get("empty_account_ids", []):
+        empty_emails = _emails_list_result([])
+        empty_threads = _threads_result([], emails)
+        interactions.append(
+            read_interaction(
+                "emails",
+                empty_emails,
+                match_arguments={"account_id": account_id},
+            )
+        )
+        interactions.append(
+            read_interaction(
+                "emails",
+                empty_emails,
+                match_arguments={"account_ids": [account_id]},
+            )
+        )
+        interactions.append(
+            read_interaction(
+                "email_threads",
+                empty_threads,
+                match_arguments={"account_id": account_id},
             )
         )
 
@@ -1769,7 +2019,7 @@ def build_email_interactions(
         interactions.append(
             read_interaction(
                 "email_threads",
-                _threads_result(thread_ids, emails),
+                _threads_result(thread_ids, emails, threads),
                 match_query_contains=query,
             )
         )
@@ -1781,7 +2031,7 @@ def build_email_interactions(
         interactions.append(
             read_interaction(
                 "email_threads",
-                _threads_result(adams_thread_ids, emails),
+                _threads_result(adams_thread_ids, emails, threads),
                 match_arguments={"account_id": "acc-adams-001"},
             )
         )
@@ -1790,7 +2040,7 @@ def build_email_interactions(
     interactions.append(
         read_interaction(
             "email_threads",
-            _threads_result([default_thread_id], emails),
+            _threads_result([default_thread_id], emails, threads),
             is_default=True,
         )
     )
@@ -1813,23 +2063,21 @@ def build_email_interactions(
         interactions.append(
             read_interaction(
                 "get_thread_participants",
-                {"participants": thread["participants"]},
-                match_query_contains=thread_id,
+                {
+                    "participants": thread["participants"],
+                    "count": len(thread["participants"]),
+                },
+                match_arguments={"thread_id": thread_id},
             )
         )
 
-    default_thread = threads.get("thread-adams-001") or next(
-        (thread for thread in threads.values() if thread.get("participants")),
-        None,
-    )
-    if default_thread and default_thread.get("participants"):
-        interactions.append(
-            read_interaction(
-                "get_thread_participants",
-                {"participants": default_thread["participants"]},
-                is_default=True,
-            )
+    interactions.append(
+        read_interaction(
+            "get_thread_participants",
+            {"participants": [], "count": 0},
+            is_default=True,
         )
+    )
 
     adams_email = emails.get("em-adams-001")
     if adams_email and adams_email.get("attachments"):
@@ -1916,7 +2164,7 @@ def _meeting_search_item(
         item["hasTranscript"] = True
     if _meeting_is_completed(meeting):
         item["isCompleted"] = True
-    elif meeting.get("start", "") >= _EVAL_SESSION_END:
+    elif meeting.get("start", "") >= _EVAL_REFERENCE_ISO:
         item["isUpcoming"] = True
     if meeting.get("is_customer_meeting"):
         item["isCustomerMeeting"] = True
@@ -1986,7 +2234,7 @@ def build_meeting_interactions(
             )
         )
 
-    default_meetings = sorted(meetings.items(), key=_meeting_search_sort_key, reverse=True)
+    default_meetings = sorted(meetings.items(), key=lambda item: item[1]["start"], reverse=True)
     interactions.append(
         read_interaction(
             "search_meetings",
@@ -2163,7 +2411,9 @@ def build_meeting_interactions(
                         "name": "Q3 Roadmap Discussion",
                         "startDateTime": "2026-07-16T14:00:00+00:00",
                         "meetingLink": "https://meet.example.com/abc-defg-hij",
-                    }
+                    },
+                    "attendeeEmails": ["john.carter@example.com"],
+                    "sendUpdates": "all",
                 },
                 access="write",
                 state_updates={"meetings": {"mtg-new-001": {"name": "Q3 Roadmap Discussion"}}},

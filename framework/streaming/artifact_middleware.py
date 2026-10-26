@@ -10,7 +10,7 @@ Two categories of tags are handled:
 1. Artifacts (draft_email, draft_meeting_invite):
    Creates DB records, emits self-closing
    ``<artifact-marker type="..." id="..." stream_status="..." has_renderable_payload="..." />``
-   markers.
+   markers, with an optional ``failure_reason`` on terminal failures.
 2. Buffered UI Components (timeline, task_list, etc.): Emits the opening tag as a loading shell, then
    buffers the body until the closing tag arrives
    Unbuffered UI tags (tables/charts) pass through
@@ -28,6 +28,8 @@ import json
 import re
 import time
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.markers import (
@@ -51,11 +53,14 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
+    coalesce_draft_email_content,
     get_all_buffered_tags,
+    get_all_unbuffered_tags,
     get_artifact_types,
     get_streaming_artifact_types,
     parse_artifact_xml,
 )
+from framework.tools.draft import ToolDraftGenerationError, validate_generated_tool_draft
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -75,11 +80,19 @@ def _json_for_xml(value: Any, *, attr: bool = False) -> str:
 
     ``<``/``>``/``&`` are rewritten to ``\\uXXXX`` JSON escapes — still valid
     JSON that decodes back to the original value, but the XML/HTML parser never
-    sees a literal tag delimiter. ``ensure_ascii`` stays at the json default so
-    non-ASCII is already ``\\uXXXX``-escaped. When the JSON sits in a
-    single-quoted attribute, ``'`` is escaped to ``&#39;`` as well.
+    sees a literal tag delimiter. A backtick becomes ``\\u0060`` too, so cached
+    data cannot open a markdown code span that hides later tags in the stream.
+    ``ensure_ascii`` stays at the json default so non-ASCII is already
+    ``\\uXXXX``-escaped. When the JSON sits in a single-quoted attribute, ``'``
+    is escaped to ``&#39;`` as well.
     """
-    serialized = json.dumps(value, default=str).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    serialized = (
+        json.dumps(value, default=str)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("`", "\\u0060")
+    )
     if attr:
         serialized = serialized.replace("'", "&#39;")
     return serialized
@@ -123,6 +136,20 @@ def _get_tag_open_pattern() -> re.Pattern:
 # Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
 # buffered until they can be parsed as complete opening/self-closing tags.
 PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_-]*(?:\s+[^<>]*)?$|<$")
+
+# A partial opener for an unbuffered UI tag that can still become ``<tag ref="cr_…" />``.
+# Cache-ref expansion reads the whole tag out of the buffer, so such an opener stays buffered.
+# ``ref`` comes first with a 12-hex result-cache id, then complete quoted attributes and at
+# most one partial one, so prose after an unclosed ref is released at its second word.
+_PARTIAL_ATTR_NAME = r"[A-Za-z_][\w:-]*"
+PARTIAL_CACHE_REF_ATTR_PATTERN = re.compile(
+    r"(?:\s+(?:r|re|ref|ref=(?:[\"'](?:c|cr|cr_(?:[a-f0-9]{0,11}|[a-f0-9]{12}(?:[\"']"
+    rf"(?:\s+{_PARTIAL_ATTR_NAME}\s*=\s*(?:\"[^\"<>]*\"|'[^'<>]*'))*"
+    rf"(?:\s+{_PARTIAL_ATTR_NAME}(?:\s*=\s*(?:\"[^\"<>]*|'[^'<>]*)?)?|\s*/?)?"
+    r")?))?)?)?)?"
+)
+# An unclosed attribute value could otherwise hold prose (and re-match it every delta) forever.
+MAX_PARTIAL_CACHE_REF_OPENER_CHARS = 256
 
 # Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
 _MAGAZINE_DATA_REF_PATTERN = re.compile(r'\bdata-ref=(["\'])(cr_[a-f0-9]+)\1', re.IGNORECASE)
@@ -235,6 +262,13 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
 # its review-marker suppression gate: an artifact in one of these states is
 # never projected as an actionable draft.
 TERMINAL_UNUSABLE_STREAM_STATUS = "error"
+ARTIFACT_PERSISTENCE_FAILURE_REASON = "artifact_persistence_failed"
+ARTIFACT_CONTENT_FAILURE_REASON = "artifact_content_invalid"
+ARTIFACT_FINALIZATION_FAILURE_REASON = "artifact_finalization_failed"
+
+
+class ArtifactFinalizationError(RuntimeError):
+    """Raised when an in-flight artifact cannot be finalized for its active row."""
 
 
 def terminal_artifact_state(artifact_type: str, stream_status: str) -> dict[str, Any]:
@@ -280,7 +314,7 @@ async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
                 artifact_id=artifact_id,
                 state=terminal_artifact_state(artifact.artifact_type, TERMINAL_UNUSABLE_STREAM_STATUS),
             )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(
                 f"Failed to supersede rejected-draft artifact {artifact_id}: {e}",
                 exc_info=True,
@@ -334,6 +368,7 @@ class ArtifactMiddleware:
                 artifact lifecycle and live-delta plumbing.
         """
         self.conversation_id = conversation_id
+        self._tool_draft_rejected = False
         self.message_id = message_id
         self.expand_cache_refs = expand_cache_refs
         self.allowed_artifact_types = frozenset(allowed_artifact_types) if allowed_artifact_types is not None else None
@@ -490,6 +525,8 @@ class ArtifactMiddleware:
             Processed chunk to emit to frontend. May return empty string
             while buffering tag content.
         """
+        if self._tool_draft_rejected:
+            return ""
         previous_buffer_size = len(self.buffer)
         self.buffer += chunk
 
@@ -1231,11 +1268,6 @@ class ArtifactMiddleware:
     def _should_buffer_partial_tag(self, partial_tag: str) -> bool:
         return self._partial_opener_text_is_viable(partial_tag)
 
-    def _is_buffered_tag_prefix(self, partial_name: str) -> bool:
-        if ARTIFACT_REF_TAG_NAME.startswith(partial_name) or ARTIFACT_MARKER_TAG_NAME.startswith(partial_name):
-            return True
-        return any(tag.startswith(partial_name) for tag in self._buffered_tags())
-
     def _partial_tag_candidates(self) -> set[str]:
         return self._buffered_tags() | {ARTIFACT_REF_TAG_NAME, ARTIFACT_MARKER_TAG_NAME}
 
@@ -1245,6 +1277,10 @@ class ArtifactMiddleware:
         A prefix like ``<b`` is viable because ``badge`` starts with ``b``.
         Once the model emits ``<b `` the tag name has ended, so it can no
         longer become ``<badge ...>`` and should be released as prose.
+        An unbuffered UI tag is viable only while it can still become a
+        ``ref="cr_…"`` cache-ref tag, so ``<table data=`` keeps streaming.
+        Its name prefix counts too: tokenizers split ``<line_chart`` into
+        ``<`` ``line`` ``_chart``, so ``<line`` must wait for the next delta.
         """
         if not text.startswith("<"):
             return False
@@ -1261,16 +1297,34 @@ class ArtifactMiddleware:
 
         tag_name = name_match.group(0)
         candidates = self._partial_tag_candidates()
+        unbuffered_tags = get_all_unbuffered_tags()
+        rest = body[name_match.end() :]
+        if tag_name in unbuffered_tags:
+            if len(text) > MAX_PARTIAL_CACHE_REF_OPENER_CHARS:
+                return False
+            return PARTIAL_CACHE_REF_ATTR_PATTERN.fullmatch(rest) is not None
         if name_match.end() == len(body):
-            return any(candidate.startswith(tag_name) for candidate in candidates)
+            return any(candidate.startswith(tag_name) for candidate in candidates | unbuffered_tags)
 
-        terminator = body[name_match.end()]
+        terminator = rest[0]
         if tag_name not in candidates:
             return False
         return terminator.isspace() or terminator == ">"
 
     def _partial_opener_is_still_viable(self) -> bool:
         return self._partial_opener_text_is_viable(self.buffer)
+
+    def _partial_opener_is_unbuffered_tag(self, text: str) -> bool:
+        """Return True when ``text`` is held only because it may become an unbuffered cache-ref tag."""
+        name_match = re.match(r"<([a-z_][a-z0-9_-]*)", text)
+        if name_match is None:
+            return False
+        tag_name = name_match.group(1)
+        if tag_name in get_all_unbuffered_tags():
+            return True
+        return name_match.end() == len(text) and not any(
+            candidate.startswith(tag_name) for candidate in self._partial_tag_candidates()
+        )
 
     def _remember_pending_partial_tag_scan(self, tag_name: str | None) -> None:
         self._pending_partial_tag_name = tag_name
@@ -1365,9 +1419,11 @@ class ArtifactMiddleware:
         opening tag (for example ``<draft_email title="Hi``) was intentionally
         held back; releasing it would leak half-formed artifact markup, so it is
         dropped. Shared by ``flush`` and the exception rescue path so both
-        terminal exits apply the same holdback rule.
+        terminal exits apply the same holdback rule. An unbuffered tag opener
+        (``<table ref="cr_…``) was held only in case it expanded; unbuffered tags
+        otherwise stream as text, so it is released instead of dropped.
         """
-        if self._buffer_is_partial_tag_holdback():
+        if self._buffer_is_partial_tag_holdback() and not self._partial_opener_is_unbuffered_tag(self.buffer):
             logger.warning(
                 f"Dropping held-back partial tag opener at stream end: {self.buffer[:120]!r}",
                 event="artifact.stream.partial_opener_dropped",
@@ -1456,12 +1512,54 @@ class ArtifactMiddleware:
                         output = artifact_ref
                     else:
                         output = await self._create_or_update_artifact(tag_xml)
-                except (ValueError, TypeError, RuntimeError) as e:
-                    logger.error(f"Failed to create artifact: {e}")
+                except ToolDraftGenerationError as exc:
+                    logger.warning(
+                        "Generated tool draft rejected before presentation",
+                        event="artifact.tool_draft.validation_failed",
+                        data={
+                            "conversation_id": self.conversation_id,
+                            "message_id": self.message_id,
+                            "failure_code": exc.failure_code,
+                            "reason": str(exc),
+                        },
+                    )
+                    # A rejected draft must not escape through the agent's raw-content
+                    # rescue path, nor be followed by the model's stale readiness claim.
+                    self._tool_draft_rejected = True
+                    self.buffer = ""
+                    self._reset_current_tag_state()
+                    return (
+                        "\n\nI couldn't prepare this tool draft for review. "
+                        f"{exc} Nothing was registered, and any earlier draft is unchanged. "
+                        "Ask me to revise the draft using the agreed inputs and constraints.\n\n"
+                    )
+                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
+                    if isinstance(e, (ArtifactFinalizationError, SQLAlchemyError)):
+                        failure_reason = ARTIFACT_PERSISTENCE_FAILURE_REASON
+                        failure_event = "artifact.stream.persistence_failed"
+                    elif isinstance(e, (ValueError, TypeError)):
+                        failure_reason = ARTIFACT_CONTENT_FAILURE_REASON
+                        failure_event = "artifact.stream.content_invalid"
+                    else:
+                        failure_reason = ARTIFACT_FINALIZATION_FAILURE_REASON
+                        failure_event = "artifact.stream.finalization_failed"
+                    logger.error(
+                        "Artifact finalization failed",
+                        event=failure_event,
+                        data={
+                            "artifact_type": self.tag_type,
+                            "artifact_id": self.active_artifact_id,
+                            "conversation_id": self.conversation_id,
+                            "message_id": self.message_id,
+                            "exception_type": type(e).__name__,
+                            "failure_reason": failure_reason,
+                        },
+                    )
                     if self._is_streaming_artifact() and self.active_artifact_id:
                         error_marker = await self._mark_incomplete_streaming_artifact_as_error(
-                            "finalize_failed",
-                            extra_state={"failure_reason": "finalize_failed"},
+                            failure_reason,
+                            extra_state={"failure_reason": failure_reason},
+                            marker_failure_reason=failure_reason,
                         )
                         output = error_marker
                     else:
@@ -1698,6 +1796,27 @@ class ArtifactMiddleware:
             return any(self._is_non_empty_value(v) for v in value)
         return True
 
+    def _streaming_artifact_is_deliverable(self, artifact_type: str | None, content: dict[str, Any]) -> bool:
+        """Return True when a mid-tag flush still has a user-reviewable draft."""
+        if not artifact_type or not isinstance(content, dict) or content.get("parse_error"):
+            return False
+        if artifact_type == "draft_email":
+            body = content.get("body")
+            if not isinstance(body, str) or not body.strip():
+                return False
+            to_value = content.get("to")
+            has_to = bool(str(to_value).strip()) if to_value not in (None, "") else False
+            subject = content.get("subject")
+            has_subject = isinstance(subject, str) and bool(subject.strip())
+            return has_to or has_subject
+        if artifact_type == "draft_task":
+            title = content.get("title")
+            return isinstance(title, str) and bool(title.strip())
+        if artifact_type == "draft_meeting_invite":
+            title = content.get("title")
+            return (isinstance(title, str) and bool(title.strip())) or bool(content.get("start_time"))
+        return False
+
     def _compute_generic_render_meta(self, content: dict[str, Any]) -> tuple[bool, int]:
         if not isinstance(content, dict):
             return (False, 0)
@@ -1715,7 +1834,14 @@ class ArtifactMiddleware:
 
     def _raise_if_parse_error(self, artifact_type: str, content: dict[str, Any]) -> None:
         if isinstance(content, dict) and content.get("parse_error"):
+            if artifact_type == "draft_tool":
+                raise ToolDraftGenerationError("The generated tool details are not valid JSON.")
             raise ValueError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
+
+    def _normalize_parsed_artifact_content(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+        if artifact_type == "draft_email":
+            return coalesce_draft_email_content(content)
+        return content
 
     def _parse_partial_streaming_artifact_content(
         self,
@@ -1737,11 +1863,13 @@ class ArtifactMiddleware:
         artifact_id: str,
         stream_status: str,
         has_renderable_payload: bool,
+        failure_reason: str | None = None,
     ) -> str:
         if not artifact_type or not artifact_id:
             raise ValueError("artifact_type and artifact_id are required for artifact markers")
 
         normalized_status = self._normalize_stream_status(stream_status)
+        failure_attribute = f' failure_reason="{html.escape(failure_reason, quote=True)}"' if failure_reason else ""
 
         return (
             f"<{ARTIFACT_MARKER_TAG_NAME}"
@@ -1749,6 +1877,7 @@ class ArtifactMiddleware:
             f' id="{html.escape(artifact_id, quote=True)}"'
             f' stream_status="{normalized_status}"'
             f' has_renderable_payload="{str(has_renderable_payload).lower()}"'
+            f"{failure_attribute}"
             f" />"
         )
 
@@ -1759,12 +1888,14 @@ class ArtifactMiddleware:
         artifact_id: str,
         stream_status: str,
         has_renderable_payload: bool,
+        failure_reason: str | None = None,
     ) -> str:
         marker = self._build_artifact_marker(
             artifact_type=artifact_type,
             artifact_id=artifact_id,
             stream_status=stream_status,
             has_renderable_payload=has_renderable_payload,
+            failure_reason=failure_reason,
         )
         if marker == self.last_emitted_artifact_marker:
             return ""
@@ -1812,7 +1943,7 @@ class ArtifactMiddleware:
                     state={"stream_status": "executing"},
                 )
                 self.artifact_execution_marked = True
-            except (TypeError, RuntimeError) as e:
+            except (TypeError, RuntimeError, SQLAlchemyError) as e:
                 logger.warning(f"Failed to mark streaming artifact as executing: {e}")
         partial_content = self._parse_partial_streaming_artifact_content(
             artifact_type,
@@ -1921,7 +2052,7 @@ class ArtifactMiddleware:
                 validate_content=False,
                 bump_conversation_activity=False,
             )
-        except (asyncio.CancelledError, ValueError, TypeError, RuntimeError) as e:
+        except (asyncio.CancelledError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
 
     def _schedule_partial_artifact_write(
@@ -2017,7 +2148,7 @@ class ArtifactMiddleware:
                 artifact_id=self.active_artifact_id,
                 state=state_update,
             )
-        except (TypeError, RuntimeError, ValueError) as e:
+        except (TypeError, RuntimeError, ValueError, SQLAlchemyError) as e:
             logger.warning(f"Failed to persist {self.tag_type} artifact progress: {e}")
             return ""
 
@@ -2044,6 +2175,7 @@ class ArtifactMiddleware:
         *,
         extra_state: dict[str, Any] | None = None,
         stream_status: str = "error",
+        marker_failure_reason: str | None = None,
     ) -> str:
         """Mark the active streaming artifact terminal and return its marker.
 
@@ -2079,10 +2211,19 @@ class ArtifactMiddleware:
                 artifact_id=artifact_id,
                 state=state_update,
             )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(
                 f"Failed to mark incomplete streaming artifact as {stream_status} for "
-                f"{artifact_type}:{artifact_id} ({reason}): {e}"
+                f"{artifact_type}:{artifact_id} ({reason})",
+                event="artifact.stream.terminal_state_persist_failed",
+                data={
+                    "artifact_type": artifact_type,
+                    "artifact_id": artifact_id,
+                    "stream_status": stream_status,
+                    "failure_reason": reason,
+                    "exception_type": type(e).__name__,
+                },
+                exc_info=True,
             )
 
         return self._build_artifact_marker(
@@ -2090,6 +2231,7 @@ class ArtifactMiddleware:
             artifact_id=artifact_id,
             stream_status=stream_status,
             has_renderable_payload=False,
+            failure_reason=marker_failure_reason,
         )
 
     def _synthesize_close_tag(self) -> str:
@@ -2137,10 +2279,57 @@ class ArtifactMiddleware:
                 validate_content=False,
                 bump_conversation_activity=False,
             )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(
-                f"Failed to persist partial {artifact_type}:{artifact_id} content during rescue ({failure_reason}): {e}"
+                f"Failed to persist partial {artifact_type}:{artifact_id} content during rescue ({failure_reason})",
+                event="artifact.stream.partial_content_persist_failed",
+                data={
+                    "artifact_type": artifact_type,
+                    "artifact_id": artifact_id,
+                    "failure_reason": failure_reason,
+                    "exception_type": type(e).__name__,
+                },
+                exc_info=True,
             )
+
+    async def _complete_deliverable_partial_artifact(self, content: dict[str, Any]) -> str:
+        """Persist a reviewable draft that is only missing its closing tag."""
+        await self._await_partial_artifact_write()
+        artifact_id = self.active_artifact_id
+        artifact_type = self.tag_type
+        if not artifact_id or not artifact_type:
+            raise ValueError("Deliverable partial artifact requires an active streaming artifact")
+
+        await ArtifactService.update_artifact_content(
+            artifact_id=artifact_id,
+            content=content,
+            updated_by_part_id=self.message_id,
+            validate_content=False,
+            bump_conversation_activity=False,
+        )
+        terminal_stream_status = self._validate_stream_status_transition("complete")
+        terminal_state = self._terminal_artifact_state(artifact_type, "complete")
+        await ArtifactService.update_artifact_state(
+            artifact_id=artifact_id,
+            state=terminal_state,
+        )
+        self._queue_artifact_result_delta(
+            artifact_id=artifact_id,
+            artifact_type=artifact_type,
+            content=content,
+            state=terminal_state,
+        )
+        self.current_artifact_stream_status = terminal_stream_status
+        marker = self._emit_artifact_marker_if_changed(
+            artifact_type=artifact_type,
+            artifact_id=artifact_id,
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        self.buffer = ""
+        self._clear_pending_partial_tag_scan()
+        self._reset_current_tag_state()
+        return marker
 
     async def _rescue_partial_artifact(self, failure_reason: str, *, stream_status: str = "error") -> str:
         """Persist the partial artifact, drain the buffer, and return the fallback payload.
@@ -2174,7 +2363,7 @@ class ArtifactMiddleware:
                     synthetic = f"{synthetic}{close}"
                 try:
                     output = await self._create_or_update_artifact(synthetic)
-                except (ValueError, TypeError, RuntimeError) as exc:
+                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
                     logger.error(f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason}): {exc}")
                     output = f"\n\n[Failed to persist `{self.tag_type}` artifact: {exc}]\n"
             else:
@@ -2317,7 +2506,7 @@ class ArtifactMiddleware:
                     state=initial_state,
                     validate_content=False,
                 )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(f"Failed to initialize streaming artifact: {e}")
             return ""
 
@@ -2354,6 +2543,7 @@ class ArtifactMiddleware:
 
         content = parse_artifact_xml(artifact_type, artifact_xml)
         self._raise_if_parse_error(artifact_type, content)
+        content = self._normalize_parsed_artifact_content(artifact_type, content)
         if artifact_type in _ATTACHMENT_CARRIER_TYPES:
             content = await self._enrich_attachment_carrying_content(artifact_type, content)
 
@@ -2390,6 +2580,10 @@ class ArtifactMiddleware:
                     stream_status="complete",
                     has_renderable_payload=has_renderable_payload,
                 )
+
+            raise ArtifactFinalizationError(
+                f"Active streaming artifact {artifact_id!r} disappeared during finalization"
+            )
 
         # Fallback to close-time create/update if the streaming artifact id is unavailable.
         return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
@@ -2430,6 +2624,10 @@ class ArtifactMiddleware:
         # Parse the artifact content
         content = parse_artifact_xml(self.tag_type, artifact_xml)
         self._raise_if_parse_error(self.tag_type, content)
+        content = self._normalize_parsed_artifact_content(self.tag_type, content)
+
+        if self.tag_type == "draft_tool":
+            await asyncio.to_thread(validate_generated_tool_draft, content)
 
         # Enrich draft-artifact attachments with file metadata + auto-materialize art_id refs.
         if self.tag_type in _ATTACHMENT_CARRIER_TYPES:
@@ -2520,9 +2718,28 @@ class ArtifactMiddleware:
             Any remaining buffer content
         """
         if self.in_tag:
-            # Stream ended mid-tag: rescue the partial artifact by persisting
-            # what we've buffered so far. Artifact tags emit only a terminal
-            # error marker; UI-only tags are closed and flushed as before.
+            # Models often omit the closing artifact tag after a complete draft.
+            # If to/subject/body are already parseable, finalize as complete so
+            # the user (and eval capture) keep the reviewable card.
+            if self._is_streaming_artifact() and self.active_artifact_id and self.tag_type:
+                synthetic_xml = self.buffer + self._synthesize_close_tag()
+                try:
+                    content = self._parse_partial_streaming_artifact_content(self.tag_type, synthetic_xml)
+                    content = self._normalize_parsed_artifact_content(self.tag_type, content)
+                except (ValueError, TypeError, RuntimeError):
+                    content = {}
+                if self._streaming_artifact_is_deliverable(self.tag_type, content):
+                    try:
+                        return await self._complete_deliverable_partial_artifact(content)
+                    except (ValueError, TypeError, RuntimeError) as exc:
+                        logger.warning(
+                            f"Failed to complete deliverable {self.tag_type} on stream end: {exc}",
+                            event="artifact.stream.deliverable_complete_failed",
+                            data={
+                                "conversation_id": self.conversation_id,
+                                "message_id": self.message_id,
+                            },
+                        )
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
             return await self._rescue_partial_artifact("stream_end_with_incomplete_tag")
 

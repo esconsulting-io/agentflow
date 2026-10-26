@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import os
 from typing import Any
 
@@ -25,9 +26,11 @@ from framework.batch.job_store import (
     verify_provider_poll_ownership,
 )
 from framework.batch.models import CompletionRequest
-from framework.batch.processor import _record_provider_batch_usage_event
+from framework.batch.processor import _record_provider_batch_usage_event, _serialize_provider_charge_plan
+from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.database.connection import get_database
 from framework.identity.principal import PrincipalRef
+from framework.llm.litellm_service import ProviderChargePlan
 from framework.services import outbox_service
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -44,6 +47,47 @@ _OWNER_USER_ID = PrincipalRef(
     subject=RealTestDataFactory.create_unique_id("provider-poll-owner"),
     kind="human",
 ).user_id
+
+
+def _provider_batch_charge_plan() -> ProviderChargePlan:
+    effective_at = datetime.now(timezone.utc)
+    dimensions = {"service_tier": "batch"}
+    entries = tuple(
+        ProviderRateEntry(
+            model="openai/gpt-5.4-mini",
+            operation="chat_completion",
+            meter=meter,
+            unit="token",
+            unit_size=Decimal("1000"),
+            unit_price=unit_price,
+            dimensions=dimensions,
+        )
+        for meter, unit_price in (
+            ("input_tokens", Decimal("0.001")),
+            ("output_tokens", Decimal("0.002")),
+            ("cached_input_tokens", Decimal("0.0001")),
+            ("cache_write_input_tokens", Decimal("0.001")),
+        )
+    )
+    return ProviderChargePlan(
+        installation_id="provider-poll-test-installation",
+        billing_scope_id="provider-poll-test-scope",
+        credential_version_id="provider-poll-test-credential",
+        provider="openai",
+        operation="chat_completion",
+        effective_at=effective_at,
+        request_dimensions=dimensions,
+        rate_card=ProviderRateCard(
+            rate_card_id="provider-poll-test-rate-card",
+            billing_scope_id=None,
+            provider="openai",
+            source="integration-test",
+            source_version="v1",
+            currency="USD",
+            effective_from=effective_at,
+            entries=entries,
+        ),
+    )
 
 
 @pytest.fixture
@@ -94,6 +138,7 @@ async def _create_submitted_provider_job(job_id: str) -> None:
             "model": "openai/gpt-5.4-mini",
             "provider_batch_id": f"external-{job_id}",
             "item_count": 1,
+            "agentflow_execution_charge_plan": _serialize_provider_charge_plan(_provider_batch_charge_plan()),
         },
     )
 

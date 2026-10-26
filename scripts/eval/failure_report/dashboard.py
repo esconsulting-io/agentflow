@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -70,6 +71,65 @@ def _prefer_model_result(existing: ModelResult | None, candidate: ModelResult) -
     return candidate
 
 
+def parse_run_identifiers(raw: Sequence[str]) -> list[str]:
+    """Split comma-separated and repeated --run-ids values, preserving order."""
+    identifiers: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        for part in str(item).split(","):
+            identifier = part.strip()
+            if not identifier or identifier in seen:
+                continue
+            seen.add(identifier)
+            identifiers.append(identifier)
+    return identifiers
+
+
+def resolve_runs_by_id_or_tag(
+    connection: sqlite3.Connection,
+    dataset_id: str,
+    identifiers: Sequence[str],
+) -> dict[str, dict[str, object]]:
+    """Resolve completed runs by primary id or dashboard tag, keyed by model."""
+    requested = parse_run_identifiers(identifiers)
+    if not requested:
+        raise ValueError("At least one run id or tag is required")
+
+    placeholders = ",".join("?" * len(requested))
+    rows = connection.execute(
+        f"""
+        SELECT r.id, r.model, r.tag, r.created_at, COUNT(s.id) AS score_count
+        FROM runs r
+        JOIN scores s ON s.run_id = r.id
+        WHERE r.dataset_id = ?
+          AND r.status = 'completed'
+          AND (r.id IN ({placeholders}) OR r.tag IN ({placeholders}))
+        GROUP BY r.id
+        """,
+        (dataset_id, *requested, *requested),
+    ).fetchall()
+
+    by_id = {str(row["id"]): dict(row) for row in rows}
+    by_tag = {str(row["tag"]): dict(row) for row in rows}
+
+    resolved: dict[str, dict[str, object]] = {}
+    missing: list[str] = []
+    for identifier in requested:
+        row = by_id.get(identifier) or by_tag.get(identifier)
+        if row is None:
+            missing.append(identifier)
+            continue
+        model = str(row["model"] or "unknown").strip() or "unknown"
+        existing = resolved.get(model)
+        if existing and str(existing["id"]) != str(row["id"]):
+            raise RuntimeError(f"Selected runs {existing['id']!r} and {row['id']!r} both map to model {model!r}")
+        resolved[model] = row
+
+    if missing:
+        raise RuntimeError(f"Runs not found for dataset {dataset_id!r}: {', '.join(missing)}")
+    return resolved
+
+
 def _parse_tool_calls(raw: object) -> list[str]:
     if isinstance(raw, list):
         return [str(item).strip() for item in raw if str(item).strip()]
@@ -113,7 +173,7 @@ class LocalDashboardClient:
         exclude = {model.strip() for model in (exclude_models or set()) if model.strip()}
         rows = self._d1.execute(
             """
-            SELECT r.id, r.model, r.created_at, COUNT(s.id) AS score_count
+            SELECT r.id, r.model, r.tag, r.created_at, COUNT(s.id) AS score_count
             FROM runs r
             JOIN scores s ON s.run_id = r.id
             WHERE r.dataset_id = ? AND r.status = 'completed'
@@ -131,6 +191,25 @@ class LocalDashboardClient:
                 continue
             latest[model] = dict(row)
         return latest
+
+    def selected_runs(
+        self,
+        dataset_id: str,
+        *,
+        run_ids: Sequence[str] | None = None,
+        exclude_models: set[str] | None = None,
+        min_score_rows: int = 100,
+    ) -> dict[str, dict[str, object]]:
+        """Return explicit run ids/tags, or the newest full run per model."""
+        if run_ids:
+            selected = resolve_runs_by_id_or_tag(self._d1, dataset_id, run_ids)
+            exclude = {model.strip() for model in (exclude_models or set()) if model.strip()}
+            return {model: row for model, row in selected.items() if model not in exclude}
+        return self.latest_full_runs(
+            dataset_id,
+            exclude_models=exclude_models,
+            min_score_rows=min_score_rows,
+        )
 
     def scenario_catalog(self, dataset_id: str) -> dict[str, dict[str, object]]:
         """Return prompt/reference metadata keyed by scenario id."""
@@ -160,19 +239,25 @@ class LocalDashboardClient:
         *,
         exclude_models: set[str] | None = None,
         min_runs: int = 1,
+        run_ids: Sequence[str] | None = None,
+        selected_runs: dict[str, dict[str, object]] | None = None,
     ) -> list[ScenarioReport]:
-        latest_runs = self.latest_full_runs(dataset_id, exclude_models=exclude_models)
+        latest_runs = selected_runs or self.selected_runs(
+            dataset_id,
+            run_ids=run_ids,
+            exclude_models=exclude_models,
+        )
         if not latest_runs:
             raise RuntimeError(f"No completed full runs found for dataset {dataset_id!r}")
 
         catalog = self.scenario_catalog(dataset_id)
         models = sorted(latest_runs)
-        run_ids = {model: str(latest_runs[model]["id"]) for model in models}
+        run_id_by_model = {model: str(latest_runs[model]["id"]) for model in models}
 
         scenario_results: dict[str, dict[str, ModelResult]] = {sid: {} for sid in catalog}
 
         for model in models:
-            run_id = run_ids[model]
+            run_id = run_id_by_model[model]
             score_rows = self._d1.execute(
                 """
                 SELECT scenario_id, passed, primary_failure, reasoning,

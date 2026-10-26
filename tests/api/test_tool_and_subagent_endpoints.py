@@ -17,7 +17,7 @@ from app.endpoints import (
     execution as execution_endpoints,
 )
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
@@ -27,6 +27,7 @@ from framework.context.entity_resolvers import ContextRefResolution
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.llm.model_registry import ReasoningConfig
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.services.prompt_config_service import PromptConfigReadTimeout
@@ -37,6 +38,9 @@ from tests.fixtures.settings import user_settings_fixture
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
+
+TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
+TEST_IMAGE_ATTACHMENT_ID = "22222222-2222-4222-8222-222222222222"
 
 
 @asynccontextmanager
@@ -79,6 +83,47 @@ def _conversation_stub(
         origin_type=origin_type,
         access_level=access_level,
     )
+
+
+def _runtime_scoped_principal(
+    *,
+    resource_decisions: list[dict[str, object]] | None = None,
+    effective_config: dict[str, object] | None = None,
+    effective_resource_bindings: list[dict[str, object]] | None = None,
+    governed_resource_types: list[str] | None = None,
+):
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test-user"),
+        email="test@example.com",
+        tenant_name="test-tenant",
+        runtime_provider="xplor",
+        runtime_scope_path=(
+            {"provider": "xplor", "scopeType": "product", "scopeId": "agentflow"},
+            {"provider": "xplor", "scopeType": "account", "scopeId": "account-1"},
+        ),
+        runtime_effective_config=effective_config or {},
+        runtime_context={
+            "effectiveConfigDetail": {
+                "resourceDecisions": resource_decisions or [],
+                "effectiveResourceBindings": effective_resource_bindings,
+                "governedResourceTypes": governed_resource_types,
+            }
+        },
+    )
+
+
+def _runtime_denial(resource_type: str, resource_id: str) -> dict[str, object]:
+    return {
+        "version": "v1",
+        "registered": True,
+        "strategy": "enablement",
+        "resource_type": resource_type,
+        "resource_id": resource_id,
+        "binding_action": "remove",
+        "enabled": False,
+        "scope_type": "account",
+        "scope_id": "account-1",
+    }
 
 
 @pytest.fixture
@@ -409,7 +454,11 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
         assert not non_root_lifecycle_events, non_root_lifecycle_events
         trace_phase_events = [e for e in data["events"] if e.get("metadata", {}).get("trace_phase") is True]
         assert trace_phase_events
-        assert all(e.get("parent_call_id") == runtime_call_id for e in trace_phase_events)
+        phase_call_ids = {e.get("call_id") for e in trace_phase_events}
+        assert all(
+            e.get("parent_call_id") == runtime_call_id or e.get("parent_call_id") in phase_call_ids
+            for e in trace_phase_events
+        )
         assert len(user_parts) == 1
         assert user_parts[0]["conversation_id"] == "conv_subagent01"
         assert user_parts[0]["part_id"] == "m1"
@@ -589,7 +638,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     attachment_payload = [
         {
             "metadata": {
-                "file_id": "file-1",
+                "file_id": TEST_ATTACHMENT_ID,
                 "original_name": "brief.txt",
                 "file_type": "text/plain",
             },
@@ -616,6 +665,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
                     "source_file": "kb.txt",
                     "chunk_index": 0,
                     "content": "Knowledge base body",
+                    "metadata": {"file_name": "kb.txt"},
                 },
             }
         ],
@@ -659,7 +709,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
             "message_id": "m_direct_context",
             "stream": False,
             "verbose": True,
-            "attachment_ids": ["file-1"],
+            "attachment_ids": [TEST_ATTACHMENT_ID],
             "context_refs": [{"ref_system": "crm", "ref_type": "account", "ref_id": "acct-1"}],
             "knowledge_bases": ["kb-1"],
         }
@@ -687,7 +737,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "Summarize this"
     assert user_parts[0]["enrichment_data"] == {
-        "attachments": [{"file_id": "file-1", "filename": "brief.txt", "file_type": "text/plain"}],
+        "attachments": [{"file_id": TEST_ATTACHMENT_ID, "filename": "brief.txt", "file_type": "text/plain"}],
         "entities": [{"system": "crm", "type": "account", "id": "acct-1", "name": "Acme"}],
         "kb_results": {"kb_ids": ["kb-1"], "total": 1, "included": 1},
     }
@@ -723,7 +773,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     image_payload = [
         {
             "metadata": {
-                "file_id": "img-1",
+                "file_id": TEST_IMAGE_ATTACHMENT_ID,
                 "original_name": "chart.png",
                 "file_type": ".PNG",
                 "url": "https://example.com/chart.png",
@@ -750,7 +800,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
                 "conversation_id": "c_direct_image",
                 "message_id": "m_direct_image",
                 "stream": False,
-                "attachment_ids": ["img-1"],
+                "attachment_ids": [TEST_IMAGE_ATTACHMENT_ID],
                 "model": "xai/grok-4.3",
             },
             headers={"Authorization": "Bearer test-token"},
@@ -763,7 +813,12 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     assert len(user_parts) == 1
     turn_input = user_parts[0]["turn_input"]
     assert turn_input["kind"] == "parts"
-    assert any(part.get("type") == "image_url" for part in turn_input["content"])
+    assert len(turn_input["content"]) == 1
+    persisted_text = turn_input["content"][0]["text"]
+    assert "What is in this chart?" in persisted_text
+    assert f'id="{TEST_IMAGE_ATTACHMENT_ID}"' in persisted_text
+    assert 'file="chart.png"' in persisted_text
+    assert "Chart OCR fallback" not in persisted_text
 
 
 @pytest.mark.asyncio
@@ -1572,7 +1627,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
             headers={"Authorization": "Bearer test-token"},
         )
         assert default_resp.status_code == 200
-        assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") is None
+        assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning") is None
 
         OverrideCapturingSubAgent.captured_kwargs = {}
         OverrideCapturingSubAgent.captured_tool_overrides = {}
@@ -1586,7 +1641,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
             "top_p": 0.55,
             "frequency_penalty": 0.1,
             "presence_penalty": -0.2,
-            "reasoning_effort": "medium",
+            "reasoning": {"mode": "effort", "effort": "medium"},
             "voice": "friendly",
             "style": "balanced",
             "verbosity": "low",
@@ -1602,7 +1657,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
     assert OverrideCapturingSubAgent.captured_kwargs.get("top_p") == 0.55
     assert OverrideCapturingSubAgent.captured_kwargs.get("frequency_penalty") == 0.1
     assert OverrideCapturingSubAgent.captured_kwargs.get("presence_penalty") == -0.2
-    assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") == "medium"
+    assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning") == ReasoningConfig(mode="effort", effort="medium")
     assert OverrideCapturingSubAgent.captured_kwargs.get("verbosity") == "low"
     assert OverrideCapturingSubAgent.captured_tool_overrides == {
         "voice": "friendly",
@@ -1736,15 +1791,17 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
 
 
 @pytest.mark.asyncio
-async def test_tool_run_aggregated_events_returns_events_key(test_registry, monkeypatch):
+@pytest.mark.parametrize("selected_scope", [False, True])
+async def test_tool_run_aggregated_events_returns_events_key(test_registry, monkeypatch, selected_scope):
     # Reuse same agent; register a trivial tool that returns a dict
-    from framework.context.tool_context import get_agent_id
+    from framework.context.tool_context import get_agent_id, get_auth_principal
     from framework.tools.tool import Tool
 
     seen: dict[str, str | None] = {}
 
     def simple_tool(x: int = 1) -> dict:
         seen["agent_id"] = get_agent_id()
+        seen["account_id"] = get_auth_principal().runtime_scope_path[-1]["scopeId"] if selected_scope else None
         return {"x": x}
 
     master = Agent(name="MainAgent", description="test2")
@@ -1753,6 +1810,21 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
     master.register_tool(t)
     agent_id = test_registry.register(master)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
+    headers = {"Authorization": "Bearer test-token"}
+    if selected_scope:
+        headers.update(
+            {
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "account-1",
+            }
+        )
+
+        async def resolve_selected_scope(http_request, current_user):
+            assert http_request.headers["x-agentflow-scope-id"] == "account-1"
+            return _runtime_scoped_principal()
+
+        monkeypatch.setattr(direct_run_endpoints, "get_execution_principal", resolve_selected_scope)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1765,7 +1837,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
             json=payload,
-            headers={"Authorization": "Bearer test-token"},
+            headers=headers,
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -1776,6 +1848,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
         assert seen["agent_id"] == "db-agent-tool-test"
+        assert seen["account_id"] == ("account-1" if selected_scope else None)
 
 
 @pytest.mark.asyncio
@@ -1816,6 +1889,387 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
     assert resp.status_code == 409
     assert "no longer available" in resp.json()["detail"]
     assert ran is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal_source", ["signed_runtime", "selected_admin"])
+@pytest.mark.parametrize("denied_resource", ["tool", "integration"])
+async def test_tool_run_direct_rejects_runtime_scope_denial(
+    test_registry, monkeypatch, principal_source, denied_resource
+):
+    from framework.tools.tool import Tool
+
+    ran = False
+
+    def scoped_off_tool() -> dict:
+        nonlocal ran
+        ran = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="scoped direct tool")
+    integration_id = "6e48246f-9b7a-4cd7-9c1d-c8d95575c30f"
+    master.register_tool(
+        Tool(
+            name="scoped_off_tool",
+            description="scoped",
+            func=scoped_off_tool,
+            integration_dependencies=[{"provider_id": integration_id}] if denied_resource == "integration" else None,
+        )
+    )
+    agent_id = test_registry.register(master)
+    principal = _runtime_scoped_principal(
+        resource_decisions=[
+            _runtime_denial(denied_resource, integration_id if denied_resource == "integration" else "scoped_off_tool")
+        ],
+    )
+
+    headers = {"Authorization": "Bearer test-token"}
+    if principal_source == "signed_runtime":
+
+        async def _scoped_user():
+            return principal
+
+        app.dependency_overrides[get_current_principal] = _scoped_user
+    else:
+        headers.update(
+            {
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "account-1",
+            }
+        )
+
+        async def resolve_selected_scope(http_request, current_user):
+            assert http_request.headers["x-agentflow-scope-id"] == "account-1"
+            assert not current_user.runtime_scope_path
+            return principal
+
+        monkeypatch.setattr(direct_run_endpoints, "get_execution_principal", resolve_selected_scope)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/scoped_off_tool/run",
+            json={"arguments": {}, "stream": False},
+            headers=headers,
+        )
+
+    assert resp.status_code == 404
+    assert ran is False
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_execution(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+
+    ran = False
+
+    def scoped_tool() -> dict:
+        nonlocal ran
+        ran = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="scoped parent direct tool")
+    master._db_agent_id = "db-agent-parent-denied"
+    master.register_tool(Tool(name="scoped_tool", description="scoped", func=scoped_tool))
+    agent_id = test_registry.register(master)
+    principal = _runtime_scoped_principal(
+        resource_decisions=[_runtime_denial("agent", "db-agent-parent-denied")],
+    )
+
+    async def _scoped_user():
+        return principal
+
+    app.dependency_overrides[get_current_principal] = _scoped_user
+    resolve_conversation = AsyncMock()
+    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/scoped_tool/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == f"Agent with ID '{agent_id}' not found"
+    assert ran is False
+    resolve_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_execution(test_registry):
+    from framework.tools.tool import Tool
+
+    ran = False
+
+    def scoped_tool() -> dict:
+        nonlocal ran
+        ran = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="scoped sub-agent owner direct tool")
+    sub_agent = MinimalSubAgent()
+    sub_agent.register_tool(Tool(name="scoped_tool", description="scoped", func=scoped_tool))
+    master.register_sub_agent(sub_agent)
+    master.register_sub_agent_id(sub_agent.id)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub_agent.id, sub_agent.name}:
+            return sub_agent
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+    principal = _runtime_scoped_principal(
+        resource_decisions=[_runtime_denial("sub_agent", sub_agent.id)],
+    )
+
+    async def _scoped_user():
+        return principal
+
+    app.dependency_overrides[get_current_principal] = _scoped_user
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/scoped_tool/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "Tool 'scoped_tool' not found"
+    assert ran is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal_source", ["signed_runtime", "selected_admin"])
+async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, monkeypatch, principal_source):
+    master = Agent(name="MainAgent", description="scoped direct sub-agent")
+    sub_agent = MinimalSubAgent()
+    master.register_sub_agent(sub_agent)
+    agent_id = test_registry.register(master)
+    principal = _runtime_scoped_principal(
+        resource_decisions=[_runtime_denial("sub_agent", str(sub_agent.id))],
+    )
+    headers = {"Authorization": "Bearer test-token"}
+    if principal_source == "signed_runtime":
+
+        async def _scoped_user():
+            return principal
+
+        app.dependency_overrides[get_current_principal] = _scoped_user
+    else:
+        headers.update(
+            {
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "account-1",
+            }
+        )
+
+        async def resolve_selected_scope(http_request, current_user):
+            assert http_request.headers["x-agentflow-scope-id"] == "account-1"
+            assert not current_user.runtime_scope_path
+            return principal
+
+        monkeypatch.setattr(direct_run_endpoints, "get_execution_principal", resolve_selected_scope)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            json={"message": "run", "message_id": "m_scope_denial", "stream": False, "verbose": False},
+            headers=headers,
+        )
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["tools/scoped_tool/run", "subagents/scoped_subagent/run"])
+async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_registry, monkeypatch, route):
+    principal = _runtime_scoped_principal().model_copy(update={"token_use": RUNTIME_SESSION_TOKEN_USE})
+
+    async def signed_user():
+        return principal
+
+    app.dependency_overrides[get_current_principal] = signed_user
+    lookup = AsyncMock(side_effect=AssertionError("Denied selection must not load an agent"))
+    monkeypatch.setattr(direct_run_endpoints, "get_agent_by_id", lookup)
+    body = (
+        {"arguments": {}, "stream": False}
+        if route.startswith("tools/")
+        else {
+            "message": "run",
+            "message_id": "m_scope_override",
+            "stream": False,
+        }
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/api/v1/agent/selected-agent/{route}",
+            json=body,
+            headers={
+                "Authorization": "Bearer test-token",
+                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "another-account",
+            },
+        )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Runtime session scope cannot be overridden by request headers."
+    lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured_skills", [None, ["skill-scoped"]])
+@pytest.mark.parametrize("configured_artifacts", [None, [], ["artifact-scoped"]])
+async def test_subagent_run_direct_applies_signed_settings_and_effective_resource_maximum(
+    test_registry, monkeypatch, configured_skills, configured_artifacts
+):
+    master = Agent(name="MainAgent", description="scoped direct sub-agent context")
+    sub_agent = MinimalSubAgent()
+    sub_agent._db_agent_id = "db-sub-agent-scoped-context"
+    master.register_sub_agent(sub_agent)
+    agent_id = test_registry.register(master)
+    principal = _runtime_scoped_principal(
+        effective_config={
+            "settings": {"capabilities": {"memoryEnabled": False}},
+            "resources": {
+                **({"skills": configured_skills} if configured_skills is not None else {}),
+                **({"artifacts": configured_artifacts} if configured_artifacts is not None else {}),
+            },
+        },
+        effective_resource_bindings=[
+            {"resource_type": "knowledge_base", "resource_id": "kb-scoped"},
+            {"resource_type": "skill", "resource_id": "skill-scoped"},
+            {"resource_type": "artifact", "resource_id": "artifact-scoped"},
+        ],
+        governed_resource_types=["knowledge_base", "skill", "artifact"],
+    )
+    captured: dict[str, object] = {}
+
+    async def _scoped_user():
+        return principal
+
+    def _capture_agent_defaults(request, user_settings, agent):
+        captured["settings"] = user_settings
+        captured["request_resources"] = (
+            request.knowledge_bases,
+            request.skills,
+            request.artifacts,
+        )
+        request.memory_policy = None
+
+    async def _capture_kb_scope(*, requested_kb_ids, **_kwargs):
+        captured["knowledge_bases"] = requested_kb_ids
+        return requested_kb_ids
+
+    async def _create_conversation(*_args, **kwargs):
+        return _conversation_stub(
+            "c_scoped_context",
+            agent_id=kwargs.get("agent_id", "db-sub-agent-scoped-context"),
+            origin_type=kwargs.get("origin_type"),
+        )
+
+    app.dependency_overrides[get_current_principal] = _scoped_user
+    monkeypatch.setattr(direct_run_endpoints, "_apply_agent_defaults", _capture_agent_defaults)
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "resolve_requested_agent_knowledge_base_scope",
+        _capture_kb_scope,
+    )
+    monkeypatch.setattr(direct_run_endpoints, "set_skills", lambda value: captured.setdefault("skills", value))
+    monkeypatch.setattr(direct_run_endpoints, "set_artifacts", lambda value: captured.setdefault("artifacts", value))
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "create_conversation",
+        _create_conversation,
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "add_user_message_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        chat_preparation_endpoints,
+        "search_knowledge_bases_by_ids",
+        AsyncMock(return_value={"total_results": 0, "results": []}),
+    )
+    monkeypatch.setattr(direct_run_endpoints, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            json={"message": "run", "message_id": "m_scoped_context", "stream": False, "verbose": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert captured["settings"]["capabilities"]["memoryEnabled"] is False
+    assert captured["request_resources"] == (["kb-scoped"], configured_skills, configured_artifacts)
+    # The signed binding is a maximum, not an implicit selection. Omitted KBs
+    # still resolve from the sub-agent's own assignments and are intersected
+    # with the runtime scope by the resolver.
+    assert captured["knowledge_bases"] is None
+    # Sparse skill/artifact bindings preserve assignments and explicit limits.
+    assert captured.get("skills") == configured_skills
+    assert captured.get("artifacts") == configured_artifacts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_field", "requested_id", "allowed_binding"),
+    [
+        ("knowledge_bases", "kb-denied", {"resource_type": "knowledge_base", "resource_id": "kb-allowed"}),
+        ("skills", "skill-denied", {"resource_type": "skill", "resource_id": "skill-allowed"}),
+        ("artifacts", "artifact-denied", {"resource_type": "artifact", "resource_id": "artifact-allowed"}),
+    ],
+)
+async def test_subagent_run_direct_rejects_resource_requests_that_broaden_signed_maximum(
+    test_registry,
+    monkeypatch,
+    request_field,
+    requested_id,
+    allowed_binding,
+):
+    master = Agent(name="MainAgent", description="scoped direct sub-agent maximum")
+    sub_agent = MinimalSubAgent()
+    master.register_sub_agent(sub_agent)
+    agent_id = test_registry.register(master)
+    principal = _runtime_scoped_principal(
+        effective_config={"resources": {request_field: [allowed_binding["resource_id"]]}},
+        effective_resource_bindings=[allowed_binding],
+        governed_resource_types=[allowed_binding["resource_type"]],
+    )
+    resolve_conversation = AsyncMock()
+
+    async def _scoped_user():
+        return principal
+
+    app.dependency_overrides[get_current_principal] = _scoped_user
+    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    payload = {
+        "message": "run",
+        "message_id": f"m_scoped_{request_field}",
+        "stream": False,
+        "verbose": False,
+        request_field: [requested_id],
+    }
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 403
+    assert requested_id in resp.json()["detail"]
+    resolve_conversation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2886,7 +3340,8 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -3014,7 +3469,8 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3137,7 +3593,8 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3234,7 +3691,8 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3408,7 +3866,8 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3535,3 +3994,41 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         assert first_task.get("mode") == "non_blocking"
         assert isinstance(first_task.get("task_id"), str) and first_task.get("task_id").startswith("sub_agent_")
         assert isinstance(first_task.get("tool_call_id"), str) and first_task.get("tool_call_id")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_direct_tool_http_rejects_installation_policy_before_side_effect(test_registry, stream):
+    from framework.extensions import register_tool_runtime_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.tools.tool import Tool
+
+    calls = []
+
+    def restricted_tool() -> dict:
+        calls.append("executed")
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="installation restriction")
+    master.register_tool(Tool(name="restricted_tool", description="fixture", func=restricted_tool))
+    agent_id = test_registry.register(master)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_tool_runtime_policy("test.http", disabled_tools={"restricted_tool"})
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/agent/{agent_id}/tools/restricted_tool/run",
+                json={"arguments": {}, "conversation_id": "c-policy", "message_id": "m-policy", "stream": stream},
+                headers={"Authorization": "Bearer test-token"},
+            )
+        assert calls == []
+        assert response.status_code == 403
+        assert response.json() == {
+            "detail": {
+                "error_type": "TOOL_DISABLED_BY_POLICY",
+                "message": "Tool 'restricted_tool' is disabled by installation policy.",
+                "retryable": False,
+            }
+        }
+    finally:
+        extension_contribution_registry.restore(snapshot)

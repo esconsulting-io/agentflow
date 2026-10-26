@@ -53,6 +53,7 @@ MAX_TRACE_BODY_BYTES = 10 * 1024 * 1024
 TRACE_UPLOAD_ATTEMPTS = 3
 _TRACE_TRUNCATION_MAX_STRING_FLOOR = 256
 _TRACE_TRUNCATION_MAX_STRING_CEILING = 200_000
+_STREAMING_EVENT_TYPES = frozenset({"delta"})
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,26 @@ def _eval_id_scenario_and_turn(eval_id: str) -> tuple[str, int]:
     """Return the dashboard scenario id and turn index for a scored eval id."""
     _scenario, turn_index = split_eval_turn_suffix(eval_id)
     return dashboard_scenario_id(eval_id), turn_index if turn_index is not None else 0
+
+
+def _non_negative_int(*values: object) -> int:
+    """Return the first parseable non-negative integer, else 0."""
+    for value in values:
+        if value is None or value == "":
+            continue
+        try:
+            parsed = int(str(value).strip())
+        except (TypeError, ValueError):
+            continue
+        return parsed if parsed > 0 else 0
+    return 0
+
+
+def _trace_metrics(trace: dict | None) -> dict:
+    if not isinstance(trace, dict):
+        return {}
+    metrics = trace.get("metrics")
+    return metrics if isinstance(metrics, dict) else {}
 
 
 def _cache_tokens_from_trace(trace: dict) -> tuple[int, int]:
@@ -136,6 +157,44 @@ def _extract_run_metadata(
     return Counter(models).most_common(1)[0][0], cached_total, cache_write_total
 
 
+def _trace_lookup(traces: list[dict] | None) -> dict[tuple[str, int, int], dict]:
+    """Index traces by dashboard (scenario_id, turn_index, run_index)."""
+    lookup: dict[tuple[str, int, int], dict] = {}
+    for trace in traces or []:
+        if not isinstance(trace, dict):
+            continue
+        try:
+            scenario_id, turn_index, run_index = _trace_upload_identity(trace)
+        except ValueError:
+            continue
+        lookup[(scenario_id, turn_index, run_index)] = trace
+        try:
+            rooted_id, _, _ = _trace_upload_identity(trace, preserve_root=True)
+        except ValueError:
+            continue
+        if rooted_id != scenario_id:
+            lookup.setdefault((rooted_id, turn_index, run_index), trace)
+    return lookup
+
+
+def _snapshot_from_trace(trace: dict | None) -> tuple[str, str, str]:
+    """Return (user_message, expected_response, expected_tool_calls_json) from a trace."""
+    if not trace:
+        return "", "", "[]"
+    user_message = trace.get("user_input") or trace.get("user_message") or ""
+    if not isinstance(user_message, str):
+        user_message = ""
+    expected_response = trace.get("reference_response") or trace.get("expected_response") or ""
+    if not isinstance(expected_response, str):
+        expected_response = ""
+    tool_calls = trace.get("reference_tool_calls") or trace.get("expected_tool_calls") or []
+    if isinstance(tool_calls, str):
+        tool_calls_json = tool_calls if tool_calls.strip() else "[]"
+    else:
+        tool_calls_json = json.dumps(tool_calls if isinstance(tool_calls, list) else [])
+    return user_message, expected_response, tool_calls_json
+
+
 def build_run_payload(
     scored_tsv: str,
     run_log: str | None,
@@ -143,11 +202,14 @@ def build_run_payload(
     tag: str,
     commit_sha: str,
     traces: list[dict] | None = None,
+    judge_model: str = "",
+    replay_id: str = "",
 ) -> dict:
     """Build the JSON payload for POST /api/runs."""
     rows = parse_scored_tsv(scored_tsv)
     require_columns(rows, SCORED_REQUIRED_COLUMNS)
     log_entries = parse_run_log(run_log) if run_log else {}
+    trace_by_identity = _trace_lookup(traces)
     score_identity_counts = Counter(
         (
             dashboard_scenario_id(row["eval_id"]),
@@ -166,6 +228,8 @@ def build_run_payload(
             scenario_id = disambiguated_dashboard_scenario_id(eval_id)
 
         log_entry = log_entries.get(run_log_key(eval_id, int(row["run_index"])), {})
+        trace = trace_by_identity.get((scenario_id, turn_index, int(row["run_index"])))
+        user_message, expected_response, expected_tool_calls = _snapshot_from_trace(trace)
 
         scores.append(
             {
@@ -188,11 +252,22 @@ def build_run_payload(
                 ),
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
+                "tokens_in": _non_negative_int(
+                    log_entry.get("tokens_in"),
+                    _trace_metrics(trace).get("tokens_in"),
+                ),
+                "tokens_out": _non_negative_int(
+                    log_entry.get("tokens_out"),
+                    _trace_metrics(trace).get("tokens_out"),
+                ),
                 "actual_tool_calls": json.dumps(parse_logged_calls(log_entry, "tools_called")),
                 "actual_direct_tool_calls": json.dumps(parse_logged_calls(log_entry, "direct_tool_calls")),
                 "actual_sub_agent_calls": json.dumps(parse_logged_calls(log_entry, "sub_agent_calls")),
                 "actual_task_calls": json.dumps(parse_logged_calls(log_entry, "task_calls")),
                 "actual_response": log_entry.get("response", "")[:5000],
+                "user_message": user_message[:5000],
+                "expected_response": expected_response[:5000],
+                "expected_tool_calls": expected_tool_calls,
                 "critique": row.get("critique", "")[:2000],
                 "error": log_entry.get("error", ""),
             }
@@ -207,6 +282,8 @@ def build_run_payload(
         "commit_sha": commit_sha,
         "status": "running",
         "model": model,
+        "judge_model": judge_model,
+        "replay_id": replay_id,
         "cached_tokens": cached_tokens,
         "cache_write_tokens": cache_write_tokens,
         "scores": scores,
@@ -323,6 +400,35 @@ def _trace_truncation_marker(
     }
 
 
+def _compact_trace_for_upload(trace: dict) -> dict:
+    """Drop streaming token deltas so an oversized trace can still be uploaded.
+
+    Start/end/error events and top-level fields (including ``final_response``)
+    are kept. The dashboard timeline reconstructs tool I/O from those events.
+    """
+    events = trace.get("events")
+    if not isinstance(events, list):
+        return trace
+
+    kept: list[object] = []
+    dropped = 0
+    for event in events:
+        if isinstance(event, dict) and event.get("type") in _STREAMING_EVENT_TYPES:
+            dropped += 1
+            continue
+        kept.append(event)
+    if dropped == 0:
+        return trace
+
+    compacted = dict(trace)
+    compacted["events"] = kept
+    meta = dict(compacted["trace_compacted"]) if isinstance(compacted.get("trace_compacted"), dict) else {}
+    meta["reason"] = "size_limit"
+    meta["dropped_delta_events"] = dropped
+    compacted["trace_compacted"] = meta
+    return compacted
+
+
 def _prepare_trace_for_upload(
     trace: dict,
     *,
@@ -344,6 +450,17 @@ def _prepare_trace_for_upload(
     attempt = fits(full_redacted)
     if attempt is not None:
         return full_redacted, attempt[0], attempt[1], None
+
+    compacted = _compact_trace_for_upload(full_redacted)
+    if compacted is not full_redacted:
+        compacted = dict(compacted)
+        meta = dict(compacted.get("trace_compacted") or {})
+        meta["original_byte_size"] = original_byte_size
+        meta["max_byte_size"] = max_bytes
+        compacted["trace_compacted"] = meta
+        attempt = fits(compacted)
+        if attempt is not None:
+            return compacted, attempt[0], attempt[1], compacted["trace_compacted"]
 
     def with_truncation_meta(candidate: dict, max_string: int) -> dict:
         truncated_trace = dict(candidate)
@@ -578,6 +695,16 @@ def main():
     parser.add_argument("--tag", required=True, help="Run tag (e.g. baseline, iter_1)")
     parser.add_argument("--commit", default="", help="Git commit SHA")
     parser.add_argument("--api-base", default=None, help="Dashboard API base URL override")
+    parser.add_argument(
+        "--judge-model",
+        default="",
+        help="LLM judge model id stored on the dashboard run",
+    )
+    parser.add_argument(
+        "--replay-id",
+        default="",
+        help="Shared id linking judge uploads of the same agent replay",
+    )
     args = parser.parse_args()
 
     if not os.path.exists(args.scored):
@@ -611,6 +738,8 @@ def main():
         tag=args.tag,
         commit_sha=args.commit,
         traces=traces,
+        judge_model=args.judge_model.strip(),
+        replay_id=args.replay_id.strip(),
     )
 
     try:

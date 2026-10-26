@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from starlette.requests import Request as StarletteRequest
 
 from app.endpoints.execution import _chat_with_agent_impl, internal_router
+from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import (
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
@@ -20,6 +21,7 @@ from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
+from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_fixture
 from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
 from framework.evals.context import fixture_scope
 from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
@@ -91,6 +93,7 @@ async def chat_with_agent_internal(
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     fixture_set: str | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
+    eval_guardrails: str | None = Header(default=None, alias="X-AgentFlow-Eval-Guardrails"),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
     require_scoped_machine_principal(
@@ -106,6 +109,7 @@ async def chat_with_agent_internal(
         credentials=credentials,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_fixture_set=fixture_set,
+        eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, fixture_set=fixture_set),
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
         ),
@@ -132,7 +136,8 @@ async def run_goal_turn_internal(
     conversation = await ConversationService.get_conversation(request.conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation {request.conversation_id} not found")
-    if conversation.owner_user_id != current_principal.user_id:
+    eval_principal = principal_for_eval_fixture(current_principal, fixture_set=fixture_set)
+    if conversation.owner_user_id not in {current_principal.user_id, eval_principal.user_id}:
         raise HTTPException(status_code=403, detail="Internal eval goal turn conversation owner mismatch.")
     if conversation.agent_id != id:
         raise HTTPException(status_code=409, detail="Internal eval goal turn agent mismatch.")
@@ -219,7 +224,9 @@ async def run_goal_turn_internal(
                         ),
                         continuation_id=record.continuation_id,
                         idempotency_key=record.idempotency_key,
-                        user_id=current_principal.user_id,
+                        user_id=(
+                            snapshot.goal.created_by_user_id or conversation.owner_user_id or current_principal.user_id
+                        ),
                     )
                 result = await GoalService.get_goal(snapshot.goal.id)
             run = await ConversationService.get_run_by_root_call_id(root_call_id)
@@ -292,6 +299,19 @@ async def list_eval_agents_internal(
         )
 
     return {"agents": agents}
+
+
+@internal_router.get("/models")
+async def list_eval_models_internal(
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """List tenant-enabled chat models for machine-authenticated eval dashboards."""
+    require_scoped_machine_principal(
+        current_principal,
+        required_scope=MACHINE_EVAL_AGENTS_SCOPE,
+        detail="Internal eval models endpoint requires a machine principal.",
+    )
+    return {"models": await tenant_model_payloads(current_principal)}
 
 
 # --- Tool execution ---

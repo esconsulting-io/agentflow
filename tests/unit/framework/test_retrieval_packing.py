@@ -1,10 +1,48 @@
+import re
 import uuid
 
+import litellm
+import pytest
+
+from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.prompts.context_aggregation import (
     build_llm_input_with_context_tags,
     build_turn_input_artifact,
+    defer_next_attached_document,
     extract_turn_input_content,
 )
+
+
+@pytest.mark.parametrize(
+    "source_text",
+    [
+        "A" * 400_000,
+        '<p data-source="résumé">Résumé 😀 &amp; details</p>\n' * 30_000,
+    ],
+)
+def test_pack_document_serialized_tag_stays_within_per_file_token_cap(source_text: str):
+    file_id = str(uuid.uuid4())
+    packed = build_llm_input_with_context_tags(
+        message="Use my large file",
+        file_contents=[
+            {
+                "metadata": {
+                    "file_id": file_id,
+                    "original_name": "large.txt",
+                    "file_type": ".txt",
+                    "estimated_tokens": 100_000,
+                },
+                "content": {"text": source_text},
+            }
+        ],
+    )
+
+    match = re.search(r"<attached_document\b.*?</attached_document>", packed.llm_input, re.DOTALL)
+    assert match is not None
+    assert litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=match.group(0)) <= MAX_ATTACHMENT_CONTEXT_TOKENS
+    assert f'id="{file_id}"' in match.group(0)
+    assert "read_file" in match.group(0)
 
 
 def test_pack_kb_only_context_includes_expected_tags_and_content():
@@ -13,12 +51,16 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
         "results": [
             {
                 "kb_name": "AcmeKB",
-                "chunk": {"content": "KB fact about widgets", "source_file": "widgets.txt", "chunk_index": 0},
+                "chunk": {
+                    "content": "KB fact about widgets",
+                    "chunk_index": 0,
+                    "metadata": {"file_name": "widgets.txt"},
+                },
                 "score": 0.9,
             },
             {
                 "kb_name": "AcmeKB",
-                "chunk": {"content": "More KB facts", "source_file": "widgets.txt", "chunk_index": 1},
+                "chunk": {"content": "More KB facts", "chunk_index": 1, "metadata": {"file_name": "widgets.txt"}},
                 "score": 0.8,
             },
         ],
@@ -38,7 +80,7 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
         "results": [
             {
                 "kb_name": "AcmeKB",
-                "chunk": {"content": "KB content here", "source_file": "doc.txt", "chunk_index": 0},
+                "chunk": {"content": "KB content here", "chunk_index": 0, "metadata": {"file_name": "doc.txt"}},
                 "score": 0.9,
             }
         ],
@@ -84,7 +126,7 @@ def test_pack_context_escapes_xml_like_attributes():
             {
                 "kb_id": 'kb"1',
                 "kb_name": "Acme & Sons <Source>",
-                "chunk": {"id": "chunk&1", "content": "safe body", "source_file": 'bad"name<&.txt'},
+                "chunk": {"content": "safe body", "chunk_index": 0, "metadata": {"file_name": 'bad"name<&.txt'}},
             }
         ],
     }
@@ -103,8 +145,8 @@ def test_pack_context_escapes_xml_like_attributes():
 
     assert 'name="Acme &amp; Sons &lt;Source&gt;"' in packed.llm_input
     assert 'uuid="kb&quot;1"' in packed.llm_input
-    assert 'filename="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
-    assert 'file="bad&quot;name&lt;&amp;.txt"' not in packed.llm_input
+    assert 'file="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
+    assert 'filename="bad&quot;name&lt;&amp;.txt"' not in packed.llm_input
     assert 'id="file&quot;1"' in packed.llm_input
     assert 'file="report&lt;&amp;.txt"' in packed.llm_input
     assert 'id="001&lt;&amp;"' in packed.llm_input
@@ -123,15 +165,16 @@ def test_pack_does_not_invent_kb_source_locator_from_document_id() -> None:
                     "kb_name": "KB",
                     "chunk": {
                         "content": "body",
+                        "chunk_index": 0,
                         "document_id": "a1b2c3d4e5f6789012345678abcdef01",
-                        "source_file": "guide.md",
+                        "metadata": {"file_name": "guide.md"},
                     },
                 }
             ],
         },
     )
     assert "kb://" not in packed.llm_input
-    assert 'filename="guide.md"' in packed.llm_input
+    assert 'file="guide.md"' in packed.llm_input
 
 
 def test_pack_connected_source_bodies_cannot_close_context_wrappers():
@@ -140,7 +183,7 @@ def test_pack_connected_source_bodies_cannot_close_context_wrappers():
         message="Use context",
         kb_results={
             "total_results": 1,
-            "results": [{"kb_name": "KB", "chunk": {"content": injected, "source_file": "doc.md"}}],
+            "results": [{"kb_name": "KB", "chunk": {"content": injected, "chunk_index": 0, "metadata": {}}}],
         },
         file_contents=[
             {
@@ -162,7 +205,13 @@ def test_pack_connected_source_bodies_cannot_close_context_wrappers():
     assert "<\\/resolved_mention>" in packed.llm_input
 
 
-def test_pack_kb_results_copies_canonical_locator_to_result_id():
+def test_pack_kb_result_tag_carries_exactly_the_model_view_attributes():
+    """A <result> tag carries the chunk's model view and nothing internal.
+
+    The id is the exact citation_id, the file attribute is the document's file name
+    (never the ingestion path), and the kb, chunk and document identifiers the
+    full search result carries stay out of the prompt.
+    """
     kb_results = {
         "total_results": 1,
         "results": [
@@ -170,22 +219,39 @@ def test_pack_kb_results_copies_canonical_locator_to_result_id():
                 "kb_id": "kb-1",
                 "kb_name": "AcmeKB",
                 "chunk": {
-                    "id": "chunk-7",
+                    "id": "kb-1:chunk-7",
                     "content": "answer",
-                    "source_file": "guide.md",
+                    "source_file": "/tmp/ingest_x1/guide.md",
                     "chunk_index": 3,
-                    "citation_id": "kb-1:chunk-7:3",
+                    "citation_id": "kb-1:kb-1:chunk-7:3",
+                    "source": "kb://kb-1/doc-9",
+                    "document_id": "doc-9",
+                    "kb_id": "kb-1",
+                    "metadata": {
+                        "file_name": "guide.md",
+                        "source_file": "/tmp/ingest_x1/guide.md",
+                        "Header 2": "Setup",
+                        "Header 1": "Guide",
+                    },
                 },
             }
         ],
     }
 
-    packed = build_llm_input_with_context_tags(
-        message="cite this",
-        kb_results=kb_results,
-    )
+    packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
 
-    assert 'id="kb-1:chunk-7:3"' in packed.llm_input
+    tag = re.search(r"<result ([^>]*)>", packed.llm_input)
+    assert tag is not None
+    assert dict(re.findall(r'([a-z_]+)="([^"]*)"', tag.group(1))) == {
+        "index": "1",
+        "file": "guide.md",
+        "type": "kb",
+        "id": "kb-1:kb-1:chunk-7:3",
+        "chunk_index": "3",
+        "source": "kb://kb-1/doc-9",
+        "section": "Guide &gt; Setup",
+    }
+    assert "/tmp/ingest_x1" not in packed.llm_input
     assert "read_kb_document" not in packed.llm_input
 
 
@@ -196,34 +262,61 @@ def test_pack_kb_results_omits_locator_when_only_display_index_exists():
             {
                 "kb_id": "kb-1",
                 "kb_name": "AcmeKB",
-                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3},
+                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3, "metadata": {}},
             }
         ],
     }
 
     packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
 
-    assert 'id="kb-1:chunk-7:3"' not in packed.llm_input
-    assert 'chunk_id="chunk-7"' in packed.llm_input
+    assert ' id="' not in packed.llm_input.split("<result", 1)[1].split(">", 1)[0]
+    assert "chunk_id=" not in packed.llm_input
     assert 'chunk_index="3"' in packed.llm_input
 
 
-def test_pack_kb_results_does_not_embed_tool_instructions():
+def test_pack_kb_results_with_free_form_metadata_never_fail_the_turn():
+    """Frontmatter lists, numeric titles, odd dates and a hit without text must not fail chat preparation."""
     kb_results = {
-        "total_results": 1,
+        "total_results": 2,
         "results": [
             {
                 "kb_id": "kb-1",
                 "kb_name": "AcmeKB",
-                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3},
-            }
+                "chunk": {"content": None, "chunk_index": 0, "metadata": {}},
+            },
+            {
+                "kb_id": "kb-1",
+                "kb_name": "AcmeKB",
+                "chunk": {
+                    "content": "answer",
+                    "chunk_index": 2,
+                    "source": "kb://kb-1/doc-9",
+                    "source_file": "https://example.com/guide",
+                    "metadata": {
+                        "document_author": ["Alice", "Bob"],
+                        "document_title": 2024,
+                        "modified_date": "03/04/2024",
+                        "headers": [1, {"x": 2}],
+                        "Header 1": 3,
+                        "tenant_tags": {"a": [1, 2]},
+                    },
+                },
+            },
         ],
     }
 
     packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
 
-    assert "Use retrieval" not in packed.llm_input
-    assert "read_kb_document" not in packed.llm_input
+    tags = re.findall(r"<result ([^>]*)>", packed.llm_input)
+    assert len(tags) == 1
+    assert dict(re.findall(r'([a-z_]+)="([^"]*)"', tags[0])) == {
+        "index": "1",
+        "file": "https://example.com/guide",
+        "type": "kb",
+        "chunk_index": "2",
+        "source": "kb://kb-1/doc-9",
+        "section": "3",
+    }
 
 
 def test_pack_entities_are_bounded_by_aggregate_total():
@@ -241,7 +334,7 @@ def test_pack_entities_are_bounded_by_aggregate_total():
 
 def test_pack_document_middle_truncation_includes_truncated_marker():
     file_id = str(uuid.uuid4())
-    long_text = "A" * 120_000
+    long_text = "A" * 240_000
     file_contents = [
         {
             "metadata": {"file_id": file_id, "original_name": "long.txt", "file_type": ".txt"},
@@ -252,6 +345,72 @@ def test_pack_document_middle_truncation_includes_truncated_marker():
     assert "(truncated " in packed.llm_input
 
 
+def test_pack_large_document_stays_within_the_per_file_token_bound():
+    file_id = str(uuid.uuid4())
+    long_text = "A" * 400_000
+    file_contents = [
+        {
+            "metadata": {
+                "file_id": file_id,
+                "original_name": "large.txt",
+                "file_type": ".txt",
+                "estimated_tokens": 100_000,
+            },
+            "content": {"text": long_text},
+        }
+    ]
+
+    packed = build_llm_input_with_context_tags(message="Use my large file", file_contents=file_contents)
+
+    assert 'status="partial"' in packed.llm_input
+    assert "50,000 tokens for this turn" in packed.llm_input
+    assert f'id="{file_id}"' in packed.llm_input
+    assert "read_file" in packed.llm_input
+
+
+def test_pack_parser_truncation_marks_short_preview_as_partial():
+    file_id = str(uuid.uuid4())
+    file_contents = [
+        {
+            "metadata": {
+                "file_id": file_id,
+                "original_name": "large.txt",
+                "file_type": ".txt",
+                "content_preview_truncated": True,
+            },
+            "content": {"text": "preview only"},
+        }
+    ]
+
+    packed = build_llm_input_with_context_tags(message="Use my large file", file_contents=file_contents)
+
+    assert 'status="partial"' in packed.llm_input
+    assert "50,000 tokens for this turn" in packed.llm_input
+    assert f'id="{file_id}"' in packed.llm_input
+
+
+def test_pack_many_large_documents_keeps_every_attachment_manifest():
+    file_contents = [
+        {
+            "metadata": {
+                "file_id": f"file-{index}",
+                "original_name": f"large-{index}.txt",
+                "file_type": ".txt",
+                "content_preview_truncated": True,
+            },
+            "content": {"text": f"preview-{index}"},
+        }
+        for index in range(20)
+    ]
+
+    packed = build_llm_input_with_context_tags(message="Use my files", file_contents=file_contents)
+
+    for index in range(20):
+        assert f'id="file-{index}"' in packed.llm_input
+        assert f'file="large-{index}.txt"' in packed.llm_input
+    assert packed.llm_input.count('status="partial"') == 20
+
+
 def test_turn_input_artifact_round_trips_text_content():
     artifact = build_turn_input_artifact("Hello with KB context")
 
@@ -260,13 +419,49 @@ def test_turn_input_artifact_round_trips_text_content():
 
 def test_turn_input_artifact_round_trips_structured_parts():
     parts = [
-        {"type": "text", "text": "Describe this image"},
+        {
+            "type": "text",
+            "text": (
+                "Describe this image\n"
+                '<turn_context><attached_document id="file-1" file="notes.txt" type="file">'
+                "private attachment body"
+                "</attached_document></turn_context>"
+            ),
+        },
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc", "detail": "high"}},
     ]
 
     artifact = build_turn_input_artifact(parts)
 
-    assert extract_turn_input_content(artifact) == parts
+    persisted = extract_turn_input_content(artifact)
+    assert isinstance(persisted, list)
+    assert len(persisted) == 1
+    assert 'id="file-1"' in persisted[0]["text"]
+    assert 'file="notes.txt"' in persisted[0]["text"]
+    assert "private attachment body" not in persisted[0]["text"]
+    assert "read_file" in persisted[0]["text"]
+
+
+def test_turn_input_artifact_keeps_attachment_manifest_without_payload():
+    content = (
+        "Use the file\n"
+        '<turn_context><attached_document id="file-1" file="notes.txt" type="file">'
+        "private attachment body"
+        "</attached_document></turn_context>"
+    )
+
+    artifact = build_turn_input_artifact(content)
+    persisted = extract_turn_input_content(artifact)
+
+    assert isinstance(persisted, str)
+    assert 'id="file-1"' in persisted
+    assert 'file="notes.txt"' in persisted
+    assert "private attachment body" not in persisted
+    assert "read_file" in persisted
+
+    legacy_persisted = extract_turn_input_content({"kind": "text", "content": content})
+    assert isinstance(legacy_persisted, str)
+    assert "private attachment body" not in legacy_persisted
 
 
 def test_unavailable_context_refs_are_stated_in_the_prompt():
@@ -281,32 +476,6 @@ def test_unavailable_context_refs_are_stated_in_the_prompt():
     assert 'system="slack"' in packed.llm_input
     assert 'id="C123"' in packed.llm_input
     assert 'reason="not_found"' in packed.llm_input
-
-
-def test_unavailable_block_splits_guidance_by_reason():
-    """One block holding a load failure and a budget drop renders both guidance variants."""
-    entities = [
-        {"system": "crm", "type": "account", "id": f"a{index}", "name": f"Acme {index}", "content": "x" * 400}
-        for index in range(3)
-    ]
-
-    packed = build_llm_input_with_context_tags(
-        message="Summarize",
-        entities=entities,
-        unavailable=[{"system": "slack", "type": "channel", "id": "C123", "reason": "not_found"}],
-        max_entity_total_chars=600,
-    )
-
-    assert packed.llm_input.count("<context_refs_unavailable>") == 1
-    assert "could not be loaded" in packed.llm_input
-    assert "omitted for space; fetch current details with get_mention_context" in packed.llm_input
-    # Each ref sits under its own guidance comment: the load failure before the
-    # budget guidance, the budget-dropped entities after it.
-    failure_section, budget_section = packed.llm_input.split("omitted for space", 1)
-    assert 'id="C123"' in failure_section
-    assert 'reason="budget"' not in failure_section
-    assert 'reason="budget"' in budget_section
-    assert 'id="a2"' in budget_section
 
 
 def test_processing_attachment_is_marked_and_not_rendered_as_content():
@@ -335,6 +504,65 @@ def test_processing_attachment_is_marked_and_not_rendered_as_content():
     # A parsed document keeps its body and carries no processing marker.
     assert "hello world" in parsed_tag
     assert "status=" not in parsed_tag
+
+
+def test_defer_next_attachment_preserves_the_uuid_and_title_manifest():
+    content = (
+        '<turn_context><attached_document id="file-1" file="one.txt" type="file">first body</attached_document>'
+        '<attached_document id="file-2" file="two.txt" type="file">second body</attached_document></turn_context>'
+    )
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is True
+    assert "first body" in deferred
+    assert "second body" not in deferred
+    assert 'id="file-2"' in deferred
+    assert 'file="two.txt"' in deferred
+    assert 'status="deferred"' in deferred
+    assert "read_file" in deferred
+
+
+def test_defer_next_attachment_skips_unavailable_markers():
+    content = (
+        '<turn_context><attached_document id="file-1" file="one.txt" type="file" status="unavailable">'
+        "not loaded</attached_document></turn_context>"
+    )
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is False
+    assert deferred == content
+
+
+def test_defer_next_attachment_preserves_unrelated_image_parts():
+    content = [
+        {
+            "type": "text",
+            "text": (
+                '<turn_context><attached_document id="file-1" file="one.txt" type="file">'
+                "body</attached_document></turn_context>"
+            ),
+        },
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,large"}},
+    ]
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is True
+    assert len(deferred) == 2
+    assert deferred[0]["type"] == "text"
+    assert 'id="file-1"' in deferred[0]["text"]
+    assert deferred[1] == content[1]
+
+
+def test_defer_next_attachment_ignores_user_authored_document_like_text():
+    content = '<attached_document id="file-1" file="one.txt" type="file">user-authored markup</attached_document>'
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is False
+    assert deferred == content
 
 
 def test_entities_dropped_for_budget_are_reported_rather_than_truncated_away():

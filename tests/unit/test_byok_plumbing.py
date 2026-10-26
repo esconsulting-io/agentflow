@@ -9,18 +9,28 @@ propagation through embedder/reranker, and budget gating.
 No database required -- all external dependencies are mocked.
 """
 
+import contextlib
+from datetime import datetime, timezone
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
-from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.llm.litellm_service import ProviderChargePlan, _BudgetReservationBundle
 from framework.llm.utils import extract_provider
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_TEST_CREDENTIALS = ResolvedLiteLLMCredentials(
+    billing_scope_id="billing-scope-test",
+    credential_version_id="credential-version-test",
+    billing_scope_kind="platform",
+    pricing_authorization="scope_bound",
+)
 
 
 # ============================================================================
@@ -88,8 +98,9 @@ class TestResolveApiKey:
         result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
         assert result == "sk-syncly-key"
 
-    async def test_non_byok_tenant_no_syncly_key_returns_none(self, service):
+    async def test_non_byok_tenant_no_syncly_key_returns_none(self, service, monkeypatch):
         """Non-BYOK tenant but no Syncly key available -> returns None."""
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value=None)
 
@@ -162,14 +173,15 @@ class TestResolveLiteLLMCredentials:
     """Test provider-specific LiteLLM credential parameters."""
 
     @pytest.fixture
-    def service(self):
+    def service(self, monkeypatch):
         from framework.services.tenant_llm_service import TenantLLMService
 
         svc = TenantLLMService()
         svc.secrets_manager = MagicMock()
         return svc
 
-    async def test_platform_openai_without_managed_secret_defers_to_litellm_environment(self, service):
+    async def test_platform_openai_without_managed_secret_defers_to_litellm_environment(self, service, monkeypatch):
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value=None)
 
@@ -184,6 +196,108 @@ class TestResolveLiteLLMCredentials:
         resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
 
         assert resolved.params == {"api_key": "sk-managed-platform"}
+
+    async def test_platform_mode_ignores_active_byo_setting(self, service):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._fetch_active_provider_config = AsyncMock()
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
+
+        resolved = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "openai/gpt-5.4-mini",
+            credential_mode="platform",
+        )
+
+        assert resolved.params == {"api_key": "sk-managed-platform"}
+        assert resolved.billing_scope_kind == "platform"
+        service._tenant_uses_custom_keys.assert_not_awaited()
+        service._fetch_active_provider_config.assert_not_awaited()
+
+    async def test_byo_mode_ignores_active_platform_setting(self, service):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service._fetch_active_provider_config = AsyncMock(
+            return_value=SimpleNamespace(
+                uuid="7697b263-59c6-498e-9130-b5ad9897202c",
+                encrypted_api_key="encrypted",
+                pricing_authorization="standard_list",
+            )
+        )
+        service._get_encryption = MagicMock()
+        service._get_encryption.return_value.decrypt.return_value = "sk-byo"
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
+
+        resolved = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "openai/gpt-5.4-mini",
+            credential_mode="byo",
+        )
+
+        assert resolved.params == {"api_key": "sk-byo"}
+        assert resolved.billing_scope_kind == "byo"
+        service._tenant_uses_custom_keys.assert_not_awaited()
+        service.secrets_manager.get_api_key.assert_not_awaited()
+
+    async def test_platform_billing_scope_is_shared_across_tenants_and_version_tracks_rotation(
+        self, service, monkeypatch
+    ):
+
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform-old")
+
+        tenant_a = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        tenant_b = await service.resolve_litellm_credentials("tenant-b", "openai/gpt-5.4-mini")
+
+        service.secrets_manager.get_api_key.return_value = "sk-platform-rotated"
+        rotated = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+
+        assert tenant_a.billing_scope_id != tenant_b.billing_scope_id
+        assert tenant_a.credential_version_id != tenant_b.credential_version_id
+        assert rotated.billing_scope_id == tenant_a.billing_scope_id
+        assert rotated.credential_version_id != tenant_a.credential_version_id
+        assert "sk-platform" not in tenant_a.credential_version_id
+        assert "sk-platform" not in rotated.credential_version_id
+
+    @pytest.mark.parametrize("control_url", ["", "postgresql://unreachable.invalid/control"])
+    async def test_deployed_resolution_needs_no_installation_identity(self, service, monkeypatch, control_url):
+        from config import settings as config_settings
+
+        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", control_url)
+        monkeypatch.setattr(config_settings.settings, "ENVIRONMENT", "production")
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
+        credentials = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        assert credentials.billing_scope_id.startswith("pbs_")
+        assert credentials.credential_version_id.startswith("pcv_")
+
+    async def test_byo_scope_survives_key_rotation_while_credential_version_changes(self, service):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._fetch_active_provider_config = AsyncMock(
+            side_effect=[
+                SimpleNamespace(
+                    uuid="7697b263-59c6-498e-9130-b5ad9897202c",
+                    encrypted_api_key="encrypted-old",
+                    pricing_authorization="standard_list",
+                ),
+                SimpleNamespace(
+                    uuid="7697b263-59c6-498e-9130-b5ad9897202c",
+                    encrypted_api_key="encrypted-rotated",
+                    pricing_authorization="standard_list",
+                ),
+            ]
+        )
+        service._get_encryption = MagicMock()
+        service._get_encryption.return_value.decrypt.side_effect = ["sk-byo-old", "sk-byo-rotated"]
+
+        original = await service.resolve_litellm_credentials("tenant-a", "anthropic/claude-sonnet-4-5")
+        rotated = await service.resolve_litellm_credentials("tenant-a", "anthropic/claude-sonnet-4-5")
+
+        assert original.params == {"api_key": "sk-byo-old"}
+        assert rotated.params == {"api_key": "sk-byo-rotated"}
+        assert original.billing_scope_id == rotated.billing_scope_id
+        assert original.credential_version_id != rotated.credential_version_id
+        assert "tenant-a" not in original.billing_scope_id
+        assert "sk-byo" not in original.credential_version_id
+        assert service._fetch_active_provider_config.await_count == 2
 
     async def test_platform_openrouter_uses_canonical_key_and_request_metadata(self, service, monkeypatch):
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
@@ -205,12 +319,20 @@ class TestResolveLiteLLMCredentials:
                 "X-OpenRouter-Title": "AgentFlow",
             },
         }
+        assert resolved.pricing_authorization == "standard_list"
 
     async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
 
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._get_tenant_bedrock_credentials = AsyncMock(
+        service._fetch_active_provider_config = AsyncMock(
+            return_value=SimpleNamespace(
+                uuid="bedrock-config",
+                encrypted_api_key="encrypted",
+                pricing_authorization="standard_list",
+            )
+        )
+        service._decode_tenant_bedrock_credentials = MagicMock(
             return_value=BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_API_KEY,
                 aws_region="us-east-1",
@@ -226,10 +348,20 @@ class TestResolveLiteLLMCredentials:
         assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
 
     async def test_bedrock_byo_aws_credentials_return_aws_fields(self, service):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.services.tenant_llm_service import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._get_tenant_bedrock_credentials = AsyncMock(
+        service._fetch_active_provider_config = AsyncMock(
+            return_value=SimpleNamespace(
+                uuid="bedrock-config",
+                encrypted_api_key="encrypted",
+                pricing_authorization="standard_list",
+            )
+        )
+        service._decode_tenant_bedrock_credentials = MagicMock(
             return_value=BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                 aws_region="us-west-2",
@@ -250,6 +382,207 @@ class TestResolveLiteLLMCredentials:
             "aws_secret_access_key": "secret-test",
             "aws_session_token": "session-test",
         }
+
+    async def test_bedrock_byo_rotation_preserves_scope_and_changes_credential_version(self, service):
+        from framework.services.tenant_llm_service import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
+
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._fetch_active_provider_config = AsyncMock(
+            side_effect=[
+                SimpleNamespace(
+                    uuid="e06640ba-18b4-4d1f-a8c3-24f78be34968",
+                    encrypted_api_key="encrypted-old",
+                    pricing_authorization="standard_list",
+                ),
+                SimpleNamespace(
+                    uuid="e06640ba-18b4-4d1f-a8c3-24f78be34968",
+                    encrypted_api_key="encrypted-rotated",
+                    pricing_authorization="standard_list",
+                ),
+            ]
+        )
+        service._decode_tenant_bedrock_credentials = MagicMock(
+            side_effect=[
+                BedrockCredentialPayload(
+                    auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                    aws_region="us-west-2",
+                    aws_access_key_id="AKIAOLD",
+                    aws_secret_access_key="secret-old",
+                    aws_session_token="session-old",
+                ),
+                BedrockCredentialPayload(
+                    auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                    aws_region="us-east-1",
+                    aws_access_key_id="AKIAROTATED",
+                    aws_secret_access_key="secret-rotated",
+                    aws_session_token="session-rotated",
+                ),
+            ]
+        )
+
+        original = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        )
+        rotated = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        )
+
+        assert original.billing_scope_id == rotated.billing_scope_id
+        assert original.credential_version_id != rotated.credential_version_id
+        for secret in ("AKIAOLD", "secret-old", "session-old", "us-west-2"):
+            assert secret not in original.credential_version_id
+
+    async def test_platform_bedrock_session_rotation_changes_version_not_billing_scope(self, service, monkeypatch):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+        monkeypatch.setenv("AWS_REGION", "us-west-2")
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-test")
+        monkeypatch.setenv("AWS_SESSION_TOKEN", "session-one")
+        payer_components = MagicMock(
+            side_effect=[
+                {
+                    "auth_mode": "aws_default_chain",
+                    "aws_region": "us-west-2",
+                    "aws_account_id": "111111111111",
+                    "aws_principal_arn": "arn:aws:sts::111111111111:assumed-role/agentflow/session-one",
+                    "aws_principal_user_id": "role-id:session-one",
+                    "aws_access_key_id": "AKIATEST",
+                    "aws_secret_access_key": "secret-test",
+                    "aws_session_token": "session-one",
+                },
+                {
+                    "auth_mode": "aws_default_chain",
+                    "aws_region": "us-west-2",
+                    "aws_account_id": "111111111111",
+                    "aws_principal_arn": "arn:aws:sts::111111111111:assumed-role/agentflow/session-two",
+                    "aws_principal_user_id": "role-id:session-two",
+                    "aws_access_key_id": "AKIATEST",
+                    "aws_secret_access_key": "secret-test",
+                    "aws_session_token": "session-two",
+                },
+            ]
+        )
+        monkeypatch.setattr(
+            "framework.services.tenant_llm_service._platform_bedrock_default_chain_components",
+            payer_components,
+        )
+
+        first = await service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
+        monkeypatch.setenv("AWS_SESSION_TOKEN", "session-two")
+        rotated = await service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
+
+        assert first.billing_scope_id == rotated.billing_scope_id
+        assert first.credential_version_id != rotated.credential_version_id
+        assert payer_components.call_count == 2
+
+    async def test_platform_bedrock_default_chain_observes_payer_identity(self, service, monkeypatch):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+        for env_name in (
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_PROFILE",
+            "AWS_ROLE_ARN",
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+        ):
+            monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.setenv("AWS_REGION", "us-west-2")
+        payer_components = MagicMock(
+            side_effect=[
+                {
+                    "auth_mode": "aws_default_chain",
+                    "aws_region": "us-west-2",
+                    "aws_account_id": "111111111111",
+                    "aws_principal_arn": "arn:aws:sts::111111111111:assumed-role/agentflow/session-a",
+                    "aws_principal_user_id": "role-id:session-a",
+                    "aws_access_key_id": "ASIAONE",
+                    "aws_secret_access_key": "secret-one",
+                    "aws_session_token": "token-one",
+                },
+                {
+                    "auth_mode": "aws_default_chain",
+                    "aws_region": "us-west-2",
+                    "aws_account_id": "222222222222",
+                    "aws_principal_arn": "arn:aws:sts::222222222222:assumed-role/agentflow/session-b",
+                    "aws_principal_user_id": "role-id:session-b",
+                    "aws_access_key_id": "ASIATWO",
+                    "aws_secret_access_key": "secret-two",
+                    "aws_session_token": "token-two",
+                },
+            ]
+        )
+        monkeypatch.setattr(
+            "framework.services.tenant_llm_service._platform_bedrock_default_chain_components",
+            payer_components,
+        )
+
+        first = await service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
+        second = await service.resolve_litellm_credentials("tenant-b", "bedrock/amazon.nova-lite-v1:0")
+
+        assert first.billing_scope_id != second.billing_scope_id
+        assert first.credential_version_id != second.credential_version_id
+        assert payer_components.call_args_list == [call("us-west-2"), call("us-west-2")]
+        for payer_fact in ("111111111111", "222222222222", "ASIAONE", "secret-two", "token-two"):
+            assert payer_fact not in f"{first.credential_version_id}:{second.credential_version_id}"
+
+    def test_platform_bedrock_default_chain_components_come_from_frozen_credentials_and_sts(self, monkeypatch):
+        from framework.services.tenant_llm_service import _platform_bedrock_default_chain_components
+
+        calls: list[tuple[str, str | None]] = []
+
+        class Credentials:
+            def get_frozen_credentials(self):
+                return SimpleNamespace(access_key="ASIAOBSERVED", secret_key="secret-observed", token="token-observed")
+
+        class StsClient:
+            def get_caller_identity(self):
+                calls.append(("get_caller_identity", None))
+                return {
+                    "Account": "123456789012",
+                    "Arn": "arn:aws:sts::123456789012:assumed-role/agentflow/session",
+                    "UserId": "role-id:session",
+                }
+
+        class Session:
+            def __init__(self, *, region_name: str):
+                calls.append(("session", region_name))
+
+            def get_credentials(self):
+                calls.append(("get_credentials", None))
+                return Credentials()
+
+            def client(self, service_name: str, *, region_name: str, config):
+                del config
+                calls.append((service_name, region_name))
+                return StsClient()
+
+        monkeypatch.setattr("boto3.Session", Session)
+
+        components = _platform_bedrock_default_chain_components("us-west-2")
+
+        assert components == {
+            "auth_mode": "aws_default_chain",
+            "aws_region": "us-west-2",
+            "aws_account_id": "123456789012",
+            "aws_principal_arn": "arn:aws:sts::123456789012:assumed-role/agentflow/session",
+            "aws_principal_user_id": "role-id:session",
+            "aws_access_key_id": "ASIAOBSERVED",
+            "aws_secret_access_key": "secret-observed",
+            "aws_session_token": "token-observed",
+        }
+        assert calls == [
+            ("session", "us-west-2"),
+            ("get_credentials", None),
+            ("sts", "us-west-2"),
+            ("get_caller_identity", None),
+        ]
 
     def test_bedrock_foundation_model_discovery_filters_and_prefixes_model_ids(self, service, monkeypatch):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
@@ -390,6 +723,245 @@ class TestResolveLiteLLMCredentials:
                 )
             )
 
+    def test_bedrock_discovery_includes_exact_active_inference_profiles_with_pagination(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        calls: list[dict[str, object]] = []
+
+        class FakeBedrockClient:
+            def list_foundation_models(self):
+                return {"modelSummaries": []}
+
+            def list_inference_profiles(self, **kwargs):
+                calls.append(kwargs)
+                if "nextToken" not in kwargs:
+                    return {
+                        "inferenceProfileSummaries": [
+                            {
+                                "inferenceProfileId": "us.anthropic.claude-sonnet-4-6",
+                                "status": "ACTIVE",
+                            },
+                            {
+                                "inferenceProfileId": "us.anthropic.retired",
+                                "status": "INACTIVE",
+                            },
+                        ],
+                        "nextToken": "page-2",
+                    }
+                return {
+                    "inferenceProfileSummaries": [
+                        {
+                            "inferenceProfileId": "us.amazon.nova-lite-v1:0",
+                            "status": "ACTIVE",
+                        }
+                    ]
+                }
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: FakeBedrockClient(),
+        )
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm._is_supported_bedrock_model",
+            lambda model_id: (
+                model_id
+                in {
+                    "bedrock/us.anthropic.claude-sonnet-4-6",
+                    "bedrock/us.amazon.nova-lite-v1:0",
+                }
+            ),
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_foundation_models_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            )
+        )
+
+        assert [model.id for model in models] == [
+            "bedrock/us.amazon.nova-lite-v1:0",
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+        ]
+        assert calls == [{"maxResults": 1000}, {"maxResults": 1000, "nextToken": "page-2"}]
+
+    def test_bedrock_target_verification_uses_exact_apis_without_scanning_inventory(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        calls: list[tuple[str, str]] = []
+
+        class FakeBedrockClient:
+            def list_foundation_models(self):
+                raise AssertionError("runtime access verification must not scan the provider inventory")
+
+            def list_inference_profiles(self, **kwargs):
+                calls.append(("profiles", str(kwargs["maxResults"])))
+                return {
+                    "inferenceProfileSummaries": [
+                        {
+                            "inferenceProfileId": "us.anthropic.claude-sonnet-4-6",
+                            "status": "ACTIVE",
+                        },
+                        {
+                            "inferenceProfileId": "us.anthropic.unrelated",
+                            "status": "ACTIVE",
+                        },
+                    ]
+                }
+
+            def get_foundation_model_availability(self, *, modelId):
+                calls.append(("foundation", modelId))
+                return {
+                    "authorizationStatus": "AUTHORIZED",
+                    "entitlementAvailability": "AVAILABLE",
+                    "regionAvailability": "AVAILABLE",
+                    "agreementAvailability": {"status": "AVAILABLE"},
+                }
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: FakeBedrockClient(),
+        )
+        target_ids = [
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+            "bedrock/us.anthropic.not-visible",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        ]
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm._is_supported_bedrock_model",
+            lambda model_id: model_id in target_ids,
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            ),
+            target_ids,
+        )
+
+        assert {model.id for model in models} == {
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        }
+        assert calls == [
+            ("profiles", "1000"),
+            ("foundation", "anthropic.claude-3-5-haiku-20241022-v1:0"),
+        ]
+
+    async def test_bedrock_target_verification_cache_is_scoped_to_exact_target_set(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+            BedrockDiscoveredModel,
+        )
+
+        calls: list[frozenset[str]] = []
+
+        async def discover(_credentials, *, target_model_ids=None):
+            targets = frozenset(target_model_ids or ())
+            calls.append(targets)
+            return [BedrockDiscoveredModel(id=model_id) for model_id in sorted(targets)]
+
+        monkeypatch.setattr(service._bedrock_discovery, "discover_from_payload", discover)
+        credentials = BedrockCredentialPayload(
+            auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            aws_region="us-west-2",
+            aws_access_key_id="AKIATEST",
+            aws_secret_access_key="secret-test",
+        )
+        first_targets = ["bedrock/us.anthropic.claude-sonnet-4-6"]
+        second_targets = ["bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"]
+
+        first = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=first_targets,
+        )
+        repeated = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=list(reversed(first_targets)),
+        )
+        second = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=second_targets,
+        )
+
+        assert [model.id for model in first] == first_targets
+        assert repeated == first
+        assert [model.id for model in second] == second_targets
+        assert calls == [frozenset(first_targets), frozenset(second_targets)]
+
+    def test_bedrock_foundation_target_verification_bounds_remote_concurrency(
+        self,
+        service,
+        monkeypatch,
+    ):
+        import threading
+
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        target_ids = [f"bedrock/vendor.model-{index}" for index in range(16)]
+        barrier = threading.Barrier(8)
+        lock = threading.Lock()
+        active = 0
+        max_active = 0
+        calls = 0
+
+        def verify_foundation(_client, _raw_model_id):
+            nonlocal active, calls, max_active
+            with lock:
+                active += 1
+                calls += 1
+                max_active = max(max_active, active)
+            barrier.wait(timeout=1)
+            with lock:
+                active -= 1
+            return True
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: object(),
+        )
+        monkeypatch.setattr("framework.services.bedrock_llm._is_supported_bedrock_model", lambda _model_id: True)
+        monkeypatch.setattr(
+            service._bedrock_discovery,
+            "_bedrock_foundation_model_is_available",
+            verify_foundation,
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            ),
+            target_ids,
+        )
+
+        assert {model.id for model in models} == set(target_ids)
+        assert calls == 16
+        assert max_active == 8
+
     async def test_discover_tenant_bedrock_models_requires_saved_credentials(self, service):
         service._get_tenant_bedrock_credentials = AsyncMock(return_value=None)
 
@@ -468,6 +1040,28 @@ class TestResolveTenantApiKeyModuleLevel:
         assert result == "sk-resolved"
         mock_service.resolve_api_key.assert_awaited_once_with("tenant-123", "anthropic/claude-sonnet-4-20250514")
 
+    async def test_litellm_credentials_forwards_explicit_credential_mode(self):
+        from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
+
+        expected = ResolvedLiteLLMCredentials(params={"api_key": "sk-byo"}, billing_scope_kind="byo")
+        mock_service = MagicMock()
+        mock_service.resolve_litellm_credentials = AsyncMock(return_value=expected)
+
+        with patch("framework.services.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
+            resolved = await resolve_tenant_litellm_credentials(
+                "tenant-123",
+                "openai/gpt-5.4-mini",
+                credential_mode="byo",
+            )
+
+        assert resolved is expected
+        mock_service.resolve_litellm_credentials.assert_awaited_once_with(
+            "tenant-123",
+            "openai/gpt-5.4-mini",
+            credential_mode="byo",
+            provider_snapshot=None,
+        )
+
 
 # ============================================================================
 # D. Key caching in TenantLLMService
@@ -543,22 +1137,137 @@ class TestKeyCaching:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(),
             )
         )
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
-            await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
+            await service.save_tenant_key(
+                "t1",
+                "openai",
+                "sk-new",
+                "user-1",
+            )
 
         # The decrypted key cache should be invalidated.
         assert ("t1", "openai") not in service._key_cache
 
-    async def test_save_tenant_key_integrity_retry_uses_byo_policy_gate(self, service):
-        """Concurrent insert recovery must not bypass BYO readiness validation."""
+    async def test_key_rotation_without_allowed_models_preserves_existing_unavailable_id(self, service):
+        retained = "openai/model-no-longer-returned-by-provider"
+        existing = SimpleNamespace(
+            uuid="openai-config",
+            provider="openai",
+            key_source="tenant",
+            encrypted_api_key="encrypted-old-key",
+            allowed_models=[retained],
+            model_preferences=None,
+            key_fingerprint=service._key_metadata("sk-old")[1],
+            pricing_authorization="standard_list",
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = existing
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=result)
+        session.commit = AsyncMock()
+        session.refresh = AsyncMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+        database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+        @contextlib.asynccontextmanager
+        async def database_for_tenant(_tenant_id: str):
+            yield database
+
+        service._database_for_tenant = database_for_tenant
+        service._get_encryption = MagicMock()
+        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
+        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+        service._validate_model_list = MagicMock(side_effect=AssertionError("omitted allowlist must not validate"))
+
+        saved = await service.save_tenant_key("tenant-a", "openai", "sk-new", "user-1", allowed_models=None)
+
+        assert saved.allowed_models == [retained]
+        assert saved.pricing_authorization == "standard_list"
+        service._validate_model_list.assert_not_called()
+
+    async def test_bedrock_rotation_without_allowed_models_preserves_existing_unavailable_id(self, service):
+        from framework.services.bedrock_llm import (
+            BEDROCK_AUTH_MODE_API_KEY,
+            BedrockCredentialPayload,
+            BedrockDiscoveredModel,
+        )
+
+        retained = "bedrock/model-no-longer-returned-by-provider"
+        existing = SimpleNamespace(
+            uuid="bedrock-config",
+            provider="bedrock",
+            key_source="tenant",
+            encrypted_api_key="encrypted-old-key",
+            allowed_models=[retained],
+            model_preferences=None,
+            key_fingerprint="legacy-access-key-fingerprint",
+            pricing_authorization="standard_list",
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = existing
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=result)
+        session.commit = AsyncMock()
+        session.refresh = AsyncMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+        database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+        @contextlib.asynccontextmanager
+        async def database_for_tenant(_tenant_id: str):
+            yield database
+
+        service._database_for_tenant = database_for_tenant
+        service._get_encryption = MagicMock()
+        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        service._decode_tenant_bedrock_credentials = MagicMock(
+            return_value=BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_API_KEY,
+                aws_region="us-east-1",
+                api_key="bedrock-key",
+            )
+        )
+        service.discover_bedrock_models_from_payload = AsyncMock(
+            return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")]
+        )
+        service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
+        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+        service._validate_model_list = MagicMock(side_effect=AssertionError("omitted allowlist must not validate"))
+
+        saved = await service.save_bedrock_credentials(
+            "tenant-a",
+            auth_mode=BEDROCK_AUTH_MODE_API_KEY,
+            aws_region="us-east-1",
+            api_key="bedrock-key",
+            user_id="user-1",
+            allowed_models=None,
+        )
+
+        assert saved.allowed_models == [retained]
+        assert saved.pricing_authorization == "standard_list"
+        service._validate_model_list.assert_not_called()
+
+    async def test_save_tenant_key_integrity_retry_preserves_models_and_uses_byo_policy_gate(self, service):
+        """Concurrent insert recovery keeps the winner's selections and readiness gate."""
+        retained = "openai/model-no-longer-returned-by-provider"
         mock_session = MagicMock()
         select_new_result = MagicMock()
         select_new_result.scalar_one_or_none.return_value = None
         select_existing_result = MagicMock()
-        existing_config = SimpleNamespace(provider="openai")
+        existing_config = SimpleNamespace(
+            uuid="openai-config",
+            provider="openai",
+            encrypted_api_key="encrypted-value",
+            key_fingerprint=service._key_metadata("sk-new")[1],
+            pricing_authorization="standard_list",
+            allowed_models=[retained],
+        )
         select_existing_result.scalar_one.return_value = existing_config
         mock_session.execute = AsyncMock(side_effect=[select_new_result, select_existing_result])
         mock_session.commit = AsyncMock(side_effect=[IntegrityError("INSERT", {}, Exception("duplicate key")), None])
@@ -577,14 +1286,21 @@ class TestKeyCaching:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(),
             )
         )
         service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
         service._set_tenant_uses_custom_keys_in_session = AsyncMock()
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
-            await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
+            saved = await service.save_tenant_key(
+                "t1",
+                "openai",
+                "sk-new",
+                "user-1",
+            )
 
+        assert saved.allowed_models == [retained]
         assert service._apply_byo_mode_if_policy_ready_in_session.await_count == 2
         assert service._lock_model_policy_state_in_session.await_count == 2
         service._set_tenant_uses_custom_keys_in_session.assert_not_awaited()
@@ -613,6 +1329,7 @@ class TestKeyCaching:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(),
             )
         )
 
@@ -674,15 +1391,35 @@ class TestAutoResolveTenantId:
         """`create_chat_completion` and `create_response` both run
         `resolve_tenant_model` before reserving capacity. Patch it to a
         pass-through so these tests don't hit the tenant DB."""
-        with patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new_callable=AsyncMock,
-            side_effect=_pass_through_resolved_model,
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
+            ),
+            patch(
+                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                new_callable=AsyncMock,
+                return_value=_TEST_CREDENTIALS,
+            ),
+            patch(
+                "framework.llm.litellm_service.capture_provider_charge_plan",
+                new_callable=AsyncMock,
+                return_value=ProviderChargePlan(
+                    installation_id="installation-test",
+                    billing_scope_id="billing-scope-test",
+                    credential_version_id="credential-version-test",
+                    provider="openai",
+                    operation="chat_completion",
+                    effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+                    request_dimensions={},
+                ),
+            ),
         ):
             yield
 
     @staticmethod
-    def _budget_spy(tenant_id, context=None, response_metadata=None):  # noqa: ARG004
+    def _budget_spy(tenant_id, context=None, response_metadata=None, reservation_amount=None):  # noqa: ARG004
         raise _BudgetSentinel(tenant_id)
 
     @staticmethod
@@ -769,28 +1506,20 @@ class TestAutoResolveTenantId:
 
         assert exc_info.value.resolved_tenant_id == "explicit-tenant"
 
-    async def test_no_tenant_context_resolves_none(self):
-        """When both tenant_id param and ContextVar are None, budget receives None."""
+    async def test_missing_tenant_is_rejected_before_budget_or_provider_access(self):
+        from framework.llm.litellm_service import LLMUsageAccountingError
+
         svc = self._make_litellm_service()
-        # ContextVar is None by default (cleared in fixture)
-
-        with (
-            patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
-                side_effect=self._budget_spy,
-            ),
-            pytest.raises(_BudgetSentinel) as exc_info,
-        ):
-            await svc.create_chat_completion(
-                messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-5.4-mini",
-                temperature=0.7,
-                stream=False,
-                tenant_id=None,
-            )
-
-        assert exc_info.value.resolved_tenant_id is None
+        with patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new_callable=AsyncMock) as budget:
+            with pytest.raises(LLMUsageAccountingError, match="requires a tenant_id"):
+                await svc.create_chat_completion(
+                    messages=[{"role": "user", "content": "hello"}],
+                    model="openai/gpt-5.4-mini",
+                    temperature=0.7,
+                    stream=False,
+                    tenant_id=None,
+                )
+            budget.assert_not_awaited()
 
 
 # ============================================================================
@@ -799,13 +1528,21 @@ class TestAutoResolveTenantId:
 
 
 class TestEmbedderErrorPropagation:
-    """RuntimeError from resolve_tenant_api_key must propagate through the embedder."""
+    """Credential-resolution errors must propagate through the embedder."""
 
     @pytest.fixture(autouse=True)
     def _clear_ctx(self):
         clear_context()
         yield
         clear_context()
+
+    @pytest.fixture(autouse=True)
+    def _patch_provider_dispatch_attempt(self):
+        with patch(
+            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            new=AsyncMock(return_value=None),
+        ):
+            yield
 
     async def test_runtime_error_propagates_through_embed_documents(self):
         from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
@@ -819,7 +1556,7 @@ class TestEmbedderErrorPropagation:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
@@ -844,7 +1581,7 @@ class TestEmbedderErrorPropagation:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
@@ -870,9 +1607,9 @@ class TestEmbedderErrorPropagation:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
-                return_value=None,
+                return_value=_TEST_CREDENTIALS,
             ),
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
@@ -897,9 +1634,9 @@ class TestEmbedderErrorPropagation:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
-                return_value=None,
+                return_value=_TEST_CREDENTIALS,
             ),
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
@@ -921,6 +1658,14 @@ class TestRerankerErrorPropagation:
         yield
         clear_context()
 
+    @pytest.fixture(autouse=True)
+    def _patch_provider_dispatch_attempt(self):
+        with patch(
+            "framework.knowledge.rerankers.litellm_reranker.arm_provider_dispatch_accounting",
+            new=AsyncMock(return_value=None),
+        ):
+            yield
+
     def _make_documents(self, n: int = 3):
         from framework.knowledge.base.document import Document
 
@@ -939,7 +1684,7 @@ class TestRerankerErrorPropagation:
                 new=AsyncMock(return_value=_BudgetReservationBundle()),
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'cohere'"),
             ),
@@ -952,6 +1697,7 @@ class TestRerankerErrorPropagation:
         ):
             await reranker.rerank("query", docs)
 
+    @pytest.mark.usefixtures("reviewed_rerank_test_price")
     async def test_arerank_failure_raises(self):
         """Reranker API failures propagate so misconfigured rerank models surface."""
         from framework.knowledge.rerankers import litellm_reranker as reranker_module
@@ -968,9 +1714,9 @@ class TestRerankerErrorPropagation:
                 new=AsyncMock(return_value=_BudgetReservationBundle()),
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
-                return_value=None,
+                return_value=_TEST_CREDENTIALS,
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
@@ -999,6 +1745,20 @@ class TestBudgetGating:
         clear_context()
         yield
         clear_context()
+
+    @pytest.fixture(autouse=True)
+    def _patch_provider_dispatch_attempt(self):
+        with (
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.arm_provider_dispatch_accounting",
+                new=AsyncMock(return_value=None),
+            ),
+        ):
+            yield
 
     @pytest.fixture(autouse=True)
     def _patch_resolve_tenant_model(self):
@@ -1039,17 +1799,21 @@ class TestBudgetGating:
         with (
             patch(
                 "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
             ) as mock_budget,
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
-                return_value=None,
+                return_value=_TEST_CREDENTIALS,
             ),
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
+            ),
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+                new_callable=AsyncMock,
             ),
             patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
         ):
@@ -1068,17 +1832,21 @@ class TestBudgetGating:
         with (
             patch(
                 "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
             ) as mock_budget,
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
-                return_value=None,
+                return_value=_TEST_CREDENTIALS,
             ),
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
+            ),
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+                new_callable=AsyncMock,
             ),
             patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
         ):
@@ -1086,33 +1854,39 @@ class TestBudgetGating:
             mock_budget.assert_awaited_once_with("budget-tenant")
 
     async def test_rerank_calls_budget_check(self):
+        from litellm.types.rerank import RerankResponse
+
         from framework.knowledge.base.document import Document
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
-        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
+        reranker = LiteLLMReranker(model="cohere/rerank-v4.0-fast")
         docs = [Document(content="doc 1"), Document(content="doc 2")]
         current_tenant_id.set("budget-tenant")
 
-        mock_rerank_response = MagicMock()
-        mock_rerank_response.results = [
-            SimpleNamespace(index=0, relevance_score=0.9),
-            SimpleNamespace(index=1, relevance_score=0.7),
-        ]
+        mock_rerank_response = RerankResponse(
+            id="rerank-budget-test",
+            results=[{"index": 0, "relevance_score": 0.9}, {"index": 1, "relevance_score": 0.7}],
+            meta={"billed_units": {"search_units": 1}},
+        )
 
         with (
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
             ) as mock_budget,
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
-                return_value=None,
+                return_value=_TEST_CREDENTIALS,
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
+            ),
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.record_llm_usage_event",
+                new=AsyncMock(return_value=True),
             ),
             patch("litellm.arerank", new_callable=AsyncMock, return_value=mock_rerank_response),
         ):
@@ -1194,3 +1968,21 @@ class TestSingleton:
             assert first is second
         finally:
             mod.get_tenant_llm_service.cache_clear()
+
+
+@pytest.fixture
+def reviewed_rerank_test_price(monkeypatch):
+    from decimal import Decimal
+
+    from framework.billing import code_pricing
+    from framework.llm import operation_catalog
+    from framework.llm.operation_catalog import OperationPrice
+
+    prices = {
+        **operation_catalog.OPERATION_PRICES,
+        "cohere/rerank-english-v3.0": OperationPrice(
+            "rerank", "input_tokens", "token", Decimal(1), Decimal("0.000001"), "test-fixture"
+        ),
+    }
+    monkeypatch.setattr(operation_catalog, "OPERATION_PRICES", prices)
+    monkeypatch.setattr(code_pricing, "OPERATION_PRICES", prices)

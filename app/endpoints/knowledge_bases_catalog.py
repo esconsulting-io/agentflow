@@ -12,11 +12,15 @@ unscoped search) live under ``/knowledge-bases/*`` in
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from typing import Annotated, Any
 
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
+
+from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     resolve_history_for_rewrite,
+    selected_scope_allows_knowledge_base,
 )
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
@@ -29,9 +33,11 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import runtime_resource_decisions, runtime_resource_is_enabled
 from framework.knowledge.search_contract import score_kind_for_search
-from framework.knowledge_bases import KnowledgeBase, get_knowledge_base, list_knowledge_bases
+from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 
 router = APIRouter(tags=["knowledge-bases"])
 
@@ -40,6 +46,16 @@ _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowl
 
 def _kb_to_dict(kb: KnowledgeBase) -> dict:
     return {"id": kb.id, "name": kb.name, "description": kb.description}
+
+
+def _require_runtime_kb_access(kb: KnowledgeBase, current_user: AuthenticatedPrincipal) -> None:
+    if not runtime_resource_is_enabled(
+        current_user,
+        resource_type="knowledge_base",
+        resource_name=kb.name,
+        resource_id=kb.id,
+    ):
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb.id}' not found")
 
 
 async def _require_agent_kb_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -63,22 +79,66 @@ def _require_agent_db_id(agent, agent_label: str) -> str:
 @router.get(
     "/agents/{id}/knowledge-bases",
     summary="List Agent Knowledge Bases",
+    description="List readable attached knowledge bases with original-file and published-chunk counts.",
 )
 async def get_agent_knowledge_bases(
-    id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    agent = await get_agent_by_id(id)
-    agent_db_id = _require_agent_db_id(agent, id)
+    request: Request,
+    id: Annotated[str, Path(description="The agent ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> list[dict[str, Any]]:
+    include_private = await _is_agent_kb_admin(current_user)
     db = await get_database()
-    kbs = await list_knowledge_bases(
-        db=db,
-        agent_id=agent_db_id,
-        user_id=current_user.user_id,
-        include_private=await _is_agent_kb_admin(current_user),
-        enforce_read_policy=True,
-    )
-    return [_kb_to_dict(kb) for kb in kbs]
+    async with agent_metadata_read_session(db, agent_id=id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        agent_db_id = _require_agent_db_id(agent, id)
+        kbs = await list_knowledge_bases(
+            db=db,
+            agent_id=agent_db_id,
+            user_id=current_user.user_id,
+            include_private=include_private,
+            enforce_read_policy=True,
+            session=session,
+        )
+    visible: list[dict] = []
+    for kb in kbs:
+        if not runtime_resource_is_enabled(
+            current_user,
+            resource_type="knowledge_base",
+            resource_name=kb.name,
+            resource_id=kb.id,
+        ):
+            continue
+        if await selected_scope_allows_knowledge_base(
+            request,
+            current_user,
+            str(kb.id),
+            owner_scope=getattr(kb, "owner_scope", None),
+        ):
+            visible.append(_kb_to_dict(kb))
+    if not visible:
+        return []
+    denied_files = [
+        identifier
+        for (kind, identifier), decision in runtime_resource_decisions(current_user).items()
+        if kind == "managed_file" and decision.enabled is False
+    ]
+    async with db.async_session_factory() as session:
+        rows = await read_catalog_rows(
+            session,
+            where_clause="WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))",
+            params={
+                "kb_ids": [kb["id"] for kb in visible],
+                "limit": len(visible),
+                "offset": 0,
+                "denied_files": denied_files,
+            },
+        )
+    counts_by_id = {row["id"]: row for row in rows}
+    return [
+        {**kb, "file_count": counts["file_count"], "chunk_count": counts["chunk_count"]}
+        for kb in visible
+        if (counts := counts_by_id.get(kb["id"])) is not None
+    ]
 
 
 @router.post(
@@ -87,6 +147,7 @@ async def get_agent_knowledge_bases(
     response_model=MessageResponse,
 )
 async def attach_knowledge_base_to_agent(
+    request: Request,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -95,8 +156,14 @@ async def attach_knowledge_base_to_agent(
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
-    if await get_knowledge_base(db, knowledge_base_id) is None:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
+    kb = await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        request=request,
+        write=True,
+        require_available=True,
+    )
+    _require_runtime_kb_access(kb, current_user)
     await attach_agent_resource_with_required_tools(
         db,
         agent_db_id,
@@ -114,6 +181,7 @@ async def attach_knowledge_base_to_agent(
     response_model=MessageResponse,
 )
 async def detach_knowledge_base_from_agent(
+    request: Request,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -122,6 +190,13 @@ async def detach_knowledge_base_from_agent(
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
+    kb = await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        request=request,
+        write=True,
+    )
+    _require_runtime_kb_access(kb, current_user)
     await detach_agent_resource(
         agent_db_id,
         unassign=lambda: db.unassign_knowledge_base(agent_db_id, knowledge_base_id),
@@ -137,6 +212,7 @@ async def detach_knowledge_base_from_agent(
     summary="Search a Knowledge Base scoped to an Agent",
 )
 async def search_agent_knowledge_base(
+    http_request: Request,
     request: KBSearchRequest,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
@@ -155,6 +231,7 @@ async def search_agent_knowledge_base(
     kb = await get_authorized_kb_from_database(
         knowledge_base_id,
         current_user,
+        request=http_request,
         require_available=True,
     )
     history = await resolve_history_for_rewrite(

@@ -45,4 +45,5 @@ async def render() -> str:
         list_func=_list_available_skills,
         scope_getter=get_skills,
         render_xml=render_skill_catalog,
+        runtime_resource_type="skill",
     )

@@ -9,16 +9,24 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import (
     AuthPrincipal,
+    PluginProviderUnavailableError,
     ScopeOption,
     ScopePath,
     ScopeRef,
     TenantMapping as PluginTenantMapping,
+    ValidatedScopePathResolver,
 )
+from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import (
     DEFAULT_PROVIDER_ID,
     NOOP_PROVIDER_ID,
@@ -27,14 +35,23 @@ from framework.plugins.registry import (
 )
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
+    EffectiveResourceDecision,
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
-from framework.services.scoped_config_override_service import ScopedConfigOverride, ScopedConfigOverrideService
+from framework.services.scoped_config_override_service import (
+    ScopedConfigConflictError,
+    ScopedConfigOverride,
+    ScopedConfigOverrideService,
+)
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from framework.services.tenant_mapping_service import TenantMapping, TenantMappingService
 
 router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])
+# Read-only scope directory for Bridge runtime sessions. Same provider-neutral
+# lookup as the admin router; the session may only enumerate inside the scope
+# path it was issued against.
+runtime_router = APIRouter(prefix="/scopes", tags=["scopes"])
 
 _ADMIN_DETAIL = "Tenant admin permission required for scope administration."
 _EMPTY_PROVIDER_IDS = {DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID}
@@ -174,6 +191,7 @@ class ScopedResourceBindingRequest(BaseModel):
     provider_id: str
     scope_type: str
     scope_id: str
+    path: list[ScopeRefRequest] = Field(default_factory=list)
     resource_type: str
     resource_id: str
     binding_action: str | None = None
@@ -198,6 +216,39 @@ class ScopedResourceBindingListResponse(BaseModel):
     bindings: list[ScopedResourceBindingResponse]
 
 
+class EffectiveResourceDecisionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str
+    resource_type: str
+    resource_id: str
+    strategy: str | None
+    binding_action: str
+    enabled: bool | None
+    binding_document: dict[str, Any]
+    source_type: str
+    provider: str
+    scope_type: str
+    scope_id: str
+    binding_id: str | None
+    registered: bool
+
+
+class EffectiveToolDecisionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resource_type: str
+    resource_id: str
+    binding_action: str
+    enabled: bool | None
+    binding_document: dict[str, Any]
+    source_type: str
+    provider: str
+    scope_type: str
+    scope_id: str
+    binding_id: str | None
+
+
 class EffectiveConfigResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -206,6 +257,8 @@ class EffectiveConfigResponse(BaseModel):
     config: dict[str, Any]
     sources: list[EffectiveConfigSourceResponse]
     resource_bindings: list[ScopedResourceBindingResponse]
+    resource_decisions: list[EffectiveResourceDecisionResponse]
+    tool_decisions: list[EffectiveToolDecisionResponse]
 
 
 class ScopedConfigOverrideRequest(BaseModel):
@@ -214,8 +267,12 @@ class ScopedConfigOverrideRequest(BaseModel):
     provider_id: str
     scope_type: str
     scope_id: str
+    path: list[ScopeRefRequest] = Field(default_factory=list)
     override_document: dict[str, Any]
     display_name: str | None = None
+    reason: str = Field(
+        default="Administrative scoped configuration update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
+    )
 
     @field_validator("display_name", mode="before")
     @classmethod
@@ -238,6 +295,22 @@ class ScopedConfigOverrideResponse(BaseModel):
     updated_by_user_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    lock_version: int = 1
+
+
+class ScopedBudgetPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: str
+    scope_type: str
+    scope_id: str
+    path: list[ScopeRefRequest] = Field(default_factory=list)
+    expected_lock_version: int = Field(ge=0)
+    fields: dict[str, Any]
+    display_name: str | None = None
+    reason: str = Field(
+        default="Administrative scoped budget update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
+    )
 
 
 class ScopedConfigOverrideGetResponse(BaseModel):
@@ -338,6 +411,60 @@ async def _require_scope_admin(
     return current_principal
 
 
+async def _require_scope_directory_reader(
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AuthenticatedPrincipal:
+    """Allow a tenant admin, or a runtime session reading its own hierarchy."""
+    if current_principal.token_use == RUNTIME_SESSION_TOKEN_USE:
+        return current_principal
+    await require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
+    return current_principal
+
+
+def _require_parent_within_session(
+    principal: AuthenticatedPrincipal,
+    *,
+    provider_id: str,
+    parent: ScopeRef | None,
+) -> None:
+    """Confine a runtime session to the scope path its token was issued against.
+
+    Core stays provider-neutral here: it compares canonical refs and never
+    interprets what a level means.
+    """
+    if principal.token_use != RUNTIME_SESSION_TOKEN_USE:
+        return
+    if parent is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A runtime session must name the parent scope it is enumerating.",
+        )
+    session_refs = {
+        (
+            str(segment.get("provider") or ""),
+            str(segment.get("scopeType") or ""),
+            str(segment.get("scopeId") or ""),
+        )
+        for segment in principal.runtime_scope_path
+    }
+    if (parent.provider, parent.scope_type, parent.scope_id) not in session_refs:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Scope options are limited to the session's own hierarchy.",
+        )
+
+
+def _session_scope_metadata(principal: AuthenticatedPrincipal) -> dict[str, str]:
+    """Expose the session's own scope levels as provider-neutral metadata."""
+    metadata: dict[str, str] = {}
+    for segment in principal.runtime_scope_path:
+        scope_type = str(segment.get("scopeType") or "").strip()
+        scope_id = str(segment.get("scopeId") or "").strip()
+        if scope_type and scope_id:
+            metadata[f"{scope_type}_id"] = scope_id
+    return metadata
+
+
 def _titleize(value: str) -> str:
     return " ".join(part.capitalize() for part in value.replace("_", "-").replace(":", "-").split("-") if part) or value
 
@@ -347,38 +474,9 @@ def _plugin_principal(
     *,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> AuthPrincipal:
-    principal_type = current_principal.principal_type
-    if principal_type == "system":
-        raise ValueError("system principals cannot be exposed to installation plugins")
-    metadata = {
-        "auth0_client_id": current_principal.auth0_client_id,
-        "account_id": current_principal.account_id,
-        "authorized_account_id": current_principal.authorized_account_id,
-        "parent_account_id": current_principal.parent_account_id,
-        "root_account_id": current_principal.root_account_id,
-        "account_type": current_principal.account_type,
-        "role": current_principal.role,
-        "deployment_env": current_principal.deployment_env,
-        "credential_identity": (
-            current_principal.credential_identity.model_dump(mode="json", exclude_computed_fields=True)
-            if current_principal.credential_identity is not None
-            else None
-        ),
-    }
-    metadata.update({key: value for key, value in (extra_metadata or {}).items() if value is not None})
-    return AuthPrincipal(
-        provider=current_principal.identity.provider,
-        issuer=current_principal.identity.issuer,
-        subject=current_principal.identity.subject,
-        principal_type=principal_type,
-        tenant_name=current_principal.tenant_name,
-        tenant_id=current_principal.tenant_name,
-        user_id=current_principal.user_id,
-        email=current_principal.email,
-        display_name=current_principal.name,
-        scopes=tuple(current_principal.token_scopes or []),
-        claims=dict(current_principal.token_claims or {}),
-        metadata=metadata,
+    return to_plugin_auth_principal(
+        current_principal,
+        extra_metadata=extra_metadata,
     )
 
 
@@ -466,6 +564,25 @@ def _scope_ref_response(ref: ScopeRef) -> ScopeRefResponse:
 
 def _scope_ref_from_parts(*, provider_id: str, scope_type: str, scope_id: str) -> ScopeRef:
     return ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id)
+
+
+def _scope_refs_from_requests(provider_id: str, refs: list[ScopeRefRequest]) -> list[ScopeRef]:
+    """Convert an asserted body path into canonical scope refs."""
+    return [_scope_ref_from_request(ref, default_provider_id=provider_id) for ref in refs]
+
+
+def _scope_refs_from_query(provider_id: str, refs: list[str]) -> list[ScopeRef]:
+    """Convert an asserted query path of "scope_type:scope_id" pairs."""
+    parsed: list[ScopeRef] = []
+    for raw in refs:
+        scope_type, _, scope_id = raw.partition(":")
+        if not scope_type or not scope_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Scoped mutation path segments must be 'scope_type:scope_id'.",
+            )
+        parsed.append(ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id))
+    return parsed
 
 
 def _scope_ref_from_request(ref: ScopeRefRequest, *, default_provider_id: str) -> ScopeRef:
@@ -641,7 +758,23 @@ async def _resolve_scope_path(
     principal: AuthPrincipal,
 ) -> tuple[tuple[ScopeRef, ...], list[ScopeOptionResponse], bool]:
     resolver = _get_resolver_provider(provider_id)
-    scope_path = await resolver.resolve_scope_path(principal=principal, scope=scope)
+    try:
+        scope_path = await resolver.resolve_scope_path(principal=principal, scope=scope)
+        if scope_path is not None and isinstance(resolver, ValidatedScopePathResolver):
+            scope_path = await resolver.resolve_validated_scope_path(
+                principal=principal,
+                path=_path_refs_from_scope_path(scope_path),
+            )
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scope hierarchy is temporarily unavailable.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Scope path is invalid.",
+        ) from exc
     if scope_path is None:
         return (scope,), [], False
     return (
@@ -659,6 +792,53 @@ async def _resolve_effective_path(
     path: list[ScopeRef],
 ) -> tuple[ScopeRef, ...]:
     if path:
+        if any(path_scope.provider != provider_id for path_scope in path):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Effective-config path scopes must use provider '{provider_id}'.",
+            )
+        if scope is not None and path[-1] != scope:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Effective-config path leaf must match the requested scope.",
+            )
+        resolver = _get_resolver_provider(provider_id)
+        if isinstance(resolver, ValidatedScopePathResolver):
+            # The caller asserted a complete path. Validate it against the
+            # provider's authoritative directory rather than requiring the
+            # principal to already carry the ancestry: an admin browsing the
+            # hierarchy has no Bridge-asserted scope to derive it from.
+            try:
+                validated = await resolver.resolve_validated_scope_path(
+                    principal=principal,
+                    path=tuple(path),
+                )
+            except PluginProviderUnavailableError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Scope hierarchy is temporarily unavailable.",
+                ) from exc
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Effective-config path must exactly match the resolved scope path.",
+                ) from exc
+            if _path_refs_from_scope_path(validated) != tuple(path):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Effective-config path must exactly match the resolved scope path.",
+                )
+            return tuple(path)
+        resolved_path, _segments, resolved = await _resolve_scope_path(
+            provider_id=provider_id,
+            scope=scope or path[-1],
+            principal=principal,
+        )
+        if not resolved or resolved_path != tuple(path):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Effective-config path must exactly match the resolved scope path.",
+            )
         return tuple(path)
     if scope is None:
         return ()
@@ -673,6 +853,63 @@ async def _resolve_effective_path(
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             raise
         return (scope,)
+
+
+async def _require_resolved_scope_leaf(
+    *,
+    provider_id: str,
+    scope_type: str,
+    scope_id: str,
+    principal: AuthPrincipal,
+    asserted_path: list[ScopeRef] | None = None,
+) -> tuple[ScopeRef, ...]:
+    """Resolve and verify a mutation target before writing scoped state."""
+    scope = ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id)
+    if asserted_path:
+        # An admin mutating a scope it is browsing carries no Bridge-asserted
+        # ancestry, so validate the asserted path against the provider's own
+        # directory instead of requiring the principal to already know it.
+        if asserted_path[-1] != scope:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Scoped mutation target must resolve to an exact canonical path.",
+            )
+        path = await _resolve_effective_path(
+            provider_id=provider_id,
+            principal=principal,
+            scope=scope,
+            path=list(asserted_path),
+        )
+        await require_scope_tenant_mapping(principal=principal, path=path)
+        return path
+    path, _segments, resolved = await _resolve_scope_path(
+        provider_id=provider_id,
+        scope=scope,
+        principal=principal,
+    )
+    if not resolved or not path or path[-1] != scope:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Scoped mutation target must resolve to an exact canonical path.",
+        )
+    await require_scope_tenant_mapping(principal=principal, path=path)
+    return path
+
+
+async def require_resolved_scope_leaf(
+    *,
+    provider_id: str,
+    scope_type: str,
+    scope_id: str,
+    current_principal: AuthenticatedPrincipal,
+) -> tuple[ScopeRef, ...]:
+    """Validate a selected admin scope against the provider directory."""
+    return await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        principal=_plugin_principal(current_principal),
+    )
 
 
 def _source_response(source: EffectiveConfigSource) -> EffectiveConfigSourceResponse:
@@ -712,6 +949,45 @@ def _effective_config_response(result: EffectiveScopedConfig) -> EffectiveConfig
         config=result.config,
         sources=[_source_response(source) for source in result.sources],
         resource_bindings=[_binding_response(binding) for binding in result.resource_bindings],
+        resource_decisions=[_resource_decision_response(decision) for decision in result.resource_decisions],
+        tool_decisions=[
+            _tool_decision_response(decision)
+            for decision in result.resource_decisions
+            if decision.resource_type == "tool"
+        ],
+    )
+
+
+def _resource_decision_response(decision: EffectiveResourceDecision) -> EffectiveResourceDecisionResponse:
+    return EffectiveResourceDecisionResponse(
+        version=decision.version,
+        resource_type=decision.resource_type,
+        resource_id=decision.resource_id,
+        strategy=decision.strategy,
+        binding_action=decision.binding_action,
+        enabled=decision.enabled,
+        binding_document=decision.binding_document,
+        source_type=decision.source_type,
+        provider=decision.provider,
+        scope_type=decision.scope_type,
+        scope_id=decision.scope_id,
+        binding_id=decision.binding_id,
+        registered=decision.registered,
+    )
+
+
+def _tool_decision_response(decision: EffectiveResourceDecision) -> EffectiveToolDecisionResponse:
+    return EffectiveToolDecisionResponse(
+        resource_type=decision.resource_type,
+        resource_id=decision.resource_id,
+        binding_action=decision.binding_action,
+        enabled=decision.enabled,
+        binding_document=decision.binding_document,
+        source_type=decision.source_type,
+        provider=decision.provider,
+        scope_type=decision.scope_type,
+        scope_id=decision.scope_id,
+        binding_id=decision.binding_id,
     )
 
 
@@ -727,6 +1003,7 @@ def _override_response(override: ScopedConfigOverride) -> ScopedConfigOverrideRe
         updated_by_user_id=override.updated_by_user_id,
         created_at=override.created_at,
         updated_at=override.updated_at,
+        lock_version=override.lock_version,
     )
 
 
@@ -790,6 +1067,11 @@ async def list_scope_options(
     current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
 ) -> ScopeOptionListResponse:
     provider = _get_directory_provider(provider_id)
+    if any(value is not None and not value.strip() for value in (parent_level_id, parent_value)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Parent scope fields must be non-empty when provided",
+        )
     if (parent_level_id is None) != (parent_value is None):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -817,6 +1099,48 @@ async def list_scope_options(
         _scope_option_response(option)
         for option in options
         if (level_id is None or option.ref.scope_type == level_id) and _option_matches_query(option, query_text)
+    ]
+    return ScopeOptionListResponse(items=items, options=items)
+
+
+@runtime_router.get("/options", response_model=ScopeOptionListResponse)
+async def list_session_scope_options(
+    request: Request,
+    provider_id: str = Query(..., min_length=1),
+    level_id: str | None = Query(None),
+    parent_level_id: str = Query(..., min_length=1),
+    parent_value: str = Query(..., min_length=1),
+    q: str | None = Query(None),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_directory_reader),
+) -> ScopeOptionListResponse:
+    """List selectable scopes beneath a parent the session already holds.
+
+    This is the same provider-neutral directory lookup the admin selector
+    uses, so no provider vocabulary enters core. A runtime session may only
+    enumerate beneath a scope that is already on its own asserted path.
+    """
+
+    provider = _get_directory_provider(provider_id)
+    parent = ScopeRef(provider=provider_id, scope_type=parent_level_id, scope_id=parent_value)
+    _require_parent_within_session(current_principal, provider_id=provider_id, parent=parent)
+    # Carry the session's own levels the way the admin selector carries its
+    # selection, so the directory has the ancestry it needs. Core forwards the
+    # level names the session already holds and interprets none of them.
+    principal = _plugin_principal(
+        current_principal,
+        extra_metadata=_session_scope_metadata(current_principal),
+    )
+    try:
+        options = await provider.list_scope_options(principal=principal, parent=parent)
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scope directory is temporarily unavailable.",
+        ) from exc
+    items = [
+        _scope_option_response(option)
+        for option in options
+        if (level_id is None or option.ref.scope_type == level_id) and _option_matches_query(option, q)
     ]
     return ScopeOptionListResponse(items=items, options=items)
 
@@ -917,10 +1241,19 @@ async def get_scoped_config_override(
 @router.put("/overrides", response_model=ScopedConfigOverrideResponse)
 async def put_scoped_config_override(
     request: ScopedConfigOverrideRequest,
+    http_request: Request,
     current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> ScopedConfigOverrideResponse:
+    audit = budget_mutation_metadata(current_principal, http_request, reason=request.reason)
     provider_id = _ensure_known_scope_provider(request.provider_id)
+    await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=request.scope_type,
+        scope_id=request.scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_requests(provider_id, request.path),
+    )
     try:
         override = await override_service.upsert_override(
             provider=provider_id,
@@ -929,7 +1262,49 @@ async def put_scoped_config_override(
             override_document=request.override_document,
             display_name=request.display_name,
             user_id=current_principal.user_id,
+            **audit,
         )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return _override_response(override)
+
+
+@router.patch("/overrides/budget", response_model=ScopedConfigOverrideResponse)
+async def patch_scoped_budget_override(
+    request: ScopedBudgetPatchRequest,
+    http_request: Request,
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
+) -> ScopedConfigOverrideResponse:
+    """CAS-patch only the budget section, retaining tools and unrelated settings."""
+
+    audit = budget_mutation_metadata(current_principal, http_request, reason=request.reason)
+    provider_id = _ensure_known_scope_provider(request.provider_id)
+    await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=request.scope_type,
+        scope_id=request.scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_requests(provider_id, request.path),
+    )
+    try:
+        override = await override_service.patch_override_section(
+            provider=provider_id,
+            scope_type=request.scope_type,
+            scope_id=request.scope_id,
+            section="budget",
+            fields=request.fields,
+            expected_lock_version=request.expected_lock_version,
+            display_name=request.display_name,
+            user_id=current_principal.user_id,
+            **audit,
+        )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    except ScopedConfigConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _override_response(override)
@@ -937,22 +1312,68 @@ async def put_scoped_config_override(
 
 @router.delete("/overrides", response_model=DeleteResponse)
 async def delete_scoped_config_override(
+    http_request: Request,
     provider_id: str = Query(..., min_length=1),
     scope_type: str = Query(..., min_length=1),
     scope_id: str = Query(..., min_length=1),
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    path: list[str] = Query(default_factory=list),
+    reason: str = Query(
+        default="Administrative scoped configuration removal", min_length=1, max_length=1000, pattern=r"\S"
+    ),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> DeleteResponse:
+    audit = budget_mutation_metadata(current_principal, http_request, reason=reason)
     provider_id = _ensure_known_scope_provider(provider_id)
+    await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_query(provider_id, path),
+    )
     try:
         deleted = await override_service.clear_override(
             provider=provider_id,
             scope_type=scope_type,
             scope_id=scope_id,
+            user_id=current_principal.user_id,
+            **audit,
         )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return DeleteResponse(deleted=deleted)
+
+
+async def _canonical_resource_binding_identity(
+    *,
+    resource_type: str | None,
+    resource_id: str | None,
+    resolved_path: tuple[ScopeRef, ...],
+    allow_unresolved: bool = False,
+) -> tuple[str | None, str | None]:
+    """Resolve every KB binding operation to the same stable UUID identity."""
+    if resource_type is None or resource_type.strip().lower().replace("-", "_") != "knowledge_base":
+        return resource_type, resource_id
+    if resource_id is None:
+        return "knowledge_base", None
+
+    kb = await load_knowledge_base_without_initialization(resource_id)
+    if kb is None:
+        if allow_unresolved:
+            return "knowledge_base", resource_id
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{resource_id}' not found")
+    # A descendant may narrow or restore visibility for an inherited KB, but
+    # this binding never grants lifecycle authority. Direct KB writes still
+    # require exact owner scope in the KB route helpers.
+    authority = KnowledgeBaseScopeAuthority(selected_path=resolved_path)
+    if not authority.can_read_owner(getattr(kb, "owner_scope", None)):
+        if allow_unresolved:
+            return "knowledge_base", resource_id
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{resource_id}' not found")
+    return "knowledge_base", str(kb.id)
 
 
 @router.get("/resource-bindings", response_model=ScopedResourceBindingListResponse)
@@ -962,7 +1383,8 @@ async def list_scoped_resource_bindings(
     scope_id: str = Query(..., min_length=1),
     resource_type: str | None = Query(None),
     resource_id: str | None = Query(None),
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    path: list[str] = Query(default_factory=list),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingListResponse:
     if resource_id is not None and resource_type is None:
@@ -971,6 +1393,19 @@ async def list_scoped_resource_bindings(
             detail="resource_type must be provided when resource_id is provided",
         )
     provider_id = _ensure_known_scope_provider(provider_id)
+    resolved_path = await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_query(provider_id, path),
+    )
+    resource_type, resource_id = await _canonical_resource_binding_identity(
+        resource_type=resource_type,
+        resource_id=resource_id,
+        resolved_path=resolved_path,
+        allow_unresolved=True,
+    )
     try:
         bindings = await binding_service.list_bindings(
             provider=provider_id,
@@ -988,17 +1423,30 @@ async def list_scoped_resource_bindings(
 @router.put("/resource-bindings", response_model=ScopedResourceBindingResponse)
 async def put_scoped_resource_binding(
     request: ScopedResourceBindingRequest,
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
+    resolved_path = await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=request.scope_type,
+        scope_id=request.scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_requests(provider_id, request.path),
+    )
+    resource_type, resource_id = await _canonical_resource_binding_identity(
+        resource_type=request.resource_type,
+        resource_id=request.resource_id,
+        resolved_path=resolved_path,
+    )
+    assert resource_type is not None and resource_id is not None
     try:
         binding = await binding_service.upsert_binding(
             provider=provider_id,
             scope_type=request.scope_type,
             scope_id=request.scope_id,
-            resource_type=request.resource_type,
-            resource_id=request.resource_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
             binding_action=request.resolved_binding_action(),
             binding_document=request.binding_document,
             inheritance_policy=request.resolved_inheritance_policy(),
@@ -1017,17 +1465,32 @@ async def delete_scoped_resource_binding(
     scope_id: str = Query(..., min_length=1),
     resource_type: str = Query(..., min_length=1),
     resource_id: str = Query(..., min_length=1),
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    path: list[str] = Query(default_factory=list),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> DeleteResponse:
     provider_id = _ensure_known_scope_provider(provider_id)
+    resolved_path = await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_query(provider_id, path),
+    )
+    canonical_resource_type, canonical_resource_id = await _canonical_resource_binding_identity(
+        resource_type=resource_type,
+        resource_id=resource_id,
+        resolved_path=resolved_path,
+        allow_unresolved=True,
+    )
+    assert canonical_resource_type is not None and canonical_resource_id is not None
     try:
         deleted = await binding_service.delete_binding(
             provider=provider_id,
             scope_type=scope_type,
             scope_id=scope_id,
-            resource_type=resource_type,
-            resource_id=resource_id,
+            resource_type=canonical_resource_type,
+            resource_id=canonical_resource_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

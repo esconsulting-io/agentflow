@@ -37,16 +37,16 @@ from pydantic import Field
 from agents.model_council_agent import ModelCouncilAgent
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.progress import ArtifactProgress
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.model_registry import get_model_provider
+from framework.llm.model_registry import background_reasoning_for_model, get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import EventType
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.progress import ArtifactProgress
 from framework.utils.event_collection import get_end_event_result, visible_text_delta
 from tools.internal._model_council_personas import (
     CAST_ASSEMBLED_TEMPLATE,
@@ -413,6 +413,10 @@ async def _cascade_structured_call(
                 model=model,
                 temperature=temperature,
                 stream=False,
+                # Pin background reasoning explicitly: this helper must never inherit a
+                # chat-path reasoning default, whose change would silently move its
+                # cost and latency budget.
+                reasoning=background_reasoning_for_model(model),
                 response_format=response_format,
                 max_tokens=max_tokens,
                 tenant_id=tenant_id,
@@ -1266,6 +1270,10 @@ async def _stream_synthesis(
                 model=model,
                 temperature=0.3,
                 stream=True,
+                # Pin background reasoning explicitly: this helper must never inherit a
+                # chat-path reasoning default, whose change would silently move its
+                # cost and latency budget.
+                reasoning=background_reasoning_for_model(model),
                 max_tokens=1200,
                 tenant_id=tenant_id,
                 request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
@@ -1450,6 +1458,10 @@ async def _stream_rapporteur_synthesis(
                 model=model,
                 temperature=0.3,
                 stream=True,
+                # Pin background reasoning explicitly: this helper must never inherit a
+                # chat-path reasoning default, whose change would silently move its
+                # cost and latency budget.
+                reasoning=background_reasoning_for_model(model),
                 response_format=RAPPORTEUR_RESPONSE_FORMAT,
                 max_tokens=2400,
                 tenant_id=tenant_id,

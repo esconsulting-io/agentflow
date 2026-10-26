@@ -1,0 +1,128 @@
+{
+  "snapshot_id": "provider-pricing-oracle:v1",
+  "model": {
+    "model_id": "openai/gpt-5.5",
+    "rates_per_1k": {
+      "input": "0.0011",
+      "output": "0.0023",
+      "cached": "0.00037",
+      "cache_write": "0.0041"
+    },
+    "long_context_token_threshold": 100000,
+    "long_context_rates_per_1k": {
+      "input": "0.0053",
+      "output": "0.0071",
+      "cached": "0.00079",
+      "cache_write": "0.0089"
+    },
+    "service_tier_rates_per_1k": {
+      "priority": {
+        "input": "0.011",
+        "output": "0.013",
+        "cached": "0.0017",
+        "cache_write": "0.019"
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "base_input_output",
+      "input_tokens": 3200,
+      "output_tokens": 1700,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    },
+    {
+      "id": "cache_read_write",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_tokens": 4800,
+      "cache_write_tokens": 2300,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    },
+    {
+      "id": "long_context_below_threshold",
+      "input_tokens": 99999,
+      "output_tokens": 1300,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    },
+    {
+      "id": "long_context_at_threshold",
+      "input_tokens": 100000,
+      "output_tokens": 1300,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    },
+    {
+      "id": "long_context_above_threshold",
+      "input_tokens": 100001,
+      "output_tokens": 1300,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "expected_rate_tier": "long_context",
+      "expected_service_tier_pricing": "standard"
+    },
+    {
+      "id": "catalog_priority_service_tier",
+      "input_tokens": 2100,
+      "output_tokens": 1300,
+      "cached_tokens": 800,
+      "cache_write_tokens": 500,
+      "service_tier": "priority",
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "catalog_service_tier"
+    },
+    {
+      "id": "zero_tokens",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    },
+    {
+      "id": "one_token_per_component",
+      "input_tokens": 1,
+      "output_tokens": 1,
+      "cached_tokens": 1,
+      "cache_write_tokens": 1,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    }
+  ],
+  "provider_reported_cases": [
+    {
+      "id": "proportional_allocation_with_residual",
+      "source": "usage.cost",
+      "total_cost_usd": "0.001234567891",
+      "expected_allocation": "allocated_proportionally_from_provider_total",
+      "input_tokens": 1000,
+      "output_tokens": 1000,
+      "cached_tokens": 1000,
+      "cache_write_tokens": 1000,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    },
+    {
+      "id": "zero_computed_cost_allocates_to_output",
+      "source": "usage.cost_in_usd_ticks",
+      "total_cost_usd": "0.000000000007",
+      "expected_allocation": "allocated_to_output_from_provider_total",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "expected_rate_tier": "standard",
+      "expected_service_tier_pricing": "standard"
+    }
+  ]
+}

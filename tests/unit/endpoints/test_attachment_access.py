@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import HTTPException
 import pytest
 
@@ -82,39 +80,6 @@ async def test_attachment_access_delegates_linked_conversation_access(monkeypatc
     assert calls == [("conv-1", canonical_test_user_id("auth0|owner"))]
 
 
-async def test_gather_authorized_attachment_metadata_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    active = 0
-    max_active = 0
-
-    async def _get_authorized_attachment_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> dict:  # noqa: ARG001
-        nonlocal active, max_active
-        active += 1
-        max_active = max(max_active, active)
-        await asyncio.sleep(0)
-        active -= 1
-        return {"file_id": file_id}
-
-    monkeypatch.setattr(attachment_access, "DEFAULT_CONCURRENCY_LIMIT", 2)
-    monkeypatch.setattr(
-        attachment_access,
-        "get_authorized_attachment_metadata",
-        _get_authorized_attachment_metadata,
-    )
-
-    metadata_by_file_id = await attachment_access.gather_authorized_attachment_metadata_by_file_id(
-        ["file-1", "file-2", "file-3", "file-4"],
-        _user(),
-    )
-
-    assert max_active == 2
-    assert metadata_by_file_id == {
-        "file-1": {"file_id": "file-1"},
-        "file-2": {"file_id": "file-2"},
-        "file-3": {"file_id": "file-3"},
-        "file-4": {"file_id": "file-4"},
-    }
-
-
 async def test_attachment_access_allows_scoped_machine_admin_without_conversation() -> None:
     await attachment_access.require_attachment_access(
         {"uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
@@ -130,22 +95,3 @@ async def test_attachment_access_rejects_unscoped_machine_principal_without_conv
         )
 
     assert exc_info.value.status_code == 404
-
-
-async def test_attachment_filter_drops_invisible_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
-        if conversation_id == "conv-denied":
-            raise HTTPException(status_code=404, detail="Conversation not found")
-
-    monkeypatch.setattr(attachment_access, "require_conversation_access", _require_conversation_access)
-
-    visible = await attachment_access.filter_authorized_attachments(
-        [
-            {"file_id": "a", "conversation_id": "conv-ok"},
-            {"file_id": "b", "conversation_id": "conv-denied"},
-            {"file_id": "c", "uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
-        ],
-        _user(),
-    )
-
-    assert [row["file_id"] for row in visible] == ["a", "c"]

@@ -121,6 +121,8 @@ def _score_payload(score: dict) -> dict:
         "tool_f1": score.get("tool_f1"),
         "latency_ms": float(score.get("latency_ms", 0)),
         "cost_usd": float(score.get("cost_usd", 0)),
+        "tokens_in": int(score.get("tokens_in") or 0),
+        "tokens_out": int(score.get("tokens_out") or 0),
         "actual_tool_calls": score.get("actual_tool_calls") or "[]",
         "actual_direct_tool_calls": score.get("actual_direct_tool_calls") or "[]",
         "actual_sub_agent_calls": score.get("actual_sub_agent_calls") or "[]",

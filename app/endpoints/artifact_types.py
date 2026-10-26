@@ -52,8 +52,10 @@ from framework.artifacts.manifest import artifact_manifests
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
+from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.custom_artifact_service import (
@@ -86,6 +88,8 @@ _DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents(
 
 
 async def _require_artifact_type_admin(current_user: AuthenticatedPrincipal) -> None:
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for artifact type changes.")
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for artifact type changes."
     )
@@ -116,6 +120,11 @@ def _guard_editable_artifact(spec: Artifact) -> None:
             status_code=409,
             detail=f"Artifact type '{spec.name}' is system-managed and cannot be edited from settings.",
         )
+
+
+def _require_catalog_exposed_artifact(spec: Artifact, identifier: str) -> None:
+    if not is_artifact_exposed_in_catalog(spec.name):
+        raise HTTPException(status_code=404, detail=f"Artifact type '{identifier}' not found")
 
 
 class ArtifactTypeCreateRequest(BaseModel):
@@ -317,11 +326,16 @@ async def get_artifact_types(
     if include_unavailable or include_archived:
         await _require_artifact_type_admin(current_user)
     db = await get_database()
-    if include_archived:
-        specs = await list_artifacts(db=db, include_unavailable=True, include_archived=True)
-    else:
-        specs = await list_artifacts(db=db, include_unavailable=include_unavailable)
-    agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
+    async with db.async_session_factory() as session:
+        specs = await list_artifacts(
+            db=db,
+            include_unavailable=include_unavailable or include_archived,
+            include_archived=include_archived,
+            include_body=False,
+            session=session,
+        )
+        specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
+        agents_map = await db.get_agent_names_by_artifact([s.id for s in specs], session=session)
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
 
@@ -351,7 +365,7 @@ async def get_artifact_type_schemas() -> dict[str, dict]:
     to generate TypeScript types or to runtime-validate outgoing event
     payloads before posting to ``/artifacts/{id}/action``.
     """
-    return get_all_schemas()
+    return {name: schema for name, schema in get_all_schemas().items() if is_artifact_exposed_in_catalog(name)}
 
 
 @router.get(
@@ -361,7 +375,7 @@ async def get_artifact_type_schemas() -> dict[str, dict]:
 )
 async def get_artifact_type_manifests() -> list[dict]:
     """Return code-generated artifact manifests for dev tooling and docs."""
-    return artifact_manifests()
+    return [manifest for manifest in artifact_manifests() if is_artifact_exposed_in_catalog(manifest["type"])]
 
 
 @router.get(
@@ -385,6 +399,7 @@ async def get_artifact_type_details(
         spec = await get_artifact(db, id_or_name, include_unavailable=include_unavailable)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found")
+    _require_catalog_exposed_artifact(spec, id_or_name)
     return await _spec_with_agents(db, spec, include_body=True)
 
 
@@ -394,6 +409,8 @@ async def create_artifact_type(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
+    if not is_artifact_exposed_in_catalog(request.name):
+        raise HTTPException(status_code=409, detail="Artifact type name is unavailable.")
     if request.name in INTERNAL_ARTIFACT_TYPES:
         raise HTTPException(
             status_code=409,
@@ -497,6 +514,7 @@ async def update_artifact_type(
     spec = await get_artifact(db, id_or_name, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    _require_catalog_exposed_artifact(spec, id_or_name)
     _guard_editable_artifact(spec)
     is_legacy_renderer = spec.render_spec is not None
     is_mdx_renderer = spec.mdx_source is not None
@@ -642,6 +660,7 @@ async def archive_artifact_type(
     spec = await get_artifact(db, id_or_name, include_unavailable=True, include_archived=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    _require_catalog_exposed_artifact(spec, id_or_name)
     _guard_editable_artifact(spec)
     if not spec.is_active:
         return MessageResponse(message=f"Artifact type '{spec.name}' archived.")
@@ -667,6 +686,7 @@ async def restore_artifact_type(
     spec = await get_artifact(db, id_or_name, include_unavailable=True, include_archived=True)
     if spec is None or spec.is_active:
         raise HTTPException(status_code=404, detail=f"Archived artifact type '{id_or_name}' not found.")
+    _require_catalog_exposed_artifact(spec, id_or_name)
     _guard_editable_artifact(spec)
     restored = await db.restore_db_artifact(spec.id)
     if restored is None:
@@ -687,6 +707,7 @@ async def update_artifact_type_availability(
     spec = await get_artifact(db, id_or_name, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    _require_catalog_exposed_artifact(spec, id_or_name)
     row = await db.set_db_artifact_available(spec.id, request.available)
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
@@ -711,11 +732,15 @@ async def get_agent_artifacts(
 ):
     if include_unavailable:
         await _require_artifact_type_admin(current_user)
-    agent = await get_agent_by_id(id)
     db = await get_database()
-    agent_db_id = _resolve_agent_db_id(agent, id)
-    specs = await list_artifacts(db=db, agent_id=agent_db_id, include_unavailable=include_unavailable)
-    agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
+    async with agent_metadata_read_session(db, agent_id=id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        agent_db_id = _resolve_agent_db_id(agent, id)
+        specs = await list_artifacts(
+            db=db, agent_id=agent_db_id, include_unavailable=include_unavailable, session=session
+        )
+        specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
+        agents_map = await db.get_agent_names_by_artifact([s.id for s in specs], session=session)
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
 
@@ -735,6 +760,7 @@ async def attach_artifact_to_agent(
     spec = await get_artifact(db, artifact_id, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
+    _require_catalog_exposed_artifact(spec, artifact_id)
     if not spec.available:
         raise HTTPException(
             status_code=409,
@@ -768,6 +794,7 @@ async def detach_artifact_from_agent(
     spec = await get_artifact(db, artifact_id, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
+    _require_catalog_exposed_artifact(spec, artifact_id)
     agent_db_id = _resolve_agent_db_id(agent, id)
     await detach_agent_resource(
         agent_db_id,

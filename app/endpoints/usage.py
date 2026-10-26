@@ -1,8 +1,8 @@
 """Admin usage and cost endpoints.
 
 ``GET /api/v1/admin/usage/summary`` powers the tenant-admin Cost dashboard in
-the SPA. It reads all customer-facing spend from the append-only
-``llm_usage_events`` table (schema in migration ``0029_llm_usage_events``).
+the SPA. It combines completed UTC-day rollups with today's canonical ledger
+rows in one snapshot, without repricing or rewriting accounting history.
 Live enforcement counters are request-gating internals and are intentionally
 not part of this billing summary contract.
 
@@ -20,41 +20,62 @@ coordinated frontend change.
 Tenant scoping
 --------------
 Every query is issued through :func:`get_database` which reads the
-request-scoped tenant ContextVar (populated by the Auth0 dependency).
-Aggregations over ``llm_usage_events`` also carry an explicit
-``WHERE tenant_name = :tenant`` predicate. Budget caps are read through the
-tenant config service; spend is always derived from recorded usage rows.
+request-scoped tenant ContextVar (populated by the Auth0 dependency). The
+database itself is the tenant shard. Summary reads also filter their tenant
+explicitly, including legacy mixed-tenant fixtures. Account-aware funding
+policy remains owned by extensions, separate from these reporting reads.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+import base64
+from collections.abc import Awaitable, Callable, Mapping
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from functools import wraps
+import hashlib
 import io
+from itertools import islice
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, ParamSpec, TypeVar
+import uuid
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.endpoints.budget import _reporting_entitlement, _resolve_scoped_budget_principal
+from app.endpoints.decimal_response import (
+    DecimalCompatibilityResponse,
+    ExactDecimal,
+    LegacyDecimal,
+    canonical_decimal,
+)
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import LLM_BUDGET_PER_USER
+from config.settings import LLM_BUDGET_PER_USER, USAGE_METRICS_DEADLINE_SECONDS, USAGE_METRICS_SHARED_GATE
+from framework.billing.monthly_spend import month_spend_by_principal
+from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
+from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
+from framework.budget.providers import tenant_budget_context
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
+from framework.database.errors import DatabaseBusyError
+from framework.database.tenant_registry import sessions_are_admission_leases
 from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,
 )
-from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.tenant_config_service import get_tenant_monthly_cap
 from framework.services.user_budget_service import list_user_monthly_budgets
 
@@ -65,6 +86,7 @@ router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 RangeLiteral = Literal["7d", "30d", "90d", "all"]
 DiagnosticPrincipalKind = Literal["human", "service", "system", "mixed"]
 
+
 # Day-count lookup for the finite ranges. ``all`` is handled separately since
 # it has no lower bound and no fixed number of day-bucket rows.
 _RANGE_DAYS: dict[RangeLiteral, int] = {
@@ -73,71 +95,189 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
     "90d": 90,
 }
 _USAGE_METRICS_QUERY_CONCURRENCY = 4
+_USAGE_METRICS_QUERIES_PER_SESSION = 2
+# Opt-in (USAGE_METRICS_SHARED_GATE). Off keeps one gate per report: a report
+# never waits for another report's queries.
+_USAGE_METRICS_SHARED_GATE: bool = USAGE_METRICS_SHARED_GATE
+# The database object owns one tenant pool in this process. Weak keys release
+# the shared reporting gate when the tenant registry evicts that database instance.
+_usage_metric_query_gates: WeakKeyDictionary[DatabaseInterface, asyncio.Semaphore] = WeakKeyDictionary()
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
+_REPORTING_DEADLINE_SECONDS = 15
+# Opt-in (USAGE_METRICS_DEADLINE_SECONDS). None keeps the metrics report free of
+# a deadline: it completes however long its queries or a shared gate take.
+_USAGE_METRICS_DEADLINE_SECONDS: float | None = USAGE_METRICS_DEADLINE_SECONDS
+_ReportingParams = ParamSpec("_ReportingParams")
+_ReportingResult = TypeVar("_ReportingResult")
 
-_USAGE_ROWS_CTE = """
-WITH usage_rows AS (
-    SELECT
-        created_at,
-        user_id,
-        principal_type,
-        agent_id,
-        agent_name,
-        lower(agent_name) AS agent_name_lookup_key,
-        conversation_id,
-        provider,
-        model_name,
-        input_tokens,
-        output_tokens,
-        cached_tokens,
-        cache_write_tokens,
-        reasoning_tokens,
-        total_cost_usd,
-        duration_ms,
-        success,
-        COALESCE(metadata ->> 'operation', '') = 'embedding' AS is_embedding
-    FROM llm_usage_events
-    WHERE tenant_name = :tenant
-      AND created_at >= :since
-)
-"""
+
+@dataclass
+class _UsageStageRead:
+    task: asyncio.Task[dict[str, Any]]
+    waiters: int = 0
+
+
+_usage_stage_reads: WeakKeyDictionary[DatabaseInterface, dict[datetime, _UsageStageRead]] = WeakKeyDictionary()
+
+
+async def _read_usage_latency_stages(db: DatabaseInterface, sql: sa.TextClause, since: datetime) -> Any:
+    """Share only unfinished equal reads; completed results are never cached."""
+    reads = _usage_stage_reads.setdefault(db, {})
+    read = reads.get(since)
+    if read is None or read.task.done() or read.task.cancelling():
+        read = _UsageStageRead(
+            asyncio.create_task(
+                _execute_usage_metric_query_batch(db, [("latency_stages", sql, {"since": since}, "all")])
+            )
+        )
+        reads[since] = read
+    read.waiters += 1
+    try:
+        return (await asyncio.shield(read.task))["latency_stages"]
+    finally:
+        read.waiters -= 1
+        if read.waiters == 0:
+            if reads.get(since) is read:
+                del reads[since]
+            if not read.task.done() and not read.task.cancelling():
+                read.task.cancel()
+            await asyncio.gather(read.task, return_exceptions=True)
+
+
+def _bounded_reporting_read(
+    read: Callable[_ReportingParams, Awaitable[_ReportingResult]],
+) -> Callable[_ReportingParams, Awaitable[_ReportingResult]]:
+    """Cancel unavailable diagnostics before the SPA's 30-second timeout.
+
+    This is not admission and must never substitute zero/partial balances for
+    an unavailable read. The async deadline also covers pool waits and Redis.
+    """
+
+    @wraps(read)
+    async def bounded(*args: _ReportingParams.args, **kwargs: _ReportingParams.kwargs) -> _ReportingResult:
+        try:
+            async with asyncio.timeout(_REPORTING_DEADLINE_SECONDS):
+                return await read(*args, **kwargs)
+        except TimeoutError as exc:
+            logger.warning(
+                "Cost reporting read timed out", event="usage.reporting.timeout", data={"read": read.__name__}
+            )
+            raise HTTPException(
+                status_code=504,
+                detail="Cost reporting is taking too long. Please retry.",
+                headers={"Retry-After": "30"},
+            ) from exc
+
+    return bounded
 
 
 def _usage_query(select_sql: str) -> sa.TextClause:
     return sa.text(f"{_USAGE_ROWS_CTE}\n{select_sql}")
 
 
+def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> sa.TextClause:
+    """One snapshot: daily/hourly buckets plus a bounded canonical ledger tail."""
+    from framework.billing.usage_summary import reporting_windows_cte
+
+    windows = reporting_windows_cte(scope_sql=scope_sql)
+    dimensions = {
+        "totals": "total",
+        "by_day": "total",
+        "by_day_model": "model",
+        "by_model": "model",
+        "by_user": "user",
+        "by_agent": "agent",
+        "monthly_spend": "total",
+        "monthly_user_spend": "user",
+        "comparison": "model",
+    }
+    sections = ["(SELECT ready FROM coverage) AS ready"]
+    for name, query in queries.items():
+        dimension = dimensions[name]
+        since = ":earliest" if name == "comparison" else (":month_since" if name.startswith("monthly_") else ":since")
+        scoped = f"""WITH usage_rows AS (
+            SELECT * FROM reporting_rows WHERE dimension = '{dimension}' AND created_at >= {since}
+        ) {query}"""
+        sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")
+    return sa.text(windows + "SELECT " + ", ".join(sections))
+
+
 async def _execute_usage_metric_query_batch(
     db: DatabaseInterface,
     specs: list[_UsageMetricQuerySpec],
 ) -> dict[str, Any]:
-    semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+    # A per-request gate lets R concurrent dashboards take 4R connections, and
+    # is the default: behind a gate shared across requests a fast report waits
+    # for every slow report ahead of it, without bound when no deadline is set.
+    # The shared gate is taken before any session is opened.
+    if _USAGE_METRICS_SHARED_GATE:
+        semaphore = _usage_metric_query_gates.get(db)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+            _usage_metric_query_gates[db] = semaphore
+    else:
+        semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
 
-    async def _execute(
-        name: str,
-        statement: sa.TextClause,
-        query_params: dict[str, object],
-        mode: _UsageMetricQueryMode,
-    ) -> tuple[str, Any]:
-        try:
-            async with semaphore, db.async_session_factory() as session:
-                rows = (await session.execute(statement, query_params)).mappings()
-                return name, rows.one() if mode == "one" else rows.all()
-        except SQLAlchemyError as exc:
-            raise RuntimeError(f"Usage metric query {name!r} failed") from exc
+    pending = iter(specs)
+    if sessions_are_admission_leases(db):
+        # Managed registry: other sessions wait for admission for a bounded
+        # time and then fail, so a lease is held for one query, as before
+        # queries shared a session. Two queries per lease made overlapping
+        # reports fail on admission at half the query duration.
+        bundle_size = 1
+    else:
+        bundle_size = min(_USAGE_METRICS_QUERIES_PER_SESSION, max(1, len(specs) // _USAGE_METRICS_QUERY_CONCURRENCY))
 
-    tasks = [asyncio.create_task(_execute(*spec)) for spec in specs]
+    async def _execute_worker() -> dict[str, Any]:
+        results: dict[str, Any] = {}
+        with start_span("usage.metrics.worker"):
+            while bundle := list(islice(pending, bundle_size)):
+                # Release between bundles so other pool users can progress.
+                async with semaphore, db.async_session_factory() as session:
+                    for name, statement, query_params, mode in bundle:
+                        try:
+                            with (
+                                start_span("usage.metrics.query", resource=name),
+                                start_span("usage.metrics.execute", resource=name),
+                            ):
+                                rows = (await session.execute(statement, query_params)).mappings()
+                                results[name] = rows.one() if mode == "one" else rows.all()
+                        except SQLAlchemyError as exc:
+                            raise RuntimeError(f"Usage metric query {name!r} failed") from exc
+        return results
+
+    tasks = [asyncio.create_task(_execute_worker()) for _ in range(min(len(specs), _USAGE_METRICS_QUERY_CONCURRENCY))]
     try:
-        return dict(await asyncio.gather(*tasks))
-    except Exception:
+        # A configured deadline includes reporting-gate and connection-pool
+        # waits in the same budget. Without one (the default) the batch waits
+        # for its turn: every gate slot is released after one bounded bundle
+        # and a worker never holds a slot while waiting for another.
+        async with asyncio.timeout(_USAGE_METRICS_DEADLINE_SECONDS) as deadline:
+            return {name: rows for result in await asyncio.gather(*tasks) for name, rows in result.items()}
+    except TimeoutError as exc:
+        # Only the reporting deadline is "taking too long". A driver timeout
+        # raised by a query is a failure and keeps its pre-deadline handling.
+        if not deadline.expired():
+            raise
+        logger.warning("Usage metrics read timed out", event="usage.metrics.timeout")
+        raise HTTPException(
+            status_code=504,
+            detail="Usage reporting is taking too long. Please retry.",
+            headers={"Retry-After": "30"},
+        ) from exc
+    finally:
+        # Drain cleanup on failure, deadline, or caller cancellation before
+        # returning; no query task may retain a session after its batch exits.
         for task in tasks:
-            task.cancel()
+            # gather already cancels children when its caller is cancelled.
+            # A second cancel can interrupt asyncpg's connection cleanup.
+            if not task.done() and not task.cancelling():
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        raise
 
 
-def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
+def _usage_rows_by_agent_select(extra_select: str, order_by: str, *, conversation_fallback: bool = True) -> str:
     """Roll up usage rows by agent, excluding embedding operations.
 
     ``resolved_agent.id`` is the single source of truth for the group key:
@@ -150,6 +290,13 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
     agent-run spend, so they are excluded from this breakdown only; totals,
     by-day, and by-model keep them so the page still matches the provider bill.
     """
+    conversation_join = (
+        "LEFT JOIN conversations c ON c.id = usage_rows.conversation_id "
+        "AND usage_rows.agent_id IS NULL AND usage_rows.agent_name IS NULL"
+        if conversation_fallback
+        else ""
+    )
+    fallback_id = "c.agent_id" if conversation_fallback else "NULL"
     return f"""
         SELECT
             resolved_agent.id AS agent_id,
@@ -159,7 +306,7 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
             ) AS agent_name,
             {extra_select}
         FROM usage_rows
-        LEFT JOIN conversations c ON c.id = usage_rows.conversation_id
+        {conversation_join}
         LEFT JOIN agents named_agent
             ON usage_rows.agent_id IS NULL
            AND usage_rows.agent_name_lookup_key IS NOT NULL
@@ -170,7 +317,7 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
                 WHEN usage_rows.agent_id IS NOT NULL THEN usage_rows.agent_id
                 WHEN named_agent.id IS NOT NULL THEN named_agent.id
                 WHEN usage_rows.agent_name IS NOT NULL THEN NULL
-                ELSE c.agent_id
+                ELSE {fallback_id}
             END AS id
         ) AS resolved_agent
         LEFT JOIN agents agent ON agent.id = resolved_agent.id
@@ -198,8 +345,9 @@ def _user_budget_lookup_id(user_id: str | None) -> str | None:
     return user_id
 
 
-class UsageTotals(BaseModel):
-    cost_usd: float = 0.0
+class UsageTotals(DecimalCompatibilityResponse):
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
@@ -211,30 +359,38 @@ class UsageTotals(BaseModel):
     requests: int = 0
     failed_requests: int = 0
     embedding_requests: int = 0
-    embedding_cost_usd: float = 0.0
+    embedding_cost_usd: LegacyDecimal = Decimal(0)
+    embedding_cost_usd_exact: ExactDecimal = Decimal(0)
 
 
-class UsageBudget(BaseModel):
-    tenant_cap_usd: float
-    recorded_monthly_cost_usd: float = 0.0
-    remaining_usd: float
+class UsageBudget(DecimalCompatibilityResponse):
+    tenant_cap_usd: LegacyDecimal
+    tenant_cap_usd_exact: ExactDecimal
+    recorded_monthly_cost_usd: LegacyDecimal = Decimal(0)
+    recorded_monthly_cost_usd_exact: ExactDecimal = Decimal(0)
+    remaining_usd: LegacyDecimal
+    remaining_usd_exact: ExactDecimal
     percent_used: float
 
 
-class UsageByDay(BaseModel):
+class UsageByDay(DecimalCompatibilityResponse):
     date: str = Field(..., description="YYYY-MM-DD in UTC")
-    cost_usd: float = 0.0
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     input_tokens: int = 0
     output_tokens: int = 0
     requests: int = 0
 
 
-class UsageByModel(BaseModel):
+class UsageByModel(DecimalCompatibilityResponse):
     provider: str
     model: str
-    cost_usd: float = 0.0
+    is_embedding: bool = False
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     input_tokens: int = 0
     output_tokens: int = 0
+    reasoning_tokens: int = 0
     cached_tokens: int = 0
     cache_write_tokens: int = 0
     uncached_input_tokens: int = 0
@@ -246,24 +402,51 @@ class UsageByDayModel(UsageByModel):
     date: str = Field(..., description="YYYY-MM-DD in UTC")
 
 
-class UsageByUser(BaseModel):
+class UsageByUser(DecimalCompatibilityResponse):
     user_id: str | None
     principal_type: str
-    cost_usd: float = 0.0
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     requests: int = 0
     budget_editable: bool = False
-    user_cap_usd: float | None = None
-    tenant_cap_usd: float | None = None
-    recorded_monthly_cost_usd: float = 0.0
-    user_cap_remaining_usd: float | None = None
+    user_cap_usd: LegacyDecimal | None = None
+    user_cap_usd_exact: ExactDecimal | None = None
+    tenant_cap_usd: LegacyDecimal | None = None
+    tenant_cap_usd_exact: ExactDecimal | None = None
+    recorded_monthly_cost_usd: LegacyDecimal = Decimal(0)
+    recorded_monthly_cost_usd_exact: ExactDecimal = Decimal(0)
+    user_cap_remaining_usd: LegacyDecimal | None = None
+    user_cap_remaining_usd_exact: ExactDecimal | None = None
     user_cap_percent_used: float | None = None
 
 
-class UsageByAgent(BaseModel):
+class UsageByAgent(DecimalCompatibilityResponse):
     agent_id: str | None
     agent_name: str | None
-    cost_usd: float = 0.0
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     requests: int = 0
+
+
+class UsageComparison(BaseModel):
+    """Changes versus preceding UTC calendar windows. Current day is in progress.
+
+    Percent changes are in percent units; cache rate changes are percentage
+    points. A zero baseline with nonzero current usage has no finite change.
+    The month comparison uses the same day count, capped at the prior month's end.
+    Recorded history has no preceding range, so its range changes are null.
+    """
+
+    previous_since: str | None
+    previous_until: str | None
+    previous_month_since: str
+    previous_month_until: str
+    cost_percent_change: float | None
+    requests_percent_change: float | None
+    input_tokens_percent_change: float | None
+    output_tokens_percent_change: float | None
+    cache_hit_rate_change_pp: float | None
+    monthly_cost_percent_change: float | None
 
 
 class UsageSummaryResponse(BaseModel):
@@ -271,6 +454,7 @@ class UsageSummaryResponse(BaseModel):
     since: str = Field(..., description="ISO-8601 UTC start of the window, or epoch for 'all'")
     totals: UsageTotals
     budget: UsageBudget
+    comparison: UsageComparison | None = None
     by_day: list[UsageByDay]
     by_day_model: list[UsageByDayModel]
     by_model: list[UsageByModel]
@@ -278,14 +462,19 @@ class UsageSummaryResponse(BaseModel):
     by_agent: list[UsageByAgent]
 
 
-class UsageEnforcementDiagnosticRow(BaseModel):
+class UsageEnforcementDiagnosticRow(DecimalCompatibilityResponse):
     principal_id: str | None
     principal_kind: DiagnosticPrincipalKind
-    recorded_spend_usd: float = 0.0
-    pending_spend_usd: float = 0.0
-    reserved_spend_usd: float = 0.0
-    enforcement_spend_usd: float = 0.0
-    cap_usd: float | None = None
+    recorded_spend_usd: LegacyDecimal = Decimal(0)
+    recorded_spend_usd_exact: ExactDecimal = Decimal(0)
+    pending_spend_usd: LegacyDecimal = Decimal(0)
+    pending_spend_usd_exact: ExactDecimal = Decimal(0)
+    reserved_spend_usd: LegacyDecimal = Decimal(0)
+    reserved_spend_usd_exact: ExactDecimal = Decimal(0)
+    enforcement_spend_usd: LegacyDecimal = Decimal(0)
+    enforcement_spend_usd_exact: ExactDecimal = Decimal(0)
+    cap_usd: LegacyDecimal | None = None
+    cap_usd_exact: ExactDecimal | None = None
     can_update: bool
 
 
@@ -304,7 +493,7 @@ class UsageUserBreakdownResponse(BaseModel):
     by_model: list[UsageByModel]
 
 
-class UsageMetricsTotals(BaseModel):
+class UsageMetricsTotals(DecimalCompatibilityResponse):
     requests: int = 0
     failed_requests: int = 0
     success_rate: float | None = None
@@ -316,7 +505,8 @@ class UsageMetricsTotals(BaseModel):
     cache_hit_rate: float | None = None
     total_tokens: int = 0
     embedding_requests: int = 0
-    embedding_cost_usd: float = 0.0
+    embedding_cost_usd: LegacyDecimal = Decimal(0)
+    embedding_cost_usd_exact: ExactDecimal = Decimal(0)
     active_users: int = 0
     conversations: int = 0
     tool_calls: int = 0
@@ -473,10 +663,26 @@ class UsageHeatmapBucket(BaseModel):
     sub_agent_calls: int = 0
 
 
+class UsageMetricsComparison(BaseModel):
+    """Changes against the preceding equally sized UTC calendar window.
+
+    Today is still in progress. A zero baseline with nonzero current usage,
+    or a period without measured latency, has no defined percentage change.
+    """
+
+    previous_since: str
+    previous_until: str
+    requests_percent_change: float | None
+    active_users_percent_change: float | None
+    conversations_percent_change: float | None
+    p95_request_duration_ms_percent_change: float | None
+
+
 class UsageMetricsResponse(BaseModel):
     range: RangeLiteral
     since: str = Field(..., description="ISO-8601 UTC start of the window, or epoch for 'all'")
     totals: UsageMetricsTotals
+    comparison: UsageMetricsComparison | None = None
     by_day: list[UsageMetricsByDay]
     by_model: list[UsageMetricsByModel]
     by_tool: list[UsageMetricsByTool]
@@ -500,7 +706,7 @@ class UsageLatencyStagesResponse(BaseModel):
     stages: list[UsageLatencyStageMetric]
 
 
-class UsageEvent(BaseModel):
+class UsageEvent(DecimalCompatibilityResponse):
     id: str
     created_at: str
     usage_event_key: str | None = None
@@ -518,12 +724,25 @@ class UsageEvent(BaseModel):
     cached_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
-    input_cost_usd: float = 0.0
-    output_cost_usd: float = 0.0
-    cached_cost_usd: float = 0.0
-    cache_write_cost_usd: float = 0.0
-    total_cost_usd: float = 0.0
-    pricing_version: str
+    input_cost_usd: LegacyDecimal | None = None
+    input_cost_usd_exact: ExactDecimal | None = None
+    output_cost_usd: LegacyDecimal | None = None
+    output_cost_usd_exact: ExactDecimal | None = None
+    cached_cost_usd: LegacyDecimal | None = None
+    cached_cost_usd_exact: ExactDecimal | None = None
+    cache_write_cost_usd: LegacyDecimal | None = None
+    cache_write_cost_usd_exact: ExactDecimal | None = None
+    total_cost_usd: LegacyDecimal | None = Field(
+        default=None,
+        description="Immutable event cost before append-only adjustments.",
+    )
+    total_cost_usd_exact: ExactDecimal | None = None
+    adjustments_usd: LegacyDecimal | None = Field(
+        default=None,
+        description="Sum of adjustments applied to the immutable component costs.",
+    )
+    adjustments_usd_exact: ExactDecimal | None = None
+    pricing_version: str | None = None
     pricing_basis: dict[str, object] = Field(default_factory=dict)
     duration_ms: int | None = None
     success: bool
@@ -535,8 +754,10 @@ class UsageEventsResponse(BaseModel):
     range: RangeLiteral
     since: str
     limit: int
-    offset: int
-    total: int
+    offset: Literal[0] = 0
+    total: None = None
+    has_more: bool
+    next_cursor: str | None = None
     events: list[UsageEvent]
 
 
@@ -712,6 +933,14 @@ def _month_start(now: datetime) -> datetime:
     return datetime(month.year, month.month, 1, tzinfo=timezone.utc)
 
 
+def _percent_change(current: Decimal | int | float | None, baseline: Decimal | int | float | None) -> float | None:
+    if current is None or baseline is None:
+        return None
+    if baseline == 0:
+        return 0.0 if current == 0 else None
+    return float((Decimal(str(current)) - Decimal(str(baseline))) / Decimal(str(baseline)) * 100)
+
+
 def _history_since(value: datetime) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
@@ -742,10 +971,10 @@ def _diagnostic_row(
     *,
     principal_id: str | None,
     principal_kind: DiagnosticPrincipalKind,
-    recorded: float,
-    pending: float,
-    reservation: float,
-    cap: float | None = None,
+    recorded: Decimal,
+    pending: Decimal,
+    reservation: Decimal,
+    cap: Decimal | None = None,
     can_update: bool = False,
 ) -> UsageEnforcementDiagnosticRow:
     return UsageEnforcementDiagnosticRow(
@@ -848,6 +1077,10 @@ def _optional_float(value: Any) -> float | None:
     return float(value)
 
 
+def _money(value: Any) -> Decimal:
+    return value if isinstance(value, Decimal) else Decimal(str(value or 0))
+
+
 def _iso_z(value: object) -> str | None:
     if value is None:
         return None
@@ -873,7 +1106,7 @@ def _event_filters(
     model: str | None,
     success: bool | None,
 ) -> tuple[str, dict[str, object]]:
-    clauses = ["tenant_name = :tenant", "created_at >= :since"]
+    clauses = ["created_at >= :since"]
     params: dict[str, object] = {}
     if user_id is not None:
         clauses.append("user_id = :user_id")
@@ -893,6 +1126,70 @@ def _event_filters(
     return " AND ".join(clauses), params
 
 
+def _usage_events_filter_fingerprint(
+    *,
+    range_: RangeLiteral,
+    user_id: str | None,
+    agent_id: str | None,
+    provider: str | None,
+    model: str | None,
+    success: bool | None,
+) -> str:
+    document = {
+        "range": range_,
+        "user_id": user_id,
+        "agent_id": agent_id,
+        "provider": provider,
+        "model": model,
+        "success": success,
+    }
+    encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _encode_usage_events_cursor(
+    *,
+    since: datetime,
+    created_at: datetime,
+    event_id: uuid.UUID,
+    filter_fingerprint: str,
+) -> str:
+    payload = json.dumps(
+        {
+            "v": 1,
+            "since": since.isoformat(),
+            "created_at": created_at.isoformat(),
+            "id": str(event_id),
+            "filter": filter_fingerprint,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_usage_events_cursor(
+    cursor: str,
+    *,
+    filter_fingerprint: str,
+) -> tuple[datetime, datetime, uuid.UUID]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
+        if not isinstance(payload, dict) or payload.get("v") != 1:
+            raise ValueError
+        if payload.get("filter") != filter_fingerprint:
+            raise ValueError
+        since = datetime.fromisoformat(str(payload["since"]))
+        created_at = datetime.fromisoformat(str(payload["created_at"]))
+        event_id = uuid.UUID(str(payload["id"]))
+        if since.tzinfo is None or created_at.tzinfo is None:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid or mismatched usage-events cursor.") from exc
+    return since.astimezone(timezone.utc), created_at.astimezone(timezone.utc), event_id
+
+
 def _usage_event_from_row(row: Mapping[str, Any]) -> UsageEvent:
     data = dict(row)
     data["id"] = str(data["id"])
@@ -907,7 +1204,7 @@ async def _query_usage_events(
     current_user: AuthenticatedPrincipal,
     range_: RangeLiteral,
     limit: int,
-    offset: int,
+    cursor: str | None,
     user_id: str | None,
     agent_id: str | None,
     provider: str | None,
@@ -915,8 +1212,23 @@ async def _query_usage_events(
     success: bool | None,
 ) -> UsageEventsResponse:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage events.")
-    now = datetime.now(timezone.utc)
-    since = _resolve_since(range_, now)
+    filter_fingerprint = _usage_events_filter_fingerprint(
+        range_=range_,
+        user_id=user_id,
+        agent_id=agent_id,
+        provider=provider,
+        model=model,
+        success=success,
+    )
+    cursor_created_at: datetime | None = None
+    cursor_id: uuid.UUID | None = None
+    if cursor is None:
+        since = _resolve_since(range_, datetime.now(timezone.utc))
+    else:
+        since, cursor_created_at, cursor_id = _decode_usage_events_cursor(
+            cursor,
+            filter_fingerprint=filter_fingerprint,
+        )
     where_sql, filter_params = _event_filters(
         user_id=user_id,
         agent_id=agent_id,
@@ -924,62 +1236,130 @@ async def _query_usage_events(
         model=model,
         success=success,
     )
-    params = {
-        "tenant": current_user.tenant_name,
+    params: dict[str, object] = {
         "since": since,
-        "limit": limit,
-        "offset": offset,
+        "fetch_limit": limit + 1,
         **filter_params,
     }
-    count_sql = sa.text(f"SELECT COUNT(*) AS total FROM llm_usage_events WHERE {where_sql}")
+    if cursor_created_at is not None and cursor_id is not None:
+        where_sql += " AND (created_at, id) < (:cursor_created_at, :cursor_id)"
+        params["cursor_created_at"] = cursor_created_at
+        params["cursor_id"] = cursor_id
     events_sql = sa.text(
         f"""
+        WITH page_events AS MATERIALIZED (
+            SELECT
+                event.id,
+                event.created_at,
+                event.usage_event_key,
+                event.tenant_name,
+                event.user_id,
+                event.principal_type,
+                event.agent_id,
+                event.agent_name,
+                event.conversation_id,
+                event.call_id,
+                event.provider,
+                event.model_name,
+                event.input_tokens,
+                event.output_tokens,
+                event.cached_tokens,
+                event.cache_write_tokens,
+                event.reasoning_tokens,
+                event.input_cost_usd,
+                event.output_cost_usd,
+                event.cached_cost_usd,
+                event.cache_write_cost_usd,
+                event.total_cost_usd,
+                event.pricing_version,
+                event.pricing_basis,
+                event.duration_ms,
+                event.success,
+                event.error_type,
+                event.metadata,
+                event.accounting_contract_version
+            FROM llm_usage_events event
+            WHERE {where_sql}
+            ORDER BY created_at DESC, id DESC
+            LIMIT :fetch_limit
+        ),
+        adjustment_totals AS (
+            SELECT
+                adjustment.usage_event_id,
+                SUM(adjustment.amount_usd) AS total_cost_usd
+            FROM llm_usage_adjustments adjustment
+            JOIN page_events event ON event.id = adjustment.usage_event_id
+            GROUP BY adjustment.usage_event_id
+        )
         SELECT
-            id,
-            created_at,
-            usage_event_key,
-            tenant_name,
-            user_id,
-            principal_type,
-            agent_id,
-            agent_name,
-            conversation_id,
-            call_id,
-            provider,
-            model_name,
-            input_tokens,
-            output_tokens,
-            cached_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            input_cost_usd,
-            output_cost_usd,
-            cached_cost_usd,
-            cache_write_cost_usd,
-            total_cost_usd,
-            pricing_version,
-            pricing_basis,
-            duration_ms,
-            success,
-            error_type,
-            metadata
-        FROM llm_usage_events
-        WHERE {where_sql}
-        ORDER BY created_at DESC, id DESC
-        LIMIT :limit OFFSET :offset
+            event.id,
+            event.created_at,
+            event.usage_event_key,
+            event.tenant_name,
+            event.user_id,
+            event.principal_type,
+            event.agent_id,
+            event.agent_name,
+            event.conversation_id,
+            event.call_id,
+            event.provider,
+            event.model_name,
+            event.input_tokens,
+            event.output_tokens,
+            event.cached_tokens,
+            event.cache_write_tokens,
+            event.reasoning_tokens,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.input_cost_usd END AS input_cost_usd,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.output_cost_usd END AS output_cost_usd,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.cached_cost_usd END AS cached_cost_usd,
+            CASE
+                WHEN event.accounting_contract_version = 1 THEN event.cache_write_cost_usd
+            END AS cache_write_cost_usd,
+            CASE
+                WHEN event.accounting_contract_version = 1
+                    THEN event.total_cost_usd
+            END AS total_cost_usd,
+            CASE
+                WHEN event.accounting_contract_version = 1 THEN COALESCE(adjustments.total_cost_usd, 0)
+            END AS adjustments_usd,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.pricing_version END AS pricing_version,
+            CASE
+                WHEN event.accounting_contract_version = 1 THEN event.pricing_basis
+                ELSE '{{}}'::jsonb
+            END AS pricing_basis,
+            event.duration_ms,
+            event.success,
+            event.error_type,
+            CASE
+                WHEN event.accounting_contract_version = 1 THEN event.metadata
+                ELSE event.metadata - 'provider_usage'
+            END AS metadata
+        FROM page_events event
+        LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
+        ORDER BY event.created_at DESC, event.id DESC
         """
     )
     db = await get_database()
     async with db.async_session_factory() as session:
-        total = int((await session.execute(count_sql, params)).scalar_one())
         rows = (await session.execute(events_sql, params)).mappings().all()
+    has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = _encode_usage_events_cursor(
+            since=since,
+            created_at=last["created_at"],
+            event_id=uuid.UUID(str(last["id"])),
+            filter_fingerprint=filter_fingerprint,
+        )
     return UsageEventsResponse(
         range=range_,
         since=since.isoformat().replace("+00:00", "Z"),
         limit=limit,
-        offset=offset,
-        total=total,
-        events=[_usage_event_from_row(row) for row in rows],
+        has_more=has_more,
+        next_cursor=next_cursor,
+        events=[_usage_event_from_row(row) for row in page_rows],
     )
 
 
@@ -987,7 +1367,8 @@ async def _query_usage_events(
 async def get_usage_events(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=0, description="Deprecated; use cursor-based pagination."),
+    cursor: str | None = Query(None, min_length=1, max_length=2048),
     user_id: str | None = None,
     agent_id: str | None = None,
     provider: str | None = None,
@@ -995,12 +1376,12 @@ async def get_usage_events(
     success: bool | None = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageEventsResponse:
-    """Return paginated durable LLM usage events for admin drilldown."""
+    """Return keyset-paginated durable LLM usage events for admin drilldown."""
     return await _query_usage_events(
         current_user=current_user,
         range_=range_,
         limit=limit,
-        offset=offset,
+        cursor=cursor,
         user_id=user_id,
         agent_id=agent_id,
         provider=provider,
@@ -1045,15 +1426,17 @@ async def get_usage_user_breakdown(
         SELECT
             provider,
             model_name AS model,
+            is_embedding,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
             COUNT(*) AS requests
         FROM usage_rows
         WHERE user_id = :user_id
-        GROUP BY provider, model_name
+        GROUP BY provider, model_name, is_embedding
         ORDER BY cost_usd DESC, requests DESC, model_name ASC
         """
     )
@@ -1065,7 +1448,7 @@ async def get_usage_user_breakdown(
         by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
 
     totals = UsageTotals(
-        cost_usd=float(totals_row["cost_usd"]),
+        cost_usd=_money(totals_row["cost_usd"]),
         input_tokens=int(totals_row["input_tokens"]),
         output_tokens=int(totals_row["output_tokens"]),
         **_cache_usage_row_fields(totals_row),
@@ -1074,16 +1457,18 @@ async def get_usage_user_breakdown(
         requests=int(totals_row["requests"]),
         failed_requests=int(totals_row["failed_requests"]),
         embedding_requests=int(totals_row["embedding_requests"]),
-        embedding_cost_usd=float(totals_row["embedding_cost_usd"]),
+        embedding_cost_usd=_money(totals_row["embedding_cost_usd"]),
     )
     by_model = [
         UsageByModel(
             provider=row["provider"],
             model=row["model"],
-            cost_usd=float(row["cost_usd"]),
+            is_embedding=row["is_embedding"],
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             **_cache_usage_row_fields(row),
+            reasoning_tokens=int(row["reasoning_tokens"]),
             requests=int(row["requests"]),
         )
         for row in by_model_rows
@@ -1128,7 +1513,8 @@ def _csv_safe_cell(value: object) -> object:
 async def export_usage_events_csv(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     limit: int = Query(500, ge=1, le=5000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=0, description="Deprecated; use cursor-based pagination."),
+    cursor: str | None = Query(None, min_length=1, max_length=2048),
     user_id: str | None = None,
     agent_id: str | None = None,
     provider: str | None = None,
@@ -1141,7 +1527,7 @@ async def export_usage_events_csv(
         current_user=current_user,
         range_=range_,
         limit=limit,
-        offset=offset,
+        cursor=cursor,
         user_id=user_id,
         agent_id=agent_id,
         provider=provider,
@@ -1170,6 +1556,7 @@ async def export_usage_events_csv(
         "cached_cost_usd",
         "cache_write_cost_usd",
         "total_cost_usd",
+        "adjustments_usd",
         "pricing_version",
         "pricing_basis",
         "duration_ms",
@@ -1192,6 +1579,7 @@ async def export_usage_events_csv(
 
 
 @router.get("/enforcement-reconciliation", response_model=UsageEnforcementDiagnosticsResponse)
+@_bounded_reporting_read
 async def get_usage_enforcement_reconciliation(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageEnforcementDiagnosticsResponse:
@@ -1215,102 +1603,35 @@ async def get_usage_enforcement_reconciliation(
     )
     tenant = current_user.tenant_name
     month_since = _month_start(datetime.now(timezone.utc))
-    sql = sa.text(
-        """
-        WITH recorded AS (
-            SELECT
-                user_id,
-                COALESCE(principal_type, 'system') AS principal_type,
-                COALESCE(SUM(total_cost_usd), 0) AS cost_usd
-            FROM llm_usage_events
-            WHERE tenant_name = :tenant
-              AND created_at >= :month_since
-            GROUP BY user_id, COALESCE(principal_type, 'system')
-        ),
-        pending_events AS (
-            SELECT DISTINCT ON (outbox.usage_event_key)
-                outbox.usage_event_key,
-                outbox.usage_user_id AS user_id,
-                COALESCE(outbox.usage_principal_type, 'system') AS principal_type,
-                outbox.usage_total_cost_usd AS cost_usd
-            FROM persistence_outbox outbox
-            WHERE outbox.handler = :usage_handler
-              AND outbox.usage_created_at >= :month_since
-              AND outbox.usage_tenant_name = :tenant
-              AND outbox.usage_event_key IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1
-                FROM llm_usage_events landed
-                WHERE landed.tenant_name = :tenant
-                  AND landed.usage_event_key = outbox.usage_event_key
-              )
-            ORDER BY outbox.usage_event_key, outbox.created_at, outbox.id
-        ),
-        pending AS (
-            SELECT
-                user_id,
-                principal_type,
-                SUM(cost_usd) AS cost_usd
-            FROM pending_events
-            GROUP BY user_id, principal_type
-        ),
-        combined AS (
-            SELECT user_id, principal_type, cost_usd AS recorded_cost_usd, 0::DOUBLE PRECISION AS pending_cost_usd
-            FROM recorded
-            UNION ALL
-            SELECT user_id, principal_type, 0::DOUBLE PRECISION AS recorded_cost_usd, cost_usd AS pending_cost_usd
-            FROM pending
-        )
-        SELECT
-            user_id,
-            principal_type,
-            COALESCE(SUM(recorded_cost_usd), 0) AS recorded_cost_usd,
-            COALESCE(SUM(pending_cost_usd), 0) AS pending_cost_usd
-        FROM combined
-        GROUP BY user_id, principal_type
-        ORDER BY COALESCE(SUM(recorded_cost_usd), 0) + COALESCE(SUM(pending_cost_usd), 0) DESC,
-                 user_id NULLS LAST
-        """
-    )
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = (
-            (
-                await session.execute(
-                    sql,
-                    {
-                        "tenant": tenant,
-                        "month_since": month_since,
-                        "usage_handler": HANDLER_RECORD_LLM_USAGE,
-                    },
-                )
-            )
-            .mappings()
-            .all()
-        )
+    with start_span("usage.reconciliation.recorded_pending"):
+        async with db.async_session_factory() as session:
+            rows = await month_spend_by_principal(session, tenant_name=tenant, month_start=month_since)
 
     resolved_rows = [
         (
-            _user_budget_lookup_id(_usage_user_id(row["user_id"])),
-            str(row["principal_type"] or "system"),
-            float(row["recorded_cost_usd"] or 0.0),
-            float(row["pending_cost_usd"] or 0.0),
+            _user_budget_lookup_id(_usage_user_id(row.user_id)),
+            row.principal_type,
+            row.recorded_cost_usd,
+            row.pending_cost_usd,
         )
         for row in rows
     ]
     user_ids = [user_id for user_id, _, _, _ in resolved_rows if user_id is not None]
-    tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
-    tenant_cap = await get_tenant_monthly_cap()
-    user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
-    aggregated_rows: list[tuple[str | None, str, float, float]] = []
-    aggregated_by_user: dict[str, tuple[set[str], float, float]] = {}
+    with start_span("usage.reconciliation.reservations"):
+        tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
+    with start_span("usage.reconciliation.cap_settings"):
+        tenant_cap = _money(await get_tenant_monthly_cap())
+        user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
+    aggregated_rows: list[tuple[str | None, str, Decimal, Decimal]] = []
+    aggregated_by_user: dict[str, tuple[set[str], Decimal, Decimal]] = {}
     for user_id, principal_type, recorded, pending in resolved_rows:
         if user_id is None:
             aggregated_rows.append((None, principal_type, recorded, pending))
             continue
         principal_types, recorded_total, pending_total = aggregated_by_user.get(
             user_id,
-            (set(), 0.0, 0.0),
+            (set(), Decimal(0), Decimal(0)),
         )
         principal_types.add(principal_type)
         aggregated_by_user[user_id] = (
@@ -1325,16 +1646,16 @@ async def get_usage_enforcement_reconciliation(
     resolved_by_user = set(aggregated_by_user)
     for user_id, reservation in user_reservations.items():
         if user_id not in resolved_by_user and reservation > 0:
-            aggregated_rows.append((user_id, "human", 0.0, 0.0))
+            aggregated_rows.append((user_id, "human", Decimal(0), Decimal(0)))
     users = [
         _diagnostic_row(
             principal_id=user_id,
             principal_kind=_diagnostic_principal_kind(principal_type),
             recorded=recorded,
             pending=pending,
-            reservation=user_reservations.get(user_id, 0.0) if user_id is not None else 0.0,
+            reservation=user_reservations.get(user_id, Decimal(0)) if user_id is not None else Decimal(0),
             cap=(
-                float(
+                _money(
                     user_budget_overrides[user_id]
                     if user_budget_overrides.get(user_id) is not None
                     else LLM_BUDGET_PER_USER
@@ -1353,8 +1674,8 @@ async def get_usage_enforcement_reconciliation(
             row.principal_id or "",
         )
     )
-    tenant_recorded = sum(row.recorded_spend_usd for row in users)
-    tenant_pending = sum(row.pending_spend_usd for row in users)
+    tenant_recorded = sum((row.recorded_spend_usd for row in users), Decimal(0))
+    tenant_pending = sum((row.pending_spend_usd for row in users), Decimal(0))
     return UsageEnforcementDiagnosticsResponse(
         tenant_name=tenant,
         period_start=month_since.isoformat().replace("+00:00", "Z"),
@@ -1372,9 +1693,10 @@ async def get_usage_enforcement_reconciliation(
 
 
 @router.get("/summary", response_model=UsageSummaryResponse)
+@_bounded_reporting_read
 async def get_usage_summary(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
 ) -> UsageSummaryResponse:
     """Aggregate durable usage rows and monthly cap settings into a dashboard payload.
 
@@ -1386,13 +1708,19 @@ async def get_usage_summary(
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
 
+    from framework.billing.scoped_usage_summary import reporting_scope_predicate
+    from framework.budget.providers import tenant_budget_context
+
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
+    entitlement = await _reporting_entitlement(current_user, context)
+    scope_sql, scope_params = reporting_scope_predicate(entitlement, context)
+
     db = await get_database()
     month_since = _month_start(now)
-    params = {"tenant": tenant, "since": since, "history_since": _history_since(since)}
-    month_params = {"tenant": tenant, "since": month_since, "history_since": _history_since(month_since)}
-
-    totals_sql = _usage_query(
-        """
+    previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if range_ != "all" else since
+    previous_month_since = _month_start(month_since - timedelta(days=1))
+    previous_month_until = min(previous_month_since + timedelta(days=now.day), month_since)
+    totals_sql = """
         SELECT
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
@@ -1400,66 +1728,62 @@ async def get_usage_summary(
             COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-            COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
-            COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
-            COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd
+            COALESCE(SUM(requests), 0) AS requests,
+            COALESCE(SUM(failed_requests), 0) AS failed_requests,
+            COALESCE(SUM(embedding_requests), 0) AS embedding_requests,
+            COALESCE(SUM(embedding_cost_usd), 0) AS embedding_cost_usd
         FROM usage_rows
         """
-    )
 
-    by_day_sql = _usage_query(
-        """
+    by_day_sql = """
         SELECT
             to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
         GROUP BY 1
         ORDER BY 1 ASC
         """
-    )
 
-    by_day_model_sql = _usage_query(
-        """
+    by_day_model_sql = """
         SELECT
             to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
             provider,
             model_name AS model,
+            is_embedding,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COUNT(*) AS requests
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
         WHERE NOT is_embedding
-        GROUP BY 1, provider, model_name
+        GROUP BY 1, provider, model_name, is_embedding
         ORDER BY 1 ASC, cost_usd DESC, model_name ASC
         """
-    )
 
-    by_model_sql = _usage_query(
-        """
+    by_model_sql = """
         SELECT
             provider,
             model_name AS model,
+            is_embedding,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COUNT(*) AS requests
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
-        GROUP BY provider, model_name
+        GROUP BY provider, model_name, is_embedding
         ORDER BY cost_usd DESC
         """
-    )
 
-    by_user_sql = _usage_query(
-        """
+    by_user_sql = """
         SELECT
             user_id,
             CASE
@@ -1468,33 +1792,30 @@ async def get_usage_summary(
                 ELSE 'mixed'
             END AS principal_type,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
         GROUP BY COALESCE(user_id, principal_type), user_id
         ORDER BY cost_usd DESC
         """
-    )
 
-    by_agent_sql = _usage_query(
+    by_agent_sql = str(
         _usage_rows_by_agent_select(
             """
             COALESCE(SUM(usage_rows.total_cost_usd), 0) AS cost_usd,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
             """,
             "cost_usd DESC",
+            conversation_fallback=False,
         )
     )
 
-    monthly_spend_sql = _usage_query(
-        """
+    monthly_spend_sql = """
         SELECT
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd
         FROM usage_rows
         """
-    )
 
-    monthly_user_spend_sql = _usage_query(
-        """
+    monthly_user_spend_sql = """
         SELECT
             user_id,
             CASE
@@ -1507,22 +1828,80 @@ async def get_usage_summary(
         WHERE user_id IS NOT NULL
         GROUP BY user_id
         """
-    )
 
+    comparison_sql = """
+        SELECT
+            COALESCE(SUM(total_cost_usd) FILTER (WHERE prior_range), 0) AS cost_usd,
+            COALESCE(SUM(requests) FILTER (WHERE prior_range), 0) AS requests,
+            COALESCE(SUM(input_tokens) FILTER (WHERE prior_range), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens) FILTER (WHERE prior_range), 0) AS output_tokens,
+            COALESCE(SUM(input_tokens) FILTER (WHERE prior_range AND NOT is_embedding), 0) AS llm_input_tokens,
+            COALESCE(SUM(cached_tokens) FILTER (WHERE prior_range AND NOT is_embedding), 0) AS cached_tokens,
+            COALESCE(SUM(total_cost_usd) FILTER (WHERE prior_month), 0) AS monthly_cost_usd
+        FROM (
+            SELECT *, created_at >= :previous_since AND created_at < :since AS prior_range,
+                created_at >= :previous_month_since AND created_at < :previous_month_until AS prior_month
+            FROM usage_rows
+        ) periods
+    """
+
+    queries = {
+        "totals": totals_sql,
+        "comparison": comparison_sql,
+        "by_day": by_day_sql,
+        "by_day_model": by_day_model_sql,
+        "by_model": by_model_sql,
+        "by_user": by_user_sql,
+        "by_agent": by_agent_sql,
+        "monthly_spend": monthly_spend_sql,
+        "monthly_user_spend": monthly_user_spend_sql,
+    }
     async with db.async_session_factory() as session:
-        totals_row = (await session.execute(totals_sql, params)).mappings().one()
-        by_day_rows = (await session.execute(by_day_sql, params)).mappings().all()
-        by_day_model_rows = (await session.execute(by_day_model_sql, params)).mappings().all()
-        by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
-        by_user_rows = (await session.execute(by_user_sql, params)).mappings().all()
-        by_agent_rows = (await session.execute(by_agent_sql, params)).mappings().all()
-        monthly_spend_row = (await session.execute(monthly_spend_sql, month_params)).mappings().one()
-        monthly_user_spend_rows = (await session.execute(monthly_user_spend_sql, month_params)).mappings().all()
+        with start_span("usage.summary.ledger"):
+            row = (
+                (
+                    await session.execute(
+                        _usage_summary_query(queries, scope_sql=scope_sql),
+                        {
+                            "tenant": tenant,
+                            "since": since,
+                            "month_since": month_since,
+                            "earliest": min(since, previous_since, previous_month_since),
+                            "previous_since": previous_since,
+                            "previous_month_since": previous_month_since,
+                            "previous_month_until": previous_month_until,
+                            "today": now.replace(hour=0, minute=0, second=0, microsecond=0),
+                            "hour": now.replace(minute=0, second=0, microsecond=0),
+                            "until": now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
+                            **scope_params,
+                        },
+                    )
+                )
+                .mappings()
+                .one()
+            )
+    # Cast JSON to text in SQL so the driver cannot round NUMERIC through
+    # binary floats before exact money reaches the response serializer.
+    if not row["ready"]:
+        raise HTTPException(
+            status_code=503,
+            detail="Historical cost summaries are refreshing. Please retry.",
+            headers={"Retry-After": "30"},
+        )
+    sections = {name: json.loads(value, parse_float=Decimal) for name, value in row.items() if name != "ready"}
+    totals_row = sections["totals"][0]
+    by_day_rows = sections["by_day"]
+    by_day_model_rows = sections["by_day_model"]
+    by_model_rows = sections["by_model"]
+    by_user_rows = sections["by_user"]
+    by_agent_rows = sections["by_agent"]
+    monthly_spend_row = sections["monthly_spend"][0]
+    monthly_user_spend_rows = sections["monthly_user_spend"]
 
     embedding_requests = int(totals_row["embedding_requests"])
-    embedding_cost_usd = float(totals_row["embedding_cost_usd"])
+    embedding_cost_usd = _money(totals_row["embedding_cost_usd"])
     totals = UsageTotals(
-        cost_usd=float(totals_row["cost_usd"]),
+        cost_usd=_money(totals_row["cost_usd"]),
         input_tokens=int(totals_row["input_tokens"]),
         output_tokens=int(totals_row["output_tokens"]),
         **_cache_usage_row_fields(totals_row),
@@ -1544,7 +1923,7 @@ async def get_usage_summary(
         day = row["day"]
         by_day_index[day] = UsageByDay(
             date=day,
-            cost_usd=float(row["cost_usd"]),
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             requests=int(row["requests"]),
@@ -1556,10 +1935,12 @@ async def get_usage_summary(
             date=row["day"],
             provider=row["provider"],
             model=row["model"],
-            cost_usd=float(row["cost_usd"]),
+            is_embedding=row["is_embedding"],
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             **_cache_usage_row_fields(row),
+            reasoning_tokens=int(row["reasoning_tokens"]),
             requests=int(row["requests"]),
         )
         for row in by_day_model_rows
@@ -1569,10 +1950,12 @@ async def get_usage_summary(
         UsageByModel(
             provider=row["provider"],
             model=row["model"],
-            cost_usd=float(row["cost_usd"]),
+            is_embedding=row["is_embedding"],
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             **_cache_usage_row_fields(row),
+            reasoning_tokens=int(row["reasoning_tokens"]),
             requests=int(row["requests"]),
         )
         for row in by_model_rows
@@ -1590,23 +1973,23 @@ async def get_usage_summary(
         lookup_id for user_id in user_ids if (lookup_id := _user_budget_lookup_id(user_id)) is not None
     )
     user_budget_overrides = await list_user_monthly_budgets(user_budget_ids) if user_budget_ids else {}
-    durable_user_spends = {user_id: float(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
-    cap = await get_tenant_monthly_cap()
+    durable_user_spends = {user_id: _money(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
+    cap = _money(await get_tenant_monthly_cap())
     by_user = []
 
     def append_user_row(
         *,
         user_id: str | None,
         principal_type: str,
-        range_cost_usd: float,
+        range_cost_usd: Decimal,
         range_requests: int,
     ) -> None:
         budget_lookup_id = _user_budget_lookup_id(user_id)
         user_override = user_budget_overrides.get(budget_lookup_id) if budget_lookup_id else None
-        user_cap = user_override if user_override is not None else LLM_BUDGET_PER_USER
+        user_cap = _money(user_override if user_override is not None else LLM_BUDGET_PER_USER)
         has_user_cap = budget_lookup_id is not None
-        durable_user_spend = durable_user_spends.get(user_id, 0.0) if user_id else 0.0
-        recorded_monthly_spend = durable_user_spend if user_id else 0.0
+        durable_user_spend = durable_user_spends.get(user_id, Decimal(0)) if user_id else Decimal(0)
+        recorded_monthly_spend = durable_user_spend if user_id else Decimal(0)
         by_user.append(
             UsageByUser(
                 user_id=user_id,
@@ -1617,8 +2000,10 @@ async def get_usage_summary(
                 user_cap_usd=user_cap if has_user_cap else None,
                 tenant_cap_usd=cap,
                 recorded_monthly_cost_usd=durable_user_spend,
-                user_cap_remaining_usd=max(user_cap - recorded_monthly_spend, 0.0) if has_user_cap else None,
-                user_cap_percent_used=(recorded_monthly_spend / user_cap * 100.0)
+                user_cap_remaining_usd=max(_money(user_cap) - recorded_monthly_spend, Decimal(0))
+                if has_user_cap
+                else None,
+                user_cap_percent_used=float(recorded_monthly_spend / user_cap * Decimal(100))
                 if has_user_cap and user_cap > 0
                 else (0.0 if has_user_cap else None),
             )
@@ -1632,13 +2017,13 @@ async def get_usage_summary(
         append_user_row(
             user_id=user_id,
             principal_type=row["principal_type"],
-            range_cost_usd=float(row["cost_usd"]),
+            range_cost_usd=_money(row["cost_usd"]),
             range_requests=int(row["requests"]),
         )
     monthly_only_user_ids = [user_id for user_id in user_ids if user_id not in emitted_user_ids]
     monthly_only_user_ids.sort(
         key=lambda user_id: (
-            -durable_user_spends.get(user_id, 0.0),
+            -durable_user_spends.get(user_id, Decimal(0)),
             user_id,
         )
     )
@@ -1647,28 +2032,58 @@ async def get_usage_summary(
         append_user_row(
             user_id=user_id,
             principal_type=monthly_user_row["principal_type"],
-            range_cost_usd=0.0,
+            range_cost_usd=Decimal(0),
             range_requests=0,
         )
     by_agent = [
         UsageByAgent(
             agent_id=row["agent_id"],
             agent_name=row["agent_name"],
-            cost_usd=float(row["cost_usd"]),
+            cost_usd=_money(row["cost_usd"]),
             requests=int(row["requests"]),
         )
         for row in by_agent_rows
     ]
 
-    durable_spend = float(monthly_spend_row["cost_usd"])
+    durable_spend = _money(monthly_spend_row["cost_usd"])
     # Use the resolved tenant cap (admin override or default). Reading
     # LLM_BUDGET_PER_TENANT directly would ignore admin edits made via
     # /admin/budget.
     budget = UsageBudget(
         tenant_cap_usd=cap,
         recorded_monthly_cost_usd=durable_spend,
-        remaining_usd=max(cap - durable_spend, 0.0),
-        percent_used=(durable_spend / cap * 100.0) if cap > 0 else 0.0,
+        remaining_usd=max(cap - durable_spend, Decimal(0)),
+        percent_used=float(durable_spend / cap * Decimal(100)) if cap > 0 else 0.0,
+    )
+
+    previous = sections["comparison"][0]
+
+    llm_rows = [row for row in by_model if not row.is_embedding]
+    current_input = sum(row.input_tokens for row in llm_rows)
+    current_cached = sum(row.cached_tokens for row in llm_rows)
+    previous_input = int(previous["llm_input_tokens"])
+    rate_change = (
+        100 * (current_cached / current_input - int(previous["cached_tokens"]) / previous_input)
+        if current_input > 0 and previous_input > 0
+        else None
+    )
+    comparison = UsageComparison(
+        previous_since=previous_since.isoformat() if range_ != "all" else None,
+        previous_until=since.isoformat() if range_ != "all" else None,
+        previous_month_since=previous_month_since.isoformat(),
+        previous_month_until=previous_month_until.isoformat(),
+        cost_percent_change=_percent_change(totals.cost_usd, _money(previous["cost_usd"])) if range_ != "all" else None,
+        requests_percent_change=_percent_change(totals.requests, int(previous["requests"]))
+        if range_ != "all"
+        else None,
+        input_tokens_percent_change=_percent_change(totals.input_tokens, int(previous["input_tokens"]))
+        if range_ != "all"
+        else None,
+        output_tokens_percent_change=_percent_change(totals.output_tokens, int(previous["output_tokens"]))
+        if range_ != "all"
+        else None,
+        cache_hit_rate_change_pp=rate_change if range_ != "all" else None,
+        monthly_cost_percent_change=_percent_change(durable_spend, _money(previous["monthly_cost_usd"])),
     )
 
     logger.info(
@@ -1678,7 +2093,7 @@ async def get_usage_summary(
             "tenant": tenant,
             "range": range_,
             "requests": totals.requests,
-            "cost_usd": totals.cost_usd,
+            "cost_usd": canonical_decimal(totals.cost_usd),
             "models": len(by_model),
         },
     )
@@ -1688,6 +2103,7 @@ async def get_usage_summary(
         since=since.isoformat().replace("+00:00", "Z"),
         totals=totals,
         budget=budget,
+        comparison=comparison,
         by_day=by_day,
         by_day_model=by_day_model,
         by_model=by_model,
@@ -1698,13 +2114,17 @@ async def get_usage_summary(
 
 @router.get("/metrics", response_model=UsageMetricsResponse)
 async def get_usage_metrics(
-    range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
-    top_limit: int = Query(100, ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup."),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_resolve_scoped_budget_principal)],
+    range_: Annotated[RangeLiteral, Query(alias="range", description="Time window: 7d|30d|90d|all")] = "7d",
+    top_limit: Annotated[
+        int, Query(ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup.")
+    ] = 100,
 ) -> UsageMetricsResponse:
-    """Aggregate non-cost operational usage metrics for tenant admins."""
+    """Aggregate operational usage within the verified reporting selection."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
     tenant = current_user.tenant_name
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
+    entitlement = await _reporting_entitlement(current_user, context)
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
     params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
@@ -2293,40 +2713,87 @@ async def get_usage_metrics(
         """
     )
 
+    comparison_queries: list[_UsageMetricQuerySpec] = []
+    previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if range_ != "all" else None
+    if previous_since is not None:
+        previous_headlines_sql = sa.text(
+            """
+            WITH previous_usage AS (
+                SELECT user_id, principal_type, duration_ms
+                FROM llm_usage_events
+                WHERE tenant_name = :tenant AND created_at >= :since AND created_at < :until
+            )
+            SELECT
+                COUNT(*) AS requests,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                    FILTER (WHERE duration_ms IS NOT NULL) AS p95_request_duration_ms,
+                (SELECT COUNT(DISTINCT user_id) FROM (
+                    SELECT user_id FROM previous_usage
+                    WHERE user_id IS NOT NULL AND principal_type = 'human'
+                    UNION ALL
+                    SELECT owner_user_id FROM conversations
+                    WHERE owner_user_id IS NOT NULL
+                      AND created_at >= :history_since AND created_at < :history_until
+                ) active_user_rows) AS active_users,
+                (SELECT COUNT(*) FROM conversations
+                 WHERE created_at >= :history_since AND created_at < :history_until) AS conversations
+            FROM previous_usage
+            """
+        )
+        comparison_queries.append(
+            (
+                "previous_headlines",
+                previous_headlines_sql,
+                {
+                    "tenant": tenant,
+                    "since": previous_since,
+                    "until": since,
+                    "history_since": _history_since(previous_since),
+                    "history_until": _history_since(since),
+                },
+                "one",
+            )
+        )
+
     db = await get_database()
     try:
         metric_rows = await _execute_usage_metric_query_batch(
             db,
-            [
-                ("usage_totals", usage_totals_sql, params, "one"),
-                ("active_users", active_users_sql, params, "one"),
-                ("conversations_total", conversations_total_sql, params, "one"),
-                ("tool_totals", tool_totals_sql, params, "one"),
-                ("latency_totals", latency_totals_sql, params, "one"),
-                ("feedback_totals", feedback_totals_sql, params, "one"),
-                ("usage_by_day", usage_by_day_sql, params, "all"),
-                ("conversations_by_day", conversations_by_day_sql, params, "all"),
-                ("active_users_by_day", active_users_by_day_sql, params, "all"),
-                ("tools_by_day", tools_by_day_sql, params, "all"),
-                ("sub_agents_by_day", sub_agents_by_day_sql, params, "all"),
-                ("feedback_by_day", feedback_by_day_sql, params, "all"),
-                ("by_model", by_model_sql, params, "all"),
-                ("by_tool", by_tool_sql, params, "all"),
-                ("by_sub_agent", by_sub_agent_sql, params, "all"),
-                ("usage_by_user", usage_by_user_sql, params, "all"),
-                ("conversations_by_user", conversations_by_user_sql, params, "all"),
-                ("tools_by_user", tools_by_user_sql, params, "all"),
-                ("sub_agents_by_user", sub_agents_by_user_sql, params, "all"),
-                ("feedback_by_user", feedback_by_user_sql, params, "all"),
-                ("usage_by_agent", usage_by_agent_sql, params, "all"),
-                ("conversations_by_agent", conversations_by_agent_sql, params, "all"),
-                ("tools_by_agent", tools_by_agent_sql, params, "all"),
-                ("sub_agents_by_agent", sub_agents_by_agent_sql, params, "all"),
-                ("feedback_by_agent", feedback_by_agent_sql, params, "all"),
-                ("usage_heatmap", usage_heatmap_sql, params, "all"),
-                ("tool_heatmap", tool_heatmap_sql, params, "all"),
-                ("sub_agent_heatmap", sub_agent_heatmap_sql, params, "all"),
-            ],
+            scope_usage_metrics_queries(
+                [
+                    ("usage_totals", usage_totals_sql, params, "one"),
+                    ("active_users", active_users_sql, params, "one"),
+                    ("conversations_total", conversations_total_sql, params, "one"),
+                    ("tool_totals", tool_totals_sql, params, "one"),
+                    ("latency_totals", latency_totals_sql, params, "one"),
+                    ("feedback_totals", feedback_totals_sql, params, "one"),
+                    ("usage_by_day", usage_by_day_sql, params, "all"),
+                    ("conversations_by_day", conversations_by_day_sql, params, "all"),
+                    ("active_users_by_day", active_users_by_day_sql, params, "all"),
+                    ("tools_by_day", tools_by_day_sql, params, "all"),
+                    ("sub_agents_by_day", sub_agents_by_day_sql, params, "all"),
+                    ("feedback_by_day", feedback_by_day_sql, params, "all"),
+                    ("by_model", by_model_sql, params, "all"),
+                    ("by_tool", by_tool_sql, params, "all"),
+                    ("by_sub_agent", by_sub_agent_sql, params, "all"),
+                    ("usage_by_user", usage_by_user_sql, params, "all"),
+                    ("conversations_by_user", conversations_by_user_sql, params, "all"),
+                    ("tools_by_user", tools_by_user_sql, params, "all"),
+                    ("sub_agents_by_user", sub_agents_by_user_sql, params, "all"),
+                    ("feedback_by_user", feedback_by_user_sql, params, "all"),
+                    ("usage_by_agent", usage_by_agent_sql, params, "all"),
+                    ("conversations_by_agent", conversations_by_agent_sql, params, "all"),
+                    ("tools_by_agent", tools_by_agent_sql, params, "all"),
+                    ("sub_agents_by_agent", sub_agents_by_agent_sql, params, "all"),
+                    ("feedback_by_agent", feedback_by_agent_sql, params, "all"),
+                    ("usage_heatmap", usage_heatmap_sql, params, "all"),
+                    ("tool_heatmap", tool_heatmap_sql, params, "all"),
+                    ("sub_agent_heatmap", sub_agent_heatmap_sql, params, "all"),
+                    *comparison_queries,
+                ],
+                entitlement,
+                context,
+            ),
         )
     except RuntimeError as exc:
         logger.error(
@@ -2372,7 +2839,7 @@ async def get_usage_metrics(
     cache_write_tokens = int(usage_totals_row["cache_write_tokens"])
     total_tokens = input_tokens + output_tokens
     embedding_requests = int(usage_totals_row["embedding_requests"])
-    embedding_cost_usd = float(usage_totals_row["embedding_cost_usd"])
+    embedding_cost_usd = _money(usage_totals_row["embedding_cost_usd"])
     active_users = int(active_users_row["active_users"])
     tool_calls = int(tool_totals_row["tool_calls"])
     failed_tool_calls = int(tool_totals_row["failed_tool_calls"])
@@ -2681,8 +3148,23 @@ async def get_usage_metrics(
         },
     )
 
+    comparison = None
+    if previous_since is not None:
+        previous = metric_rows["previous_headlines"]
+        comparison = UsageMetricsComparison(
+            previous_since=previous_since.isoformat(),
+            previous_until=since.isoformat(),
+            requests_percent_change=_percent_change(totals.requests, previous["requests"]),
+            active_users_percent_change=_percent_change(totals.active_users, previous["active_users"]),
+            conversations_percent_change=_percent_change(totals.conversations, previous["conversations"]),
+            p95_request_duration_ms_percent_change=_percent_change(
+                totals.p95_request_duration_ms, previous["p95_request_duration_ms"]
+            ),
+        )
+
     return UsageMetricsResponse(
         range=range_,
+        comparison=comparison,
         since=since.isoformat().replace("+00:00", "Z"),
         totals=totals,
         by_day=by_day,
@@ -2735,9 +3217,11 @@ async def get_usage_latency_stages(
         """
     )
     try:
-        async with db.async_session_factory() as session:
-            rows = (await session.execute(sql, {"since": _history_since(since)})).mappings().all()
-    except SQLAlchemyError as exc:
+        rows = await _read_usage_latency_stages(db, sql, _history_since(since))
+    except DatabaseBusyError:
+        # Admission saturation keeps its retryable 503 database_busy response.
+        raise
+    except (RuntimeError, SQLAlchemyError) as exc:
         logger.error(
             f"Failed to load usage latency stages: {exc}",
             event="usage_latency_stages_query_failed",

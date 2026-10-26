@@ -7,6 +7,7 @@ error logging scattered across the codebase.
 
 import asyncio
 from collections.abc import Callable, Coroutine
+import time
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -15,6 +16,26 @@ logger = get_logger()
 
 # Module-level strong references so fire-and-forget tasks are not GC'd.
 _background_tasks: set[asyncio.Task[Any]] = set()
+
+
+async def await_cancellation_safe(coroutine: Coroutine[Any, Any, Any]) -> Any:
+    """Finish a durable coroutine, then preserve cancellation for its caller."""
+    task = asyncio.create_task(coroutine)
+    cancellation_received = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            cancellation_received = True
+            if task.cancelled():
+                raise
+            if task.done():
+                result = task.result()
+                break
+    if cancellation_received:
+        raise asyncio.CancelledError
+    return result
 
 
 def fire_and_forget(
@@ -62,8 +83,15 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:
 
     Tasks that finish within *timeout* run to completion. Anything still
     running at the timeout boundary is cancelled and awaited so it can
-    unwind. Snapshot the set first — the done callback mutates it as
-    tasks finish.
+    unwind.
+
+    Drains in rounds rather than from a single snapshot, because a draining
+    task can schedule another one: the inline outbox apply runs its handler
+    and then fire-and-forgets the handler's post-commit action (the stream
+    wake, a child-message wake). A task created after the snapshot was never
+    waited on, so shutdown dropped exactly the follow-up write the drain
+    exists to protect. The deadline bounds the rounds, so a task that keeps
+    scheduling successors cannot hold shutdown open.
 
     Uses ``asyncio.wait`` rather than ``asyncio.wait_for(asyncio.gather(...))``
     because ``wait_for`` cancels its inner future on timeout, which
@@ -72,15 +100,23 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:
     split without cancelling, so only the genuinely hung tasks are torn
     down.
     """
-    pending = [t for t in _background_tasks if not t.done()]
-    if not pending:
-        return
-    logger.info(f"Draining {len(pending)} background tasks (timeout={timeout}s)")
-    _, still_running = await asyncio.wait(pending, timeout=timeout)
-    if not still_running:
-        logger.info(f"Background task drain complete ({len(pending)} tasks)")
-        return
-    logger.warning(f"Background task drain timed out after {timeout}s — cancelling {len(still_running)} stragglers")
-    for t in still_running:
-        t.cancel()
-    await asyncio.gather(*still_running, return_exceptions=True)
+    deadline = time.monotonic() + timeout
+    drained = 0
+    while True:
+        # Re-read rather than reuse: the done callback removes finished tasks,
+        # and a task that just finished may have added its successor.
+        pending = [t for t in _background_tasks if not t.done()]
+        if not pending:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(f"Background task drain timed out after {timeout}s — cancelling {len(pending)} stragglers")
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            return
+        logger.info(f"Draining {len(pending)} background tasks ({remaining:.1f}s left)")
+        drained += len(pending)
+        await asyncio.wait(pending, timeout=remaining)
+    if drained:
+        logger.info(f"Background task drain complete ({drained} tasks)")

@@ -12,6 +12,7 @@ from framework.plugins.contracts import (
     AdminAuthProvider,
     RuntimeAuthProvider,
     ScopeDirectoryProvider,
+    ScopedResourceStrategy,
     ScopeResolver,
     TenantMappingProvider,
 )
@@ -249,6 +250,51 @@ class PluginRegistry:
 plugin_registry = PluginRegistry()
 
 
+class ScopedResourceStrategyRegistry:
+    """Deterministic registry for provider-neutral scoped resource semantics."""
+
+    def __init__(self) -> None:
+        self._strategies: dict[str, ScopedResourceStrategy] = {}
+        self._lock = threading.RLock()
+
+    def register(self, strategy: ScopedResourceStrategy) -> None:
+        with self._lock:
+            existing = self._strategies.get(strategy.resource_type)
+            if existing is not None and existing != strategy:
+                raise DuplicatePluginProviderError(
+                    f"scoped resource strategy {strategy.resource_type!r} is already registered"
+                )
+            self._strategies[strategy.resource_type] = strategy
+
+    def get(self, resource_type: str) -> ScopedResourceStrategy | None:
+        normalized = resource_type.strip().lower()
+        with self._lock:
+            return self._strategies.get(normalized)
+
+    def list(self) -> tuple[ScopedResourceStrategy, ...]:
+        with self._lock:
+            return tuple(self._strategies[key] for key in sorted(self._strategies))
+
+
+scoped_resource_strategy_registry = ScopedResourceStrategyRegistry()
+for _resource_type, _strategy in {
+    "tool": "enablement",
+    "mcp_server": "enablement",
+    "integration": "enablement",
+    "guardrail": "enablement",
+    "agent": "enablement",
+    "sub_agent": "enablement",
+    "knowledge_base": "catalog",
+    "artifact_type": "catalog",
+    "skill": "catalog",
+    "managed_file": "partitioned",
+    "wiki": "partitioned",
+    "branding": "configuration",
+    "memory_policy": "configuration",
+}.items():
+    scoped_resource_strategy_registry.register(ScopedResourceStrategy(resource_type=_resource_type, strategy=_strategy))
+
+
 def register_admin_auth_provider(provider_id: str, provider: AdminAuthProvider, *, replace: bool = False) -> None:
     plugin_registry.register_admin_auth_provider(provider_id, provider, replace=replace)
 
@@ -289,7 +335,9 @@ __all__ = [
     "PluginRegistry",
     "PluginRegistryError",
     "ProviderKind",
+    "ScopedResourceStrategyRegistry",
     "plugin_registry",
+    "scoped_resource_strategy_registry",
     "register_admin_auth_provider",
     "register_runtime_auth_provider",
     "register_scope_directory_provider",

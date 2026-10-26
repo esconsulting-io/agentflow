@@ -52,6 +52,8 @@ class AgentFlowExtension:
     skills, knowledge bases, mentions, and entity resolvers through the existing
     content discovery pipeline. ``migrations`` contributes only packaged revision
     files; AgentFlow owns their environment and execution.
+    ``tenant_chat_settings`` opts the installation into shared chat preferences;
+    the default preserves user-owned preferences.
     """
 
     id: str
@@ -60,8 +62,11 @@ class AgentFlowExtension:
     content_root: Path | None = None
     api_version: int = EXTENSION_API_VERSION
     migrations: ExtensionMigrationSet | None = None
+    tenant_chat_settings: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.tenant_chat_settings) is not bool:
+            raise InvalidExtensionError("extension tenant_chat_settings must be a boolean")
         if not isinstance(self.id, str) or not _EXTENSION_ID_RE.fullmatch(self.id):
             raise InvalidExtensionError("extension id must be lowercase kebab-case")
         if not isinstance(self.version, str) or not _VERSION_RE.fullmatch(self.version):

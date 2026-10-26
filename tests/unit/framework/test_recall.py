@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
     ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
@@ -55,10 +56,6 @@ def test_fuse_archival_matches_empty_branches_return_empty():
     assert fuse_archival_matches([], [], limit=10) == []
 
 
-def test_archival_recall_sql_uses_or_semantics():
-    assert "replace(plainto_tsquery('english', :query)::text, '&', '|')" in ARCHIVAL_RECALL_SQL
-
-
 def test_archival_recall_sql_guards_empty_tsquery_with_nullif():
     assert "NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery" in ARCHIVAL_RECALL_SQL
     assert "replace(plainto_tsquery('english', :query)::text, '&', '|')::tsquery" not in ARCHIVAL_RECALL_SQL
@@ -98,6 +95,7 @@ def test_archival_vector_sql_targets_memory_rows_with_embedding():
     assert "kind = 'archival'" in ARCHIVAL_VECTOR_SQL
     assert "deleted_at IS NULL" in ARCHIVAL_VECTOR_SQL
     assert "content_embedding IS NOT NULL" in ARCHIVAL_VECTOR_SQL
+    assert "content_embedding_model = :embedding_model" in ARCHIVAL_VECTOR_SQL
     assert "source_conversation_id" in ARCHIVAL_VECTOR_SQL
     assert "valid_until IS NULL OR valid_until >" in ARCHIVAL_VECTOR_SQL
 
@@ -122,6 +120,13 @@ def test_expiry_filters_recall_candidates_but_not_write_dedup():
 
     assert expiry_filter in ARCHIVAL_SCOPE_CANDIDATES_SQL
     assert expiry_filter not in ARCHIVAL_SCOPE_BATCH_NEAREST_SQL
+
+
+def test_embedding_model_filter_is_semantic_only() -> None:
+    assert "content_embedding_model" not in ARCHIVAL_RECALL_SQL
+    assert "content_embedding_model = :embedding_model" in ARCHIVAL_VECTOR_SQL
+    assert "content_embedding_model = :embedding_model" in ARCHIVAL_SCOPE_CANDIDATES_SQL
+    assert "content_embedding_model = probes.query_embedding_model" in ARCHIVAL_SCOPE_BATCH_NEAREST_SQL
 
 
 class _RecordingSession:
@@ -187,7 +192,14 @@ async def test_recall_archival_memories_runs_both_branches_with_embedding():
     session = _RecordingSession()
     db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
 
-    await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10, query_embedding=[0.1, 0.2, 0.3])
+    await db.recall_archival_memories(
+        "u1",
+        "renewal",
+        agent_id=None,
+        limit=10,
+        query_embedding=[0.1, 0.2, 0.3],
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+    )
 
     executed = [(str(statement), params) for statement, params in session.calls]
     blob = "\n".join(sql for sql, _ in executed)
@@ -196,6 +208,7 @@ async def test_recall_archival_memories_runs_both_branches_with_embedding():
     vector_params = [params for sql, params in executed if "content_embedding <=>" in sql][0]
     # Embedding is bound as a pgvector text literal for the CAST(... AS vector).
     assert vector_params["query_embedding"] == "[0.1,0.2,0.3]"
+    assert vector_params["embedding_model"] == MEMORY_EMBEDDING_MODEL
 
 
 @pytest.mark.asyncio
@@ -214,7 +227,14 @@ async def test_recall_archival_memories_degrades_to_keyword_when_vector_branch_f
 
     # A vector-branch failure must degrade to keyword-only rather than raising —
     # the keyword branch already ran, so the result is its (here empty) matches.
-    result = await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10, query_embedding=[0.1, 0.2])
+    result = await db.recall_archival_memories(
+        "u1",
+        "renewal",
+        agent_id=None,
+        limit=10,
+        query_embedding=[0.1, 0.2],
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+    )
 
     assert result == []
     blob = "\n".join(str(statement) for statement, _ in session.calls)

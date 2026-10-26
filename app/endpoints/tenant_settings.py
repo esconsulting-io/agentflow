@@ -22,12 +22,14 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.agents.database_registry import AgentDisplayNameRecord
 from framework.agents.display_name import resolve_agent_display_name
+from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
+from framework.database.connection import get_current_tenant, get_database
 from framework.guardrails.definition import GuardrailCadence
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
-from framework.models.agent_models import AgentConfig
 from framework.services.tenant_config_service import (
     GUARDRAIL_POLICY_MAX_LENGTH,
     GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
@@ -110,8 +112,11 @@ class TenantGuardrailSetting(BaseModel):
     config_schema: dict[str, Any]
     cadence: GuardrailCadence
     enabled: bool
+    mandatory: bool = False
     default_enabled: bool
     available_in_catalog: bool
+    available_models: list[str]
+    # Deprecated wire-compatible alias; both fields use the tenant-resolved choices.
     allowed_models: list[str]
     is_custom: bool
 
@@ -298,8 +303,11 @@ async def patch_tenant_guardrail_availability(
 
 
 class AgentDisplayNameSource(Protocol):
-    name: str
-    label: str | None
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def label(self) -> str | None: ...
 
 
 class TenantAgentDisplayNameUpdateRequest(BaseModel):
@@ -355,8 +363,20 @@ def _build_agent_display_name_setting(
     )
 
 
-async def _get_active_agent_config(agent_id: str) -> AgentConfig:
-    agent_configs = await get_agent_registry().list_active_agents(include_system_agents=True)
+async def _get_display_name_database():
+    """Report an unobtainable tenant database as the registry's retryable 503."""
+    try:
+        return await get_database()
+    except DATABASE_UNAVAILABLE_ERRORS as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not list active agents.",
+            tenant_key=get_current_tenant(),
+            operation="list_active_agents",
+        ) from exc
+
+
+async def _get_active_agent_display_name(agent_id: str, *, session=None) -> AgentDisplayNameRecord:
+    agent_configs = await get_agent_registry().list_active_agent_display_names(agent_id=agent_id, session=session)
     agent = next((config for config in agent_configs if config.id == agent_id), None)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
@@ -370,8 +390,10 @@ async def _get_active_agent_config(agent_id: str) -> AgentConfig:
     dependencies=[Depends(get_current_user)],
 )
 async def list_tenant_agent_display_name_settings() -> TenantAgentDisplayNameSettingsResponse:
-    agent_configs = await get_agent_registry().list_active_agents(include_system_agents=True)
-    overrides = await get_agent_display_name_overrides()
+    db = await _get_display_name_database()
+    async with db.async_session_factory() as session:
+        agent_configs = await get_agent_registry().list_active_agent_display_names(session=session)
+        overrides = await get_agent_display_name_overrides(session=session)
 
     settings: list[TenantAgentDisplayNameSetting] = []
     for agent in agent_configs:
@@ -396,8 +418,10 @@ async def list_tenant_agent_display_name_settings() -> TenantAgentDisplayNameSet
 async def get_tenant_agent_display_name_setting(
     id: str = Path(..., min_length=1, max_length=255, description="Agent ID"),
 ) -> TenantAgentDisplayNameSetting:
-    agent = await _get_active_agent_config(id)
-    overrides = await get_agent_display_name_overrides()
+    db = await _get_display_name_database()
+    async with db.async_session_factory() as session:
+        agent = await _get_active_agent_display_name(id, session=session)
+        overrides = await get_agent_display_name_overrides(session=session)
     return _build_agent_display_name_setting(
         agent_id=id,
         agent=agent,
@@ -421,7 +445,7 @@ async def put_tenant_agent_display_name_setting(
         required_scope=AGENT_IDENTITY_WRITE_SCOPE,
         detail="Tenant admin permission required for agent display-name changes.",
     )
-    agent = await _get_active_agent_config(id)
+    agent = await _get_active_agent_display_name(id)
     try:
         updated = await set_agent_display_name_override(
             agent.name,

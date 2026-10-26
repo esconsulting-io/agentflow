@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections.abc import Mapping
 import re
 
 _PATTERN_SOURCES: tuple[tuple[str, str], ...] = (
@@ -182,7 +183,7 @@ def _encoded_evasion_names(text: str) -> tuple[str, ...]:
 
 def evaluate_prompt_injection(
     content: str,
-    _config: dict[str, object],
+    _config: Mapping[str, object],
 ) -> tuple[str, ...]:
     """Return deterministic feedback for documented prompt-injection techniques."""
     collapsed = _collapse_spaced_words(content)

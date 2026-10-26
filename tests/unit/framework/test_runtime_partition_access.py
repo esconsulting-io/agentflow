@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from framework.database.migration_models import Conversation
+from framework.execution import runtime_partition
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.services import access_control_service, artifact_service, conversation_service
+from tests.utils.postgresql_helpers import make_postgresql_db
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_runtime_partitioning_is_inert_for_sessions_minted_before_activation(monkeypatch: pytest.MonkeyPatch):
+    principal = SimpleNamespace(
+        token_use="runtime_session",
+        token_claims={"scope_partition": "scope:v1:sha256:" + "a" * 64},
+    )
+    monkeypatch.setattr(runtime_partition, "get_auth_principal", lambda: principal)
+
+    assert runtime_partition.current_runtime_scope_partition() is None
+
+
+def test_runtime_partitioning_follows_signed_session_activation_across_replicas(monkeypatch: pytest.MonkeyPatch):
+    partition = "scope:v1:sha256:" + "a" * 64
+    principal = AuthenticatedPrincipal(
+        identity=PrincipalRef(
+            provider="auth0", issuer="https://issuer.test", subject="service@clients", kind="service"
+        ),
+        tenant_name="runtime_tenant",
+        token_use="runtime_session",
+        token_claims={"scope_partition": partition, "scope_partition_enforced": True},
+    )
+    monkeypatch.setattr(runtime_partition, "get_auth_principal", lambda: principal)
+
+    assert runtime_partition.current_runtime_scope_partition() == partition
+
+
+@pytest.mark.asyncio
+async def test_conversation_access_passes_runtime_partition_into_owning_query(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    database = SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(
+        access_control_service,
+        "current_runtime_scope_partition",
+        lambda: "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account",
+    )
+    assert await access_control_service.verify_conversation_access("conv_existing", "auth0|alice")
+    database.verify_conversation_access.assert_awaited_once_with(
+        "conv_existing",
+        "auth0|alice",
+        required_access_level="viewer",
+        scope_partition_key="fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account",
+        session=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_conversation_catalog_reads_pass_runtime_partition(monkeypatch: pytest.MonkeyPatch):
+    database = SimpleNamespace(
+        list_conversations=AsyncMock(return_value=[]),
+        count_conversations=AsyncMock(return_value=0),
+        count_conversation_inbox=AsyncMock(
+            return_value=SimpleNamespace(total=0, unread=0, needs_approval=0, needs_reply=0, needs_review=0)
+        ),
+        search_conversations=AsyncMock(return_value=[]),
+        search_conversations_for_recall=AsyncMock(return_value=[]),
+    )
+    partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account"
+    monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(conversation_service, "current_runtime_scope_partition", lambda: partition)
+
+    await conversation_service.ConversationService.list_conversations(user_id="auth0|alice")
+    await conversation_service.ConversationService.count_conversations(user_id="auth0|alice")
+    await conversation_service.ConversationService.count_conversation_inbox(user_id="auth0|alice")
+    await conversation_service.ConversationService.search_conversations("hello", user_id="auth0|alice")
+    await conversation_service.ConversationService.search_conversations_for_recall(
+        "hello",
+        user_id="auth0|alice",
+        agent_id="agent-1",
+    )
+
+    assert database.list_conversations.await_args.kwargs["scope_partition_key"] == partition
+    assert database.count_conversations.await_args.kwargs["scope_partition_key"] == partition
+    assert database.count_conversation_inbox.await_args.kwargs["scope_partition_key"] == partition
+    assert database.search_conversations.await_args.kwargs["scope_partition_key"] == partition
+    assert database.search_conversations_for_recall.await_args.kwargs["scope_partition_key"] == partition
+
+
+@pytest.mark.asyncio
+async def test_mark_conversation_read_passes_runtime_partition(monkeypatch: pytest.MonkeyPatch):
+    database = SimpleNamespace(mark_conversation_read=AsyncMock(return_value=None))
+    partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:athens"
+    monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(conversation_service, "current_runtime_scope_partition", lambda: partition)
+
+    assert await conversation_service.ConversationService.mark_read("conv_sibling", "auth0|alice") is None
+    database.mark_conversation_read.assert_awaited_once_with(
+        "conv_sibling",
+        "auth0|alice",
+        scope_partition_key=partition,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("artifact_count", [1, 64])
+async def test_artifact_catalog_reads_pass_runtime_partition_with_constant_io(
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_count: int,
+):
+    expected_artifacts = [object() for _ in range(artifact_count)]
+    database = SimpleNamespace(
+        list_artifacts_for_user=AsyncMock(return_value=expected_artifacts),
+        count_artifacts_for_user=AsyncMock(return_value=artifact_count),
+    )
+    partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account"
+    monkeypatch.setattr(artifact_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(artifact_service, "current_runtime_scope_partition", lambda: partition)
+
+    assert await artifact_service.ArtifactService.list_artifacts_for_user("auth0|alice") == (
+        expected_artifacts,
+        artifact_count,
+    )
+
+    assert database.list_artifacts_for_user.await_args.kwargs["scope_partition_key"] == partition
+    assert database.count_artifacts_for_user.await_args.kwargs["scope_partition_key"] == partition
+    assert database.list_artifacts_for_user.await_count == 1
+    assert database.count_artifacts_for_user.await_count == 1
+
+
+def test_artifact_catalog_query_filters_by_runtime_partition() -> None:
+    database = make_postgresql_db()
+    partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account"
+
+    filters = database._artifact_list_filters(  # noqa: SLF001
+        user_id="auth0|alice",
+        artifact_type=None,
+        state=None,
+        exclude_artifact_types=(),
+        scope_partition_key=partition,
+    )
+
+    partition_filter = next(
+        expression
+        for expression in filters
+        if getattr(getattr(expression, "left", None), "name", None) == Conversation.scope_partition_key.name
+    )
+    assert partition_filter.right.value == partition
+
+
+class _ConversationSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def get(self, _model, _conversation_id):
+        return SimpleNamespace(scope_partition_key="fake:account:sibling")
+
+
+@pytest.mark.asyncio
+async def test_conversation_lookup_rejects_partition_mismatch_before_related_reads():
+    database = make_postgresql_db()
+    database._async_session_factory = lambda: _ConversationSession()
+    database._conversation_has_active_agent_run = AsyncMock(  # type: ignore[method-assign]
+        side_effect=AssertionError("related conversation rows must not be read")
+    )
+
+    conversation = await database.get_conversation(
+        "conv_existing",
+        user_id="auth0|alice",
+        scope_partition_key="fake:account:demo-account",
+    )
+
+    assert conversation is None
+    database._conversation_has_active_agent_run.assert_not_awaited()

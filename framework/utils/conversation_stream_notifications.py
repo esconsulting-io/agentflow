@@ -17,6 +17,21 @@ _MAX_LOCAL_WAKE_STATES = 10_000
 _REDIS_WAKE_TTL_SECONDS = 86_400
 _DEFAULT_WAIT_TIMEOUT_SECONDS = 300.0
 
+# Bumping the generation, refreshing its TTL, and publishing the new value are
+# one logical wake, and PUBLISH needs the value INCR returns. Running them as
+# three awaited commands cost three round trips per notification — roughly 25
+# times per streamed response. One script does the whole wake in one trip and
+# keeps the ordering (a subscriber that reacts to the message and then reads the
+# counter can never see a value older than the one it was told about). It is
+# dispatched via ``register_script``, which sends EVALSHA and only falls back to
+# EVAL after a NOSCRIPT — the body no longer travels on every wake.
+_WAKE_SCRIPT = """
+local generation = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+redis.call('PUBLISH', KEYS[2], tostring(generation))
+return generation
+"""
+
 
 @dataclass(frozen=True)
 class ConversationStreamWakeCursor:
@@ -109,7 +124,14 @@ async def notify_conversation_stream_changed(
     *,
     tenant_id: str | None = None,
 ) -> None:
-    """Wake conversation stream subscribers after durable conversation state commits."""
+    """Wake conversation stream subscribers after durable conversation state commits.
+
+    Callers must invoke this *after* the write's transaction commits and after
+    releasing its DB session: a woken subscriber immediately re-reads the
+    conversation, so notifying before the commit would advertise state it cannot
+    yet see, and notifying inside the session would pin one of the few pooled
+    connections across Redis I/O.
+    """
 
     if not conversation_id:
         return
@@ -124,10 +146,10 @@ async def notify_conversation_stream_changed(
     if redis is None:
         return
     try:
-        counter_key = _redis_counter_key(key)
-        generation = await redis.incr(counter_key)
-        await redis.expire(counter_key, _REDIS_WAKE_TTL_SECONDS)
-        await redis.publish(_redis_channel(key), str(generation))
+        await redis.register_script(_WAKE_SCRIPT)(
+            keys=[_redis_counter_key(key), _redis_channel(key)],
+            args=[_REDIS_WAKE_TTL_SECONDS],
+        )
     except Exception as exc:  # noqa: BLE001 - wake delivery should not fail the committed write.
         logger.debug(f"Conversation stream wake publish failed for {key}: {exc}")
 

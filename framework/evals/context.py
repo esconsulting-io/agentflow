@@ -11,6 +11,7 @@ from framework.exceptions import ToolError
 _active_fixture_set: ContextVar[str | None] = ContextVar("active_eval_fixture_set", default=None)
 _active_prompt_fixture_set: ContextVar[str | None] = ContextVar("active_eval_prompt_fixture_set", default=None)
 _active_live_external_tool: ContextVar[str | None] = ContextVar("active_eval_live_external_tool", default=None)
+_active_eval_guardrails_enabled: ContextVar[bool | None] = ContextVar("active_eval_guardrails_enabled", default=None)
 _bypass_integration_gating_for_fixture_eval: ContextVar[bool] = ContextVar(
     "bypass_integration_gating_for_fixture_eval",
     default=False,
@@ -30,6 +31,11 @@ def active_live_external_tool() -> str | None:
     return _active_live_external_tool.get()
 
 
+def eval_guardrails_enabled() -> bool | None:
+    """Return eval guardrail enablement when a fixture-backed eval request is active."""
+    return _active_eval_guardrails_enabled.get()
+
+
 def bypass_integration_gating_for_fixture_eval() -> bool:
     return _bypass_integration_gating_for_fixture_eval.get()
 
@@ -45,6 +51,16 @@ def fixture_eval_tool_catalog_scope(_fixture_set: str | None) -> Iterator[None]:
         yield
     finally:
         _bypass_integration_gating_for_fixture_eval.reset(token)
+
+
+@contextmanager
+def eval_guardrails_scope(enabled: bool | None) -> Iterator[None]:
+    """Bind per-scenario eval guardrail enablement for the current request."""
+    token = _active_eval_guardrails_enabled.set(enabled)
+    try:
+        yield
+    finally:
+        _active_eval_guardrails_enabled.reset(token)
 
 
 @contextmanager
@@ -113,6 +129,8 @@ __all__ = [
     "active_prompt_fixture_set",
     "active_live_external_tool",
     "bypass_integration_gating_for_fixture_eval",
+    "eval_guardrails_enabled",
+    "eval_guardrails_scope",
     "fixture_eval_tool_catalog_scope",
     "fixture_prompt_catalog_scope",
     "fixture_scope",

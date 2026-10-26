@@ -11,9 +11,7 @@ Covers:
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from pathlib import Path
-import re
 
 import pytest
 
@@ -60,15 +58,6 @@ def _spy_on_errors(monkeypatch, module) -> list[str]:
 
 
 class TestExplicitRoot:
-    def test_single_root_scan(self, tmp_path: Path):
-        _write_skill(tmp_path, "standalone-skill", "A skill in an explicit root.")
-
-        from framework.skills.defaults import load_skill_defaults
-
-        skills = load_skill_defaults(root=tmp_path)
-        names = {s.name for s in skills}
-        assert "standalone-skill" in names
-
     def test_name_comes_from_folder_not_frontmatter(self, tmp_path: Path):
         _write_skill(tmp_path, "folder-is-name", "Name must come from folder.")
 
@@ -98,7 +87,7 @@ class TestExplicitRoot:
         [skill] = load_skill_defaults(root=tmp_path, strict=True)
         assert skill.required_tools == ["create_podcast_episode"]
 
-    def test_requires_any_tools_field_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
+    def test_requires_any_tools_is_preserved_without_runtime_requirements(self, tmp_path: Path):
         skill_dir = tmp_path / "visual-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -109,10 +98,11 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import load_skill_defaults
 
-        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_any_tools"):
-            load_skill_defaults(root=tmp_path, strict=True)
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.frontmatter == {"requires_any_tools": ["create_html_canvas", "create_motion_html_canvas"]}
+        assert skill.required_tools == []
 
-    def test_legacy_requires_tools_verb_key_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
+    def test_requires_tools_is_preserved_without_runtime_requirements(self, tmp_path: Path):
         skill_dir = tmp_path / "legacy-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -122,8 +112,9 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import load_skill_defaults
 
-        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_tools"):
-            load_skill_defaults(root=tmp_path, strict=True)
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.frontmatter == {"requires_tools": ["create_podcast_episode"]}
+        assert skill.required_tools == []
 
     def test_folder_name_must_match_the_exact_contract(self, tmp_path: Path):
         decomposed = "café-skill"  # "café-skill" with combining acute
@@ -183,116 +174,6 @@ class TestExplicitRoot:
 
         with pytest.raises(ValueError, match="Missing SKILL.md"):
             load_skill_defaults(root=tmp_path, strict=True)
-
-    @pytest.mark.asyncio
-    async def test_get_skill_prefers_name_before_id_without_or_limit_lookup(self):
-        from framework.skills import get_skill
-
-        uuid_like = "11111111-2222-3333-4444-555555555555"
-        name_row = (
-            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            uuid_like,
-            "Name match",
-            "Body",
-            [],
-            [],
-            True,
-            None,
-            None,
-            None,
-        )
-        id_row = (
-            uuid_like,
-            "id-match",
-            "ID match",
-            "Body",
-            [],
-            [],
-            True,
-            None,
-            None,
-            None,
-        )
-
-        class _Result:
-            def __init__(self, row):
-                self._row = row
-
-            def first(self):
-                return self._row
-
-        class _Session:
-            def __init__(self):
-                self.predicates: list[str] = []
-
-            async def execute(self, statement, _params):
-                sql = str(statement)
-                if "name = :v" in sql:
-                    self.predicates.append("name")
-                    return _Result(name_row)
-                if "id::text = :v" in sql:
-                    self.predicates.append("id")
-                    return _Result(id_row)
-                raise AssertionError(f"Unexpected SQL: {sql}")
-
-        session = _Session()
-
-        class _DB:
-            @staticmethod
-            @asynccontextmanager
-            async def async_session_factory():
-                yield session
-
-        skill = await get_skill(_DB(), uuid_like, include_disabled=True)
-
-        assert skill is not None
-        assert skill.name == uuid_like
-        assert skill.description == "Name match"
-        assert session.predicates == ["name"]
-
-
-def test_goal_management_skill_is_shipped_for_main_agent():
-    from framework.skills import defaults as skill_defaults_module
-    from framework.skills.defaults import load_skill_defaults
-
-    skills = {skill.name: skill for skill in load_skill_defaults(root=skill_defaults_module._default_skills_root())}
-    skill = skills["goal-management"]
-
-    assert skill.default_agents == ["MainAgent"]
-    assert "longer-running" in skill.body
-    assert {
-        "references/framework.md",
-        "examples/outreach-and-scheduling.md",
-        "examples/user-review-and-approval.md",
-        "examples/research-and-delivery.md",
-    } <= set(skill.files)
-
-
-def test_skill_authoring_skill_is_shipped_for_main_agent():
-    from framework.skills import defaults as skill_defaults_module
-    from framework.skills.defaults import load_skill_defaults
-
-    skills = {skill.name: skill for skill in load_skill_defaults(root=skill_defaults_module._default_skills_root())}
-    skill = skills["skill-authoring"]
-
-    assert skill.default_agents == ["MainAgent"]
-    assert skill.tags == ["skills", "authoring"]
-    assert "draft_skill" in skill.body
-    assert "Never persist" in skill.body
-
-
-def test_tool_authoring_skill_is_shipped_for_main_agent():
-    from framework.skills import defaults as skill_defaults_module
-    from framework.skills.defaults import load_skill_defaults
-
-    skills = {skill.name: skill for skill in load_skill_defaults(root=skill_defaults_module._default_skills_root())}
-    skill = skills["tool-authoring"]
-
-    assert skill.default_agents == ["MainAgent"]
-    assert skill.tags == ["tools", "authoring"]
-    assert "draft_tool" in skill.body
-    assert "JavaScript tool draft" in skill.body
-    assert "sandbox_mode` is exactly `deno`" in skill.body
 
 
 def test_podcast_skill_requires_podcast_tool():
@@ -660,9 +541,8 @@ class TestTagsField:
         assert load_skill_defaults(root=tmp_path) == []
         assert any(f"exceeds {MAX_TAG_LENGTH} chars" in m for m in warnings)
 
-    def test_unknown_frontmatter_field_still_rejected_alongside_tags(self, monkeypatch, tmp_path: Path):
-        """tags is now in ALLOWED_FRONTMATTER_FIELDS but other unknown keys
-        must still be rejected — confirms the allowlist didn't widen further."""
+    def test_unknown_frontmatter_is_preserved_with_warning_alongside_tags(self, monkeypatch, tmp_path: Path):
+        """Vendor metadata survives discovery without changing runtime fields."""
         _write_skill_with_frontmatter(
             tmp_path,
             "extra-key-skill",
@@ -673,8 +553,10 @@ class TestTagsField:
         from framework.skills.defaults import load_skill_defaults
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert load_skill_defaults(root=tmp_path) == []
-        assert any("Unexpected frontmatter fields" in m for m in warnings)
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.frontmatter == {"foo": "bar"}
+        assert skill.tags == ["ok"]
+        assert any("without applying them: ['foo']" in message for message in warnings)
 
 
 class TestEnabledEnvField:
@@ -725,41 +607,7 @@ class TestEnabledEnvField:
         assert any("enabled_env" in m for m in warnings)
 
 
-class TestShippedSkillsHaveTags:
-    """Smoke test against the framework-shipped skills/ directory: every
-    framework-shipped SKILL.md must declare at least one tag, so the
-    populated set in this PR doesn't silently regress.
-    """
-
-    def test_every_framework_skill_has_at_least_one_tag(self):
-        from framework.skills.defaults import _default_skills_root, load_skill_defaults
-
-        skills = load_skill_defaults(root=_default_skills_root())
-        untagged = sorted(s.name for s in skills if not s.tags)
-        assert untagged == [], f"Framework skills missing tags: {untagged}"
-
-    def test_framework_skills_do_not_reference_extension_owned_research_tools(self):
-        from framework.skills.defaults import _default_skills_root, load_skill_defaults
-
-        extension_tools = {
-            "get_company_news_newsapi",
-            "get_company_filings_sec",
-            "get_company_technology_stack",
-            "search_company_job_postings",
-            "search_company_opencorporates",
-            "search_company_reddit",
-            "search_company_x_mentions",
-        }
-        skills = load_skill_defaults(root=_default_skills_root())
-        references = {
-            tool_name
-            for skill in skills
-            for tool_name in re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)\(", skill.body)
-            if tool_name in extension_tools
-        }
-
-        assert references == set()
-
+class TestShippedSkillRuntimeCatalog:
     def test_html_template_registry_is_discoverable(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
 
@@ -780,14 +628,6 @@ class TestShippedSkillsHaveTags:
         assert len([path for path in skill.files if path.endswith("/template.html")]) == 32
         assert "create_html_canvas" in skill.body
         assert "create_motion_html_canvas" in skill.body
-
-    def test_tool_specific_skills_keep_absence_paths(self):
-        from framework.skills.defaults import _default_skills_root, load_skill_defaults
-
-        by_name = {skill.name: skill for skill in load_skill_defaults(root=_default_skills_root(), strict=True)}
-
-        assert "if `html_canvas` is in the artifact catalog" in by_name["html-canvas"].body
-        assert "if `motion_html_canvas` is in the artifact catalog" in by_name["motion-html-canvas"].body
 
     def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults

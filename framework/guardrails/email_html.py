@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import math
@@ -720,7 +721,7 @@ def _deduplicated_feedback(violations: list[_Violation]) -> tuple[str, ...]:
     return tuple(feedback)
 
 
-def evaluate_email_html(content: str, config: dict[str, object]) -> tuple[str, ...]:
+def evaluate_email_html(content: str, config: Mapping[str, object]) -> tuple[str, ...]:
     """Return deterministic profile-v1 violations for a completed response."""
     if config:
         raise ValueError("email_html_compatibility does not accept configuration")

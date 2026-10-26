@@ -7,7 +7,7 @@ DataDog and verify the in-memory LRU is earning its keep.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -45,7 +45,7 @@ def _build_embedder() -> LiteLLMEmbedder:
 
 
 @pytest.mark.asyncio
-async def test_embed_query_cache_miss_emits_miss_metric(_mock_metrics_client, _mock_budget):
+async def test_embed_query_cache_miss_emits_miss_metric(admitted_budget_context, _mock_metrics_client, _mock_budget):
     embedder = _build_embedder()
 
     async def _fake_aembedding(**_kwargs):
@@ -62,6 +62,10 @@ async def test_embed_query_cache_miss_emits_miss_metric(_mock_metrics_client, _m
         patch(
             "framework.services.tenant_llm_service.resolve_tenant_api_key",
             side_effect=_noop_resolve,
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            new=AsyncMock(return_value=True),
         ),
     ):
         result = await embedder.embed_query("first call")

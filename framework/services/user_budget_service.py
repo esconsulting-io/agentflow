@@ -9,20 +9,24 @@ entry immediately.
 
 from __future__ import annotations
 
-from collections import OrderedDict
-import time
-
 from sqlalchemy import bindparam, text as sa_text
 
+from framework.budget.audit import audit_budget_change
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
 
 _CACHE_TTL_SECONDS = 60.0
 _CACHE_MAX_ENTRIES = 1000
 _MAX_UNFILTERED_USER_BUDGETS = 500
-_cache: OrderedDict[tuple[str, str], tuple[float | None, float]] = OrderedDict()
+
+# ``None`` is a real cached answer here ("this user inherits the tenant
+# default"), so reads test the ``MISSING`` sentinel rather than truthiness.
+_cache: TtlLruCache[tuple[str, str], float | None] = TtlLruCache(
+    max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
+)
 
 
 def _validate_user_id(user_id: str) -> str:
@@ -40,26 +44,6 @@ def _tenant_cache_key(user_id: str) -> tuple[str, str]:
     return tenant, _validate_user_id(user_id)
 
 
-def _cache_get(key: tuple[str, str]) -> tuple[bool, float | None]:
-    entry = _cache.get(key)
-    if entry is None:
-        return False, None
-    value, expires_at = entry
-    if time.monotonic() >= expires_at:
-        _cache.pop(key, None)
-        return False, None
-    _cache.move_to_end(key)
-    return True, value
-
-
-def _cache_put(key: tuple[str, str], value: float | None) -> None:
-    if key in _cache:
-        _cache.move_to_end(key)
-    _cache[key] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
-    while len(_cache) > _CACHE_MAX_ENTRIES:
-        _cache.popitem(last=False)
-
-
 def invalidate_user_budget_cache(user_id: str | None = None, tenant: str | None = None) -> None:
     """Drop cached user-budget entries.
 
@@ -71,10 +55,9 @@ def invalidate_user_budget_cache(user_id: str | None = None, tenant: str | None 
     if not resolved_tenant:
         return
     if user_id is None:
-        for key in [key for key in _cache if key[0] == resolved_tenant]:
-            _cache.pop(key, None)
+        _cache.delete_where(lambda key: key[0] == resolved_tenant)
         return
-    _cache.pop((resolved_tenant, _validate_user_id(user_id)), None)
+    _cache.delete((resolved_tenant, _validate_user_id(user_id)))
 
 
 async def get_user_monthly_cap(user_id: str) -> float:
@@ -88,8 +71,8 @@ async def get_user_monthly_cap(user_id: str) -> float:
 async def get_user_monthly_budget(user_id: str) -> float | None:
     """Return a user's configured cap override, or ``None`` when inheriting."""
     key = _tenant_cache_key(user_id)
-    hit, cached = _cache_get(key)
-    if hit:
+    cached = _cache.get(key)
+    if cached is not MISSING:
         return cached
 
     db = await get_database()
@@ -100,7 +83,7 @@ async def get_user_monthly_budget(user_id: str) -> float | None:
         )
         result = row.first()
     value = float(result[0]) if result is not None and result[0] is not None else None
-    _cache_put(key, value)
+    _cache.set(key, value)
     return value
 
 
@@ -159,11 +142,26 @@ async def list_user_monthly_budgets(
     return values
 
 
-async def set_user_monthly_budget(user_id: str, value: float | None, *, updated_by: str) -> float | None:
+async def set_user_monthly_budget(
+    user_id: str,
+    value: float | None,
+    *,
+    updated_by: str,
+    request_id: str | None = None,
+    reason: str = "Administrative user budget update",
+) -> float | None:
     """Upsert a user's monthly LLM cap override."""
     validated_user_id = _validate_user_id(user_id)
     db = await get_database()
     async with db.async_session_factory() as session:
+        await session.execute(
+            sa_text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": "user_budget:" + validated_user_id},
+        )
+        old_value = await session.scalar(
+            sa_text("SELECT monthly_budget_usd FROM user_budget_config WHERE user_id = :user_id"),
+            {"user_id": validated_user_id},
+        )
         if value is None:
             await session.execute(
                 sa_text("DELETE FROM user_budget_config WHERE user_id = :user_id"),
@@ -186,6 +184,17 @@ async def set_user_monthly_budget(user_id: str, value: float | None, *, updated_
                 {"user_id": validated_user_id, "value": value, "updated_by": updated_by},
             )
             stored_value = result.scalar_one()
+        if old_value != stored_value:
+            await audit_budget_change(
+                session,
+                resource_type="user_budget",
+                resource_id=validated_user_id,
+                actor_id=updated_by,
+                request_id=request_id,
+                reason=reason,
+                old_value={"monthly_budget_usd": str(old_value)} if old_value is not None else None,
+                new_value={"monthly_budget_usd": str(stored_value)} if stored_value is not None else None,
+            )
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
     invalidate_user_budget_cache(validated_user_id)

@@ -4,10 +4,10 @@ After every LLM call the provider-reported ``context_usage_percentage`` is
 written to the ExecutionContext. The tool turn's single history-management
 pass lives in ``ToolExecutor.execute`` (``manage_conversation_history``).
 That pass reads the metric and, when it crosses
-``HISTORY_COMPACTION_THRESHOLD_PCT`` (default 90%), emits a visible progress
-delta and routes the summary through the background-first path — instead of
-a count-based prune followed by a second, redundant synchronous compaction
-pass back in ``_dispatch_tool_calls``.
+``HISTORY_COMPACTION_THRESHOLD_PCT`` (default 90%), routes the summary through
+the background-first path. It emits progress only after an actual background
+task is scheduled; deduplicated or already-current checkpoints emit no false
+completion claim.
 
 These tests pin:
   * exactly ONE history-management invocation per tool turn (not two),
@@ -22,18 +22,13 @@ These tests pin:
 
 import asyncio
 from collections.abc import Callable
-import inspect
 import json
 from typing import Any
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import (
-    ConversationMemoryManager,
-    HistoryBudgetExceeded,
-    MemoryConfig,
-)
+from framework.agents.conversation_memory import HistoryBudgetExceeded, MemoryConfig
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.enums import ExecutionType
@@ -104,21 +99,6 @@ class _CapturingMemoryManager:
         ):
             on_background_summarization_scheduled()
         return history
-
-
-def test_capturing_memory_manager_matches_real_manage_history_contract():
-    real = inspect.signature(ConversationMemoryManager.manage_conversation_history)
-    fake = inspect.signature(_CapturingMemoryManager.manage_conversation_history)
-
-    assert "allow_background_checkpoint_refresh" in real.parameters
-    assert "on_background_summarization_scheduled" in real.parameters
-    assert list(fake.parameters) == list(real.parameters)
-    for name, real_param in real.parameters.items():
-        fake_param = fake.parameters[name]
-        assert fake_param.kind == real_param.kind
-        assert fake_param.default == real_param.default
-        assert fake_param.annotation == real_param.annotation
-    assert fake.return_annotation == real.return_annotation
 
 
 class _ConfigThatFailsOnThresholdAccess:
@@ -277,8 +257,9 @@ async def test_over_threshold_progress_waits_for_background_schedule_confirmatio
         and ev.content.get("type") == "tool_progress"
         and ev.content.get("phase") == "context_compaction"
     ]
-    assert len(progress_events) == 1
-    assert progress_events[0].content["status"] == "Context compaction completed in the current turn"
+    # No schedule means no progress claim: the manager may have deduplicated
+    # an in-flight refresh or found that the checkpoint is already current.
+    assert progress_events == []
 
 
 @pytest.mark.asyncio

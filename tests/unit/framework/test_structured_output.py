@@ -5,7 +5,6 @@ Covers every call site converted to `strict_json_schema` response_format:
   - sleep-time memory update (framework.memory.sleep_time)
   - doc enrichment (framework.knowledge.metadata_extractor)
   - llm_recommend endpoint (app.endpoints.llm)
-  - KB preview suggestions (app.endpoints.knowledge_bases.preview)
   - enrichment processor dynamic schema (framework.knowledge.enrichment.processor)
   - deep_research helper + 5 phases (tools.research.deep_research)
   - labeling templates strictness (framework.prompts.labeling_templates)
@@ -67,12 +66,6 @@ class TestMultiQueryProcessor:
 
         with pytest.raises(QueryProcessorError, match="missing `queries`"):
             _parse_queries(_fake_completion(json.dumps({"wrong_key": ["x"]})), "orig", "MultiQuery")
-
-    def test_schema_is_strict(self):
-        from framework.knowledge.query_processors.multi_query import _MULTI_QUERY_RESPONSE_FORMAT
-
-        assert _MULTI_QUERY_RESPONSE_FORMAT["type"] == "json_schema"
-        assert _MULTI_QUERY_RESPONSE_FORMAT["json_schema"]["strict"] is True
 
 
 class TestHyDEProcessor:
@@ -339,17 +332,6 @@ class TestLLMRecommendSchema:
             "_METADATA_ENRICHMENT_SCHEMA",
             {"summary", "topics"},
         ),
-        (
-            "app.endpoints.knowledge_bases.preview",
-            "_KB_PREVIEW_SCHEMA",
-            {
-                "recommended_metadata_fields",
-                "multi_vector_fields",
-                "enrichment_helpful",
-                "kb_description",
-                "metadata_suggestions",
-            },
-        ),
     ],
 )
 def test_site_schema_shape(module_path: str, schema_name: str, required_keys: set[str]):
@@ -388,6 +370,7 @@ class TestMultiQueryProcessorIntegration:
         # Schema-enforced call
         kwargs = llm.create_chat_completion.await_args.kwargs
         assert kwargs["response_format"]["type"] == "json_schema"
+        assert kwargs["response_format"]["json_schema"]["strict"] is True
 
     @pytest.mark.asyncio
     async def test_filters_duplicate_of_original(self):
@@ -515,7 +498,7 @@ class TestMetadataFilterOperators:
         from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
 
         m = MetadataFilterMixin()
-        with pytest.raises(ValueError, match="Unsupported operators"):
+        with pytest.raises(ValueError, match=r"^Unsupported metadata filter operator '\$foo'$"):
             m.matches_metadata_filters({"x": 1}, {"x": {"$foo": 1}})
 
 

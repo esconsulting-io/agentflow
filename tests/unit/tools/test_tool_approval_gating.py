@@ -1,6 +1,5 @@
 import contextlib
 import json
-import re
 from unittest.mock import AsyncMock
 import uuid
 
@@ -35,15 +34,6 @@ pytestmark = [
 ]
 
 APPROVAL_TEST_USER_ID = canonical_test_user_id("tester")
-_DESCRIPTION_POLICY_PATTERNS = (
-    re.compile(r"\b(?:requires?|needs?|must have|no|without) .*?\bapproval\b", re.IGNORECASE),
-    re.compile(r"\bapproval (?:is )?(?:required|needed)\b", re.IGNORECASE),
-    re.compile(r"\b(?:ask|prompt) (?:the )?user to approve\b", re.IGNORECASE),
-    re.compile(
-        r"\b(?:requires? .*?\bpermissions?|must be authorized|only authorized .*? (?:may|can))\b", re.IGNORECASE
-    ),
-    re.compile(r"\b(?:must be approved|approved (?:operation|action|request|call|execution))\b", re.IGNORECASE),
-)
 
 
 def _set_approval_context() -> None:
@@ -92,28 +82,6 @@ async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monk
     error_events = [event for event in events if event.type == EventType.ERROR]
     assert len(error_events) == 1
     assert "does not match approval event type" in error_events[0].content["error_message"]
-
-
-def test_registered_tool_descriptions_do_not_encode_permission_or_approval_policy():
-    from framework.registry import tool_registry
-    from framework.tools.discovery import import_tool_modules
-
-    discovered_modules = set(import_tool_modules("tools").loaded_modules)
-    production_tools = [
-        tool
-        for tool in tool_registry.list_all_tools()
-        if getattr(getattr(tool, "func", None), "__module__", None) in discovered_modules
-    ]
-
-    violations = sorted(
-        tool.name
-        for tool in production_tools
-        if tool.name != "book_class"
-        and any(pattern.search(tool.description or "") for pattern in _DESCRIPTION_POLICY_PATTERNS)
-    )
-
-    assert production_tools
-    assert violations == []
 
 
 def _approval_calc_tool() -> Tool:

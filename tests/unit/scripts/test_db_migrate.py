@@ -1,9 +1,24 @@
+import asyncio
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
 from framework.extensions.migrations import MigrationPlan, MigrationTarget, extension_migration_schema
 from scripts import db_migrate
+
+
+def test_db_migrate_imports_in_a_fresh_interpreter() -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", "from scripts import db_migrate"],
+        cwd=db_migrate.project_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_run_migrations_fails_when_database_url_missing(monkeypatch):
@@ -60,6 +75,33 @@ def test_migrations_only_mode_blocks_catalog_sync_and_verification(monkeypatch):
     )
 
     assert db_migrate.main(migrations_only=True) == 0
+
+
+def test_main_keeps_async_database_stages_on_one_event_loop(monkeypatch):
+    """The cached async engine must remain usable through final verification.
+
+    The canonical budget attribution stage this originally also covered is gone
+    from the deployment path, but the loop discipline it established still
+    matters: ``get_database()`` caches tenant engines, so verification and
+    shutdown must not run on a loop that closed under them.
+    """
+
+    stage_loops: dict[str, asyncio.AbstractEventLoop] = {}
+
+    async def verify_database() -> bool:
+        stage_loops["verify"] = asyncio.get_running_loop()
+        return True
+
+    async def close_database() -> None:
+        stage_loops["close"] = asyncio.get_running_loop()
+
+    monkeypatch.setattr(db_migrate, "run_migrations", lambda: True)
+    monkeypatch.setattr(db_migrate, "run_code_sync", lambda: True)
+    monkeypatch.setattr(db_migrate, "verify_database", verify_database)
+    monkeypatch.setattr(db_migrate, "close_database", close_database)
+
+    assert db_migrate.main() == 0
+    assert stage_loops["verify"] is stage_loops["close"]
 
 
 def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):

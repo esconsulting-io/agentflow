@@ -3,7 +3,7 @@ persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 import time
 from typing import Any, Literal, NamedTuple
 
@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
+from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
 from app.endpoints.shared import (
     AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_ALREADY_PROCESSED,
@@ -29,6 +30,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
     GOAL_REMINDER_USER_TURN_INTERVAL,
 )
+from framework.agents.conversation_memory import MemoryCheckpoint, is_memory_checkpoint_compatible
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     ensure_request_cache,
@@ -49,20 +51,19 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import fixture_prompt_catalog_scope
+from framework.evals.reference import fixture_reference_datetime
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
-from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
-    ACTIVE_GOAL_REMINDER_BLOCK_NAME,
-    ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
     GOAL_MODE_PROMPT_BLOCK_NAME,
     add_goal_prompt_blocks,
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import SearchParams
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
@@ -105,7 +106,7 @@ from framework.services.conversation_service import (
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
 from framework.vision import get_default_vision_model, supports_vision_model
-from framework.vision.message_formatter import is_vision_file
+from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -448,6 +449,7 @@ async def _persist_user_message(
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
+    started_at: datetime | None = None,
 ) -> ConversationPartData:
     """Persist the raw user message and link attachments."""
     try:
@@ -466,6 +468,8 @@ async def _persist_user_message(
             add_message_kwargs["turn_input"] = turn_input
         if attachment_ids:
             add_message_kwargs["attachment_ids"] = attachment_ids
+        if started_at is not None:
+            add_message_kwargs["started_at"] = started_at
 
         return await ConversationService.add_user_message_part(**add_message_kwargs)
     except IntegrityError as e:
@@ -577,12 +581,24 @@ async def _reserve_seq_and_persist_user_message(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
     reserved_seq_task: asyncio.Task[int] | None = None,
+    eval_fixture_set: str | None = None,
 ) -> tuple[int, datetime | None]:
     """Reserve sequence range and persist the user message + link attachments.
 
     Both the seq reservation and the DB write are awaited to guarantee the
     message is persisted before the agent starts processing.
+
+    Under an eval fixture set the row is stamped with the fixture's frozen
+    reference moment instead of the wall clock. The agent's clock is not
+    supposed to move during a fixture run, and freezing it here -- at the one
+    place the value is written -- is what makes the live turn and every later
+    rebuild of it render the identical ``<sent_at/>`` anchor. Freezing it at
+    read time instead would give the live turn the frozen moment and the
+    rebuilt turn the stored wall clock, which is a guaranteed prefix break on
+    the very next request.
     """
+    frozen_started_at = fixture_reference_datetime(eval_fixture_set)
+    started_at = frozen_started_at.astimezone(timezone.utc).replace(tzinfo=None) if frozen_started_at else None
     if reserved_seq_task is not None:
         initial_seq = await reserved_seq_task
     else:
@@ -605,6 +621,7 @@ async def _reserve_seq_and_persist_user_message(
                     extra_metadata=extra_metadata,
                     turn_input=turn_input,
                     attachment_ids=attachment_ids,
+                    started_at=started_at,
                 )
                 initial_seq = seq_to_persist + 1
                 persisted_started_at = getattr(persisted_part, "started_at", None)
@@ -891,7 +908,7 @@ def _prepare_enriched_llm_input(
     unavailable: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
-    has_images = any(is_vision_file(content) for content in file_contents)
+    has_images = any(is_ready_vision_file(content) for content in file_contents)
     if has_images and (not request.model or not supports_vision_model(request.model)):
         request.model = get_default_vision_model()
 
@@ -915,7 +932,7 @@ def _select_chat_vision_payload_inclusion(
     attachment_metadata: list[dict[str, Any]],
 ) -> bool:
     """Return whether chat attachment fetches should include transient image bytes."""
-    has_image_attachments = any(is_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
+    has_image_attachments = any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
     if not has_image_attachments:
         return False
 
@@ -980,12 +997,28 @@ def _conversation_has_agent_active_goal(conversation: ConversationData) -> bool:
     return isinstance(goal_id, str) and bool(goal_id) and isinstance(status, str) and status in GOAL_ACTIVE_STATUSES
 
 
-async def _add_active_goal_runtime_prompt_block(
+async def _enter_goal_mode_for_turn(
     request_context: RuntimeContext,
     *,
     conversation_id: str,
 ) -> GoalSnapshot | None:
-    """Attach fresh active-goal state to this turn when the conversation has one."""
+    """Turn on goal mode for this turn when the conversation has an active goal.
+
+    The only block built here is the static goal-mode guidance, which renders in
+    the session region of the system prefix and is byte-identical on every
+    request while the goal is active. Durable state reaches the model entirely
+    through the conversation's persisted ``<goal_transition>`` events, so this
+    also reconciles those events against the goal before the turn is assembled:
+    it repairs a transition whose best-effort write was lost, and when the goal
+    has been quiet for ``GOAL_REMINDER_USER_TURN_INTERVAL`` visible messages it
+    appends a re-anchor carrying the current state.
+
+    That re-anchor used to be a ``<system_reminders>`` block on the live user
+    turn. Reminders are not persisted into replay input, so the next rebuild of
+    that same turn dropped it: the live request and its own replay rendered
+    different bytes, which is the exact prompt-cache divergence the goal
+    redesign existed to remove.
+    """
     reminder_interval = GOAL_REMINDER_USER_TURN_INTERVAL
     if reminder_interval > 0:
         snapshot, visible_message_count = await asyncio.gather(
@@ -999,56 +1032,44 @@ async def _add_active_goal_runtime_prompt_block(
         return None
     assert snapshot.goal is not None
 
-    continuations, raw_marker, drift_flags = await asyncio.gather(
-        GoalService.list_continuations(snapshot.goal.id, limit=20),
-        ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
-        GoalService.list_unresolved_drift_flags(snapshot.goal.id),
-    )
-    marker = visible_goal_attention_marker(
-        raw_marker,
-        conversation_id=conversation_id,
-        goal_id=snapshot.goal.id,
-    )
-    include_progress_reminder = await _mark_goal_reminder_if_due(
+    reanchor_due = await _mark_goal_reminder_if_due(
         snapshot=snapshot,
         visible_message_count=visible_message_count,
         interval=reminder_interval,
     )
-    add_goal_prompt_blocks(
-        request_context,
-        snapshot=snapshot,
-        attention_marker=marker,
-        continuations=continuations,
-        drift_flags=drift_flags,
-        include_progress_reminder=include_progress_reminder,
+    await GoalService.reconcile_goal_state_event(
+        snapshot,
+        reanchor_at_message_count=(visible_message_count + 1) if reanchor_due else None,
     )
+    add_goal_prompt_blocks(request_context, snapshot=snapshot)
     return snapshot
 
 
-async def refresh_active_goal_runtime_prompt_block(
+async def refresh_goal_mode_for_turn(
     request_context: RuntimeContext,
     *,
     conversation_id: str,
 ) -> GoalSnapshot | None:
-    """Reload active goal prompt state after acquiring the conversation serializer."""
-    _clear_goal_runtime_prompt_blocks(request_context)
-    return await _add_active_goal_runtime_prompt_block(
+    """Re-resolve goal mode after acquiring the conversation serializer.
+
+    The goal can start or end between the first read and the serializer, so
+    goal mode is torn down and re-entered rather than patched.
+    """
+    _exit_goal_mode(request_context)
+    return await _enter_goal_mode_for_turn(
         request_context,
         conversation_id=conversation_id,
     )
 
 
-def _clear_goal_runtime_prompt_blocks(request_context: RuntimeContext) -> None:
-    request_context.runtime_prompt_blocks.pop(ACTIVE_GOAL_RUNTIME_BLOCK_NAME, None)
-    goal_reminder_tags = {
-        f"<{ACTIVE_GOAL_REMINDER_BLOCK_NAME}>",
-        f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>",
-    }
-    request_context.user_prompt_reminder_blocks = [
-        block
-        for block in request_context.user_prompt_reminder_blocks
-        if not any(block.strip().startswith(tag) for tag in goal_reminder_tags)
-    ]
+def _exit_goal_mode(request_context: RuntimeContext) -> None:
+    request_context.replace_runtime_prompt_blocks(
+        {
+            name: content
+            for name, content in request_context.runtime_prompt_blocks.items()
+            if name != GOAL_MODE_PROMPT_BLOCK_NAME
+        }
+    )
     request_context.goal_mode_active = False
 
 
@@ -1093,13 +1114,14 @@ class ChatRunPreparation(NamedTuple):
     capability_query: str
     request_context: RuntimeContext
     conversation_history: Any
-    preloaded_last_response: tuple[str, str] | None
+    preloaded_last_response: tuple[str, str, str] | None
     should_auto_title: bool
     schedule_memory: bool
     initial_seq: int
     active_goal_id: str | None = None
     active_goal_version: int | None = None
     user_turn_started_at: datetime | None = None
+    regenerated_root_agent_event: ConversationPartData | None = None
 
 
 def _resolve_checkpoint_window(
@@ -1115,21 +1137,19 @@ def _resolve_checkpoint_window(
     try:
         conv_metadata = getattr(conversation, "metadata", None) or {}
         raw = conv_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
-        if not isinstance(raw, dict) or not raw.get("summary_text"):
+        if not isinstance(raw, dict):
             return None, None
 
-        agent_cfg = agent.config
-        if (
-            raw.get("max_conversation_messages") != agent_cfg.max_conversation_messages
-            or raw.get("keep_messages") != agent_cfg.keep_messages
-        ):
+        # Read the validated model, not the raw dict it was parsed from: going
+        # back to `raw` re-derives fields whose types the model already
+        # guarantees, and lets the two disagree.
+        checkpoint = MemoryCheckpoint.model_validate(raw)
+        if not checkpoint.summary_text or checkpoint.covered_until_seq <= 0:
+            return None, None
+        if not is_memory_checkpoint_compatible(checkpoint, keep_messages=agent.config.keep_messages):
             return None, None
 
-        covered_until_seq = raw.get("covered_until_seq")
-        if not isinstance(covered_until_seq, int) or covered_until_seq <= 0:
-            return None, None
-
-        return covered_until_seq, raw["summary_text"]
+        return checkpoint.covered_until_seq, checkpoint.summary_text
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Checkpoint window check failed: {e}")
         return None, None
@@ -1144,12 +1164,19 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     origin_type: str,
     current_user: AuthenticatedPrincipal,
-) -> tuple[Any, tuple[str, str] | None, str | None]:
+) -> tuple[Any, tuple[str, str, str] | None, str | None, bool, ConversationPartData | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
     Each returned message carries its source part seq under ``_seq``.
+
+    The history-window flag reports whether a memory checkpoint made this a *window*
+    of the conversation rather than its full history. Only this function knows
+    it — ``_resolve_checkpoint_window`` hands it the window right here — so it
+    is returned rather than inferred later from the shape of the messages. The
+    final value carries a selector notice removed by the regeneration cascade.
     """
     checkpoint_invalidated = False
+    regenerated_root_agent_event = None
     conversation_metadata = getattr(conversation, "metadata", None)
     if not isinstance(conversation_metadata, dict):
         conversation_metadata = {}
@@ -1183,6 +1210,7 @@ async def _rebuild_chat_history_for_request(
             conversation_id,
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
+            require_settled=True,
         )
         if cancelled_root_call_ids:
             logger.info(
@@ -1193,6 +1221,9 @@ async def _rebuild_chat_history_for_request(
                 },
             )
 
+        regenerated_root_agent_event = await load_regenerated_root_agent_event_best_effort(
+            source_user=target_part, target_agent_id=agent._db_agent_id
+        )
         replaced_count = await ConversationService.mark_parts_replaced_from_seq(
             conversation_id=conversation_id,
             from_seq=target_part.seq,
@@ -1223,13 +1254,20 @@ async def _rebuild_chat_history_for_request(
             await ConversationService.invalidate_memory_checkpoint(conversation_id)
             checkpoint_invalidated = True
 
-    preloaded_last_response: tuple[str, str] | None = None
+    preloaded_last_response: tuple[str, str, str] | None = None
     conversation_origin_type = getattr(conversation, "origin_type", None) or origin_type
     # On the regenerate path, ``invalidate_memory_checkpoint`` may have just
     # rewritten metadata, and the cached response id may point at a replaced turn.
     if not regenerate_after_user_part_id:
         raw_state = conversation_metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
         preloaded_last_response = ConversationService._deserialize_last_response_state(raw_state)
+        if raw_state is not None and preloaded_last_response is None:
+            logger.warning(
+                "Clearing unreadable persisted response-chain state; restarting chain from canonical history",
+                event="chat.response_chain_malformed_state_cleared",
+                data={"conversation_id": conversation_id},
+            )
+            await ConversationService.clear_last_response_id(conversation_id)
 
     if not is_new_conversation:
         from framework.agents.agent import Agent
@@ -1257,13 +1295,19 @@ async def _rebuild_chat_history_for_request(
                     "content": conversation_summary_event(summary_text),
                 }
                 history.insert(0, summary_msg)
-            return history, preloaded_last_response, conversation_origin_type
+            return (
+                history,
+                preloaded_last_response,
+                conversation_origin_type,
+                checkpoint_min_seq is not None,
+                regenerated_root_agent_event,
+            )
         except ValueError as e:
             logger.warning(
                 f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
             )
 
-    return [], preloaded_last_response, conversation_origin_type
+    return [], preloaded_last_response, conversation_origin_type, False, regenerated_root_agent_event
 
 
 async def _build_conversation_recall_body(
@@ -1356,9 +1400,9 @@ async def _prepare_agent_chat_run(
         # Endpoint receipt -> preparation start: dedup lock, auth, conversation
         # resolution, replay check, and turn-serialization guard.
         record_preparation_timing("endpoint_preflight", preflight_started_at)
-    # The endpoint measured each serial step inside that total. Carrying them
-    # here rather than emitting a parallel metric family means they ride the
-    # existing latency-stage pipeline and show up beside the total they sum to.
+    # Carry endpoint steps through the existing latency-stage pipeline.
+    # auth_* dependency timings overlap inside auth_and_agent; these nested
+    # diagnostics must not be added together to calculate preflight latency.
     # Steps that did not run for this request are absent, not zero.
     for step_name, duration_ms in (preflight_timings_ms or {}).items():
         preparation_timings_ms[f"preflight.{step_name}"] = duration_ms
@@ -1387,11 +1431,46 @@ async def _prepare_agent_chat_run(
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
+    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    request.retrieval_mode = retrieval_mode
+    if retrieval_mode == "tool_calls" and allowed_kb_ids:
+        try:
+            validate_retrieval_tool_access(
+                retrieval_mode,
+                allowed_kb_ids,
+                agent.resolve_selected_tool_names(
+                    request.selected_tools,
+                    request_context=RuntimeContext(retrieval_mode=retrieval_mode, eval_fixture_set=eval_fixture_set),
+                ),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
     seq_reservation_task = create_preparation_task(
         "seq_reservation",
         ConversationService.reserve_conversation_part_seq_block(conversation_id),
     )
+
+    preflight_active_goal = prepared_active_goal
+
+    async def _resolve_active_goal() -> _PreparedActiveGoal:
+        """The goal read takes only ``conversation`` and ``conversation_id``.
+
+        Both are already in hand, so this depends on nothing the gather
+        produces and belongs inside it rather than after it. A caller that
+        already resolved the goal during preflight short-circuits with no I/O.
+        """
+        if preflight_active_goal is not None:
+            return preflight_active_goal
+        return await _prepare_active_goal_review_target(
+            conversation,
+            conversation_id=conversation_id,
+            surface=gather_label,
+        )
+
+    # Emits its own timing, so it is not wrapped in ``create_preparation_task``;
+    # like the recall tasks its result is read back from the handle.
+    active_goal_task = asyncio.create_task(_resolve_active_goal(), name=f"{gather_label}_active_goal")
 
     async def _auto_skip_pending_questions() -> None:
         """Resolve stale pending-question markers ahead of the history rebuild.
@@ -1491,11 +1570,13 @@ async def _prepare_agent_chat_run(
 
     async def _search_kb_with_authorized_history():
         """Start KB search as soon as access-checked history is available."""
-        conversation_history, _, _ = await asyncio.shield(history_task)
+        conversation_history, *_ = await asyncio.shield(history_task)
         return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(conversation_history))
 
     kb_search_awaitable = (
-        _search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None)
+        (_search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None))
+        if retrieval_mode != "tool_calls"
+        else None
     )
     context_refs_task = create_preparation_task(
         "context_refs",
@@ -1520,7 +1601,9 @@ async def _prepare_agent_chat_run(
             timeout_label("context_refs"),
         ),
     )
-    kb_search_task = create_preparation_task("kb_search", kb_search_awaitable)
+    kb_search_task = (
+        create_preparation_task("kb_search", kb_search_awaitable) if kb_search_awaitable is not None else None
+    )
     # Auto-recall is opt-in: when the request carries no memory policy, or the
     # matching flag is off, the recall coroutine is never created — no task, no
     # awaitable, zero work. ``recall_*_for_memory_policy`` keeps its own
@@ -1564,13 +1647,16 @@ async def _prepare_agent_chat_run(
         history_task,
         file_contents_task,
         context_refs_task,
-        kb_search_task,
+        *([kb_search_task] if kb_search_task is not None else []),
         user_profile_task,
     ]
     # Gathered for cancel-drain safety, but their results are read back from the
     # task handles (below) rather than positionally — a skipped recall is absent
     # from this list, not a ``None`` placeholder.
-    recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
+    handle_read_tasks = [
+        *(task for task in (archival_recall_task, conversation_recall_task) if task is not None),
+        active_goal_task,
+    ]
     all_db_prompt_blocks_task = create_preparation_task(
         "prompt_block_rows",
         _with_required_timeout(
@@ -1605,18 +1691,18 @@ async def _prepare_agent_chat_run(
         prompt_blocks_task,
         seq_reservation_task,
     ]
-    gathered = await _gather_or_cancel([*fixed_tasks, *recall_tasks])
+    gathered = await _gather_or_cancel([*fixed_tasks, *handle_read_tasks])
     (
         conv_history_result,
         file_contents,
         context_resolution,
-        kb_search,
         user_profile,
         prompt_configs,
         all_db_prompt_blocks,
         prompt_block_sources,
         _reserved_seq,
-    ) = gathered[: len(fixed_tasks)]
+    ) = [result for task, result in zip(fixed_tasks, gathered, strict=False) if task is not kb_search_task]
+    kb_search = kb_search_task.result() if kb_search_task is not None else KnowledgeSearchOutcome(None, [])
     archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
     fire_and_forget(
@@ -1628,6 +1714,8 @@ async def _prepare_agent_chat_run(
         conversation_history,
         preloaded_last_response,
         conversation_origin_type,
+        history_windowed,
+        regenerated_root_agent_event,
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     automated_turn = _resolve_automated_turn(request, conversation_origin_type)
@@ -1712,6 +1800,7 @@ async def _prepare_agent_chat_run(
     )
     record_preparation_timing("build_request_context", step_start)
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
+    request_context.retrieval_mode = retrieval_mode
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn
@@ -1721,6 +1810,7 @@ async def _prepare_agent_chat_run(
         origin_type=conversation_origin_type,
     )
     request_context.origin_type = conversation_origin_type
+    request_context.history_windowed = history_windowed
     request_context.eval_fixture_set = eval_fixture_set
     if eval_fixture_set is not None:
         from framework.evals.reference import eval_fixture_operation_reminder
@@ -1739,7 +1829,7 @@ async def _prepare_agent_chat_run(
         request_context.set_memory_policy(request.memory_policy.model_dump())
     if archival_recall_matches:
         request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
-    raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    raw_prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     prompt_block_overrides = render_prompt_block_templates(
         raw_prompt_block_overrides,
         agent_name=agent.name,
@@ -1791,12 +1881,7 @@ async def _prepare_agent_chat_run(
         registered_prompt_groups,
     )
     request_context.set_prepared_runtime_prompt_block_names(prepared_prompt_block_names)
-    if prepared_active_goal is None:
-        prepared_active_goal = await _prepare_active_goal_review_target(
-            conversation,
-            conversation_id=conversation_id,
-            surface=gather_label,
-        )
+    prepared_active_goal = active_goal_task.result()
     if prepared_active_goal.duration_ms is not None:
         preparation_timings_ms["active_goal"] = prepared_active_goal.duration_ms
     active_goal_snapshot = prepared_active_goal.snapshot
@@ -1821,8 +1906,10 @@ async def _prepare_agent_chat_run(
         root_call_id=root_call_id,
         user_turn_metadata=user_turn_metadata,
         turn_input=persisted_turn_input,
+        extra_metadata={"retrieval_mode": retrieval_mode},
         attachment_ids=request.attachment_ids,
         reserved_seq_task=seq_reservation_task,
+        eval_fixture_set=request_context.eval_fixture_set,
     )
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)
@@ -1839,4 +1926,5 @@ async def _prepare_agent_chat_run(
         active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
         active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
         user_turn_started_at=user_turn_started_at,
+        regenerated_root_agent_event=regenerated_root_agent_event,
     )

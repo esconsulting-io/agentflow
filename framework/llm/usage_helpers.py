@@ -1,18 +1,18 @@
-"""Shared helpers for extracting provider usage and LiteLLM pricing metadata."""
+"""Shared helpers for provider usage and reviewed code-owned operation prices."""
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, TypedDict
-
-import litellm
 
 
 class LiteLLMUnitPricing(TypedDict):
     basis: str
-    rate: float
+    rate: Decimal
     rate_key: str
     model_cost_key: str
     pricing_source: str
+    cost_source: str
     pricing_version: str
 
 
@@ -57,77 +57,35 @@ def model_cost_candidates(model: str) -> list[str]:
     return list(dict.fromkeys(candidates))
 
 
-def litellm_model_cost_pricing_version() -> str:
-    return f"litellm.model_cost:{getattr(litellm, '__version__', 'unknown')}"
+def _operation_input_pricing(model: str, operation: str) -> LiteLLMUnitPricing | None:
+    from framework.llm.operation_catalog import OPERATION_CATALOG_DIGEST, OPERATION_PRICES
 
-
-def _non_bool_number(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
-
-
-def embedding_input_pricing(model: str) -> LiteLLMUnitPricing | None:
-    """Return embedding input-token pricing metadata from LiteLLM's table."""
     for candidate in model_cost_candidates(model):
-        data = litellm.model_cost.get(candidate, {})
-        for rate_key in ("input_cost_per_token", "input_cost_per_token_batches"):
-            rate = _non_bool_number(data.get(rate_key))
-            if rate is not None and rate >= 0:
-                return {
-                    "basis": "token",
-                    "rate": rate,
-                    "rate_key": rate_key,
-                    "model_cost_key": candidate,
-                    "pricing_source": "litellm.model_cost",
-                    "pricing_version": litellm_model_cost_pricing_version(),
-                }
+        price = OPERATION_PRICES.get(candidate)
+        if price is not None and price.operation == operation:
+            basis = "token" if price.unit == "token" else "query"
+            return {
+                "basis": basis,
+                "rate": price.unit_price / price.unit_size,
+                "rate_key": price.meter,
+                "model_cost_key": candidate,
+                "pricing_source": "code_model_catalog",
+                "cost_source": "code_model_catalog",
+                "pricing_version": OPERATION_CATALOG_DIGEST,
+            }
     return None
 
 
-def embedding_input_cost_per_token(model: str) -> float | None:
-    """Return the per-token input rate for an embedding model from LiteLLM's
-    pricing table, or ``None`` when no rate is published.
+def embedding_input_pricing(model: str) -> LiteLLMUnitPricing | None:
+    """Return only reviewed JSON embedding prices, never LiteLLM fallback rates."""
+    return _operation_input_pricing(model, "embedding")
 
-    Embeddings are billed on input tokens only, so the batch and non-batch
-    input rates are the only candidates.
-    """
+
+def embedding_input_cost_per_token(model: str) -> Decimal | None:
     pricing = embedding_input_pricing(model)
     return pricing["rate"] if pricing else None
 
 
 def rerank_input_pricing(model: str) -> LiteLLMUnitPricing | None:
-    """Return token or query pricing metadata for rerank models."""
-    for candidate in model_cost_candidates(model):
-        data = litellm.model_cost.get(candidate, {})
-        token_rate = _non_bool_number(data.get("input_cost_per_token"))
-        if token_rate is not None and token_rate > 0:
-            return {
-                "basis": "token",
-                "rate": token_rate,
-                "rate_key": "input_cost_per_token",
-                "model_cost_key": candidate,
-                "pricing_source": "litellm.model_cost",
-                "pricing_version": litellm_model_cost_pricing_version(),
-            }
-        for rate_key in ("input_cost_per_query", "input_cost_per_search_unit"):
-            query_rate = _non_bool_number(data.get(rate_key))
-            if query_rate is not None and query_rate > 0:
-                return {
-                    "basis": "query",
-                    "rate": query_rate,
-                    "rate_key": rate_key,
-                    "model_cost_key": candidate,
-                    "pricing_source": "litellm.model_cost",
-                    "pricing_version": litellm_model_cost_pricing_version(),
-                }
-        if token_rate == 0:
-            return {
-                "basis": "token",
-                "rate": 0.0,
-                "rate_key": "input_cost_per_token",
-                "model_cost_key": candidate,
-                "pricing_source": "litellm.model_cost",
-                "pricing_version": litellm_model_cost_pricing_version(),
-            }
-    return None
+    """Uncatalogued rerank models are unavailable until reviewed prices are added."""
+    return _operation_input_pricing(model, "rerank")

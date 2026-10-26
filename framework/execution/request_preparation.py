@@ -82,6 +82,7 @@ def _build_request_context(
         user_company=current_user.tenant_name,
         user_timezone=client_timezone,
         memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        budget_context=current_user.runtime_budget_context,
     )
     if current_user.name:
         request_context.user_name = current_user.name

@@ -5,6 +5,7 @@ from __future__ import annotations
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
+    "draft_email": {"to": "alice@example.com", "subject": "Hello", "body": "Hi there"},
     "draft_skill": {
         "name": "customer-communications",
         "description": "Draft clear customer communications.",

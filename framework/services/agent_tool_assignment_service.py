@@ -5,9 +5,14 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from framework.services.tool_service import ToolData
 
 from sqlalchemy import text
+
+from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
 
 
 class AgentToolAuthorityError(RuntimeError):
@@ -49,8 +54,10 @@ def _tool_authority_fingerprint(row: Any) -> str:
     payload = json.dumps(
         {
             "assignment_config": assignment_config,
-            "catalog_config": catalog_config,
-            "tool_updated_at": str(row.tool_updated_at),
+            # Display labels and the general modification timestamp are not execution policy.
+            # Keep every other configuration key, including unknown extension-owned policy.
+            "catalog_config": {key: value for key, value in catalog_config.items() if key != "display_name"},
+            "tool_contract": row.tool_contract,
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -108,13 +115,66 @@ async def get_active_agent_tool_assignments(
     ``session`` shares one caller-owned session so batched authority reads pay a
     single connection checkout instead of one per query.
     """
+    rows = await _load_active_agent_tool_rows(db, agent_ids, session=session)
+    return _active_agent_tool_assignments_from_rows(rows)
+
+
+@dataclass(frozen=True)
+class ActiveAgentToolCatalog:
+    assignments: dict[str, ActiveAgentToolAssignments]
+    tools: dict[str, "ToolData"]
+    assignment_policies: dict[str, dict[str, Any]]
+
+
+def agent_tool_catalog_from_rows(rows: list[Any]) -> ActiveAgentToolCatalog:
+    """Project buffered authority, definitions and policies after releasing the lease."""
+    from framework.services.tool_service import ToolData
+
+    assignments = _active_agent_tool_assignments_from_rows(rows)
+    tools: dict[str, ToolData] = {}
+    policies: dict[str, dict[str, Any]] = {agent_id: {} for agent_id in assignments}
+    for row in rows:
+        if row.tool_name is not None:
+            if row.tool_name not in tools:
+                contract = row.tool_contract
+                tools[row.tool_name] = ToolData(
+                    id=str(row.tool_id),
+                    name=row.tool_name,
+                    description=contract["description"],
+                    function_code=contract["function_code"],
+                    configuration={} if row.catalog_config is None else row.catalog_config,
+                    created_by_user_id=contract["created_by_user_id"],
+                    source=contract["source"],
+                    created_at=row.tool_created_at,
+                    updated_at=row.tool_updated_at,
+                    metadata={} if row.tool_metadata is None else row.tool_metadata,
+                )
+            policies[row.agent_id][row.tool_name] = row.assignment_config
+    return ActiveAgentToolCatalog(assignments, tools, policies)
+
+
+async def _load_active_agent_tool_rows(
+    db: Any,
+    agent_ids: Collection[str] | None,
+    *,
+    session: Any | None,
+    include_catalog: bool = False,
+) -> list[Any]:
     requested_ids = list(agent_ids) if agent_ids is not None else None
     if requested_ids == []:
-        return {}
+        return []
 
+    catalog_columns = (
+        """
+            , t.created_at AS tool_created_at, t.updated_at AS tool_updated_at,
+              t.extra_metadata AS tool_metadata
+    """
+        if include_catalog
+        else ""
+    )
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(
-            text("""
+            text(f"""
                 SELECT
                     a.id AS agent_id,
                     a.name AS agent_name,
@@ -123,7 +183,15 @@ async def get_active_agent_tool_assignments(
                     t.name AS tool_name,
                     at.config AS assignment_config,
                     t.configuration AS catalog_config,
-                    t.updated_at AS tool_updated_at
+                    jsonb_build_object(
+                        'id', t.id,
+                        'name', t.name,
+                        'source', t.source,
+                        'description', t.description,
+                        'function_code', t.function_code,
+                        'created_by_user_id', t.created_by_user_id
+                    ) AS tool_contract
+                    {catalog_columns}
                 FROM agents a
                 LEFT JOIN agent_tools at
                   ON at.agent_id = a.id
@@ -140,7 +208,11 @@ async def get_active_agent_tool_assignments(
             """),
             {"agent_ids": requested_ids},
         )
-        rows = result.fetchall()
+        return list(result.fetchall())
+
+
+def _active_agent_tool_assignments_from_rows(rows: list[Any]) -> dict[str, ActiveAgentToolAssignments]:
+    from framework.mcp.models import parse_mcp_tool_configuration
 
     tools_by_agent_id: dict[str, list[tuple[str, str]]] = {}
     fingerprints_by_agent_id: dict[str, list[tuple[str, str]]] = {}
@@ -153,6 +225,14 @@ async def get_active_agent_tool_assignments(
         fingerprints = fingerprints_by_agent_id.setdefault(agent_id, [])
         agent_updated_at_by_id[agent_id] = str(row.agent_updated_at)
         if row.tool_name is not None:
+            # Assignment rows survive refresh so a rediscovered tool retains
+            # its policy. Only an active remote catalog entry grants runtime
+            # authority, including on cache hits and dispatch rechecks.
+            if (
+                row.tool_contract.get("source") == MCP_SERVER_TOOL_SOURCE
+                and parse_mcp_tool_configuration(row.catalog_config).catalog_status != "active"
+            ):
+                continue
             tool_name = str(row.tool_name)
             tools.append((str(row.tool_id), tool_name))
             fingerprints.append((tool_name, _tool_authority_fingerprint(row)))

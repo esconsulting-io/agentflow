@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from decimal import Decimal
 import importlib
 import os
 from pathlib import Path
@@ -23,6 +24,16 @@ pytestmark = [
     pytest.mark.database,
     pytest.mark.regression,
 ]
+
+
+def _script_head() -> str:
+    """Head revision of the core migration lineage."""
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    return ScriptDirectory.from_config(config).get_current_head()
 
 
 def _sync_url() -> str:
@@ -403,11 +414,612 @@ async def test_real_legacy_0182_monthly_spend_marker_upgrades_to_current_head() 
 
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         with engine.connect() as connection:
-            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-                "0187_retire_atscale_demo_artifact"
-            )
+            # Compare against the lineage's own head rather than a literal, so
+            # this keeps asserting "the upgrade reached head" as migrations are
+            # added instead of failing on every new revision.
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == _script_head()
             assert sa.inspect(connection).has_table("llm_monthly_spend")
         engine.dispose()
+
+
+# The revision directly below the cost-precision migration. It cannot be any
+# lower: this stack was renumbered onto the tenant-month-spend tip, which put
+# the one-way 0209 between it and everything older, so a downgrade that aimed
+# past 0210 would abort inside 0209 rather than reach its target.
+_REVISION_BELOW_COST_PRECISION = "0210_snapshot_capture_reason"
+
+_COST_COLUMNS = {
+    "budget_counter_events": ("actual_cost_usd",),
+    "budget_monthly_balances": ("committed_cost_usd",),
+    "budget_operation_counters": ("actual_cost_usd",),
+    "budget_operations": ("actual_cost_usd",),
+    "conversations": ("total_cost_usd",),
+    "llm_usage_events": (
+        "input_cost_usd",
+        "output_cost_usd",
+        "cached_cost_usd",
+        "cache_write_cost_usd",
+        "total_cost_usd",
+    ),
+    "persistence_outbox": ("usage_total_cost_usd",),
+    "usage_daily_rollups": ("total_cost_usd", "embedding_cost_usd"),
+}
+
+_LEGACY_COST_TYPES = {
+    (table_name, column_name): (14, 8)
+    for table_name, column_names in _COST_COLUMNS.items()
+    for column_name in column_names
+}
+_LEGACY_COST_TYPES.update(
+    {
+        ("budget_counter_events", "actual_cost_usd"): (20, 8),
+        ("budget_monthly_balances", "committed_cost_usd"): (20, 8),
+        ("budget_operation_counters", "actual_cost_usd"): (20, 8),
+        ("budget_operations", "actual_cost_usd"): (20, 8),
+        ("conversations", "total_cost_usd"): (20, 8),
+        ("usage_daily_rollups", "total_cost_usd"): (20, 8),
+        ("usage_daily_rollups", "embedding_cost_usd"): (20, 8),
+    }
+)
+
+
+def _reflected_cost_types(connection: sa.Connection) -> dict[tuple[str, str], sa.Numeric]:
+    inspector = sa.inspect(connection)
+    reflected: dict[tuple[str, str], sa.Numeric] = {}
+    for table_name, column_names in _COST_COLUMNS.items():
+        columns = {column["name"]: column for column in inspector.get_columns(table_name)}
+        for column_name in column_names:
+            reflected[(table_name, column_name)] = columns[column_name]["type"]
+    return reflected
+
+
+_USAGE_COST_ROW_SQL = sa.text(
+    """
+    INSERT INTO llm_usage_events (
+        tenant_name,
+        principal_type,
+        provider,
+        model_name,
+        input_cost_usd,
+        output_cost_usd,
+        cached_cost_usd,
+        cache_write_cost_usd,
+        total_cost_usd,
+        pricing_version
+    ) VALUES (
+        'migration-test',
+        'system',
+        'openrouter',
+        'test/model',
+        :component_cost,
+        :component_cost,
+        :component_cost,
+        :component_cost,
+        :total_cost,
+        'migration-test'
+    )
+    """
+)
+
+# 0208 freezes these against UPDATE once the counter has read them, so a
+# fixture can only change one by replacing the row it belongs to.
+_COUNTER_INPUT_COST_COLUMNS = frozenset({("llm_usage_events", "total_cost_usd")})
+
+
+def _insert_usage_cost_row(connection: sa.Connection, *, component_cost: Decimal, total_cost: Decimal) -> None:
+    connection.execute(_USAGE_COST_ROW_SQL, {"component_cost": component_cost, "total_cost": total_cost})
+
+
+def _set_cost_value(connection: sa.Connection, table_name: str, column_name: str, cost: Decimal) -> None:
+    """Put ``cost`` into one cost column, whatever guards that column.
+
+    Most cost columns take a plain UPDATE. ``llm_usage_events.total_cost_usd``
+    is a counter input that 0208 makes immutable, so the row is replaced
+    instead -- DELETE is deliberately left open for exactly this.
+    """
+    if (table_name, column_name) not in _COUNTER_INPUT_COST_COLUMNS:
+        connection.execute(sa.text(f"UPDATE {table_name} SET {column_name} = :cost"), {"cost": cost})
+        return
+    connection.execute(sa.text("DELETE FROM llm_usage_events WHERE tenant_name = 'migration-test'"))
+    _insert_usage_cost_row(connection, component_cost=Decimal("0"), total_cost=cost)
+
+
+def _insert_cost_rows(
+    connection: sa.Connection,
+    *,
+    usage_cost: Decimal,
+    conversation_cost: Decimal,
+    budget_cost: Decimal,
+) -> None:
+    connection.execute(
+        sa.text("INSERT INTO conversations (id, title, total_cost_usd) VALUES (:id, :title, :cost)"),
+        {"id": "precision-migration", "title": "Precision migration", "cost": conversation_cost},
+    )
+    _insert_usage_cost_row(connection, component_cost=usage_cost, total_cost=usage_cost)
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO budget_subjects (subject_key, provider, subject_type, subject_id)
+            VALUES (repeat('a', 64), 'migration-test', 'tenant', 'migration-test')
+            """
+        )
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO budget_dimension_sets (dimension_set_key, schema_version, dimensions)
+            VALUES (repeat('b', 64), 1, '{}'::jsonb)
+            """
+        )
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO budget_reporting_lineages (lineage_key, schema_version, lineage_document)
+            VALUES (repeat('c', 64), 1, '[]'::jsonb)
+            """
+        )
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO budget_monthly_balances (
+                period_start, counter_key, subject_key, counter_kind,
+                dimension_set_key, monthly_cap_usd, policy_fingerprint,
+                committed_cost_usd
+            ) VALUES (
+                date_trunc('month', CURRENT_DATE)::date, repeat('d', 64),
+                repeat('a', 64), 'tenant', repeat('b', 64),
+                999999999999.99999999, repeat('e', 64), :cost
+            )
+            """
+        ),
+        {"cost": budget_cost},
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO budget_operations (
+                period_start, operation_id, event_key, tenant_shard_key,
+                subject_key, attribution_subject_key, state, policy_id,
+                policy_version, policy_digest, pricing_version, redis_epoch,
+                reservation_token, reserved_cost_usd, actual_cost_usd,
+                outcome_certainty, expires_at
+            ) VALUES (
+                date_trunc('month', CURRENT_DATE)::date,
+                '00000000-0000-0000-0000-000000000202', 'migration-test', repeat('1', 64),
+                repeat('a', 64), repeat('a', 64), 'settled', 'migration-test',
+                1, repeat('f', 64), 'migration-test', 1,
+                '00000000-0000-0000-0000-000000000203', 1, :cost,
+                'billable', now() + interval '1 hour'
+            )
+            """
+        ),
+        {"cost": budget_cost},
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO budget_operation_counters (
+                period_start, operation_id, counter_key, counter_generation,
+                redis_epoch, grant_sequence_watermark, reservation_digest,
+                reserved_cost_usd, actual_cost_usd
+            ) VALUES (
+                date_trunc('month', CURRENT_DATE)::date,
+                '00000000-0000-0000-0000-000000000202', repeat('d', 64),
+                1, 1, 0, repeat('2', 64), 1, :cost
+            )
+            """
+        ),
+        {"cost": budget_cost},
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO budget_counter_events (
+                period_start, operation_id, counter_key, redis_epoch,
+                counter_generation, event_kind, reserved_cost_usd, actual_cost_usd
+            ) VALUES (
+                date_trunc('month', CURRENT_DATE)::date,
+                '00000000-0000-0000-0000-000000000202', repeat('d', 64),
+                1, 1, 'settled', 1, :cost
+            )
+            """
+        ),
+        {"cost": budget_cost},
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO usage_daily_rollups (
+                usage_day, rollup_schema, lineage_key, subject_key,
+                attribution_subject_key, dimension_set_key,
+                total_cost_usd, embedding_cost_usd
+            ) VALUES (
+                CURRENT_DATE, 'total', repeat('c', 64), repeat('a', 64),
+                repeat('a', 64), repeat('b', 64), :cost, :cost
+            )
+            """
+        ),
+        {"cost": budget_cost},
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO persistence_outbox (handler, payload, usage_total_cost_usd)
+            VALUES ('migration-test', '{}'::jsonb, :cost)
+            """
+        ),
+        {"cost": usage_cost},
+    )
+
+
+def _assert_cost_rows(
+    connection: sa.Connection,
+    *,
+    usage_cost: Decimal,
+    conversation_cost: Decimal,
+    budget_cost: Decimal,
+) -> None:
+    assert (
+        connection.scalar(sa.text("SELECT total_cost_usd FROM conversations WHERE id = 'precision-migration'"))
+        == conversation_cost
+    )
+    usage_row = connection.execute(
+        sa.text(
+            """
+            SELECT input_cost_usd,
+                   output_cost_usd,
+                   cached_cost_usd,
+                   cache_write_cost_usd,
+                   total_cost_usd
+            FROM llm_usage_events
+            WHERE tenant_name = 'migration-test'
+            """
+        )
+    ).one()
+    assert tuple(usage_row) == (usage_cost,) * 5
+    assert (
+        connection.scalar(
+            sa.text("SELECT usage_total_cost_usd FROM persistence_outbox WHERE handler = 'migration-test'")
+        )
+        == usage_cost
+    )
+    budget_values = {
+        ("budget_monthly_balances", "committed_cost_usd"),
+        ("budget_operations", "actual_cost_usd"),
+        ("budget_operation_counters", "actual_cost_usd"),
+        ("budget_counter_events", "actual_cost_usd"),
+        ("usage_daily_rollups", "total_cost_usd"),
+        ("usage_daily_rollups", "embedding_cost_usd"),
+    }
+    for table_name, column_name in budget_values:
+        assert connection.scalar(sa.text(f"SELECT {column_name} FROM {table_name}")) == budget_cost
+
+
+@pytest.mark.asyncio
+async def test_0211_refuses_duplicate_provider_batch_identities_before_mutation() -> None:
+    async with _disposable_migration_database() as database_url:
+        await _upgrade(database_url, "0203_collapse_legacy_agent_lab_lane_origin")
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO batch_jobs (
+                        id,
+                        status,
+                        total_items,
+                        processed_items,
+                        abandonment_reason,
+                        metadata
+                    )
+                    VALUES
+                        (
+                            'duplicate-provider-batch-1',
+                            'failed',
+                            3,
+                            3,
+                            'provider_submission_outcome_unknown',
+                            '{
+                                "provider_batch": {
+                                    "provider": "openai",
+                                    "provider_batch_id": "batch-duplicate"
+                                },
+                                "provider_batch_submission": {}
+                            }'::jsonb
+                        ),
+                        (
+                            'duplicate-provider-batch-2',
+                            'submitted',
+                            1,
+                            0,
+                            NULL,
+                            '{
+                                "provider_batch": {
+                                    "provider": "openai",
+                                    "provider_batch_id": "batch-duplicate"
+                                }
+                            }'::jsonb
+                        ),
+                        (
+                            'distinct-provider-batch',
+                            'submitted',
+                            1,
+                            0,
+                            NULL,
+                            '{
+                                "provider_batch": {
+                                    "provider": "openai",
+                                    "provider_batch_id": "batch-distinct"
+                                }
+                            }'::jsonb
+                        )
+                    """
+                )
+            )
+            legacy_cost_types = {
+                key: (column_type.precision, column_type.scale)
+                for key, column_type in _reflected_cost_types(connection).items()
+            }
+            original_rows = connection.execute(
+                sa.text(
+                    """
+                    SELECT id, status, processed_items, completed_at
+                    FROM batch_jobs
+                    WHERE id LIKE '%provider-batch%'
+                    ORDER BY id
+                    """
+                )
+            ).all()
+        engine.dispose()
+
+        returncode, output = await _run_alembic(
+            database_url,
+            "upgrade",
+            "0211_exact_provider_cost_precision",
+        )
+
+        assert returncode != 0
+        assert "1 duplicate non-null provider-batch identities" in output
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.connect() as connection:
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "0203_collapse_legacy_agent_lab_lane_origin"
+            )
+            assert (
+                {
+                    key: (column_type.precision, column_type.scale)
+                    for key, column_type in _reflected_cost_types(connection).items()
+                }
+                == legacy_cost_types
+                == _LEGACY_COST_TYPES
+            )
+            assert (
+                connection.execute(
+                    sa.text(
+                        """
+                    SELECT id, status, processed_items, completed_at
+                    FROM batch_jobs
+                    WHERE id LIKE '%provider-batch%'
+                    ORDER BY id
+                    """
+                    )
+                ).all()
+                == original_rows
+            )
+            assert (
+                connection.scalar(
+                    sa.text(
+                        """
+                    SELECT to_regclass('public.uq_batch_jobs_provider_batch_identity')
+                    """
+                    )
+                )
+                is None
+            )
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_0211_restarts_after_interrupted_concurrent_unique_index_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _disposable_migration_database() as database_url:
+        await _upgrade(database_url, "0203_collapse_legacy_agent_lab_lane_origin")
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO batch_jobs (id, status, metadata)
+                    VALUES
+                        (
+                            'interrupted-index-1',
+                            'submitted',
+                            '{"provider_batch":{"provider":"openai","provider_batch_id":"batch-race"}}'::jsonb
+                        ),
+                        (
+                            'interrupted-index-2',
+                            'submitted',
+                            '{"provider_batch":{"provider":"openai","provider_batch_id":"batch-race"}}'::jsonb
+                        )
+                    """
+                )
+            )
+
+        with (
+            engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection,
+            pytest.raises(sa.exc.IntegrityError),
+        ):
+            connection.execute(
+                sa.text(
+                    """
+                    CREATE UNIQUE INDEX CONCURRENTLY uq_batch_jobs_provider_batch_identity
+                    ON batch_jobs (
+                        (metadata->'provider_batch'->>'provider'),
+                        (metadata->'provider_batch'->>'provider_batch_id')
+                    )
+                    WHERE metadata->'provider_batch'->>'provider' IS NOT NULL
+                      AND metadata->'provider_batch'->>'provider_batch_id' IS NOT NULL
+                    """
+                )
+            )
+
+        with engine.begin() as connection:
+            interrupted_state = (
+                connection.execute(
+                    sa.text(
+                        """
+                        SELECT index_metadata.indisvalid, index_metadata.indisready
+                        FROM pg_index AS index_metadata
+                        JOIN pg_class AS index_relation
+                          ON index_relation.oid = index_metadata.indexrelid
+                        WHERE index_relation.relname = 'uq_batch_jobs_provider_batch_identity'
+                        """
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert not interrupted_state["indisvalid"] or not interrupted_state["indisready"]
+            connection.execute(sa.text("DELETE FROM batch_jobs WHERE id = 'interrupted-index-2'"))
+        engine.dispose()
+
+        await _upgrade(database_url, "0211_exact_provider_cost_precision")
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.connect() as connection:
+            migration = importlib.reload(
+                importlib.import_module("migrations.versions.0211_exact_provider_cost_precision")
+            )
+            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+            rebuilt = migration._provider_batch_index_state()
+            assert rebuilt is not None
+            assert migration._is_exact_provider_batch_index(rebuilt)
+
+            index_oid = connection.scalar(sa.text("SELECT 'uq_batch_jobs_provider_batch_identity'::regclass::oid"))
+            migration._ensure_provider_batch_identity_index()
+            assert (
+                connection.scalar(sa.text("SELECT 'uq_batch_jobs_provider_batch_identity'::regclass::oid")) == index_oid
+            )
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "0211_exact_provider_cost_precision"
+            )
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_0211_cost_precision_downgrades_and_reupgrades_exact_values() -> None:
+    usage_cost = Decimal("999999.12345678")
+    conversation_cost = Decimal("999999999999.12345678")
+    budget_cost = Decimal("123.12345678")
+    async with _disposable_migration_database() as database_url:
+        await _upgrade(database_url, "0201_merge_agent_top_p_and_lab_session_heads")
+        await _upgrade(database_url, "0211_exact_provider_cost_precision")
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            assert all(
+                column_type.precision is None and column_type.scale is None
+                for column_type in _reflected_cost_types(connection).values()
+            )
+            _insert_cost_rows(
+                connection,
+                usage_cost=usage_cost,
+                conversation_cost=conversation_cost,
+                budget_cost=budget_cost,
+            )
+        engine.dispose()
+
+        returncode, output = await _run_alembic(database_url, "downgrade", _REVISION_BELOW_COST_PRECISION)
+        assert returncode == 0, output
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.connect() as connection:
+            reflected_types = _reflected_cost_types(connection)
+            assert {
+                key: (column_type.precision, column_type.scale) for key, column_type in reflected_types.items()
+            } == _LEGACY_COST_TYPES
+            _assert_cost_rows(
+                connection,
+                usage_cost=usage_cost,
+                conversation_cost=conversation_cost,
+                budget_cost=budget_cost,
+            )
+        engine.dispose()
+
+        await _upgrade(database_url, "0211_exact_provider_cost_precision")
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.connect() as connection:
+            assert all(
+                column_type.precision is None and column_type.scale is None
+                for column_type in _reflected_cost_types(connection).values()
+            )
+            _assert_cost_rows(
+                connection,
+                usage_cost=usage_cost,
+                conversation_cost=conversation_cost,
+                budget_cost=budget_cost,
+            )
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_0211_cost_precision_refuses_each_lossy_column_atomically() -> None:
+    lossy_cost = Decimal("0.1234567891234567890123456789")
+    async with _disposable_migration_database() as database_url:
+        await _upgrade(database_url, "0211_exact_provider_cost_precision")
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            _insert_cost_rows(
+                connection,
+                usage_cost=Decimal("0"),
+                conversation_cost=Decimal("0"),
+                budget_cost=Decimal("0"),
+            )
+        engine.dispose()
+
+        async def assert_downgrade_refused(table_name: str, column_name: str, cost: Decimal) -> None:
+            engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+            with engine.begin() as connection:
+                _set_cost_value(connection, table_name, column_name, cost)
+            engine.dispose()
+
+            returncode, output = await _run_alembic(database_url, "downgrade", _REVISION_BELOW_COST_PRECISION)
+            assert returncode != 0
+            assert f"{table_name}.{column_name}" in output
+
+            engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+            with engine.begin() as connection:
+                assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                    "0211_exact_provider_cost_precision"
+                )
+                assert all(
+                    column_type.precision is None and column_type.scale is None
+                    for column_type in _reflected_cost_types(connection).values()
+                )
+                assert connection.scalar(sa.text(f"SELECT {column_name} FROM {table_name}")) == cost
+                _set_cost_value(connection, table_name, column_name, Decimal("0"))
+            engine.dispose()
+
+        for table_name, column_names in _COST_COLUMNS.items():
+            for column_name in column_names:
+                await assert_downgrade_refused(table_name, column_name, lossy_cost)
+
+        await assert_downgrade_refused(
+            "llm_usage_events",
+            "input_cost_usd",
+            Decimal("1000000.00000000"),
+        )
+        await assert_downgrade_refused(
+            "conversations",
+            "total_cost_usd",
+            Decimal("1000000000000.00000000"),
+        )
 
 
 def test_migration_rejects_malformed_legacy_retry_count(monkeypatch: pytest.MonkeyPatch) -> None:

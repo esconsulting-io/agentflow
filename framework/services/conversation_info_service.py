@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import sqlalchemy as sa
 
+from framework.billing.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION
 from framework.database.connection import get_database
 from framework.database.migration_models import visible_root_message_sql
 
@@ -30,19 +31,40 @@ async def get_conversation_info(conversation_id: str) -> ConversationInfo | None
         SELECT
             conversation.id AS conversation_id,
             conversation.owner_user_id,
-            conversation.total_cost_usd + COALESCE((
+            COALESCE((
+                SELECT SUM(landed.total_cost_usd)
+                FROM llm_usage_events landed
+                WHERE landed.conversation_id = conversation.id
+                  AND landed.accounting_contract_version = :accounting_contract_version
+            ), 0) + COALESCE((
                 SELECT SUM(pending.usage_total_cost_usd)
-                FROM persistence_outbox pending
-                WHERE pending.handler = 'record_llm_usage'
-                  AND pending.usage_event_key IS NOT NULL
-                  AND pending.usage_total_cost_usd IS NOT NULL
-                  AND pending.payload ->> 'conversation_id' = conversation.id
+                FROM (
+                    SELECT DISTINCT ON (queued.usage_event_key)
+                        queued.usage_event_key,
+                        queued.usage_tenant_name,
+                        queued.usage_total_cost_usd
+                    FROM persistence_outbox queued
+                    WHERE queued.handler = 'record_llm_usage'
+                      AND queued.usage_event_key IS NOT NULL
+                      AND queued.usage_total_cost_usd IS NOT NULL
+                      AND queued.payload ->> 'conversation_id' = conversation.id
+                      AND queued.payload ->> 'accounting_contract_version'
+                          = CAST(:accounting_contract_version AS text)
+                    ORDER BY queued.usage_event_key, queued.created_at, queued.id
+                ) pending
+                WHERE pending.usage_total_cost_usd IS NOT NULL
                   AND NOT EXISTS (
                       SELECT 1
                       FROM llm_usage_events landed
                       WHERE landed.tenant_name = pending.usage_tenant_name
                         AND landed.usage_event_key = pending.usage_event_key
                   )
+            ), 0) + COALESCE((
+                SELECT SUM(adjustment.amount_usd)
+                FROM llm_usage_adjustments adjustment
+                JOIN llm_usage_events landed ON landed.id = adjustment.usage_event_id
+                WHERE landed.conversation_id = conversation.id
+                  AND landed.accounting_contract_version = :accounting_contract_version
             ), 0) AS total_cost_usd,
             part_counts.message_count,
             part_counts.tool_call_count,
@@ -73,7 +95,19 @@ async def get_conversation_info(conversation_id: str) -> ConversationInfo | None
     )
     db = await get_database()
     async with db.async_session_factory() as session:
-        row = (await session.execute(statement, {"conversation_id": conversation_id})).mappings().one_or_none()
+        row = (
+            (
+                await session.execute(
+                    statement,
+                    {
+                        "conversation_id": conversation_id,
+                        "accounting_contract_version": CURRENT_ACCOUNTING_CONTRACT_VERSION,
+                    },
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
     if row is None:
         return None
     return ConversationInfo(

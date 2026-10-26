@@ -16,9 +16,10 @@ from pydantic import Field
 
 from framework import tool
 from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
-from framework.context.tool_context import get_agent_id, get_artifacts
+from framework.context.tool_context import get_agent_id, get_artifacts, get_auth_principal
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 
 MAX_ARTIFACT_TYPE_CHARS = 64
 ARTIFACT_TYPE_PATTERN = r"^[a-z0-9_]+$"
@@ -69,7 +70,17 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
 
     db = await get_database()
     spec = next(
-        (a for a in await list_artifacts(db=db, agent_id=agent_id, scope=get_artifacts()) if a.name == artifact_type),
+        (
+            artifact
+            for artifact in await list_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
+            if artifact.name == artifact_type
+            and runtime_resource_is_enabled(
+                get_auth_principal(),
+                resource_type="artifact_type",
+                resource_name=artifact.name,
+                resource_id=str(artifact.id),
+            )
+        ),
         None,
     )
     if spec is None:

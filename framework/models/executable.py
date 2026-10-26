@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from enum import Enum
 import os
 import sys
@@ -19,6 +20,8 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
+from framework.billing.execution_charges import canonical_decimal
+from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
@@ -221,9 +224,12 @@ class ExecutionContext:
     bearer_token: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
+    budget_context: BudgetContext | None = None
     assistant_message_state_part_id: str | None = None
     assistant_message_state: str | None = None
     persist_trace_phases: bool = False
+    trace_phase_persistence_tasks: list[asyncio.Task[Any]] = field(default_factory=list, repr=False)
+    trace_phase_persistence_call_ids: set[str] = field(default_factory=set, repr=False)
     # ``time.perf_counter()`` stamped when the HTTP request was received, so the
     # run can measure user-perceived TTFT across the whole request rather than
     # only the provider stream window. Set on request-backed root runs; ``None``
@@ -241,7 +247,7 @@ class ExecutionContext:
         total_tokens: int
         input_tokens: int
         output_tokens: int
-        total_cost: float
+        total_cost: Decimal
         llm_calls: int
         models_used: set[str]
         context_window_size: int | None
@@ -252,7 +258,7 @@ class ExecutionContext:
             "total_tokens": 0,
             "input_tokens": 0,
             "output_tokens": 0,
-            "total_cost": 0.0,
+            "total_cost": Decimal(0),
             "llm_calls": 0,
             "models_used": set(),
             "context_window_size": None,
@@ -301,7 +307,7 @@ class ExecutionContext:
         self,
         input_tokens: int,
         output_tokens: int,
-        cost: float,
+        cost: Decimal | int | float,
         model: str,
         context_window_size: int | None = None,
         context_usage_percentage: float | None = None,
@@ -310,7 +316,7 @@ class ExecutionContext:
         self.metrics_collector["input_tokens"] += input_tokens
         self.metrics_collector["output_tokens"] += output_tokens
         self.metrics_collector["total_tokens"] += input_tokens + output_tokens
-        self.metrics_collector["total_cost"] += cost
+        self.metrics_collector["total_cost"] += cost if isinstance(cost, Decimal) else Decimal(str(cost))
         self.metrics_collector["llm_calls"] += 1
         self.metrics_collector["models_used"].add(model)
         if context_window_size is not None:
@@ -349,7 +355,7 @@ class ExecutionMetrics:
     total_tokens: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    total_cost: float = 0.0
+    total_cost: Decimal = field(default_factory=lambda: Decimal(0))
     llm_calls: int = 0
     models_used: list[str] | None = None
     context_window_size: int | None = None
@@ -358,6 +364,8 @@ class ExecutionMetrics:
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self):
+        if not isinstance(self.total_cost, Decimal):
+            self.total_cost = Decimal(str(self.total_cost))
         if self.models_used is None:
             self.models_used = []
         if self.custom_metrics is None:
@@ -376,7 +384,13 @@ class ExecutionMetrics:
             "total_tokens": self.total_tokens,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
-            "total_cost": self.total_cost,
+            # The SPA reads total_cost as a number (ExecutionMetricFromDB, and
+            # useUnifiedStream assigns it straight to metadata.cost, which every
+            # reader takes through `typeof value === 'number'`). Keep the legacy
+            # field numeric and carry the exact value in the `*_exact` companion,
+            # the same split app/endpoints/decimal_response.py makes.
+            "total_cost": float(self.total_cost),
+            "total_cost_exact": canonical_decimal(self.total_cost),
             "llm_calls": self.llm_calls,
             "models_used": self.models_used,
             "context_window_size": self.context_window_size,
@@ -495,6 +509,7 @@ class Event:
         root_call_id: str | None = None,
         metadata: EventMetadata | None = None,
         seq: int | None = None,
+        details: dict[str, Any] | None = None,
     ) -> "Event":
         """Create an error event."""
         return cls(
@@ -502,7 +517,11 @@ class Event:
             call_id,
             parent_call_id,
             root_call_id,
-            {"error_message": error_message, "error_type": error_type},
+            {
+                "error_message": error_message,
+                "error_type": error_type,
+                **({"details": details} if details else {}),
+            },
             (metadata or EventMetadata(content_type="json")).with_content_type("json"),
             seq=seq,
         )
@@ -563,6 +582,15 @@ class Executable(ABC):
             return class_role
         raise NotImplementedError(f"{self.__class__.__name__} must define a 'role' property or '_role' class attribute")
 
+    def _resolve_display_name(self, label: str | None) -> str:
+        if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
+            # The agents package imports Executable, so load its resolver only
+            # after module initialization to avoid an import cycle.
+            from framework.agents.display_name import resolve_tool_display_name
+
+            return resolve_tool_display_name(name=self.name, decorator_label=label)
+        return label or self.name
+
     def get_display_metadata(self) -> dict[str, Any]:
         """Return display metadata for timeline/event rendering.
 
@@ -570,19 +598,14 @@ class Executable(ABC):
         cannot mutate shared state across concurrent tool executions.
         """
         if not hasattr(self, "_display_metadata_cache"):
-            name = self.name
             self._display_metadata_cache = {
                 "icon": self.icon,
                 "icon_color": getattr(self, "icon_color", None),
                 "animation_type": getattr(self, "animation_type", None),
                 "content_type": getattr(self, "inferred_content_type", None),
-                # ``display_name`` here is the runtime, internal-cache value
-                # consumed by event metadata builders. Tenant-override
-                # resolution happens at the response boundary (HTTP/SSE)
-                # not at executable-init time — events stamped here may
-                # outlive a tenant rename, so we keep the decorator value
-                # only and let the response layer override.
-                "display_name": self.label or name,
+                # Tool labels have no tenant override. Agent labels remain
+                # unresolved here so the response boundary can apply overrides.
+                "display_name": self._resolve_display_name(self.label),
                 "description": self.description,
                 "source_type": getattr(self, "source_type", None),
                 "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
@@ -614,6 +637,12 @@ class Executable(ABC):
                 "executable_name": self.name,
             }
         )
+        if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
+            return replace(
+                base,
+                additional_data=additional_data,
+                display_name=self._resolve_display_name(base.display_name or self.label),
+            )
         return replace(base, additional_data=additional_data)
 
     def _event_with_contract_metadata(self, event: Event) -> Event:
@@ -675,6 +704,11 @@ class Executable(ABC):
         request_started_at = kwargs.pop("request_started_at", None)
         if request_started_at is not None and type(request_started_at) is not float:
             raise ValueError("request_started_at must be a float perf_counter stamp or None")
+        execution_started_at = kwargs.pop("execution_started_at", None)
+        if execution_started_at is not None and not isinstance(execution_started_at, datetime):
+            raise ValueError("execution_started_at must be a datetime or None")
+        if execution_started_at is not None and execution_started_at.tzinfo is None:
+            raise ValueError("execution_started_at must be timezone-aware")
 
         # If external cancellation token provided, use it; otherwise register our own
         if cancellation_token is not None:
@@ -694,7 +728,7 @@ class Executable(ABC):
                 icon=self.icon,
                 # ``label`` is the decorator-time default; the response/SSE
                 # boundary may further refine via the tenant override map.
-                display_name=self.label or self.name,
+                display_name=self._resolve_display_name(self.label),
                 description=self.description,
             ),
             conversation_id=conversation_id,
@@ -718,23 +752,74 @@ class Executable(ABC):
         ):
             context.metadata = context.metadata.with_content_type("markdown")
         context.metadata = self._metadata_with_contract_fields(context.metadata)
+        from framework.agents.trace_phases import queue_trace_phase_persistence
+
+        execution_setup_phase = None
+        execution_start_event = None
+        if verbose or parent_call_id is None:
+            # Create the lifecycle event before the first yield. A caller can
+            # take an observable amount of time to request the next event from
+            # this generator, and nested setup owns that interval too.
+            execution_start_event = Event.start(
+                call_id=call_id,
+                name=self.name,
+                role=self.role,
+                input=input,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            )
+
+        if parent_call_id is not None and (
+            self.role == ExecutionType.SUB_AGENT or (self.role == ExecutionType.TOOL and context.persist_trace_phases)
+        ):
+            from framework.agents.trace_phases import TracePhase
+
+            execution_setup_phase = TracePhase.start(context, "prepare_execution", "Prepare execution")
+            if execution_started_at is not None:
+                execution_setup_phase = replace(
+                    execution_setup_phase,
+                    started_at=execution_started_at,
+                )
+            elif execution_start_event is not None:
+                execution_setup_phase = replace(
+                    execution_setup_phase,
+                    started_at=execution_start_event.timestamp,
+                )
+
+        def close_execution_setup_phase(
+            *,
+            success: bool = True,
+            error_type: str | None = None,
+            error_message: str | None = None,
+        ) -> Event | None:
+            nonlocal execution_setup_phase
+            if execution_setup_phase is None:
+                return None
+            phase = execution_setup_phase
+            execution_setup_phase = None
+            end_event = phase.end_event(
+                context,
+                success=success,
+                error_type=error_type,
+                error_message=error_message,
+            )
+            queue_trace_phase_persistence(context, end_event)
+            return end_event
 
         try:
             # Emit START for the root execution regardless of verbose so clients can
             # reliably bind stream lifecycle to a call_id. Nested START events remain
             # gated by verbose to avoid exposing tool/sub-agent containers when verbose=False.
-            if verbose or parent_call_id is None:
-                yield Event.start(
-                    call_id=call_id,
-                    name=self.name,
-                    role=self.role,
-                    input=input,
-                    parent_call_id=parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=context.next_seq(),
-                )
-        except BaseException:
+            if execution_start_event is not None:
+                yield execution_start_event
+        except BaseException as exc:
+            close_execution_setup_phase(
+                success=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             if owns_registration:
                 await deregister_call(call_id)
             raise
@@ -761,6 +846,7 @@ class Executable(ABC):
         from framework.observability.llmobs import (
             annotate_llmobs_span,
             build_llmobs_context_tags,
+            mark_llmobs_span_error,
             sanitize_llmobs_value,
             start_llmobs_span,
         )
@@ -806,10 +892,48 @@ class Executable(ABC):
                     input_data=sanitize_llmobs_value(input),
                     tags=span_tags,
                 )
-        except BaseException:
+        except BaseException as exc:
+            close_execution_setup_phase(
+                success=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                mark_llmobs_span_error(
+                    span=llmobs_handle.span if llmobs_handle is not None else None,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+            if llmobs_handle is not None:
+                llmobs_handle.close()
             if _obs_span_cm is not None and not _obs_span_closed:
                 with contextlib.suppress(Exception):
                     _obs_span_cm.__exit__(*sys.exc_info())
+            if owns_registration:
+                await deregister_call(call_id)
+            raise
+
+        try:
+            if execution_setup_phase is not None:
+                yield execution_setup_phase.start_event()
+        except BaseException as exc:
+            close_execution_setup_phase(
+                success=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                mark_llmobs_span_error(
+                    span=llmobs_handle.span if llmobs_handle is not None else None,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+            if llmobs_handle is not None:
+                llmobs_handle.close()
+            if _obs_span_cm is not None and not _obs_span_closed:
+                with contextlib.suppress(Exception):
+                    _obs_span_cm.__exit__(type(exc), exc, exc.__traceback__)
+                _obs_span_closed = True
             if owns_registration:
                 await deregister_call(call_id)
             raise
@@ -829,6 +953,9 @@ class Executable(ABC):
             # nondeterministically.
             async with contextlib.aclosing(self._do(input, context, **kwargs)) as _do_stream:
                 async for event in _do_stream:
+                    setup_end_event = close_execution_setup_phase()
+                    if setup_end_event is not None:
+                        yield setup_end_event
                     is_nested_call = event.call_id != call_id
                     is_this_call = not is_nested_call
 
@@ -859,6 +986,13 @@ class Executable(ABC):
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
                     is_trace_phase_event = event_additional_data.get("trace_phase") is True
+
+                    if (
+                        is_trace_phase_event
+                        and event.type == EventType.END
+                        and event.call_id.startswith(f"{call_id}:phase:")
+                    ):
+                        queue_trace_phase_persistence(context, event)
 
                     # Determine if this event should be yielded to the client
                     should_yield = False
@@ -913,6 +1047,11 @@ class Executable(ABC):
                     )
                     is_reasoning_delta = is_reasoning_content_type(content_type)
                     if is_this_call and event.type == EventType.DELTA and event.content is not None:
+                        if event_additional_data.get("guardrail_block") is True:
+                            full_result.clear()
+                            full_result_segments.clear()
+                            current_result_segment = None
+                            saw_non_string_result_delta = False
                         if is_reasoning_delta:
                             if not is_tool_called_sub_agent:
                                 full_reasoning_result.append(event.content)
@@ -940,6 +1079,10 @@ class Executable(ABC):
                     elif event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) == call_id:
                         current_result_segment = None
 
+                setup_end_event = close_execution_setup_phase()
+                if setup_end_event is not None:
+                    yield setup_end_event
+
             if full_result_segments and not saw_non_string_result_delta:
                 segment_results = [self._aggregate_deltas(segment) for segment in full_result_segments]
                 final_result = segment_results[0] if len(segment_results) == 1 else "\n\n".join(segment_results)
@@ -964,6 +1107,14 @@ class Executable(ABC):
             cancel_outcome = cancelled.terminal_outcome
             terminal_error_type = "OperationCancelled"
             terminal_error_message = "Operation cancelled by user request"
+
+            setup_end_event = close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
+            if setup_end_event is not None:
+                yield setup_end_event
 
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
@@ -1022,6 +1173,13 @@ class Executable(ABC):
             final_result = None
             terminal_error_type = "CancelledError"
             terminal_error_message = "Execution task was cancelled"
+            setup_end_event = close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
+            if setup_end_event is not None:
+                yield setup_end_event
             raise
 
         except GeneratorExit:
@@ -1030,6 +1188,11 @@ class Executable(ABC):
             final_result = None
             terminal_error_type = "GeneratorExit"
             terminal_error_message = "Execution stream was closed before completion"
+            close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
             raise
 
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
@@ -1050,6 +1213,14 @@ class Executable(ABC):
                 terminal_error_message = e.message
             else:
                 terminal_error_message = str(e)
+
+            setup_end_event = close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
+            if setup_end_event is not None:
+                yield setup_end_event
 
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
@@ -1160,6 +1331,13 @@ class Executable(ABC):
             finalization_started_at = datetime.now(timezone.utc)
             finalization_start_seq = context.seq_counter
 
+            trace_phase_tasks = context.trace_phase_persistence_tasks
+            context.trace_phase_persistence_tasks = []
+            if trace_phase_tasks:
+                # Keep writes off the hot path, but finish them before the terminal
+                # event so timeline rehydration sees the complete waterfall.
+                await asyncio.gather(*trace_phase_tasks, return_exceptions=True)
+
             # Only deregister if we registered (not using parent's token)
             if owns_registration:
                 await deregister_call(call_id)
@@ -1192,6 +1370,12 @@ class Executable(ABC):
                         }
                     )
                 )
+                if execution_status == "failed":
+                    mark_llmobs_span_error(
+                        span=llmobs_handle.span,
+                        error_type=terminal_error_type,
+                        error_message=terminal_error_message,
+                    )
                 with contextlib.suppress(Exception):
                     annotate_llmobs_span(
                         span=llmobs_handle.span,
@@ -1204,6 +1388,12 @@ class Executable(ABC):
 
             # Close observability span and emit metrics
             try:
+                if execution_status == "failed":
+                    mark_llmobs_span_error(
+                        span=_obs_span,
+                        error_type=terminal_error_type,
+                        error_message=terminal_error_message,
+                    )
                 _tag_span("success", success)
                 if hasattr(_obs_span, "set_metric"):
                     _obs_span.set_metric("duration_ms", duration * 1000)
@@ -1233,9 +1423,15 @@ class Executable(ABC):
                 pass
 
             # Failed/cancelled root agent runs: clear stale response chain and persist terminal metrics.
-            if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
+            if (
+                not success
+                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+                and parent_call_id is None
+                and context.conversation_id
+            ):
                 context.custom_metrics.pop("last_response_id", None)
                 context.custom_metrics.pop("last_response_provider", None)
+                context.custom_metrics.pop("last_response_model", None)
                 try:
                     from framework.services.conversation_service import ConversationService
 
@@ -1365,11 +1561,15 @@ class Executable(ABC):
         if success or terminal_outcome is not None:
             if (
                 success
-                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
                 and finalization_started_at is not None
                 and finalization_completed_at is not None
+                and (self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) or context.persist_trace_phases)
             ):
-                from framework.agents.trace_phases import completed_phase_events, persist_trace_phase_completion
+                from framework.agents.trace_phases import (
+                    TracePhase,
+                    completed_phase_events,
+                    persist_trace_phase_completion,
+                )
 
                 # No ``parent_call_id`` override: this phase measures the ``finally``
                 # block above, which runs after ``aclosing(self._do(...))`` has closed
@@ -1385,8 +1585,33 @@ class Executable(ABC):
                     start_seq=finalization_start_seq,
                     result={"success": success},
                 ):
-                    with contextlib.suppress(Exception):
-                        await persist_trace_phase_completion(context, trace_event)
+                    trace_phase_task = queue_trace_phase_persistence(context, trace_event)
+                    if trace_phase_task is not None:
+                        trace_persistence_phase = TracePhase.start(
+                            context,
+                            "persist_trace_phase",
+                            "Persist trace phase",
+                            input_data={"phase_name": "finalize_execution"},
+                        )
+                        yield trace_persistence_phase.start_event()
+                        persistence_result = await asyncio.gather(trace_phase_task, return_exceptions=True)
+                        persistence_error = persistence_result[0] if persistence_result else None
+                        trace_persistence_end = trace_persistence_phase.end_event(
+                            context,
+                            result={"phase_name": "finalize_execution"},
+                            success=not isinstance(persistence_error, BaseException),
+                            error_type=type(persistence_error).__name__
+                            if isinstance(persistence_error, BaseException)
+                            else None,
+                            error_message=str(persistence_error)
+                            if isinstance(persistence_error, BaseException)
+                            else None,
+                        )
+                        await asyncio.gather(
+                            persist_trace_phase_completion(context, trace_persistence_end),
+                            return_exceptions=True,
+                        )
+                        yield trace_persistence_end
                     yield trace_event
 
             end_metadata = context.metadata
@@ -1428,18 +1653,15 @@ class Executable(ABC):
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for API responses.
 
-        ``display_name`` uses the decorator label as the unresolved
-        default; HTTP layers that have a tenant context should call
-        :func:`framework.agents.display_name.resolve_agent_display_name` /
-        ``resolve_tool_display_name`` instead of this dict to apply
-        tenant overrides and default agent-label suffixing.
+        Tool display names use the shared resolver. Agent labels remain
+        unresolved; HTTP layers apply tenant overrides and agent suffixing.
         """
         # Resolve icon metadata
         icon_metadata = get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))
 
         return {
             "name": self.name,
-            "display_name": self.label or self.name,
+            "display_name": self._resolve_display_name(self.label),
             "description": self.description,
             "icon": icon_metadata.get("icon"),
             "icon_type": icon_metadata.get("type"),

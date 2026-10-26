@@ -28,7 +28,7 @@ from framework.database.connection import set_current_tenant
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
-_ENTRY = (frozenset({("id-report", "report")}), 0.0, "0")
+_ENTRY = (frozenset({("id-report", "report")}), "0")
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +41,7 @@ def _clean_cache():
 
 def _seed(*tenants: str) -> None:
     for tenant in tenants:
-        catalog._agent_artifact_names_cache[(tenant, "agent-1")] = _ENTRY
+        catalog._agent_artifact_names_cache.set((tenant, "agent-1"), _ENTRY)
 
 
 def _cached_tenants() -> set[str]:
@@ -59,6 +59,9 @@ class _NoopRegistry:
 
 
 class _NoopResourceCatalogDb:
+    async def remove_main_agent_authoring_assignments(self) -> None:
+        return None
+
     async def assign_default_resources_if_absent(
         self,
         *,

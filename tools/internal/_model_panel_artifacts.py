@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.artifacts.progress import artifact_result_delta_payload
+from framework.artifacts.progress import ArtifactProgress, artifact_result_delta_payload
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
-from framework.tools.progress import ArtifactProgress
 
 
 def _require_panel_question(question: str, *, tool_name: str) -> str:

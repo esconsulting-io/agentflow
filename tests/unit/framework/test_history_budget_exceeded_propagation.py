@@ -49,6 +49,7 @@ def _make_response_chain_context() -> ExecutionContext:
     )
     context.add_custom_metric("last_response_id", "resp_stale")
     context.add_custom_metric("last_response_provider", "openai")
+    context.add_custom_metric("last_response_model", "openai/gpt-5.4")
     return context
 
 
@@ -240,9 +241,10 @@ async def test_turn_start_eviction_runs_before_memory_manager_token_budgeting(mo
                 "role": MessageRole.TOOL,
                 "name": "heavy_tool",
                 "tool_call_id": "cache_token_budget",
-                "content": "x" * 1500,
+                "content": "x" * 6000,
             },
             {"role": MessageRole.USER, "content": "follow up"},
+            {"role": MessageRole.USER, "content": "second follow up"},
         ]
     )
 
@@ -363,42 +365,30 @@ async def test_stale_response_id_reopen_can_recover_context_window_exceeded(monk
 
 
 @pytest.mark.asyncio
-async def test_context_window_recovery_reopen_can_clear_stale_response_id(monkeypatch):
+async def test_active_openai_chain_context_window_failure_stays_terminal(monkeypatch):
     agent = Agent(name="TestAgent")
     context = _make_response_chain_context()
-    recovered_history = [{"role": "user", "content": "trimmed follow up"}]
     response_metadata_attempts: list[dict[str, object]] = []
     recovery_count = 0
 
     async def _reactive_recovery(_messages, **_kwargs):
         nonlocal recovery_count
         recovery_count += 1
-        return recovered_history
 
     async def _create_response(**kwargs):
         response_metadata = dict(kwargs["response_metadata"])
         response_metadata_attempts.append(response_metadata)
-        if len(response_metadata_attempts) == 1:
-            raise _context_window_error()
-        if len(response_metadata_attempts) == 2:
-            raise _stale_response_id_error()
-        return _text_stream()
+        raise _context_window_error()
 
     monkeypatch.setattr(agent.memory_manager, "reactive_recovery", _reactive_recovery)
     monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
 
-    events = await _drain_agent_chat(agent, context)
+    with pytest.raises(litellm.exceptions.ContextWindowExceededError):
+        await _drain_agent_chat(agent, context)
 
-    assert response_metadata_attempts == [
-        {"previous_response_id": "resp_stale"},
-        {},
-        {},
-    ]
-    assert recovery_count == 1
-    assert context.conversation_history == recovered_history
-    assert "last_response_id" not in context.custom_metrics
-    assert _open_stream_attempts(events) == 3
-    assert any(event.type == EventType.DELTA for event in events)
+    assert response_metadata_attempts == [{"previous_response_id": "resp_stale"}]
+    assert recovery_count == 0
+    assert context.custom_metrics["last_response_id"] == "resp_stale"
 
 
 @pytest.mark.asyncio
@@ -453,23 +443,14 @@ async def test_second_stale_response_id_after_recovery_stays_terminal(monkeypatc
     assert "last_response_id" not in context.custom_metrics
 
 
-@pytest.mark.parametrize(
-    ("failure_sequence", "expected_error"),
-    [
-        (("stale", "cwe", "stale"), InvalidPreviousResponseIdError),
-        (("cwe", "stale", "cwe"), litellm.exceptions.ContextWindowExceededError),
-    ],
-)
 @pytest.mark.asyncio
 async def test_mixed_recovery_repeats_stop_after_one_recovery_of_each_kind(
     monkeypatch,
-    failure_sequence,
-    expected_error,
 ):
     agent = Agent(name="TestAgent")
     context = _make_response_chain_context()
     recovered_history = [{"role": "user", "content": "trimmed follow up"}]
-    remaining_failures = list(failure_sequence)
+    remaining_failures = ["stale", "cwe", "stale"]
     response_metadata_attempts: list[dict[str, object]] = []
     recovery_count = 0
 
@@ -490,7 +471,7 @@ async def test_mixed_recovery_repeats_stop_after_one_recovery_of_each_kind(
     monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
 
     events = []
-    with pytest.raises(expected_error):
+    with pytest.raises(InvalidPreviousResponseIdError):
         await _drain_agent_chat(agent, context, events=events)
 
     assert remaining_failures == []

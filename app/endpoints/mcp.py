@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Annotated, Any, Literal
+import secrets
+from typing import Annotated, Any, Literal, cast
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.shared import get_agent_registry
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import MAIN_AGENT_NAME, settings
+from config.settings import local_development_features_enabled, settings
+from framework.database.connection import get_database, tenant_context
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.catalog import (
     McpCatalogManifest,
@@ -32,9 +39,10 @@ from framework.mcp.models import (
     CatalogStatus,
     CredentialScope,
     CredentialScopePolicy,
-    McpCredentialStatus,
     McpServerRecord,
     McpServerStatus,
+    McpServerSummaryRecord,
+    build_agentflow_tool_name,
     index_imported_mcp_tools,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
@@ -47,9 +55,14 @@ from framework.mcp.models import (
 )
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
-    complete_authorization,
+    exchange_authorization_pending_completion,
+    get_oauth_flow_status,
+    get_oauth_launch_url,
+    mark_oauth_flow_completed,
+    mark_oauth_flow_failed,
     peek_oauth_state,
     start_authorization,
+    tenant_from_direct_callback_state,
     validate_redirect_uri,
 )
 from framework.mcp.service import McpService, McpServiceError
@@ -75,6 +88,9 @@ class McpServerCreateRequest(BaseModel):
     description: str | None = None
     icon: str | None = None
     endpoint_url: str
+    # Optional for compatibility with clients released before the server-owned
+    # auth contract. New clients should always send this field.
+    auth_type: AuthType | None = None
     allowed_credential_scopes: list[CredentialScope] = Field(default_factory=lambda: ["tenant"])
     default_credential_scope: CredentialScope = "tenant"
     tenant_context_header: str | None = None
@@ -126,6 +142,7 @@ class McpServerUpdateRequest(BaseModel):
     description: str | None = None
     icon: str | None = None
     endpoint_url: str | None = None
+    auth_type: AuthType | None = None
     allowed_credential_scopes: list[CredentialScope] | None = None
     default_credential_scope: CredentialScope | None = None
     tenant_context_header: str | None = None
@@ -170,7 +187,7 @@ class McpCredentialSummaryResponse(BaseModel):
     credential_scope: CredentialScope
     user_id: str | None
     auth_type: AuthType
-    status: McpCredentialStatus
+    status: Literal["active", "disabled", "needs_reauth"]
     background_safe: bool
     refreshable: bool
 
@@ -183,6 +200,7 @@ class McpServerResponse(BaseModel):
     icon: str | None
     endpoint_url: str
     status: McpServerStatus
+    auth_type: AuthType
     allowed_credential_scopes: list[CredentialScope]
     default_credential_scope: CredentialScope
     tenant_context_header: str | None
@@ -195,6 +213,16 @@ class McpServerResponse(BaseModel):
     catalog_tool_count: int
     imported_tool_count: int
     credentials: list[McpCredentialSummaryResponse] = Field(default_factory=list)
+
+
+class McpConnectionResponse(BaseModel):
+    id: str
+    display_name: str
+    description: str | None
+    icon: str | None
+    status: McpServerStatus
+    auth_type: AuthType
+    credential: McpCredentialSummaryResponse | None
 
 
 class McpServerDeleteResponse(BaseModel):
@@ -234,7 +262,7 @@ class McpCredentialResponse(BaseModel):
     credential_scope: CredentialScope
     user_id: str | None
     auth_type: AuthType
-    status: McpCredentialStatus
+    status: Literal["active", "disabled", "needs_reauth"]
     needs_reauth: bool
     background_safe: bool
     refreshable: bool
@@ -254,6 +282,26 @@ class McpOauthStartResponse(BaseModel):
     authorization_url: str
     state: str
     expires_at: datetime
+
+
+class McpOauthDirectStartResponse(BaseModel):
+    authorization_url: str
+    flow_id: str
+    expires_at: datetime
+
+
+class McpOauthDirectStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    launch_id: UUID | None = None
+
+
+class McpOauthLaunchResponse(BaseModel):
+    authorization_url: str
+
+
+class McpOauthFlowStatusResponse(BaseModel):
+    status: Literal["pending", "completed", "failed"]
 
 
 class McpOauthExchangeRequest(BaseModel):
@@ -377,7 +425,7 @@ def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> No
         ) from exc
 
 
-async def _invalidate_mcp_provisioning_caches(server_id: str) -> None:
+async def _invalidate_mcp_catalog_caches(server_id: str) -> None:
     tool_registry.invalidate_tenant_state()
     try:
         await get_agent_registry().invalidate_cache()
@@ -389,7 +437,7 @@ async def _invalidate_mcp_provisioning_caches(server_id: str) -> None:
         )
 
 
-async def _provision_mcp_discovery_to_main_agent(
+async def _import_mcp_discovery(
     *,
     server: McpServerRecord,
     discovery: McpDiscoveryResult,
@@ -397,17 +445,16 @@ async def _provision_mcp_discovery_to_main_agent(
     actor_user_id: str,
 ) -> list[str]:
     credential_scope_policy = "tenant_required" if credential_scope == "tenant" else "user_required"
-    provisioned = await McpService.provision_catalog_tools_to_agent(
+    provisioned = await McpService.import_catalog_tools(
         server=server,
         discovery=discovery,
         created_by_user_id=actor_user_id,
         credential_scope_policy=credential_scope_policy,
-        agent_name=MAIN_AGENT_NAME,
     )
     if provisioned:
-        await _invalidate_mcp_provisioning_caches(server.id)
+        await _invalidate_mcp_catalog_caches(server.id)
         logger.info(
-            f"Auto-provisioned {len(provisioned)} MCP tool(s) from server {server.name!r} to {MAIN_AGENT_NAME}",
+            f"Imported {len(provisioned)} MCP tool(s) from server {server.name!r} into the catalog",
             event="mcp.auto_provision",
             data={"server_id": server.id, "tool_count": len(provisioned)},
         )
@@ -470,7 +517,7 @@ def _stored_catalog_discovery(server: McpServerRecord) -> McpDiscoveryResult | N
     )
 
 
-async def _auto_provision_existing_mcp_catalog_after_server_save(
+async def _import_existing_mcp_catalog_after_server_save(
     *,
     server: McpServerRecord,
     current_user: AuthenticatedPrincipal,
@@ -497,7 +544,7 @@ async def _auto_provision_existing_mcp_catalog_after_server_save(
         )
         if credential is None or credential.status != "active":
             return []
-        return await _provision_mcp_discovery_to_main_agent(
+        return await _import_mcp_discovery(
             server=server,
             discovery=discovery,
             credential_scope=credential_scope,
@@ -512,23 +559,25 @@ async def _auto_provision_existing_mcp_catalog_after_server_save(
         return []
 
 
-async def _auto_provision_mcp_after_credential_change(
+async def _refresh_mcp_catalog_after_credential_change(
     *,
     server_id: str,
     credential: McpCredentialRecord,
     tenant_id: str | None,
     actor_user_id: str,
 ) -> None:
-    """Discover the catalog and provision its tools to MainAgent the moment a credential
-    becomes usable, so a connected MCP server's tools are immediately callable without a
-    manual import/enable/assign pass.
+    """Refresh MCP visibility after a credential becomes usable.
+
+    User OAuth grants add neutral definitions and replace only that user's observed
+    access projection. Tenant-owned credentials may perform authoritative shared
+    catalog reconciliation and import new catalog tools without agent assignment.
 
     Post-commit best-effort: the credential write already committed, so every failure here
     is swallowed and logged rather than turned into a 5xx. ``CancelledError`` (a
     ``BaseException``) still propagates so request cancellation is honored. A 401 flips an
     oauth credential to ``needs_reauth`` to mirror the manual discovery path. Only brand-new
     catalog tools are provisioned, so admin enable/assign overrides on already-imported
-    tools survive a reconnect.
+    tools survive a tenant credential change.
     """
     if credential.status != "active":
         return
@@ -543,8 +592,24 @@ async def _auto_provision_mcp_after_credential_change(
             tenant_id=tenant_id,
             tenant_context_header=server.tenant_context_header,
         )
+        if credential.auth_type == "oauth" and credential.user_id is not None:
+            if credential.oauth_grant_id is None:
+                raise McpServiceError("OAuth credential is missing its grant identity")
+            discovery = await McpService.discover_user_tools(
+                server.id,
+                user_id=credential.user_id,
+                credential_grant_id=credential.oauth_grant_id,
+                headers=headers,
+            )
+            await _import_mcp_discovery(
+                server=server,
+                discovery=discovery,
+                credential_scope="user",
+                actor_user_id=actor_user_id,
+            )
+            return
         discovery = await McpService.discover_server(server.id, headers=headers)
-        await _provision_mcp_discovery_to_main_agent(
+        await _import_mcp_discovery(
             server=server,
             discovery=discovery,
             credential_scope=credential.credential_scope,
@@ -566,13 +631,88 @@ async def _auto_provision_mcp_after_credential_change(
         )
 
 
+async def _complete_user_oauth_projection(
+    *,
+    state: str,
+    server: McpServerRecord,
+    credential: McpCredentialRecord,
+    user_id: str,
+    headers: dict[str, str],
+) -> tuple[McpCredentialRecord, McpDiscoveryResult]:
+    """Store neutral catalog metadata and one grant's access projection atomically."""
+    if credential.oauth_grant_id is None:
+        raise McpServiceError("OAuth credential is missing its grant identity")
+    discovery = await McpService.discover_url(server.endpoint_url, headers=headers)
+    async with (await get_database()).async_session_factory() as raw_session:
+        db_session = cast(AsyncSession, raw_session)
+        await McpService.merge_user_discovery_into_catalog(
+            server.id,
+            discovery=discovery,
+            session=db_session,
+        )
+        await McpService.replace_user_tool_access(
+            server_id=server.id,
+            user_id=user_id,
+            credential_grant_id=credential.oauth_grant_id,
+            discovery=discovery,
+            session=db_session,
+        )
+        activated_credential = await McpService.activate_oauth_grant(
+            server_id=server.id,
+            credential_id=credential.id,
+            oauth_grant_id=credential.oauth_grant_id,
+            session=db_session,
+        )
+        await mark_oauth_flow_completed(state=state, session=db_session)
+        await db_session.commit()
+    return activated_credential, discovery
+
+
+async def _import_user_mcp_tools_best_effort(
+    *,
+    server: McpServerRecord,
+    discovery: McpDiscoveryResult,
+    user_id: str,
+) -> None:
+    """Register neutral MCP definitions without turning them into tenant access."""
+    try:
+        await _import_mcp_discovery(
+            server=server,
+            discovery=discovery,
+            credential_scope="user",
+            actor_user_id=user_id,
+        )
+    except Exception:  # noqa: BLE001 - OAuth grant and projection are already committed
+        logger.exception("MCP OAuth completed but user-scoped tool definitions could not be provisioned")
+
+
+async def _disable_failed_user_oauth_grant(*, server: McpServerRecord, credential: McpCredentialRecord) -> None:
+    """Best-effort fail closed without disabling a newer concurrent reconnect."""
+    if credential.oauth_grant_id is None:
+        return
+    try:
+        await McpService.set_oauth_grant_needs_reauth(
+            server_id=server.id,
+            credential_id=credential.id,
+            oauth_grant_id=credential.oauth_grant_id,
+        )
+    except Exception:  # noqa: BLE001 - preserve the original callback/exchange failure
+        logger.exception("Failed to disable unusable MCP OAuth grant")
+
+
 async def _flag_credential_needs_reauth_best_effort(
     *,
     server_id: str,
     credential: McpCredentialRecord,
 ) -> None:
     try:
-        await McpService.set_credential_needs_reauth(server_id=server_id, credential_id=credential.id)
+        if credential.oauth_grant_id is None:
+            raise McpServiceError("OAuth credential is missing its grant identity")
+        await McpService.set_oauth_grant_needs_reauth(
+            server_id=server_id,
+            credential_id=credential.id,
+            oauth_grant_id=credential.oauth_grant_id,
+        )
     except Exception as exc:  # noqa: BLE001 - reauth flagging is itself best-effort
         logger.warning(
             f"Failed to flag MCP credential needs_reauth during best-effort provisioning: {redact_text(str(exc))}",
@@ -586,6 +726,10 @@ async def _flag_credential_needs_reauth_best_effort(
 
 
 def _catalog_tool_count(server: McpServerRecord) -> int:
+    if isinstance(server, McpServerSummaryRecord):
+        if server.catalog_tool_count is None:
+            raise ValueError("MCP catalog count was not projected for this response")
+        return server.catalog_tool_count
     catalog = server.last_catalog
     if not isinstance(catalog, dict):
         return 0
@@ -637,7 +781,7 @@ def _credential_summary_response(
         credential_scope=credential.credential_scope,
         user_id=credential.user_id,
         auth_type=credential.auth_type,
-        status=credential.status,
+        status="disabled" if credential.status == "pending_projection" else credential.status,
         background_safe=credential.background_safe,
         refreshable=credential.refreshable,
     )
@@ -650,7 +794,7 @@ def _credential_response(credential: McpCredentialRecord) -> McpCredentialRespon
         credential_scope=credential.credential_scope,
         user_id=credential.user_id,
         auth_type=credential.auth_type,
-        status=credential.status,
+        status="disabled" if credential.status == "pending_projection" else credential.status,
         needs_reauth=credential.status == "needs_reauth",
         background_safe=credential.background_safe,
         refreshable=credential.refreshable,
@@ -682,6 +826,7 @@ def _server_response(
         icon=server.icon,
         endpoint_url=server.endpoint_url,
         status=server.status,
+        auth_type=server.auth_type,
         allowed_credential_scopes=list(server.allowed_credential_scopes),
         default_credential_scope=server.default_credential_scope,
         tenant_context_header=server.tenant_context_header,
@@ -719,13 +864,20 @@ async def _server_response_with_lookups(
     )
 
 
-async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryResponse:
-    imported_tools = await McpService.list_imported_tools(server_id)
+async def _discovery_response(discovery, *, server: McpServerRecord) -> McpDiscoveryResponse:
+    imported_tools = await McpService.list_imported_tools(server.id)
     imported_by_remote_name = index_imported_mcp_tools(imported_tools)
     tool_responses: list[McpDiscoveredToolResponse] = []
     for tool in discovery.tools:
         imported = imported_by_remote_name.get(tool.remote_tool_name)
         imported_tool = imported.tool if imported else None
+        agentflow_tool_name = (
+            imported_tool.name
+            if imported_tool is not None
+            else build_agentflow_tool_name(server_name=server.name, remote_tool_name=tool.remote_tool_name)
+        )
+        if not is_tool_exposed_in_catalog(agentflow_tool_name):
+            continue
         tool_responses.append(
             McpDiscoveredToolResponse(
                 remote_tool_name=tool.remote_tool_name,
@@ -803,6 +955,7 @@ async def install_mcp_catalog_item(
                 description=manifest.description,
                 icon=manifest.icon,
                 endpoint_url=manifest.endpoint_url,
+                auth_type=manifest.auth_type,
                 allowed_credential_scopes=manifest.allowed_credential_scopes,
                 default_credential_scope=default_scope,
                 tenant_context_header=manifest.tenant_context_header,
@@ -814,6 +967,7 @@ async def install_mcp_catalog_item(
                 description=manifest.description,
                 icon=manifest.icon,
                 endpoint_url=manifest.endpoint_url,
+                auth_type=manifest.auth_type,
                 allowed_credential_scopes=manifest.allowed_credential_scopes,
                 default_credential_scope=default_scope,
                 tenant_context_header=manifest.tenant_context_header,
@@ -830,7 +984,7 @@ async def install_mcp_catalog_item(
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    provisioned = await _auto_provision_existing_mcp_catalog_after_server_save(
+    provisioned = await _import_existing_mcp_catalog_after_server_save(
         server=server,
         current_user=current_user,
     )
@@ -856,6 +1010,30 @@ async def create_mcp_server(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpServerResponse:
     await _require_mcp_admin(current_user)
+    auth_type: AuthType
+    if request.auth_type is not None:
+        auth_type = request.auth_type
+    elif (
+        request.oauth_issuer is not None
+        or request.oauth_client_id is not None
+        or request.oauth_client_secret is not None
+        or request.oauth_scopes is not None
+        or request.allowed_credential_scopes == ["user"]
+        or request.default_credential_scope == "user"
+    ):
+        auth_type = "oauth"
+    else:
+        auth_type = "none"
+    if request.auth_type is None:
+        # Legacy clients could describe tenant+user availability independently
+        # from the credential mechanism. Collapse that ambiguous shape to the
+        # invariant owned by the inferred auth mode instead of rejecting the
+        # create before the client can supply its follow-up credential.
+        allowed_credential_scopes: tuple[CredentialScope, ...] = ("user",) if auth_type == "oauth" else ("tenant",)
+        default_credential_scope: CredentialScope = "user" if auth_type == "oauth" else "tenant"
+    else:
+        allowed_credential_scopes = tuple(request.allowed_credential_scopes)
+        default_credential_scope = request.default_credential_scope
     try:
         server = await McpService.create_server(
             name=request.name,
@@ -863,8 +1041,9 @@ async def create_mcp_server(
             description=request.description,
             icon=request.icon,
             endpoint_url=request.endpoint_url,
-            allowed_credential_scopes=tuple(request.allowed_credential_scopes),
-            default_credential_scope=request.default_credential_scope,
+            auth_type=auth_type,
+            allowed_credential_scopes=allowed_credential_scopes,
+            default_credential_scope=default_credential_scope,
             tenant_context_header=request.tenant_context_header,
             oauth_issuer=request.oauth_issuer,
             oauth_client_id=request.oauth_client_id,
@@ -881,20 +1060,71 @@ async def create_mcp_server(
 @router.get("/servers", response_model=list[McpServerResponse])
 async def list_mcp_servers(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[McpServerResponse]:
     await _require_mcp_admin(current_user)
-    servers = await McpService.list_servers()
-    server_ids = [server.id for server in servers]
-    imported_tool_counts, credential_summaries = await asyncio.gather(
-        McpService.count_imported_tools_by_server(server_ids),
-        McpService.list_visible_credential_summaries_by_server(
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        servers = await McpService.list_server_summaries(session=session)
+        server_ids = [server.id for server in servers]
+        imported_tool_counts = await McpService.count_imported_tools_by_server(server_ids, session=session)
+        credential_summaries = await McpService.list_visible_credential_summaries_by_server(
             server_ids=server_ids,
             user_id=current_user.user_id if current_user.user_id else None,
-        ),
-    )
+            session=session,
+        )
     return [
         _server_response(
             server,
             imported_tool_count=imported_tool_counts[server.id],
             credentials=[_credential_summary_response(summary) for summary in credential_summaries[server.id]],
+        )
+        for server in servers
+    ]
+
+
+@router.get("/connections", response_model=list[McpConnectionResponse])
+async def list_mcp_connections(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> list[McpConnectionResponse]:
+    require_user_principal(
+        current_user,
+        detail="MCP connections require an authenticated user principal",
+    )
+    user_id = current_user.user_id
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        servers = [
+            server
+            for server in await McpService.list_server_summaries(include_catalog_count=False, session=session)
+            if runtime_resource_is_enabled(
+                current_user,
+                resource_type="mcp_server",
+                resource_id=server.id,
+                resource_name=server.name,
+            )
+        ]
+        summaries = await McpService.list_visible_credential_summaries_by_server(
+            server_ids=[server.id for server in servers],
+            user_id=user_id,
+            session=session,
+        )
+    return [
+        McpConnectionResponse(
+            id=server.id,
+            display_name=server.display_name,
+            description=server.description,
+            icon=server.icon,
+            status=server.status,
+            auth_type=server.auth_type,
+            credential=next(
+                (
+                    _credential_summary_response(summary)
+                    for summary in summaries[server.id]
+                    if server.auth_type == "oauth"
+                    and summary.auth_type == "oauth"
+                    and summary.credential_scope == "user"
+                    and summary.user_id == user_id
+                ),
+                None,
+            ),
         )
         for server in servers
     ]
@@ -906,15 +1136,51 @@ async def get_mcp_server(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpServerResponse:
     await _require_mcp_admin(current_user)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        try:
+            servers = await McpService.list_server_summaries(server_id=server_id, session=session)
+            if not servers:
+                raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
+        except HTTPException:
+            raise
+        except (McpServiceError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        server = servers[0]
+        counts = await McpService.count_imported_tools_by_server([server.id], session=session)
+        # Detail keeps the stored credential status, as the per-server lookup it replaced did.
+        summaries = await McpService.list_visible_credential_summaries_by_server(
+            server_ids=[server.id],
+            user_id=current_user.user_id or None,
+            derive_expired_status=False,
+            session=session,
+        )
+    return _server_response(
+        server,
+        imported_tool_count=counts[server.id],
+        credentials=[_credential_summary_response(summary) for summary in summaries[server.id]],
+    )
+
+
+@router.get("/servers/{server_id}/catalog", response_model=McpDiscoveryResponse)
+async def get_mcp_server_catalog(
+    server_id: str = Path(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> McpDiscoveryResponse:
+    """Return the last persisted catalog without contacting the MCP server."""
+    await _require_mcp_admin(current_user)
     try:
         server = await McpService.get_server(server_id)
         if server is None:
             raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
+        discovery = _stored_catalog_discovery(server)
+        if discovery is None:
+            raise HTTPException(status_code=404, detail="MCP server has no discovered catalog")
+        return await _discovery_response(discovery, server=server)
     except HTTPException:
         raise
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return await _server_response_with_lookups(server, current_user)
 
 
 @router.patch("/servers/{server_id}", response_model=McpServerResponse)
@@ -933,7 +1199,7 @@ async def update_mcp_server(
         raise
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    provisioned = await _auto_provision_existing_mcp_catalog_after_server_save(
+    provisioned = await _import_existing_mcp_catalog_after_server_save(
         server=server,
         current_user=current_user,
     )
@@ -989,7 +1255,7 @@ async def upsert_mcp_credential(
         )
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _auto_provision_mcp_after_credential_change(
+    await _refresh_mcp_catalog_after_credential_change(
         server_id=server_id,
         credential=credential,
         tenant_id=current_user.tenant_name,
@@ -1050,7 +1316,18 @@ async def _resolve_oauth_scope_and_user(
     Mirrors the credential POST authz split: tenant scope requires MCP admin;
     user scope requires a user principal bound to the caller's auth0 user id.
     """
-    credential_scope = requested_scope if requested_scope is not None else server.default_credential_scope
+    if server.status != "active" or not runtime_resource_is_enabled(
+        current_user,
+        resource_type="mcp_server",
+        resource_id=server.id,
+        resource_name=server.name,
+    ):
+        raise HTTPException(status_code=403, detail="This MCP connection is unavailable in the current context")
+    if server.auth_type != "oauth":
+        raise HTTPException(status_code=422, detail="This MCP server does not use OAuth")
+    credential_scope: CredentialScope = "user"
+    if requested_scope not in (None, "user"):
+        raise HTTPException(status_code=422, detail="MCP OAuth credentials are always user-owned")
     try:
         validate_credential_scope_allowed(
             credential_scope=credential_scope,
@@ -1058,11 +1335,181 @@ async def _resolve_oauth_scope_and_user(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if credential_scope == "tenant":
-        await _require_mcp_admin(current_user)
-        return credential_scope, None
     require_user_principal(current_user, detail="User MCP OAuth flows require a user principal.")
     return credential_scope, current_user.user_id
+
+
+@router.post("/servers/{server_id}/oauth/flows", response_model=McpOauthDirectStartResponse)
+async def start_direct_mcp_oauth(
+    server_id: str = Path(...),
+    request: McpOauthDirectStartRequest | None = None,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> McpOauthDirectStartResponse:
+    """Start user-owned OAuth with a fixed AgentFlow callback for embedded clients."""
+    server = await McpService.get_server(server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
+    credential_scope, user_id = await _resolve_oauth_scope_and_user(
+        server=server,
+        requested_scope="user",
+        current_user=current_user,
+    )
+    try:
+        redirect_uri = validate_redirect_uri(
+            settings.MCP_OAUTH_PUBLIC_CALLBACK_URL,
+            allowed_origins_raw=settings.MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS,
+        )
+        if not local_development_features_enabled():
+            redirect_uri = validate_https_url(
+                redirect_uri,
+                field_name="MCP_OAUTH_PUBLIC_CALLBACK_URL",
+            )
+    except (McpOauthFlowError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    try:
+        result = await start_authorization(
+            server=server,
+            credential_scope=credential_scope,
+            user_id=user_id,
+            redirect_uri=redirect_uri,
+            direct_callback_tenant=current_user.tenant_name,
+            launch_id=request.launch_id if request is not None else None,
+        )
+    except (McpOauthFlowError, McpServiceError) as exc:
+        raise HTTPException(status_code=422, detail=redact_text(str(exc))) from exc
+    return McpOauthDirectStartResponse(
+        authorization_url=result.authorization_url,
+        flow_id=result.state,
+        expires_at=result.expires_at,
+    )
+
+
+@router.get("/oauth/launches/{launch_id}", response_model=McpOauthLaunchResponse)
+async def get_direct_mcp_oauth_launch(launch_id: UUID) -> McpOauthLaunchResponse:
+    """Return only the provider URL to a popup holding the opaque launch ID."""
+    authorization_url = await get_oauth_launch_url(launch_id=launch_id)
+    if authorization_url is None:
+        raise HTTPException(status_code=404, detail="MCP OAuth launch is not ready or has expired")
+    return McpOauthLaunchResponse(authorization_url=authorization_url)
+
+
+@router.get("/oauth/flows/{flow_id}", response_model=McpOauthFlowStatusResponse)
+async def get_direct_mcp_oauth_status(
+    flow_id: str,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> McpOauthFlowStatusResponse:
+    require_user_principal(current_user, detail="MCP OAuth flow status requires a user principal.")
+    binding = await get_oauth_flow_status(state=flow_id)
+    if binding is None:
+        raise HTTPException(status_code=404, detail="MCP OAuth flow not found or expired")
+    if binding.user_id != current_user.user_id or binding.credential_scope != "user":
+        raise HTTPException(status_code=403, detail="Only the initiating user can view this MCP OAuth flow")
+    return McpOauthFlowStatusResponse(status=binding.flow_status)
+
+
+def _oauth_callback_page(*, successful: bool) -> HTMLResponse:
+    title = "Connection complete" if successful else "Connection failed"
+    message = "This window will close automatically." if successful else "Return to chat and try connecting again."
+    script_nonce = secrets.token_urlsafe(16)
+    close_script = f"<script nonce='{script_nonce}'>window.close()</script>" if successful else ""
+    body = (
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' "
+        "content='width=device-width,initial-scale=1'><title>" + title + "</title></head>"
+        "<body><main><h1>" + title + "</h1><p>" + message + "</p></main>" + close_script + "</body></html>"
+    )
+    content_security_policy = "default-src 'none'; frame-ancestors 'none'"
+    if successful:
+        content_security_policy += f"; script-src 'nonce-{script_nonce}'"
+    return HTMLResponse(
+        body,
+        status_code=200 if successful else 400,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": content_security_policy,
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/oauth/callback", response_class=HTMLResponse, name="complete_direct_mcp_oauth_callback")
+async def complete_direct_mcp_oauth_callback(
+    state: str = Query(...),
+    code: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> HTMLResponse:
+    """Provider callback. The signed one-time state is the sole callback authority."""
+    tenant = tenant_from_direct_callback_state(state)
+    if tenant is None:
+        return _oauth_callback_page(successful=False)
+    async with tenant_context(tenant):
+        binding = await peek_oauth_state(state=state)
+        if binding is None or binding.credential_scope != "user" or binding.user_id is None:
+            return _oauth_callback_page(successful=False)
+        if error is not None or not code:
+            await mark_oauth_flow_failed(
+                state=state,
+                reason="provider_denied" if error else "invalid_callback",
+                only_unconsumed=True,
+            )
+            return _oauth_callback_page(successful=False)
+        server = await McpService.get_server(binding.server_id)
+        if server is None or server.auth_type != "oauth":
+            await mark_oauth_flow_failed(state=state, reason="invalid_callback", only_unconsumed=True)
+            return _oauth_callback_page(successful=False)
+        completed_credential: McpCredentialRecord | None = None
+        try:
+            result = await exchange_authorization_pending_completion(
+                server=server,
+                credential_scope="user",
+                user_id=binding.user_id,
+                code=code,
+                state=state,
+                redirect_uri=binding.redirect_uri,
+                background_safe=False,
+            )
+            completed_credential = result.credential
+            headers = headers_for_credential(
+                result.credential,
+                credential_scope="user",
+                supports_async=False,
+                tenant_id=tenant,
+                tenant_context_header=server.tenant_context_header,
+                allow_pending_projection=True,
+            )
+            _, discovery = await _complete_user_oauth_projection(
+                state=state,
+                server=server,
+                credential=result.credential,
+                user_id=binding.user_id,
+                headers=headers,
+            )
+        except Exception:
+            logger.exception("MCP OAuth callback exchange failed")
+            if completed_credential is not None:
+                await _disable_failed_user_oauth_grant(
+                    server=server,
+                    credential=completed_credential,
+                )
+            try:
+                await mark_oauth_flow_failed(
+                    state=state,
+                    reason="exchange_failed",
+                    only_unconsumed=completed_credential is None,
+                )
+            except Exception:
+                logger.exception("Failed to persist terminal MCP OAuth flow failure")
+            return _oauth_callback_page(successful=False)
+        await _import_user_mcp_tools_best_effort(
+            server=server,
+            discovery=discovery,
+            user_id=binding.user_id,
+        )
+        try:
+            _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth callback")
+        except Exception:
+            logger.exception("MCP OAuth completed but tool registry invalidation failed")
+        return _oauth_callback_page(successful=True)
 
 
 @router.post("/servers/{server_id}/oauth/start", response_model=McpOauthStartResponse)
@@ -1117,17 +1564,16 @@ async def exchange_mcp_oauth(
     binding = await peek_oauth_state(state=request.state)
     if binding is None or binding.server_id != server.id:
         raise HTTPException(status_code=422, detail="Invalid or expired MCP OAuth state")
-    if binding.credential_scope == "tenant":
-        await _require_mcp_admin(current_user)
-        user_id = None
-    else:
-        require_user_principal(current_user, detail="User MCP OAuth flows require a user principal.")
-        user_id = current_user.user_id
-        if binding.user_id != user_id:
-            raise HTTPException(status_code=403, detail="Only the initiating user can complete this MCP OAuth flow")
+    if binding.credential_scope != "user":
+        raise HTTPException(status_code=422, detail="MCP OAuth credentials are always user-owned")
+    require_user_principal(current_user, detail="User MCP OAuth flows require a user principal.")
+    user_id = current_user.user_id
+    if binding.user_id != user_id:
+        raise HTTPException(status_code=403, detail="Only the initiating user can complete this MCP OAuth flow")
     background_safe = bool(request.background_safe) if request.background_safe is not None else False
+    completed_credential: McpCredentialRecord | None = None
     try:
-        result = await complete_authorization(
+        result = await exchange_authorization_pending_completion(
             server=server,
             credential_scope=binding.credential_scope,
             user_id=user_id,
@@ -1136,18 +1582,65 @@ async def exchange_mcp_oauth(
             redirect_uri=request.redirect_uri,
             background_safe=background_safe,
         )
+        completed_credential = result.credential
+        headers = headers_for_credential(
+            result.credential,
+            credential_scope="user",
+            supports_async=False,
+            tenant_id=current_user.tenant_name,
+            tenant_context_header=server.tenant_context_header,
+            allow_pending_projection=True,
+        )
+        active_credential, discovery = await _complete_user_oauth_projection(
+            state=request.state,
+            server=server,
+            credential=result.credential,
+            user_id=user_id,
+            headers=headers,
+        )
     except McpOauthFlowError as exc:
+        if completed_credential is not None:
+            await _disable_failed_user_oauth_grant(server=server, credential=completed_credential)
+            try:
+                await mark_oauth_flow_failed(
+                    state=request.state,
+                    reason="exchange_failed",
+                    only_unconsumed=False,
+                )
+            except Exception:
+                logger.exception("Failed to persist terminal MCP OAuth flow failure")
         raise HTTPException(status_code=422, detail=redact_text(str(exc))) from exc
-    except McpServiceError as exc:
+    except (McpServiceError, McpClientError) as exc:
+        if completed_credential is not None:
+            await _disable_failed_user_oauth_grant(server=server, credential=completed_credential)
+        try:
+            await mark_oauth_flow_failed(
+                state=request.state,
+                reason="exchange_failed",
+                only_unconsumed=completed_credential is None,
+            )
+        except Exception:
+            logger.exception("Failed to persist terminal MCP OAuth flow failure")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth exchange")
-    await _auto_provision_mcp_after_credential_change(
-        server_id=server.id,
-        credential=result.credential,
-        tenant_id=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
+    except Exception:
+        if completed_credential is not None:
+            await _disable_failed_user_oauth_grant(server=server, credential=completed_credential)
+        try:
+            await mark_oauth_flow_failed(
+                state=request.state,
+                reason="exchange_failed",
+                only_unconsumed=completed_credential is None,
+            )
+        except Exception:
+            logger.exception("Failed to persist terminal MCP OAuth flow failure")
+        raise
+    await _import_user_mcp_tools_best_effort(
+        server=server,
+        discovery=discovery,
+        user_id=user_id,
     )
-    return _credential_response(result.credential)
+    _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth exchange")
+    return _credential_response(active_credential)
 
 
 async def _load_credential_for_mutation(
@@ -1196,6 +1689,11 @@ async def rotate_mcp_credential(
         credential_id=credential_id,
         current_user=current_user,
     )
+    if credential.auth_type == "oauth":
+        raise HTTPException(
+            status_code=422,
+            detail="OAuth credentials must be replaced through the MCP OAuth connection flow",
+        )
     try:
         updated = await McpService.update_credential(
             server_id=server_id,
@@ -1212,7 +1710,7 @@ async def rotate_mcp_credential(
         raise
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _auto_provision_mcp_after_credential_change(
+    await _refresh_mcp_catalog_after_credential_change(
         server_id=server_id,
         credential=updated,
         tenant_id=current_user.tenant_name,
@@ -1278,52 +1776,75 @@ async def _discover_mcp_server(
             credential_scope=credential_scope,
             allowed_credential_scopes=server.allowed_credential_scopes,
         )
-        if credential_scope == "user":
-            require_user_principal(current_user, detail="User MCP discovery requires a user principal.")
-        user_id = current_user.user_id if credential_scope == "user" else None
-        credential = await McpService.get_runtime_credential(
-            server_id=server.id,
-            credential_scope=credential_scope,
-            user_id=user_id,
-        )
-        if credential is None:
-            raise McpServiceError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
-        # A grant already flipped to needs_reauth must surface the structured
-        # reauth signal regardless of token expiry, not a generic
-        # credential-inactive error.
-        if credential.auth_type == "oauth" and credential.status == "needs_reauth":
-            raise McpReauthRequiredError(
+        credential: McpCredentialRecord | None = None
+        user_id = None
+        if server.auth_type == "none":
+            # No-auth servers have no credential row, just like runtime calls.
+            headers = {}
+            if server.tenant_context_header:
+                headers[server.tenant_context_header] = current_user.tenant_name
+        else:
+            if credential_scope == "user":
+                require_user_principal(current_user, detail="User MCP discovery requires a user principal.")
+            user_id = current_user.user_id if credential_scope == "user" else None
+            credential = await McpService.get_runtime_credential(
                 server_id=server.id,
-                server_name=server.name,
                 credential_scope=credential_scope,
+                user_id=user_id,
             )
-        # Proactively refresh an expiring oauth credential before connecting, the
-        # same locked refresh the runtime path uses.
-        if credential.auth_type == "oauth" and credential.refreshable and oauth_token_needs_refresh(credential):
-            credential = await refresh_oauth_credential(
-                server=server,
-                credential=credential,
-                reason="discover_pre_call",
+            if credential is None:
+                raise McpServiceError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
+            # A grant already flipped to needs_reauth must surface the structured
+            # reauth signal regardless of token expiry, not a generic
+            # credential-inactive error.
+            if credential.auth_type == "oauth" and credential.status == "needs_reauth":
+                raise McpReauthRequiredError(
+                    server_id=server.id,
+                    server_name=server.name,
+                    credential_scope=credential_scope,
+                )
+            # Proactively refresh an expiring oauth credential before connecting,
+            # using the same locked refresh as the runtime path.
+            if credential.auth_type == "oauth" and oauth_token_needs_refresh(credential):
+                credential = await refresh_oauth_credential(
+                    server=server,
+                    credential=credential,
+                    reason="discover_pre_call",
+                )
+            headers = headers_for_credential(
+                credential,
+                credential_scope=credential_scope,
+                supports_async=False,
+                tenant_id=current_user.tenant_name,
+                tenant_context_header=server.tenant_context_header,
             )
-        headers = headers_for_credential(
-            credential,
-            credential_scope=credential_scope,
-            supports_async=False,
-            tenant_id=current_user.tenant_name,
-            tenant_context_header=server.tenant_context_header,
-        )
         try:
-            discovery = await McpService.discover_server(server.id, headers=headers)
+            if credential is not None and credential.auth_type == "oauth" and user_id is not None:
+                if credential.oauth_grant_id is None:
+                    raise McpServiceError("OAuth credential is missing its grant identity")
+                discovery = await McpService.discover_server_for_user(
+                    server.id,
+                    user_id=user_id,
+                    credential_grant_id=credential.oauth_grant_id,
+                    headers=headers,
+                )
+            else:
+                discovery = await McpService.discover_server(server.id, headers=headers)
         except McpClientError as exc:
             # A 401 with an oauth credential means a dead token: flip it to
             # needs_reauth and surface the structured reauth signal (409). A 403
             # is a permission decision, not a dead token, so it falls through to
             # the generic redacted 422 below.
-            if credential.auth_type == "oauth" and exc.status_code == 401:
-                await McpService.set_credential_needs_reauth(
+            if credential is not None and credential.auth_type == "oauth" and exc.status_code == 401:
+                if credential.oauth_grant_id is None:
+                    raise McpServiceError("OAuth credential is missing its grant identity") from exc
+                marked = await McpService.set_oauth_grant_needs_reauth(
                     server_id=server.id,
                     credential_id=credential.id,
+                    oauth_grant_id=credential.oauth_grant_id,
                 )
+                if not marked:
+                    raise
                 raise McpReauthRequiredError(
                     server_id=server.id,
                     server_name=server.name,
@@ -1339,15 +1860,15 @@ async def _discover_mcp_server(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    provisioned = await _provision_mcp_discovery_to_main_agent(
+    provisioned = await _import_mcp_discovery(
         server=server,
         discovery=discovery,
         credential_scope=credential_scope,
         actor_user_id=current_user.user_id,
     )
     if not provisioned:
-        _invalidate_tool_registry_after_committed_mcp_mutation("mcp discovery")
-    return await _discovery_response(discovery, server_id=server.id)
+        await _invalidate_mcp_catalog_caches(server.id)
+    return await _discovery_response(discovery, server=server)
 
 
 @router.post("/servers/{server_id}/tools/import", response_model=McpToolImportResponse)

@@ -18,6 +18,7 @@ import pytest
 from app.endpoints import chat_configuration_events, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CHILD_RECORD_TYPE,
     AGENT_LAB_METADATA_KEY,
     AGENT_LAB_RECORD_TYPE_KEY,
     AGENT_LAB_SESSION_RECORD_TYPE,
@@ -41,7 +42,11 @@ def _conversation(**kwargs: Any) -> SimpleNamespace:
 
 def _agent_lab_session_metadata() -> dict[str, object]:
     return {
-        AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE, "targets": [], "lanes": []}
+        AGENT_LAB_METADATA_KEY: {
+            AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
+            "candidates": [],
+            "lanes": [],
+        }
     }
 
 
@@ -87,11 +92,12 @@ async def test_user_chat_continuation_allows_root_agent_switch(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enabled(monkeypatch):
+@pytest.mark.parametrize("stored_origin", ["user_chat", "embedded_chat"])
+async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enabled(monkeypatch, stored_origin):
     existing = _conversation(
         id="conv_abc12345",
         agent_id="OtherAgent",
-        origin_type="user_chat",
+        origin_type=stored_origin,
     )
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -112,11 +118,12 @@ async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enable
 
 
 @pytest.mark.asyncio
-async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatch):
+@pytest.mark.parametrize("stored_origin", ["user_chat", "embedded_chat"])
+async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatch, stored_origin):
     existing = _conversation(
         id="conv_abc12345",
         agent_id="OtherAgent",
-        origin_type="user_chat",
+        origin_type=stored_origin,
     )
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -137,12 +144,13 @@ async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch):
+@pytest.mark.parametrize("stored_origin", ["workflow_chat", "agent_lab", "direct_tool_chat", "direct_sub_agent_chat"])
+async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch, stored_origin):
     existing = _conversation(
         id="conv_abc12345",
         user_id=canonical_test_user_id("auth0|alice"),
         agent_id="OtherAgent",
-        origin_type="workflow_chat",
+        origin_type=stored_origin,
     )
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -539,7 +547,7 @@ def test_validate_applied_chat_configuration_changes_rejects_mismatched_reasonin
     assert exc.value.status_code == 400
     assert exc.value.detail == {
         "error_code": "invalid_chat_configuration_change",
-        "message": "The requested reasoning-effort change does not match the effort applied by this turn.",
+        "message": "The requested reasoning change does not match the reasoning applied by this turn.",
     }
 
 
@@ -638,7 +646,8 @@ def test_validate_applied_chat_configuration_changes_rejects_unsupported_effort_
     assert "is not supported by model" in exc.value.detail["message"]
 
 
-def test_validate_applied_chat_configuration_changes_preserves_preference_for_non_reasoning_model():
+def test_validate_applied_chat_configuration_changes_rejects_carried_effort_on_a_non_reasoning_model():
+    """Switching to a model with no reasoning controls must not carry an effort target."""
     request = execution_module.BaseAgentRequest(
         message="Continue",
         message_id="msg-1",
@@ -655,12 +664,16 @@ def test_validate_applied_chat_configuration_changes_preserves_preference_for_no
         ],
     )
 
-    chat_configuration_events.validate_applied_chat_configuration_changes(
-        request=request,
-        previous_agent_id="agent-main",
-        target_agent_id="agent-main",
-        root_agent_switch_requested=False,
-    )
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert "is not supported by model 'xai/grok-3'" in exc.value.detail["message"]
 
 
 def test_validate_applied_chat_configuration_changes_rejects_effort_change_for_non_reasoning_model():
@@ -689,7 +702,7 @@ def test_validate_applied_chat_configuration_changes_rejects_effort_change_for_n
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail["message"] == ("A model without reasoning controls cannot apply a reasoning-effort change.")
+    assert "is not supported by model 'xai/grok-3'" in exc.value.detail["message"]
 
 
 def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effort():
@@ -718,7 +731,129 @@ def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effo
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail["message"] == ("The source reasoning effort is not supported by the source model.")
+    assert exc.value.detail["message"] == ("The source reasoning configuration is not supported by the source model.")
+
+
+def test_validate_applied_chat_configuration_changes_accepts_a_canonical_reasoning_change():
+    """A new-contract client sends ``reasoning``; the runtime rejects sending
+    ``reasoning_effort`` alongside it, so requiring the legacy field here made
+    this surface unreachable by construction."""
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+        reasoning={"mode": "enabled"},
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                "to_id": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                "from_reasoning": {"mode": "disabled"},
+                "to_reasoning": {"mode": "enabled"},
+            },
+        ],
+    )
+
+    chat_configuration_events.validate_applied_chat_configuration_changes(
+        request=request,
+        previous_agent_id="agent-main",
+        target_agent_id="agent-main",
+        root_agent_switch_requested=False,
+    )
+
+
+def test_validate_applied_chat_configuration_changes_accepts_a_budget_mode_change():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="anthropic/claude-sonnet-4-5-20250929",
+        reasoning={"mode": "budget", "reasoning_budget_tokens": 3000},
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "anthropic/claude-sonnet-4-5-20250929",
+                "to_id": "anthropic/claude-sonnet-4-5-20250929",
+                "from_reasoning": {"mode": "effort", "effort": "low"},
+                "to_reasoning": {"mode": "budget", "reasoning_budget_tokens": 3000},
+            },
+        ],
+    )
+
+    chat_configuration_events.validate_applied_chat_configuration_changes(
+        request=request,
+        previous_agent_id="agent-main",
+        target_agent_id="agent-main",
+        root_agent_switch_requested=False,
+    )
+
+
+def test_validate_applied_chat_configuration_changes_rejects_a_canonical_target_the_turn_did_not_apply():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="anthropic/claude-sonnet-4-5-20250929",
+        reasoning={"mode": "effort", "effort": "high"},
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "anthropic/claude-sonnet-4-5-20250929",
+                "to_id": "anthropic/claude-sonnet-4-5-20250929",
+                "from_reasoning": {"mode": "effort", "effort": "low"},
+                "to_reasoning": {"mode": "budget", "reasoning_budget_tokens": 3000},
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["message"] == (
+        "The requested reasoning change does not match the reasoning applied by this turn."
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_records_a_budget_mode_change_with_a_canonical_label(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="anthropic/claude-sonnet-4-5-20250929",
+        reasoning={"mode": "budget", "reasoning_budget_tokens": 3000},
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "anthropic/claude-sonnet-4-5-20250929",
+                "to_id": "anthropic/claude-sonnet-4-5-20250929",
+                "from_reasoning": {"mode": "effort", "effort": "low"},
+                "to_reasoning": {"mode": "budget", "reasoning_budget_tokens": 3000},
+            },
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    recorded = write_event.await_args.kwargs
+    assert recorded["from_reasoning_effort"] == "low"
+    assert recorded["to_reasoning_effort"] == "budget:3000"
 
 
 def test_validate_applied_chat_configuration_changes_rejects_missing_previous_root_agent():
@@ -949,6 +1084,42 @@ async def test_existing_agent_lab_session_rejects_non_agent_lab_continuation_wit
 
     assert exc.value.status_code == 400
     assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+
+
+@pytest.mark.asyncio
+async def test_existing_historical_agent_lab_lane_cannot_be_reused_for_execution(monkeypatch):
+    lane = _conversation(
+        id="conv_lane123",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="MainAgent",
+        origin_type="agent_lab",
+        metadata={
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
+                "session_id": "lab_parent",
+            }
+        },
+    )
+    guard = AsyncMock(
+        side_effect=HTTPException(
+            status_code=409,
+            detail="Agent Lab session is read-only because these targets are no longer available: Removed target",
+        )
+    )
+    monkeypatch.setattr(execution_module.ConversationService, "get_conversation", AsyncMock(return_value=lane))
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_conversation", guard)
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_lane123",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    guard.assert_awaited_once_with(lane)
 
 
 @pytest.mark.asyncio

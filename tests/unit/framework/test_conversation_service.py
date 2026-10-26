@@ -24,6 +24,36 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
+async def test_get_conversation_part_forwards_conversation_scope() -> None:
+    part = SimpleNamespace(id="part-1")
+    database = SimpleNamespace(get_conversation_part=AsyncMock(return_value=part))
+
+    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)):
+        result = await ConversationService.get_conversation_part(
+            "part-1",
+            conversation_id="conversation-1",
+        )
+
+    assert result is part
+    database.get_conversation_part.assert_awaited_once_with(
+        "part-1",
+        conversation_id="conversation-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_latest_root_user_part_before_seq_forwards_scope() -> None:
+    part = SimpleNamespace(id="part-1")
+    database = SimpleNamespace(get_latest_root_user_part_before_seq=AsyncMock(return_value=part))
+
+    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)):
+        result = await ConversationService.get_latest_root_user_part_before_seq("conversation-1", 42)
+
+    assert result is part
+    database.get_latest_root_user_part_before_seq.assert_awaited_once_with("conversation-1", 42)
+
+
+@pytest.mark.asyncio
 async def test_list_markers_for_conversations_uses_one_tenant_database_call() -> None:
     markers = [SimpleNamespace(id="marker-one"), SimpleNamespace(id="marker-two")]
     database = SimpleNamespace(list_conversation_markers_for_conversations=AsyncMock(return_value=markers))
@@ -422,20 +452,72 @@ async def test_record_run_guardrail_evaluation_delegates_atomic_write():
 @pytest.mark.asyncio
 async def test_set_last_response_id_rejects_repaired_tokens():
     with pytest.raises(ValueError, match="response_id cannot include leading or trailing whitespace"):
-        await ConversationService.set_last_response_id("conv_1", " resp_123", "openai")
+        await ConversationService.set_last_response_id("conv_1", " resp_123", "openai", "openai/gpt-5.4")
 
     with pytest.raises(ValueError, match="provider cannot include leading or trailing whitespace"):
-        await ConversationService.set_last_response_id("conv_1", "resp_123", " openai")
+        await ConversationService.set_last_response_id("conv_1", "resp_123", " openai", "openai/gpt-5.4")
+
+
+@pytest.mark.asyncio
+async def test_set_last_response_id_persists_exact_model():
+    with patch(
+        "framework.services.conversation_service.ConversationService.update_conversation",
+        new=AsyncMock(),
+    ) as mock_update:
+        await ConversationService.set_last_response_id("conv_1", "resp_123", "openai", "openai/gpt-5.4")
+
+    mock_update.assert_awaited_once_with(
+        "conv_1",
+        metadata={
+            ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+                "provider": "openai",
+                "response_id": "resp_123",
+                "model": "openai/gpt-5.4",
+            }
+        },
+        return_updated=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_last_response_id_requires_exact_model_match():
+    conversation = SimpleNamespace(
+        metadata={
+            ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+                "provider": "openai",
+                "response_id": "resp_123",
+                "model": "openai/gpt-5.4",
+            }
+        }
+    )
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation",
+        new=AsyncMock(return_value=conversation),
+    ):
+        assert (
+            await ConversationService.get_last_response_id("conv_1", provider="openai", model="openai/gpt-5.4")
+            == "resp_123"
+        )
+        assert (
+            await ConversationService.get_last_response_id("conv_1", provider="openai", model="openai/gpt-5.5") is None
+        )
 
 
 def test_deserialize_last_response_state_ignores_malformed_stored_values():
     for value in (
-        {"provider": " openai", "response_id": "resp_123"},
-        {"provider": "openai", "response_id": " resp_123"},
-        {"provider": "anthropic", "response_id": "resp_123"},
-        {"provider": "openai", "response_id": ""},
+        {"provider": " openai", "response_id": "resp_123", "model": "openai/gpt-5.4"},
+        {"provider": "openai", "response_id": " resp_123", "model": "openai/gpt-5.4"},
+        {"provider": "anthropic", "response_id": "resp_123", "model": "openai/gpt-5.4"},
+        {"provider": "openai", "response_id": "", "model": "openai/gpt-5.4"},
+        {"provider": "openai", "response_id": "resp_123"},
     ):
         assert ConversationService._deserialize_last_response_state(value) is None
+
+
+def test_deserialize_last_response_state_preserves_exact_model():
+    assert ConversationService._deserialize_last_response_state(
+        {"provider": "openai", "response_id": "resp_123", "model": "openai/gpt-5.4"}
+    ) == ("openai", "resp_123", "openai/gpt-5.4")
 
 
 @pytest.mark.asyncio
@@ -645,6 +727,23 @@ async def test_create_conversation_generates_opaque_server_id():
 
 
 @pytest.mark.asyncio
+async def test_create_conversation_persists_authenticated_runtime_partition():
+    db = AsyncMock()
+    db.create_conversation.side_effect = lambda conversation: conversation
+
+    with (
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch(
+            "framework.services.conversation_service.current_runtime_scope_partition",
+            return_value="fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account",
+        ),
+    ):
+        conversation = await ConversationService.create_conversation(owner_user_id="auth0|alice")
+
+    assert conversation.scope_partition_key == ("fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account")
+
+
+@pytest.mark.asyncio
 async def test_get_or_create_conversation_by_origin_returns_existing_match():
     """A second call with the same (owner_user_id, origin_type, origin_id) returns the same id."""
     existing = SimpleNamespace(
@@ -652,6 +751,7 @@ async def test_get_or_create_conversation_by_origin_returns_existing_match():
         owner_user_id="auth0|alice",
         origin_type="system_chat",
         origin_id="2026-05-12",
+        scope_partition_key=None,
     )
     db = AsyncMock()
     db.find_conversation_by_origin.return_value = existing
@@ -669,6 +769,7 @@ async def test_get_or_create_conversation_by_origin_returns_existing_match():
         owner_user_id="auth0|alice",
         origin_type="system_chat",
         origin_id="2026-05-12",
+        scope_partition_key=None,
     )
     db.create_conversation.assert_not_awaited()
 
@@ -737,6 +838,7 @@ async def test_get_or_create_conversation_by_origin_always_creates_when_origin_i
 @pytest.mark.asyncio
 async def test_delete_conversation_removes_agent_lab_children_before_parent():
     result_cache = AsyncMock()
+    history_cache = AsyncMock()
     db = AsyncMock()
     db.get_conversation.return_value = SimpleNamespace(
         id="conv_lab",
@@ -759,11 +861,17 @@ async def test_delete_conversation_removes_agent_lab_children_before_parent():
     with (
         patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch("framework.tools.result_cache.get_result_cache", return_value=result_cache),
+        patch("framework.agents.history_rebuilder.invalidate_history_caches", new=history_cache),
     ):
         deleted = await ConversationService.delete_conversation("conv_lab")
 
     assert deleted is True
     assert result_cache.clear_conversation.await_args_list == [
+        call("conv_lane_a"),
+        call("conv_lane_b"),
+        call("conv_lab"),
+    ]
+    assert history_cache.await_args_list == [
         call("conv_lane_a"),
         call("conv_lane_b"),
         call("conv_lab"),

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import importlib
 import re
 
+from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
@@ -163,6 +164,14 @@ def load_extensions(
         raise ExtensionLoadError(f"Failed to load AgentFlow extensions: {details}")
 
     registry_snapshot = registry.snapshot()
+    budget_contribution_snapshot = snapshot_budget_contributions()
+    extension_contribution_snapshot = extension_contribution_registry.snapshot()
+
+    def restore_registration_state() -> None:
+        registry.restore(registry_snapshot)
+        restore_budget_contributions(budget_contribution_snapshot)
+        extension_contribution_registry.restore(extension_contribution_snapshot)
+
     pending_registration_ids: set[str] = set()
     for loaded in candidates:
         if loaded.module_name in failures:
@@ -188,16 +197,23 @@ def load_extensions(
                     raise TypeError("extension register callbacks must return None")
             loaded_extensions.append(loaded)
         except Exception as exc:  # noqa: BLE001 - customer registration can raise arbitrary errors
-            registry.restore(registry_snapshot)
+            restore_registration_state()
             failures[loaded.module_name] = redact_text(f"{type(exc).__name__}: {exc}")
-            # Registration can touch several existing process-wide registries.
-            # Those arbitrary import/decorator side effects are not
-            # transactionally reversible, so only the descriptor registry is
-            # restored and the process must not continue startup.
+            # Import/decorator side effects are not transactionally reversible,
+            # so startup still must not continue.
             raise ExtensionLoadError(
                 f"Failed to register AgentFlow extension {loaded.descriptor.id!r} "
                 f"from {loaded.module_name!r}: {failures[loaded.module_name]}"
             ) from exc
+
+    try:
+        extension_contribution_registry.validate_platform_model_policies()
+    except Exception as exc:  # noqa: BLE001 - composed extension validation must fail startup
+        restore_registration_state()
+        safe_error = redact_text(f"{type(exc).__name__}: {exc}")
+        raise ExtensionLoadError(
+            f"Failed to validate composed AgentFlow extension model policies: {safe_error}"
+        ) from exc
 
     return ExtensionLoadResult(loaded_extensions=tuple(loaded_extensions), failed_modules=failures)
 

@@ -19,18 +19,18 @@ import contextlib
 import copy
 from datetime import datetime
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, lru_cache
 import json
-from typing import Any, cast
+from typing import Any, Optional, cast
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, create_model
 
 from framework.agents.agent import Agent
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.model_registry import ReasoningConfig, normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext, progress_delta_event
@@ -50,9 +50,9 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 _SUB_AGENT_CONTROL_FIELD_NAMES = frozenset(
-    {"model", "temperature", "reasoning_effort", "blocking", "voice", "style", "verbosity"}
+    {"model", "temperature", "reasoning", "include_reasoning", "blocking", "voice", "style", "verbosity"}
 )
-_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning_effort"})
+_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning", "include_reasoning"})
 
 
 def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:
@@ -82,11 +82,23 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
                 description="Temperature override.",
             ),
         ),
-        "reasoning_effort": (
-            str | None,
+        "reasoning": (
+            ReasoningConfig | None,
             Field(
                 default=None,
-                description="Reasoning effort override.",
+                description="Canonical reasoning control override.",
+            ),
+        ),
+        "include_reasoning": (
+            # StrictBool is an Annotated alias, so it cannot take part in a
+            # ``X | None`` union expression; Optional[...] is the same type.
+            Optional[StrictBool],  # noqa: UP045
+            Field(
+                default=None,
+                description=(
+                    "OpenRouter-only: whether provider reasoning should be returned in the response. "
+                    "Supplying it for any other provider's model is rejected at dispatch."
+                ),
             ),
         ),
         "voice": (
@@ -118,6 +130,87 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
             ),
         ),
     }
+
+
+def _control_field_names(implementation: type) -> frozenset[str]:
+    custom_input_model = getattr(implementation, "_sub_agent_input_model", None)
+    if custom_input_model is None:
+        return _SUB_AGENT_CONTROL_FIELD_NAMES
+    return frozenset(name for name in _SUB_AGENT_CONTROL_FIELD_NAMES if name not in custom_input_model.model_fields)
+
+
+def _args_schema(implementation: type, name: str) -> type[BaseModel]:
+    custom_input_model = getattr(implementation, "_sub_agent_input_model", None)
+    model_factory = cast(Any, create_model)
+    if custom_input_model is not None:
+        control_field_names = _control_field_names(implementation)
+        control_fields = {
+            field_name: field
+            for field_name, field in _sub_agent_control_fields().items()
+            if field_name in control_field_names
+        }
+        if not control_fields:
+            return custom_input_model
+        return cast(
+            type[BaseModel],
+            model_factory(
+                f"{custom_input_model.__name__}WithSubAgentControls",
+                __base__=custom_input_model,
+                **control_fields,
+            ),
+        )
+
+    schema_model_name = f"{name.replace(' ', '_')}ToolInputModel"
+    fields = {
+        "message": (
+            str,
+            Field(
+                ...,
+                description="The specific task, request, or question to delegate to this specialized agent.",
+            ),
+        ),
+        **_sub_agent_control_fields(),
+    }
+    return cast(
+        type[BaseModel],
+        model_factory(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields),
+    )
+
+
+def _input_schema_openai(implementation: type, name: str) -> dict[str, Any]:
+    schema = get_parameter_schema_clean(_args_schema(implementation, name))
+    hidden_fields = _LLM_HIDDEN_CONTROL_FIELD_NAMES & _control_field_names(implementation)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for field_name in hidden_fields:
+            properties.pop(field_name, None)
+
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
+
+    return compact_tool_schema(schema)
+
+
+def _tool_definition(name: str, description: str | None, parameters: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description or f"Sub-agent: {name}",
+            "parameters": parameters,
+        },
+    }
+
+
+@lru_cache(maxsize=512)
+def _catalog_input_schema_openai(implementation: type, name: str) -> dict[str, Any]:
+    return _input_schema_openai(implementation, name)
+
+
+def sub_agent_tool_definition(implementation: type, *, name: str, description: str | None) -> dict[str, Any]:
+    """``SubAgent.get_tool_definition()`` from metadata alone, without an instance."""
+    return copy.deepcopy(_tool_definition(name, description, _catalog_input_schema_openai(implementation, name)))
 
 
 class SubAgent(Agent):
@@ -181,10 +274,7 @@ class SubAgent(Agent):
         named ``voice``, ``style``, or ``verbosity`` should remain structured
         business input when the custom model declares it.
         """
-        custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
-        if custom_input_model is None:
-            return _SUB_AGENT_CONTROL_FIELD_NAMES
-        return frozenset(name for name in _SUB_AGENT_CONTROL_FIELD_NAMES if name not in custom_input_model.model_fields)
+        return _control_field_names(type(self))
 
     @cached_property
     def args_schema(self) -> type[BaseModel]:
@@ -194,66 +284,17 @@ class SubAgent(Agent):
         tool-protocol surface as ``Tool`` and can be stored directly in
         ``ToolManager`` (no fake-Tool wrapper).
         """
-        custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
-        model_factory = cast(Any, create_model)
-        if custom_input_model is not None:
-            control_fields = {
-                name: field for name, field in _sub_agent_control_fields().items() if name in self.control_field_names
-            }
-            if not control_fields:
-                return custom_input_model
-            return cast(
-                type[BaseModel],
-                model_factory(
-                    f"{custom_input_model.__name__}WithSubAgentControls",
-                    __base__=custom_input_model,
-                    **control_fields,
-                ),
-            )
-
-        schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
-        fields = {
-            "message": (
-                str,
-                Field(
-                    ...,
-                    description="The specific task, request, or question to delegate to this specialized agent.",
-                ),
-            ),
-            **_sub_agent_control_fields(),
-        }
-        return cast(
-            type[BaseModel],
-            model_factory(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields),
-        )
+        return _args_schema(type(self), self.name)
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
         """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
-        schema = get_parameter_schema_clean(self.args_schema)
-        hidden_fields = _LLM_HIDDEN_CONTROL_FIELD_NAMES & self.control_field_names
-        properties = schema.get("properties")
-        if isinstance(properties, dict):
-            for field_name in hidden_fields:
-                properties.pop(field_name, None)
-
-        required = schema.get("required")
-        if isinstance(required, list):
-            schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
-
-        return compact_tool_schema(schema)
+        return _input_schema_openai(type(self), self.name)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
         """Cached OpenAI function calling format. API verified: openai v1.x."""
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description or f"Sub-agent: {self.name}",
-                "parameters": self.input_schema_openai,
-            },
-        }
+        return _tool_definition(self.name, self.description, self.input_schema_openai)
 
     def get_tool_definition(self) -> dict[str, Any]:
         """Return a defensive copy of the OpenAI function-calling definition."""
@@ -289,7 +330,8 @@ class SubAgent(Agent):
         model: str | None = None,
         temperature: float | None = None,
         blocking: bool | None = None,
-        reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
+        include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
         voice: str | None = None,
         style: str | None = None,
@@ -320,6 +362,7 @@ class SubAgent(Agent):
         request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
         user_turn_started_at: datetime | None = None,
+        execution_started_at: datetime | None = None,
         history_preloaded: bool = False,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
@@ -350,7 +393,6 @@ class SubAgent(Agent):
             call_id = build_call_id("sub_agent")
         if root_call_id is None and parent_call_id is not None:
             root_call_id = parent_call_id
-
         # When a control field is NOT active for this sub-agent (a custom
         # handoff model owns the name), the value is business payload, not
         # infrastructure metadata: demote it into ``payload_kwargs`` so it
@@ -363,7 +405,8 @@ class SubAgent(Agent):
         control_locals = {
             "model": model,
             "temperature": temperature,
-            "reasoning_effort": reasoning_effort,
+            "reasoning": reasoning,
+            "include_reasoning": include_reasoning,
             "blocking": blocking,
             "voice": voice,
             "style": style,
@@ -375,12 +418,18 @@ class SubAgent(Agent):
                 control_locals[field_name] = None
         model = control_locals["model"]
         temperature = control_locals["temperature"]
-        reasoning_effort = control_locals["reasoning_effort"]
+        reasoning = control_locals["reasoning"]
+        include_reasoning = control_locals["include_reasoning"]
         blocking = control_locals["blocking"]
         voice = control_locals["voice"]
         style = control_locals["style"]
         verbosity = control_locals["verbosity"]
-
+        if (
+            reasoning is not None
+            and "reasoning" in active_control_fields
+            and not isinstance(reasoning, ReasoningConfig)
+        ):
+            reasoning = ReasoningConfig.model_validate(reasoning)
         if payload_kwargs and getattr(type(self), "_sub_agent_input_model", None) is None:
             unexpected_fields = ", ".join(sorted(payload_kwargs))
             raise ValueError(
@@ -443,6 +492,7 @@ class SubAgent(Agent):
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
             "is_blocking_sub_agent": is_blocking_sub_agent,
             "initial_seq": initial_seq,
+            "execution_started_at": execution_started_at,
             "model": model,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -450,7 +500,8 @@ class SubAgent(Agent):
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
             "verbosity": verbosity,
-            "reasoning_effort": reasoning_effort,
+            "reasoning": reasoning,
+            "include_reasoning": include_reasoning,
             "reasoning_summary": reasoning_summary,
             "max_turns": max_turns,
             "selected_tools": selected_tools,

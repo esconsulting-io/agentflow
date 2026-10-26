@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import inspect
 import json
 import os
+import re
 import time
 from typing import TYPE_CHECKING, Any
 import uuid
@@ -21,11 +22,11 @@ import uuid
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
+from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.tools.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 
@@ -88,6 +89,9 @@ def _normalize_content_type(content_type: str | None, content: Any) -> str:
 _PRIMARY_CUSTOM_METRIC_METADATA_KEYS = (
     "primary_provider",
     "primary_model",
+    "primary_requested_model",
+    "primary_resolved_model",
+    "primary_served_model",
     "primary_input_tokens",
     "primary_output_tokens",
     "primary_total_tokens",
@@ -101,12 +105,25 @@ _PRIMARY_CUSTOM_METRIC_METADATA_KEYS = (
     "primary_context_window_size",
     "primary_context_usage_percentage",
     "primary_reasoning_effort",
+    "primary_pricing_basis",
 )
 _PRIMARY_CUSTOM_METRIC_STRING_KEYS = {
     "primary_provider",
     "primary_model",
+    "primary_requested_model",
+    "primary_resolved_model",
+    "primary_served_model",
     "primary_reasoning_effort",
 }
+_PRIMARY_CUSTOM_METRIC_COST_KEYS = {
+    "primary_input_cost_usd",
+    "primary_output_cost_usd",
+    "primary_cached_cost_usd",
+    "primary_cache_write_cost_usd",
+    "primary_total_cost_usd",
+}
+_PRIMARY_CUSTOM_METRIC_OBJECT_KEYS = {"primary_pricing_basis"}
+_CANONICAL_COST_PATTERN = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?$")
 
 
 def event_to_public_dict(event: "Event") -> dict[str, Any]:
@@ -146,10 +163,22 @@ def _primary_custom_metric_metadata(custom_metrics: Any) -> dict[str, Any]:
         if key not in custom_metrics:
             continue
         value = custom_metrics[key]
+        if key in _PRIMARY_CUSTOM_METRIC_OBJECT_KEYS:
+            if isinstance(value, dict):
+                metadata[key] = safe_json_serialize(value)
+            elif value is not None:
+                _log_invalid_primary_custom_metric(key, value)
+            continue
         if key in _PRIMARY_CUSTOM_METRIC_STRING_KEYS:
             if isinstance(value, str) and value.strip():
                 metadata[key] = value
             elif value is not None:
+                _log_invalid_primary_custom_metric(key, value)
+            continue
+        if key in _PRIMARY_CUSTOM_METRIC_COST_KEYS and isinstance(value, str):
+            if _CANONICAL_COST_PATTERN.fullmatch(value):
+                metadata[key] = value
+            else:
                 _log_invalid_primary_custom_metric(key, value)
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):

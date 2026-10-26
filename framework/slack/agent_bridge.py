@@ -6,6 +6,7 @@ import inspect
 from typing import Any, Protocol
 
 from config.settings import MAIN_AGENT_NAME
+from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
@@ -23,7 +24,7 @@ from framework.slack.stream_sink import (
     post_slack_blocks_message,
     post_slack_message,
 )
-from framework.tools.progress import ARTIFACT_PROGRESS_CONTENT_TYPE, TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.utils.event_collection import visible_text_delta
 
 logger = get_logger()

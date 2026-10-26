@@ -17,7 +17,7 @@ from framework.artifacts import ProgressPhrase
 ```
 
 ```python
-progress_updates=(
+progress_updates = (
     ProgressPhrase(phase="brief", status="Reading the brief..."),
     ProgressPhrase(phase="composition", status="Sketching the layout..."),
     ProgressPhrase(phase="polish", status="Final polish..."),
@@ -44,8 +44,8 @@ All three share the same `progress_updates: tuple[ProgressPhrase, ...]` field sh
 ## Sequential vs randomized
 
 ```python
-randomize_progress=False  # default — index 0 → N, clamps at last entry
-randomize_progress=True   # random.choice each tick, never repeats the previous entry
+randomize_progress = False  # default — index 0 → N, clamps at last entry
+randomize_progress = True  # random.choice each tick, never repeats the previous entry
 ```
 
 Artifacts default to sequential because phase index roughly mirrors generation progress.
@@ -118,6 +118,7 @@ def summarize(content): ...
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+
 
 @sub_agent(
     parents=[MAIN_AGENT_NAME],

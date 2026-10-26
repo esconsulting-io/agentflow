@@ -29,65 +29,18 @@ Redis instance can back multiple caches without collisions.
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
 import json
-import time
 from typing import Any
 from weakref import WeakSet
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 from framework.utils.redis_pool import close_redis_client
 
 logger = get_logger()
 _shared_cache_instances: WeakSet[SharedCache] = WeakSet()
 _REDIS_OPERATION_TIMEOUT_SECONDS = 1.0
 _REDIS_DELETE_BATCH_SIZE = 500
-
-
-class _InProcessTTLLRU:
-    """Per-process TTL + LRU fallback, used when Redis is unavailable.
-
-    Intentionally a tiny internal class rather than a full cache
-    implementation — this is the *fallback*, not the preferred backend.
-    Bounded, self-evicting, single-process. Not thread-safe beyond
-    CPython dict atomicity (reads and writes are atomic individually,
-    interleaved reads and writes on the same key are not linearizable).
-    """
-
-    __slots__ = ("_store", "_max_size", "_ttl_sec")
-
-    def __init__(self, *, max_size: int, ttl_sec: float) -> None:
-        self._store: OrderedDict[str, tuple[Any, float]] = OrderedDict()
-        self._max_size = max_size
-        self._ttl_sec = ttl_sec
-
-    def get(self, key: str) -> Any | None:
-        entry = self._store.get(key)
-        if entry is None:
-            return None
-        value, written_at = entry
-        if time.monotonic() - written_at > self._ttl_sec:
-            self._store.pop(key, None)
-            return None
-        self._store.move_to_end(key)
-        return value
-
-    def set(self, key: str, value: Any) -> None:
-        if key in self._store:
-            self._store[key] = (value, time.monotonic())
-            self._store.move_to_end(key)
-            return
-        while len(self._store) >= self._max_size:
-            self._store.popitem(last=False)
-        self._store[key] = (value, time.monotonic())
-
-    def delete(self, key: str) -> None:
-        self._store.pop(key, None)
-
-    def delete_prefix(self, prefix: str) -> None:
-        for key in tuple(self._store):
-            if key.startswith(prefix):
-                self._store.pop(key, None)
 
 
 class SharedCache:
@@ -123,7 +76,7 @@ class SharedCache:
         self._cache_name = cache_name.strip()
         self._ttl_sec = float(ttl_sec)
         self._namespace = (namespace or "").strip()
-        self._local = _InProcessTTLLRU(max_size=max_local_entries, ttl_sec=ttl_sec)
+        self._local: TtlLruCache[str, Any] = TtlLruCache(max_entries=max_local_entries, ttl_seconds=ttl_sec)
         self._redis: Any | None = None
         self._redis_checked = False
         _shared_cache_instances.add(self)
@@ -189,7 +142,7 @@ class SharedCache:
           Redis propagate when it recovers.
         """
         local_value = self._local.get(key)
-        if local_value is not None:
+        if local_value is not MISSING:
             _emit_metric(self._cache_name, hit=True, backend="local")
             return local_value
 
@@ -267,7 +220,7 @@ class SharedCache:
 
     async def delete_prefix(self, prefix: str) -> None:
         """Evict every key beginning with ``prefix`` from both backends."""
-        self._local.delete_prefix(prefix)
+        self._local.delete_where(lambda local_key: local_key.startswith(prefix))
         redis_client = await self._get_redis()
         if redis_client is None:
             return

@@ -27,9 +27,7 @@ def _knowledge_base(name: str, *, tenant: str | None = None) -> KnowledgeBase:
     )
 
 
-def test_shared_embedder_cache_is_tenant_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EMBEDDING_MODEL", "openai/text-embedding-3-small")
-
+def test_shared_embedder_cache_is_tenant_scoped() -> None:
     tenant_a_embedder = _knowledge_base("tenant-a-docs", tenant="tenant-a").embedder
     tenant_a_second_embedder = _knowledge_base("tenant-a-wiki", tenant="tenant-a").embedder
     tenant_b_embedder = _knowledge_base("tenant-b-docs", tenant="tenant-b").embedder
@@ -39,9 +37,7 @@ def test_shared_embedder_cache_is_tenant_scoped(monkeypatch: pytest.MonkeyPatch)
     assert {key[0] for key in knowledge_base_module._shared_embedders} == {"tenant-a", "tenant-b"}
 
 
-def test_shared_embedder_cache_uses_request_tenant_for_unscoped_kbs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EMBEDDING_MODEL", "openai/text-embedding-3-small")
-
+def test_shared_embedder_cache_uses_request_tenant_for_unscoped_kbs() -> None:
     set_tenant_context("tenant-a")
     tenant_a_embedder = _knowledge_base("unscoped-a").embedder
 
@@ -50,3 +46,14 @@ def test_shared_embedder_cache_uses_request_tenant_for_unscoped_kbs(monkeypatch:
 
     assert tenant_b_embedder is not tenant_a_embedder
     assert {key[0] for key in knowledge_base_module._shared_embedders} == {"tenant-a", "tenant-b"}
+
+
+def test_kb_embedder_uses_model_access_default_instead_of_legacy_environment_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL", "openai/text-embedding-ada-002")
+
+    embedder = _knowledge_base("model-access-source", tenant="tenant-a").embedder
+
+    assert embedder.model == "openai/text-embedding-3-small"
+    assert embedder.dimensions == 1536

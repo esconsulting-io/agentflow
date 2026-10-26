@@ -19,6 +19,7 @@ durable-row idempotency, not a re-implementation.
 """
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -54,8 +55,8 @@ from framework.guardrails.execution import (
 )
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.response_formats import strict_json_schema
-from framework.models.enums import MessageRole
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
+from framework.models.executable import Event, EventType, Executable, ExecutionContext
 
 
 def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
@@ -102,10 +103,21 @@ def _tool_call_delta(name: str, *, call_id: str = "call_lookup", arguments: str 
     )
 
 
+class _NoopResponseChain:
+    def prepare_metadata(self) -> dict:
+        return {}
+
+    async def record(self, _metadata: dict) -> None:
+        return None
+
+    async def drain_persistence(self) -> None:
+        return None
+
+
 def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
-        response_chain=None,  # type: ignore[arg-type]  # real-LLM forced-final test lets chat() build its own chain
+        response_chain=_NoopResponseChain(),  # type: ignore[arg-type]
         executor=SimpleNamespace(),
         params=LLMCallOverrides(response_format=response_format),
         system_messages=[],
@@ -188,10 +200,32 @@ INVALID_EMAIL_HTML = """<!doctype html>
 
 
 @pytest.mark.parametrize(
-    ("content", "visible_content", "persisted_content", "error_type"),
+    ("response_format", "content", "visible_content", "persisted_content", "error_type"),
     [
-        ('{"answer":"done"}', ['{"answer":"done"}'], [("final", '{"answer":"done"}')], None),
-        ('{"answer":3}', [], [], "ResponseFormatValidationError"),
+        (
+            strict_json_schema("workflow_response", properties={"answer": {"type": "string"}}),
+            '{"answer":"done"}',
+            ['{"answer":"done"}'],
+            [("final", '{"answer":"done"}')],
+            None,
+        ),
+        (
+            strict_json_schema("workflow_response", properties={"answer": {"type": "string"}}),
+            '{"answer":3}',
+            [],
+            [],
+            "ResponseFormatValidationError",
+        ),
+        (
+            {"type": "json_object"},
+            '{"letters":["A","B"]}',
+            ['{"letters":["A","B"]}'],
+            [("final", '{"letters":["A","B"]}')],
+            None,
+        ),
+        ({"type": "json_object"}, '["A","B"]', [], [], "ResponseFormatValidationError"),
+        ({"type": "json_object"}, "Here is your answer.", [], [], "ResponseFormatValidationError"),
+        ({"type": "json_object"}, '```json\n{"answer":"done"}\n```', [], [], "ResponseFormatValidationError"),
     ],
 )
 @pytest.mark.parametrize("stream", [True, False], ids=["streaming", "non_streaming"])
@@ -199,13 +233,13 @@ INVALID_EMAIL_HTML = """<!doctype html>
 async def test_structured_final_response_is_validated_before_publish(
     monkeypatch,
     captured_persist,
+    response_format,
     content,
     visible_content,
     persisted_content,
     error_type,
     stream,
 ):
-    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
     agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
     context = _context()
     context.stream = stream
@@ -298,6 +332,15 @@ async def test_response_guardrail_retries_structured_candidate_before_publish(mo
     assert run_state.turn_budget.response_guardrail_extensions_granted == 1
     assert [item["attempt"] for item in recorded_evaluations] == [1, 2]
     assert [item["evaluation"].passed for item in recorded_evaluations] == [False, True]
+    response_guardrail_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and event.metadata.additional_data.get("phase_name") == "evaluate_response_guardrails"
+    ]
+    assert len(response_guardrail_ends) == 2
+    assert [event.content["result"]["passed"] for event in response_guardrail_ends] == [False, True]
     assert any("at most 20 characters" in str(message.get("content")) for message in context.conversation_history)
 
 
@@ -475,41 +518,6 @@ async def test_cancelling_reflection_also_cancels_parallel_response_guardrail(mo
         await run
 
     assert guardrail_cancelled.is_set()
-
-
-@pytest.mark.asyncio
-async def test_response_guardrail_exhaustion_fails_without_publishing(monkeypatch, captured_persist):
-    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
-    context = _context()
-    run_state = _run_state(max_turns=1)
-    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
-        response_blocking=(_maximum_response_length_guardrail(5),)
-    )
-    durable_stream_values: list[bool] = []
-
-    async def _candidate_turn(self, context, *, durable_stream=True, **_kwargs):  # noqa: ANN001, ARG001
-        durable_stream_values.append(durable_stream)
-        yield (
-            Event.delta(
-                call_id=context.call_id,
-                content="too long",
-                root_call_id=context.root_call_id,
-                seq=context.next_seq(),
-            ),
-            None,
-        )
-        yield None, _chat_turn_result(context, "too long")
-
-    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
-
-    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
-
-    assert not any(event.type == EventType.DELTA for event in events)
-    assert captured_persist == []
-    assert durable_stream_values == [False, False, False]
-    assert [event.content["error_type"] for event in events if event.type == EventType.ERROR] == [
-        "ResponseGuardrailValidationError"
-    ]
 
 
 @pytest.mark.parametrize("forced_final", [False, True], ids=["normal_final", "forced_final"])
@@ -980,7 +988,7 @@ def test_turn_stream_non_retryable_exceptions_do_not_inherit_retryable_types():
 
 
 @pytest.mark.asyncio
-async def test_do_persists_pre_turn_trace_events(monkeypatch):
+async def test_do_emits_pre_turn_trace_events(monkeypatch):
     agent = Agent(
         name="TracePersistenceAgent",
         llm_service=SimpleNamespace(),
@@ -996,36 +1004,27 @@ async def test_do_persists_pre_turn_trace_events(monkeypatch):
     async def _prepare_run(**_kwargs):  # noqa: ANN003
         return run_state
 
-    # Capture the dispatch decision directly rather than asserting on a
-    # backgrounded DB write after a drain — the latter is order-/timing-
-    # sensitive under asyncio scheduling and can flake. ``cr_frame.f_locals``
-    # exposes the ``(context, event)`` arguments bound on the (not-yet-run)
-    # coroutine. ``_do``'s ``finally`` also backgrounds ``_log_final_metrics``
-    # here, so filter to the trace-phase persistence coroutine.
-    dispatched: list[tuple] = []
-
-    def _capture(coro, **_kwargs):
-        if coro.cr_code.co_name == "_persist_trace_phase_completion_safe":
-            locals_ = coro.cr_frame.f_locals
-            dispatched.append((locals_["context"], locals_["event"]))
-        coro.close()
-
     monkeypatch.setattr(agent, "_prepare_run", _prepare_run)
-    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _capture)
 
     events = [event async for event in agent._do("summarize tasks", context, max_turns=0)]
 
-    # Both phase events are still yielded into the stream unchanged...
-    assert events == trace_events
-    # ...but only the END phase event is dispatched for persistence; the
-    # START event is a no-op in persistence and must not be dispatched.
-    assert dispatched == [(context, trace_events[1])]
+    # Both pre-turn phase events are still yielded into the stream unchanged;
+    # the close phase is emitted after the run body completes.
+    assert events[:2] == trace_events
+    close_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and event.metadata.additional_data.get("phase_name") == "close_llmobs_span"
+    ]
+    assert len(close_phase_ends) == 1
 
 
 @pytest.mark.parametrize(
     ("evaluation_outcome", "error_type", "metric_status"),
     [
-        ("blocked", "PromptGuardrailBlockedError", "blocked"),
+        ("blocked", None, "blocked"),
         ("error", "PromptGuardrailEvaluationError", "failed_closed"),
     ],
 )
@@ -1094,7 +1093,14 @@ async def test_blocking_prompt_guardrail_stops_before_agent_run_preparation(
     ]
 
     errors = [event for event in events if event.type == EventType.ERROR]
-    assert [event.content["error_type"] for event in errors] == [error_type]
+    assert [event.content["error_type"] for event in errors] == ([error_type] if error_type else [])
+    replies = [event for event in events if event.type == EventType.DELTA]
+    if evaluation_outcome == "blocked":
+        assert [event.content for event in replies] == [prompt_guardrail.replacement_message]
+        assert replies[0].metadata.additional_data["terminal_outcome"] == "blocked"
+        assert replies[0].metadata.additional_data["guardrail_triggered_ids"] == [prompt_guardrail.slug]
+    else:
+        assert replies == []
     assert context.custom_metrics["prompt_blocking_guardrails"]["status"] == metric_status
 
 
@@ -1222,7 +1228,7 @@ async def test_mixed_prompt_guardrails_use_their_owned_inputs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_do_persists_prepare_failure_trace_events(monkeypatch):
+async def test_do_emits_prepare_failure_trace_events(monkeypatch):
     agent = Agent(
         name="TraceFailureAgent",
         llm_service=SimpleNamespace(),
@@ -1230,19 +1236,11 @@ async def test_do_persists_prepare_failure_trace_events(monkeypatch):
         max_turns=0,
     )
     context = _context(persist_trace_phases=True)
-    dispatched: list[tuple] = []
 
     async def _prepare_request_context(_request_context, _context):  # noqa: ANN001
         raise RuntimeError("request context failed")
 
-    def _capture(coro, **_kwargs):
-        if coro.cr_code.co_name == "_persist_trace_phase_completion_safe":
-            locals_ = coro.cr_frame.f_locals
-            dispatched.append((locals_["context"], locals_["event"]))
-        coro.close()
-
     monkeypatch.setattr(agent, "_prepare_request_context", _prepare_request_context)
-    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _capture)
 
     events = []
     with pytest.raises(RuntimeError, match="request context failed"):
@@ -1253,7 +1251,6 @@ async def test_do_persists_prepare_failure_trace_events(monkeypatch):
     assert all(is_trace_phase_event(event) for event in events)
     assert events[1].content["success"] is False
     assert events[1].content["error_type"] == "RuntimeError"
-    assert dispatched == [(context, events[1])]
 
 
 @pytest.fixture
@@ -1388,9 +1385,16 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
     events = [event async for event in agent._do("do the work", context, max_turns=0)]
 
     assert [event for event in events if not is_trace_phase_event(event)] == []
-    # Fresh user turn appended with no DB seq yet → no ``_seq`` key.
-    assert context.conversation_history[-1] == {"role": MessageRole.USER, "content": "do the work"}
-    assert SEQ_KEY not in context.conversation_history[-1]
+    # Fresh user turn appended with no DB seq yet → no ``_seq`` key. It always
+    # carries a send time: the ``<sent_at/>`` anchor is now the only way time
+    # reaches the model, so every run stamps its newest message.
+    appended = context.conversation_history[-1]
+    assert {key: value for key, value in appended.items() if key != USER_TURN_STARTED_AT_KEY} == {
+        "role": MessageRole.USER,
+        "content": "do the work",
+    }
+    assert isinstance(appended[USER_TURN_STARTED_AT_KEY], datetime)
+    assert SEQ_KEY not in appended
     assert [message_seq(m) for m in context.conversation_history] == [1, 2, None]
 
 
@@ -1903,7 +1907,10 @@ async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
     # Simulate prior productive work: the agent already streamed this answer
     # to the user during an earlier tool-calling turn.
     run_state.turn_state.last_assistant_content = "I analyzed the Q3 pipeline and found three at-risk deals."
+    run_state.turn_state.last_assistant_part_id = "prior_answer_part"
     run_state.turn_state.last_assistant_finish_reason = "length"
+    supersede = AsyncMock()
+    monkeypatch.setattr(agent_module.ExecutionService, "supersede_assistant_message_state", supersede)
     if maximum_response_length is not None:
         run_state.guardrail_execution_plan = GuardrailExecutionPlan(
             response_blocking=(_maximum_response_length_guardrail(maximum_response_length),)
@@ -1953,6 +1960,7 @@ async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
         and event.content.get("status") == "response_length_limit_reached"
     ]
     if fallback_allowed:
+        supersede.assert_not_awaited()
         assert error_events == [], "a valid prior answer must remain usable"
         assert len(status_events) == 1
         assert captured_persist == [("final_no_tools", "I analyzed the Q3 pipeline and found three at-risk deals.")]
@@ -1960,10 +1968,32 @@ async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
         assert context.get_custom_metrics()["final_response_truncated"] is True
         assert run_state.turn_state.completed is True
     else:
-        assert [event.content["error_type"] for event in error_events] == ["ResponseGuardrailValidationError"]
+        supersede.assert_awaited_once_with("prior_answer_part", reflection_rejection=None)
+        assert error_events == []
+        blocks = [event for event in events if event.type == EventType.DELTA]
+        assert [event.content for event in blocks] == ["The response exceeded the configured character limit."]
+        assert blocks[0].metadata.additional_data["terminal_outcome"] == "blocked"
         assert status_events == []
         assert captured_persist == []
         assert run_state.turn_state.completed is False
+
+        class FallbackExecutable(Executable):
+            _role = ExecutionType.AGENT
+
+            async def _do(self, _input, context, **_kwargs):  # noqa: ANN001
+                yield Event.delta(call_id=context.call_id, content=run_state.turn_state.last_assistant_content)
+                for event in events:
+                    yield event
+
+        public_events = [
+            event
+            async for event in FallbackExecutable(name="FallbackAgent").run(
+                input="Confirm the order", call_id=context.call_id, stream=False
+            )
+        ]
+        end = next(event for event in public_events if event.type == EventType.END and event.call_id == context.call_id)
+        assert end.content["result"] == "The response exceeded the configured character limit."
+        assert end.metadata.additional_data["terminal_outcome"] == "blocked"
 
 
 @pytest.mark.asyncio
@@ -2618,7 +2648,7 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     )
     context = _context()
     run_state = _run_state(max_turns=3)
-    run_state.injection_invariants.request_scoped_context_blocks.append("DISTINCTIVE_RUNTIME_CONTEXT")
+    run_state.injection_invariants.persisted_context_blocks.append("<distinctive>RUNTIME_CONTEXT</distinctive>")
     executor_kwargs: dict[str, Any] = {}
 
     async def _empty_executor(*_args, **kwargs):
@@ -2668,7 +2698,7 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     assert run_state.turn_state.last_assistant_content_streamed is True
     assert executor_kwargs["system_messages"] is run_state.system_messages
     assert executor_kwargs["tools"] is run_state.tools
-    assert "DISTINCTIVE_RUNTIME_CONTEXT" in str(executor_kwargs["runtime_context_messages"])
+    assert "<distinctive>RUNTIME_CONTEXT</distinctive>" in str(executor_kwargs["runtime_context_messages"])
     assert executor_kwargs["response_reserve_tokens"] == 4321
 
 

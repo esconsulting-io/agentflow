@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.database.agent_mapping import agent_model_to_config
@@ -19,7 +19,9 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
+from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     apply_llm_config_update,
     build_llm_config,
@@ -44,6 +46,7 @@ from framework.services.agent_resource_tool_requirements import (
     expand_required_tool_ids,
     resolve_agent_tool_snapshot,
 )
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.services.prompt_config_service import (
@@ -200,7 +203,9 @@ async def validate_guardrail_ids(
         row = catalog.get(slug)
         if row is None:
             raise ValueError(f"Guardrail '{slug}' not found")
-        if not bool(row["available_in_catalog"]) and (agent_id is None or slug not in assigned):
+        if not (bool(row["enabled"]) and bool(row["available_in_catalog"])) and (
+            agent_id is None or slug not in assigned
+        ):
             raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to this agent")
         resolved.append(str(row["id"]))
     return resolved
@@ -214,13 +219,13 @@ async def validate_artifact_ids(
 ) -> list[str]:
     """Validate available artifacts, retaining assigned unavailable artifacts on edits."""
     validated_ids, uuid_ids = _parse_catalog_resource_ids(artifact_ids, "artifact")
-    if not validated_ids:
+    if not validated_ids and agent_id is None:
         return []
 
     async with db.async_session_factory() as session:
         if agent_id is None:
             rows = await session.execute(
-                select(ArtifactModel.id).where(
+                select(ArtifactModel.id, ArtifactModel.name, ArtifactModel.available).where(
                     ArtifactModel.id.in_(uuid_ids),
                     ArtifactModel.is_active.is_(True),
                     ArtifactModel.available.is_(True),
@@ -229,28 +234,51 @@ async def validate_artifact_ids(
         else:
             rows = await session.execute(
                 text("""
-                    SELECT a.id::text
+                    SELECT
+                        a.id::text AS id,
+                        a.name,
+                        a.available,
+                        EXISTS (
+                            SELECT 1 FROM agent_artifacts existing
+                            WHERE existing.agent_id = :agent_id
+                              AND existing.artifact_id = a.id
+                              AND existing.is_active = true
+                        ) AS actively_assigned
                     FROM artifacts a
-                    WHERE a.id = ANY(CAST(:artifact_ids AS uuid[]))
-                      AND a.is_active = true
+                    WHERE a.is_active = true
                       AND (
-                          a.available = true
+                          a.id = ANY(CAST(:artifact_ids AS uuid[]))
                           OR EXISTS (
-                              SELECT 1 FROM agent_artifacts aa
-                              WHERE aa.agent_id = :agent_id
-                                AND aa.artifact_id = a.id
-                                AND aa.is_active = true
+                              SELECT 1 FROM agent_artifacts hidden_existing
+                              WHERE hidden_existing.agent_id = :agent_id
+                                AND hidden_existing.artifact_id = a.id
+                                AND hidden_existing.is_active = true
                           )
                       )
                 """),
                 {"artifact_ids": validated_ids, "agent_id": agent_id},
             )
-        existing = {str(resource_id) for resource_id in rows.scalars().all()}
+        artifact_rows = rows.fetchall()
+
+    requested = set(validated_ids)
+    existing: set[str] = set()
+    preserved_hidden_ids: list[str] = []
+    for row in artifact_rows:
+        resource_id = str(row.id)
+        exposed = is_artifact_exposed_in_catalog(str(row.name))
+        actively_assigned = bool(getattr(row, "actively_assigned", False))
+        if resource_id in requested and (bool(row.available) or actively_assigned) and (exposed or actively_assigned):
+            existing.add(resource_id)
+        if agent_id is not None and actively_assigned and not exposed:
+            preserved_hidden_ids.append(resource_id)
 
     missing = [resource_id for resource_id in validated_ids if resource_id not in existing]
     if missing:
         raise ValueError(f"Artifact ids not found, inactive, or unavailable: {', '.join(missing)}")
-    return validated_ids
+    return [
+        *validated_ids,
+        *(resource_id for resource_id in sorted(preserved_hidden_ids) if resource_id not in requested),
+    ]
 
 
 async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: str | None = None) -> list[str]:
@@ -262,8 +290,8 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
     genuinely unknown or never-assigned inactive ids still fail loudly.
     """
     if tool_ids is None:
-        return []
-    if not tool_ids:
+        tool_ids = []
+    if not tool_ids and agent_id is None:
         return []
 
     parsed_ids: list[uuid.UUID] = []
@@ -287,29 +315,57 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
 
     async with db.async_session_factory() as session:
         if agent_id is None:
-            rows = await session.execute(select(ToolModel.id).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active))
-            existing_ids = {str(tool_id) for tool_id in rows.scalars().all()}
+            rows = await session.execute(
+                select(ToolModel.id, ToolModel.name).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active)
+            )
         else:
             rows = await session.execute(
                 text("""
-                    SELECT t.id::text FROM tools t
+                    SELECT
+                        t.id::text AS id,
+                        t.name,
+                        t.is_active,
+                        EXISTS (
+                            SELECT 1 FROM agent_tools existing
+                            WHERE existing.agent_id = :agent_id AND existing.tool_id = t.id
+                        ) AS already_assigned,
+                        EXISTS (
+                            SELECT 1 FROM agent_tools active_existing
+                            WHERE active_existing.agent_id = :agent_id
+                              AND active_existing.tool_id = t.id
+                              AND active_existing.is_active = true
+                        ) AS actively_assigned
+                    FROM tools t
                     WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
-                      AND (
-                          t.is_active = true
-                          OR EXISTS (
-                              SELECT 1 FROM agent_tools at
-                              WHERE at.agent_id = :agent_id AND at.tool_id = t.id
-                          )
+                       OR EXISTS (
+                            SELECT 1 FROM agent_tools hidden_existing
+                            WHERE hidden_existing.agent_id = :agent_id
+                              AND hidden_existing.tool_id = t.id
+                              AND hidden_existing.is_active = true
                       )
                 """),
                 {"tool_ids": canonical_ids, "agent_id": agent_id},
             )
-            existing_ids = set(rows.scalars().all())
+        tool_rows = rows.fetchall()
+
+    requested = set(canonical_ids)
+    existing_ids: set[str] = set()
+    preserved_hidden_ids: list[str] = []
+    for row in tool_rows:
+        tool_id = str(row.id)
+        exposed = is_tool_exposed_in_catalog(str(row.name))
+        already_assigned = bool(getattr(row, "already_assigned", False))
+        actively_assigned = bool(getattr(row, "actively_assigned", False))
+        active = bool(getattr(row, "is_active", True))
+        if tool_id in requested and (active or already_assigned) and (exposed or actively_assigned):
+            existing_ids.add(tool_id)
+        if agent_id is not None and actively_assigned and not exposed:
+            preserved_hidden_ids.append(tool_id)
 
     missing = [tool_id for tool_id in canonical_ids if tool_id not in existing_ids]
     if missing:
         raise InvalidToolAssignmentsError(f"Tool ids not found or inactive: {', '.join(missing)}")
-    return canonical_ids
+    return [*canonical_ids, *(tool_id for tool_id in sorted(preserved_hidden_ids) if tool_id not in requested)]
 
 
 def validate_tool_approval_overrides(
@@ -348,6 +404,7 @@ class SubAgentService:
         label: str | None = None,
         llm_config: dict[str, Any] | None = None,
         memory_policy: MemoryPolicy | None = None,
+        retrieval_mode: RetrievalMode = "both",
         icon: str | None = None,
         icon_type: str | None = None,
         icon_color: str | None = None,
@@ -365,9 +422,12 @@ class SubAgentService:
         tool_approval_overrides: dict[str, bool] | None = None,
         block_ids: list[str] | None = None,
         block_mutations: list[dict[str, Any]] | None = None,
+        enabled: bool = True,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
@@ -407,7 +467,7 @@ class SubAgentService:
         )
         validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)
         desired_parent_ids = parent_ids if parent_ids is not None else [parent_agent_id]
-        if parent_agent_id not in desired_parent_ids:
+        if desired_parent_ids and parent_agent_id not in desired_parent_ids:
             raise ValueError("parent_ids must include the parent agent from the request path")
 
         metadata = {
@@ -434,8 +494,9 @@ class SubAgentService:
             sub_agent_count=0,
             llm_config=build_llm_config(llm_config or {}, defaults=DEFAULT_AGENT_LLM_CONFIG),
             memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
+            retrieval_mode=retrieval_mode,
             additional_context=None,
-            max_turns=10,
+            max_turns=DEFAULT_MAX_TURNS,
             voice=voice,
             style=style,
             verbosity=verbosity,
@@ -445,7 +506,6 @@ class SubAgentService:
             reflection_criteria=reflection_criteria,
             max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
-            max_conversation_messages=50,
             keep_messages=5,
             metadata=metadata,
             created_at=_created_at,
@@ -471,7 +531,9 @@ class SubAgentService:
             )
             await db.create_agent_in_session(session, agent_config)
             await session.flush()
-            await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, desired_parent_ids)
+            await SubAgentService._set_parent_agent_ids_in_session(
+                session, agent_id, desired_parent_ids, enabled=enabled
+            )
             await db.replace_agent_assignments_in_session(
                 session,
                 agent_id,
@@ -524,6 +586,7 @@ class SubAgentService:
         agent_id: str,
         updates: dict[str, Any],
         parent_agent_id: str | None = None,
+        allow_unassigned: bool = False,
     ) -> AgentConfig | None:
         """Update a sub-agent (database isolation ensures tenant ownership)."""
         db = await get_database()
@@ -545,7 +608,12 @@ class SubAgentService:
             )
             requested_parent_ids = updates.get("parent_ids")
             attaching_route_parent = isinstance(requested_parent_ids, list) and parent_agent_id in requested_parent_ids
-            if not relationship_exists and not attaching_route_parent:
+            unassigned = (
+                allow_unassigned
+                and not is_main_agent(agent)
+                and not await SubAgentService.list_parent_agent_ids(agent_id)
+            )
+            if not relationship_exists and not attaching_route_parent and not unassigned:
                 raise LookupError(f"Sub-agent '{agent_id}' is not assigned to parent agent '{parent_agent_id}'")
 
         parent_update_requested = "parent_ids" in updates
@@ -556,6 +624,8 @@ class SubAgentService:
                 raise PermissionError("Cannot change MainAgent parent assignments")
 
         if agent.is_system_agent and updates.keys() - {
+            "memory_policy",
+            "retrieval_mode",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
@@ -699,11 +769,15 @@ class SubAgentService:
         return updated
 
     @staticmethod
-    async def delete_sub_agent(agent_id: str, parent_agent_id: str | None = None) -> bool:
+    async def delete_sub_agent(
+        agent_id: str, parent_agent_id: str | None = None, *, allow_unassigned: bool = False
+    ) -> bool:
         """Delete a sub-agent (database isolation ensures tenant ownership)."""
         db = await get_database()
         if parent_agent_id is not None:
-            await SubAgentService.require_sub_agent(parent_agent_id, agent_id, include_disabled=True)
+            await SubAgentService.require_sub_agent(
+                parent_agent_id, agent_id, include_disabled=True, allow_unassigned=allow_unassigned
+            )
 
         agent = await db.get_agent(agent_id)
         if not agent:
@@ -737,10 +811,12 @@ class SubAgentService:
         parent_agent_id: str,
         include_system_agents: bool = True,
         include_disabled: bool = False,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[tuple[AgentConfig, bool]]:
         """List sub-agent relationships assigned to a parent agent."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             stmt = (
                 select(AgentModel, AgentSubagents.is_active)
                 .join(AgentModel, AgentModel.id == AgentSubagents.child_id)
@@ -754,8 +830,27 @@ class SubAgentService:
                 stmt = stmt.where(AgentSubagents.is_active.is_(True))
             if not include_system_agents:
                 stmt = stmt.where(AgentModel.is_system_agent.is_(False))
-            result = await session.execute(stmt)
+            result = await scoped_session.execute(stmt)
             return [(agent_model_to_config(agent), bool(enabled)) for agent, enabled in result.fetchall()]
+
+    @staticmethod
+    async def list_unassigned_agents(*, session: AsyncSession | None = None) -> list[AgentConfig]:
+        """Tenant-local parentless agents for the authorized admin settings catalog."""
+        db = await get_database()
+        async with session_scope(db, session) as scoped_session:
+            active_parent = (
+                select(AgentSubagents.child_id)
+                .where(
+                    AgentSubagents.child_id == AgentModel.id,
+                    AgentSubagents.is_active.is_(True),
+                )
+                .exists()
+            )
+            result = await scoped_session.execute(
+                select(AgentModel).where(AgentModel.is_active.is_(True), ~active_parent).order_by(AgentModel.id)
+            )
+            agents = [agent_model_to_config(row) for row in result.scalars().all()]
+            return [agent for agent in agents if not is_main_agent(agent)]
 
     @staticmethod
     async def list_sub_agents(
@@ -778,6 +873,7 @@ class SubAgentService:
         child_agent_id: str,
         *,
         include_disabled: bool = False,
+        allow_unassigned: bool = False,
     ) -> AgentConfig:
         """Return a child sub-agent only when it belongs to the given parent."""
         db = await get_database()
@@ -791,6 +887,10 @@ class SubAgentService:
 
         if not await SubAgentService.relationship_exists(
             parent_agent_id, child_agent_id, include_disabled=include_disabled
+        ) and not (
+            allow_unassigned
+            and not is_main_agent(child_agent)
+            and not await SubAgentService.list_parent_agent_ids(child_agent_id)
         ):
             raise LookupError(f"Sub-agent '{child_agent_id}' is not assigned to parent agent '{parent_agent_id}'")
 
@@ -835,10 +935,12 @@ class SubAgentService:
         return parent_ids_by_child.get(child_id, [])
 
     @staticmethod
-    async def list_active_parent_ids_by_child(child_ids: list[str] | None = None) -> dict[str, list[str]]:
+    async def list_active_parent_ids_by_child(
+        child_ids: list[str] | None = None, *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
         """Return the tenant's active parent assignments grouped by child."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             stmt = (
                 select(AgentSubagents.child_id, AgentSubagents.parent_id)
                 .where(AgentSubagents.is_active.is_(True))
@@ -846,7 +948,7 @@ class SubAgentService:
             )
             if child_ids is not None:
                 stmt = stmt.where(AgentSubagents.child_id.in_(child_ids))
-            result = await session.execute(stmt)
+            result = await scoped_session.execute(stmt)
             parent_ids_by_child: dict[str, list[str]] = {}
             for child_id, parent_id in result.fetchall():
                 parent_ids_by_child.setdefault(str(child_id), []).append(str(parent_id))
@@ -971,9 +1073,9 @@ class SubAgentService:
         session: AsyncSession,
         child_id: str,
         parent_ids: list[str],
+        *,
+        enabled: bool = True,
     ) -> list[str]:
-        if not parent_ids:
-            raise ValueError("A sub-agent must have at least one parent agent")
         if len(parent_ids) != len(set(parent_ids)):
             raise ValueError("Parent agent assignments cannot contain duplicate values")
         if child_id in parent_ids:
@@ -1014,11 +1116,11 @@ class SubAgentService:
             await session.execute(
                 text(
                     "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-                    "VALUES (:parent_id, :child_id, true) "
+                    "VALUES (:parent_id, :child_id, :enabled) "
                     "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
-                    "is_active = true, updated_at = CURRENT_TIMESTAMP"
+                    "is_active = :enabled, updated_at = CURRENT_TIMESTAMP"
                 ),
-                {"parent_id": parent_id, "child_id": child_id},
+                {"parent_id": parent_id, "child_id": child_id, "enabled": enabled},
             )
         for parent_id in current_parent_ids - desired_parent_ids:
             await session.execute(

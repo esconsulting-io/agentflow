@@ -11,7 +11,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from framework.database.migration_models import ScopedResourceBindingModel
+from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.plugins.contracts import ScopeRef
+from framework.security.redaction import is_sensitive_key
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
@@ -30,6 +32,21 @@ SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
     "disable": "remove",
     "replace": "override",
 }
+
+
+def _reject_sensitive_binding_fields(value: Any, *, path: str = "binding_document") -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_text = str(key)
+            field_path = f"{path}.{key_text}"
+            if is_sensitive_key(key):
+                raise ValueError(
+                    f"{field_path} is secret-bearing; scoped bindings may contain credential references, not secrets"
+                )
+            _reject_sensitive_binding_fields(item, path=field_path)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _reject_sensitive_binding_fields(item, path=f"{path}[{index}]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +84,75 @@ def _binding_from_model(row: ScopedResourceBindingModel) -> ScopedResourceBindin
     )
 
 
+async def upsert_scoped_resource_binding_in_session(
+    session: Any,
+    *,
+    provider: str,
+    scope_type: str,
+    scope_id: str,
+    resource_type: str,
+    resource_id: str,
+    binding_action: str = "add",
+    binding_document: dict[str, Any] | None = None,
+    inheritance_policy: str = "inherit",
+    included_external_scope_ids: Sequence[object] | None = None,
+    excluded_external_scope_ids: Sequence[object] | None = None,
+) -> ScopedResourceBinding:
+    """Upsert a binding without owning the caller's transaction."""
+    provider = normalize_key(provider, "provider")
+    scope_type = normalize_key(scope_type, "scope_type")
+    scope_id = normalize_required_string(scope_id, "scope_id")
+    resource_type = normalize_key(resource_type, "resource_type")
+    resource_id = normalize_required_string(resource_id, "resource_id")
+    binding_action = normalize_key(binding_action, "binding_action", max_length=32)
+    binding_action = SCOPED_RESOURCE_BINDING_ACTION_ALIASES.get(binding_action, binding_action)
+    if binding_action not in SCOPED_RESOURCE_BINDING_ACTIONS:
+        allowed = ", ".join(sorted(SCOPED_RESOURCE_BINDING_ACTIONS))
+        raise ValueError(f"binding_action must be one of: {allowed}")
+    binding_document = normalize_json_object(binding_document, "binding_document")
+    _reject_sensitive_binding_fields(binding_document)
+    inheritance_policy = normalize_key(inheritance_policy, "inheritance_policy")
+    included_external_scope_ids = normalize_string_list(included_external_scope_ids, "included_external_scope_ids")
+    excluded_external_scope_ids = normalize_string_list(excluded_external_scope_ids, "excluded_external_scope_ids")
+    overlap = set(included_external_scope_ids) & set(excluded_external_scope_ids)
+    if overlap:
+        overlapping_ids = ", ".join(sorted(overlap))
+        raise ValueError(f"external scope ids cannot be both included and excluded: {overlapping_ids}")
+
+    insert_stmt = pg_insert(ScopedResourceBindingModel).values(
+        provider=provider,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        binding_action=binding_action,
+        binding_document=binding_document,
+        inheritance_policy=inheritance_policy,
+        included_external_scope_ids=included_external_scope_ids,
+        excluded_external_scope_ids=excluded_external_scope_ids,
+    )
+    stmt = insert_stmt.on_conflict_do_update(
+        index_elements=["provider", "scope_type", "scope_id", "resource_type", "resource_id"],
+        set_={
+            "binding_action": insert_stmt.excluded.binding_action,
+            "binding_document": insert_stmt.excluded.binding_document,
+            "inheritance_policy": insert_stmt.excluded.inheritance_policy,
+            "included_external_scope_ids": insert_stmt.excluded.included_external_scope_ids,
+            "excluded_external_scope_ids": insert_stmt.excluded.excluded_external_scope_ids,
+            "updated_at": sa.func.now(),
+        },
+    ).returning(ScopedResourceBindingModel)
+    result = await session.execute(stmt)
+    row = result.scalar_one()
+    await revoke_runtime_snapshots_for_scope_in_session(
+        session,
+        provider=provider,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
+    return _binding_from_model(row)
+
+
 class ScopedResourceBindingService:
     """Persistence for provider-agnostic scoped resource bindings."""
 
@@ -87,55 +173,23 @@ class ScopedResourceBindingService:
         included_external_scope_ids: Sequence[object] | None = None,
         excluded_external_scope_ids: Sequence[object] | None = None,
     ) -> ScopedResourceBinding:
-        provider = normalize_key(provider, "provider")
-        scope_type = normalize_key(scope_type, "scope_type")
-        scope_id = normalize_required_string(scope_id, "scope_id")
-        resource_type = normalize_key(resource_type, "resource_type")
-        resource_id = normalize_required_string(resource_id, "resource_id")
-        binding_action = normalize_key(binding_action, "binding_action", max_length=32)
-        binding_action = SCOPED_RESOURCE_BINDING_ACTION_ALIASES.get(binding_action, binding_action)
-        if binding_action not in SCOPED_RESOURCE_BINDING_ACTIONS:
-            allowed = ", ".join(sorted(SCOPED_RESOURCE_BINDING_ACTIONS))
-            raise ValueError(f"binding_action must be one of: {allowed}")
-        binding_document = normalize_json_object(binding_document, "binding_document")
-        inheritance_policy = normalize_key(inheritance_policy, "inheritance_policy")
-        included_external_scope_ids = normalize_string_list(included_external_scope_ids, "included_external_scope_ids")
-        excluded_external_scope_ids = normalize_string_list(excluded_external_scope_ids, "excluded_external_scope_ids")
-        overlap = set(included_external_scope_ids) & set(excluded_external_scope_ids)
-        if overlap:
-            overlapping_ids = ", ".join(sorted(overlap))
-            raise ValueError(f"external scope ids cannot be both included and excluded: {overlapping_ids}")
-
-        insert_stmt = pg_insert(ScopedResourceBindingModel).values(
-            provider=provider,
-            scope_type=scope_type,
-            scope_id=scope_id,
-            resource_type=resource_type,
-            resource_id=resource_id,
-            binding_action=binding_action,
-            binding_document=binding_document,
-            inheritance_policy=inheritance_policy,
-            included_external_scope_ids=included_external_scope_ids,
-            excluded_external_scope_ids=excluded_external_scope_ids,
-        )
-        stmt = insert_stmt.on_conflict_do_update(
-            index_elements=["provider", "scope_type", "scope_id", "resource_type", "resource_id"],
-            set_={
-                "binding_action": insert_stmt.excluded.binding_action,
-                "binding_document": insert_stmt.excluded.binding_document,
-                "inheritance_policy": insert_stmt.excluded.inheritance_policy,
-                "included_external_scope_ids": insert_stmt.excluded.included_external_scope_ids,
-                "excluded_external_scope_ids": insert_stmt.excluded.excluded_external_scope_ids,
-                "updated_at": sa.func.now(),
-            },
-        ).returning(ScopedResourceBindingModel)
-
         db = await self._database_provider()
         async with db.async_session_factory() as session:
-            result = await session.execute(stmt)
-            row = result.scalar_one()
+            binding = await upsert_scoped_resource_binding_in_session(
+                session,
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                binding_action=binding_action,
+                binding_document=binding_document,
+                inheritance_policy=inheritance_policy,
+                included_external_scope_ids=included_external_scope_ids,
+                excluded_external_scope_ids=excluded_external_scope_ids,
+            )
             await session.commit()
-            return _binding_from_model(row)
+            return binding
 
     async def get_binding(
         self,
@@ -274,6 +328,13 @@ class ScopedResourceBindingService:
         async with db.async_session_factory() as session:
             result = await session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
+            if deleted_id is not None:
+                await revoke_runtime_snapshots_for_scope_in_session(
+                    session,
+                    provider=provider,
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                )
             await session.commit()
             return deleted_id is not None
 
@@ -303,5 +364,12 @@ class ScopedResourceBindingService:
         async with db.async_session_factory() as session:
             result = await session.execute(stmt)
             deleted_ids = result.scalars().all()
+            if deleted_ids:
+                await revoke_runtime_snapshots_for_scope_in_session(
+                    session,
+                    provider=provider,
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                )
             await session.commit()
             return len(deleted_ids)

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping
 
+from framework.budget import BudgetContext, budget_context_scope
 from framework.context.tool_context import (
     current_agent_id,
     current_conversation_id,
@@ -32,6 +33,8 @@ class ToolExecutionContext:
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
+    # Characters one tool result may occupy for the calling model; None outside an agent run.
+    result_budget_chars: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +89,7 @@ class ToolRuntimeContext:
     identity: ToolPrincipalContext = field(default_factory=ToolPrincipalContext)
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
     client: ToolClientContext = field(default_factory=ToolClientContext)
+    budget_context: BudgetContext | None = None
     cancellation_token: asyncio.Event | None = field(default=None, repr=False)
 
 
@@ -95,6 +99,7 @@ class ToolRuntimeSnapshot:
 
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
     client: ToolClientContext = field(default_factory=ToolClientContext)
+    budget_context: BudgetContext | None = None
 
     @classmethod
     def from_request_context(
@@ -103,11 +108,11 @@ class ToolRuntimeSnapshot:
         *,
         mcp_use_user_credential: bool = False,
     ) -> ToolRuntimeSnapshot:
-        resources, client = _project_request_context(
+        resources, client, budget_context = _project_request_context(
             request,
             mcp_use_user_credential=mcp_use_user_credential,
         )
-        return cls(resources=resources, client=client)
+        return cls(resources=resources, client=client, budget_context=budget_context)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> ToolRuntimeSnapshot:
@@ -155,6 +160,7 @@ class ToolRuntimeSnapshot:
             tool_approval_policies=(
                 {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
             ),
+            budget_context=self.budget_context,
         )
 
 
@@ -172,6 +178,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "goal_autonomy",
         "browser_location",
         "tool_approval_policies",
+        "budget_context",
         "mcp_use_user_credential",
     }
 )
@@ -200,7 +207,7 @@ def _project_request_context(
     request_context: RuntimeContext | None,
     *,
     mcp_use_user_credential: bool = False,
-) -> tuple[ToolResourceScopes, ToolClientContext]:
+) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None]:
     if type(mcp_use_user_credential) is not bool:
         raise ValueError("tool runtime mcp_use_user_credential must be a boolean")
     request = request_context.copy() if request_context is not None else RuntimeContext()
@@ -241,6 +248,7 @@ def _project_request_context(
             tool_approval_policies=approval_policies,
             mcp_use_user_credential=mcp_use_user_credential,
         ),
+        request.budget_context,
     )
 
 
@@ -258,6 +266,7 @@ def build_tool_runtime_context(
     cancellation_token: asyncio.Event | None = None,
     request_context: RuntimeContext | None = None,
     mcp_use_user_credential: bool = False,
+    result_budget_chars: int | None = None,
 ) -> ToolRuntimeContext:
     """Project agent/request state into the strict tool-facing contract."""
 
@@ -269,7 +278,7 @@ def build_tool_runtime_context(
     agent_id = _optional_exact_id(agent_id, "agent_id")
     tenant_id = _optional_exact_id(tenant_id, "tenant_id")
     user_id = _optional_exact_id(user_id, "user_id")
-    resources, client = _project_request_context(
+    resources, client, budget_context = _project_request_context(
         request_context,
         mcp_use_user_credential=mcp_use_user_credential,
     )
@@ -278,6 +287,7 @@ def build_tool_runtime_context(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
+            result_budget_chars=result_budget_chars,
         ),
         conversation=ToolConversationContext(
             conversation_id=conversation_id,
@@ -291,6 +301,7 @@ def build_tool_runtime_context(
         ),
         resources=resources,
         client=client,
+        budget_context=budget_context,
         cancellation_token=cancellation_token,
     )
 
@@ -322,7 +333,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     agent_token = current_agent_id.set(runtime.identity.agent_id)
     conversation_token = current_conversation_id.set(runtime.conversation.conversation_id)
     try:
-        with fixture_scope(runtime.client.eval_fixture_set):
+        with budget_context_scope(runtime.budget_context), fixture_scope(runtime.client.eval_fixture_set):
             yield
     finally:
         for key, (was_present, value) in original_scoped_values.items():

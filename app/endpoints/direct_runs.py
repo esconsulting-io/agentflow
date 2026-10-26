@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 import uuid
 
-from fastapi import Depends, Header, HTTPException, Path, Security
+from fastapi import Depends, Header, HTTPException, Path, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.chat_preparation import (
@@ -42,6 +42,7 @@ from app.endpoints.execution import (
     _ToolPreflightState,
     router,
 )
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -74,7 +75,14 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import runtime_model_policy_overlay
+from framework.execution.scoped_runtime import (
+    apply_runtime_effective_resources_to_request,
+    executable_is_enabled_by_runtime_decisions,
+    merge_runtime_effective_settings,
+    resource_is_enabled_by_runtime_decisions,
+    runtime_model_policy_overlay,
+    runtime_resource_decisions,
+)
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
@@ -321,6 +329,7 @@ async def _direct_tool_persisting_stream(
 @router.post("/{id}/tools/{tool_id}/run", name="run_tool")
 async def run_tool_directly(
     request: ToolCallRequest,
+    http_request: Request = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
@@ -335,6 +344,7 @@ async def run_tool_directly(
     User bearer tokens propagate to user-auth tools. Machine callers retain
     delegated tenant/user context without forwarding their machine bearer token.
     """
+    current_user = await get_execution_principal(http_request, current_user)
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
         require_user_or_scoped_machine_principal(
@@ -348,6 +358,13 @@ async def run_tool_directly(
         )
 
         agent = await get_agent_by_id(id)
+        resource_decisions = runtime_resource_decisions(current_user)
+        if not executable_is_enabled_by_runtime_decisions(
+            resource_decisions,
+            executable=agent,
+            resource_name=agent.name,
+        ):
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{id}' not found")
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)
@@ -388,6 +405,13 @@ async def run_tool_directly(
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        if tool_owner is not agent and not resource_is_enabled_by_runtime_decisions(
+            resource_decisions,
+            resource_type="sub_agent",
+            resource_name=tool_owner.name,
+            resource_id=str(getattr(tool_owner, "id", None) or tool_owner.name),
+        ):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
         if getattr(tool, "role", None) == ExecutionType.SUB_AGENT:
             raise HTTPException(
                 status_code=400,
@@ -396,6 +420,22 @@ async def run_tool_directly(
                     f"/api/v1/agent/{id}/subagents/{tool.id}/run for direct sub-agent execution."
                 ),
             )
+        if not executable_is_enabled_by_runtime_decisions(
+            resource_decisions,
+            executable=tool,
+            resource_name=tool.name,
+        ):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        from framework.exceptions import ToolExecutionError
+        from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+
+        try:
+            require_tool_runtime_enabled(tool.name)
+        except ToolExecutionError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail={"error_type": exc.error_type, "message": exc.message, "retryable": False},
+            ) from exc
         _reject_direct_tool_non_blocking(request)
         try:
             require_tool_runtime_policy(
@@ -645,6 +685,7 @@ async def run_tool_directly(
 @router.post("/{id}/subagents/{subagent_id}/run", name="run_sub_agent")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
+    http_request: Request = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
     current_user: AuthenticatedPrincipal = Security(
@@ -655,6 +696,7 @@ async def run_sub_agent_directly(
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     _persisted_conversation_id: str | None = None
+    current_user = await get_execution_principal(http_request, current_user)
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
         require_user_or_scoped_machine_principal(
@@ -667,8 +709,21 @@ async def run_sub_agent_directly(
             credentials=credentials,
             agent_id=id,
         )
+        user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        requested_kb_ids = request.knowledge_bases
+        try:
+            apply_runtime_effective_resources_to_request(request, current_user)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         parent_agent_db_id = _resolve_agent_db_id(agent, id)
         sub_agent = await require_sub_agent(agent, subagent_id)
+        if not resource_is_enabled_by_runtime_decisions(
+            runtime_resource_decisions(current_user),
+            resource_type="sub_agent",
+            resource_name=sub_agent.name,
+            resource_id=str(getattr(sub_agent, "id", None) or subagent_id),
+        ):
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
         if sub_agent._db_agent_id:
             set_agent_id(sub_agent._db_agent_id)
         set_agent_name(sub_agent.name)
@@ -839,7 +894,7 @@ async def run_sub_agent_directly(
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
             agent_db_id=getattr(sub_agent, "_db_agent_id", None),
             agent_name=sub_agent.name,
-            requested_kb_ids=request.knowledge_bases,
+            requested_kb_ids=requested_kb_ids,
             current_user=current_user,
         )
         if allowed_kb_ids is not None:

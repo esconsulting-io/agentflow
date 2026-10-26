@@ -1,14 +1,20 @@
 from typing import Any
 
-from fastapi import Depends, HTTPException, Path, Query  # type: ignore
+from fastapi import Depends, HTTPException, Path, Query, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.serialization import document_to_chunk
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.execution.scoped_runtime import (
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
+)
 
 
 @router.get("/{id}/content")
 async def browse_kb_content(
+    request: Request,
     id: str = Path(...),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -16,7 +22,7 @@ async def browse_kb_content(
     flatten: bool = Query(False),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
 
     # Only pgvector KBs are creatable or loadable; a different persisted type
     # is a corrupt row and must fail loudly instead of returning an empty page.
@@ -26,10 +32,17 @@ async def browse_kb_content(
             detail=f"Knowledge base '{id}' has unsupported vector_db_type '{kb.vector_db_type}'.",
         )
 
+    denied_resource_ids = list(
+        dict.fromkeys(
+            runtime_denied_managed_file_document_ids(current_user, kb_id=str(kb.id))
+            + runtime_denied_managed_file_names(current_user)
+        )
+    )
     total_count, documents = await kb.vector_db.fetch_chunk_page(
         page=page,
         page_size=page_size,
         source_file=source_file,
+        denied_resource_ids=denied_resource_ids,
     )
     total_pages = (total_count + page_size - 1) // page_size
     logger.info(f"Returning page {page} of content for knowledge base '{id}'")
@@ -85,20 +98,14 @@ async def browse_kb_content(
 
     # Build chunks with all required frontend fields; pagination is flattened
     # to the root level to match the frontend ContentBrowseResponse shape.
-    chunks_list = []
-    for i, chunk in enumerate(documents):
-        content = chunk.content or ""
-        chunks_list.append(
-            {
-                "id": chunk.id,
-                "content": content,
-                "source_file": chunk.metadata.get("source_file", "unknown"),
-                "chunk_index": chunk.metadata.get("chunk_number", i),
-                "metadata": chunk.metadata,
-                "char_count": len(content),
-                "word_count": len(content.split()) if content else 0,
-            }
+    chunks_list = [
+        document_to_chunk(
+            chunk,
+            kb_id=str(kb.id),
+            default_source_type=kb.source_type,
         )
+        for chunk in documents
+    ]
 
     return {
         "chunks": chunks_list,

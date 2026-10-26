@@ -7,10 +7,12 @@ import enum
 from typing import TYPE_CHECKING, Any
 
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.llm.model_registry import ReasoningConfig
 
 if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
+    from framework.agents.trace_phases import TracePhase
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import Event
     from framework.observability.llmobs import LLMObsSpanHandle
@@ -57,6 +59,7 @@ class ChatTurnResult:
     # snapshots; these counters make empty-response failures diagnosable from
     # the normal agent trace.
     stream_diagnostics: dict[str, Any] | None = None
+    turn_completion_phase: "TracePhase | None" = None
 
 
 @dataclasses.dataclass
@@ -77,6 +80,7 @@ class ChatTurnPayload:
     finish_reason: str | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
     stream_diagnostics: dict[str, Any] | None = None
+    turn_completion_phase: "TracePhase | None" = None
 
 
 @dataclasses.dataclass
@@ -232,17 +236,13 @@ class RuntimeContextInvariants:
     purely from ``request_context``.
 
     ``request_context`` is built once in ``_prepare_run`` and never mutated
-    mid-run, so the injected prefixes, reminders, datetime, and context
+    mid-run, so the injected prefixes, reminders, and context
     blocks are invariant for the whole run and are resolved once here. The
     injection target (latest user message) is not memoized because
     compaction/recovery can replace history between turns.
     """
 
-    should_include_datetime: bool = False
-    datetime_context_block: str | None = None
-    context_blocks_without_datetime: list[str] = dataclasses.field(default_factory=list)
     persisted_context_blocks: list[str] = dataclasses.field(default_factory=list)
-    request_scoped_context_blocks: list[str] = dataclasses.field(default_factory=list)
     reminders: list[str] = dataclasses.field(default_factory=list)
     prefixes: list[str] = dataclasses.field(default_factory=list)
 
@@ -265,10 +265,60 @@ class LLMCallOverrides:
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
     verbosity: str | None = None
-    reasoning_effort: str | None = None
+    reasoning: ReasoningConfig | None = None
+    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
+    # flag. Supplying it for any other provider's model is rejected at dispatch.
+    include_reasoning: bool | None = None
     reasoning_summary: str | None = None
     tool_choice: str | dict[str, Any] | None = None
     response_format: dict[str, Any] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class SubAgentToolOverrides:
+    """Validated controls explicitly supplied in one sub-agent tool payload.
+
+    ``supplied_fields`` preserves the distinction between an omitted control
+    and an explicit null. Approval may change a control to null and must be
+    able to clear the value resolved before approval; omitted fields retain
+    the original dispatch fallback.
+    """
+
+    supplied_fields: frozenset[str]
+    model: str | None = None
+    temperature: float | None = None
+    reasoning: ReasoningConfig | None = None
+    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
+    # flag. Supplying it for any other provider's model is rejected at dispatch.
+    include_reasoning: bool | None = None
+    blocking: bool | None = None
+    voice: str | None = None
+    style: str | None = None
+    verbosity: str | None = None
+
+
+def resolve_sub_agent_tool_overrides(
+    tool_args: dict[str, Any],
+    active_control_fields: frozenset[str] | set[str],
+) -> SubAgentToolOverrides:
+    """Resolve one sub-agent payload's active controls exactly once."""
+
+    supplied_fields = frozenset(tool_args).intersection(active_control_fields)
+    reasoning = tool_args.get("reasoning") if "reasoning" in supplied_fields else None
+    if reasoning is not None and not isinstance(reasoning, ReasoningConfig):
+        reasoning = ReasoningConfig.model_validate(reasoning)
+
+    return SubAgentToolOverrides(
+        supplied_fields=supplied_fields,
+        model=tool_args.get("model") if "model" in supplied_fields else None,
+        temperature=tool_args.get("temperature") if "temperature" in supplied_fields else None,
+        reasoning=reasoning,
+        include_reasoning=tool_args.get("include_reasoning") if "include_reasoning" in supplied_fields else None,
+        blocking=tool_args.get("blocking") if "blocking" in supplied_fields else None,
+        voice=tool_args.get("voice") if "voice" in supplied_fields else None,
+        style=tool_args.get("style") if "style" in supplied_fields else None,
+        verbosity=tool_args.get("verbosity") if "verbosity" in supplied_fields else None,
+    )
 
 
 @dataclasses.dataclass

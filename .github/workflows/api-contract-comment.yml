@@ -21,6 +21,7 @@ concurrency:
 jobs:
   comment:
     runs-on: ubicloud-standard-2
+    timeout-minutes: 20
     steps:
       - name: Check out trusted comment renderer
         uses: actions/checkout@v6
@@ -39,7 +40,8 @@ jobs:
             const { owner, repo } = context.repo;
             const head_sha = process.env.HEAD_SHA;
             const prNumber = Number.parseInt(process.env.PR_NUMBER, 10);
-            const deadline = Date.now() + 5 * 60 * 1000;
+            // Analysis installs and boots both revisions and can exceed five minutes.
+            const deadline = Date.now() + 15 * 60 * 1000;
             const currentRun = await github.rest.actions.getWorkflowRun({
               owner,
               repo,

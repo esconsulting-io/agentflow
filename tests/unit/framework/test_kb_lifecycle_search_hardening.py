@@ -1,12 +1,13 @@
 import asyncio
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import ProcessedQuery, SearchParams, SearchResponse, SearchResult
 from framework.knowledge.search_orchestrator import ResultProcessor
@@ -56,7 +57,7 @@ async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_add_content_persists_exact_local_source_identity(monkeypatch, tmp_path):
-    source_path = tmp_path / "nested" / "guide.pdf"
+    source_path = tmp_path / "nested" / "guide.txt"
     source_path.parent.mkdir()
     source_path.write_text("content long enough to index")
 
@@ -71,15 +72,12 @@ async def test_add_content_persists_exact_local_source_identity(monkeypatch, tmp
     embedder.embed_documents.return_value = [[0.1]]
     kb._embedder = embedder
 
-    class SingleDocumentSource:
-        def __init__(self, **_kwargs):
-            pass
-
-        async def load(self):
-            yield Document(id="source-0", content="content long enough to index", metadata={})
-
-    monkeypatch.setattr("framework.knowledge.knowledge_base.FileKnowledgeSource", SingleDocumentSource)
-    monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="kb/source.pdf"))
+    original_key = f"knowledge_bases/{kb.id}/guide.txt"
+    monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value=original_key))
+    storage = SimpleNamespace(
+        upload_bytes=AsyncMock(side_effect=lambda _data, folder, kb_id, name, **_kwargs: f"{folder}/{kb_id}/{name}")
+    )
+    monkeypatch.setattr("framework.knowledge.source_text.get_s3_service", lambda _tenant: storage)
 
     await kb.add_content(path=str(source_path))
 
@@ -87,7 +85,7 @@ async def test_add_content_persists_exact_local_source_identity(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
-async def test_process_file_incrementally_reports_zero_chunk_file_as_skipped_empty(monkeypatch, tmp_path):
+async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(monkeypatch, tmp_path):
     """A stored file that yields no chunks is a skip, not an error.
 
     The file sources deliberately skip empty content, so zero chunks is a
@@ -100,7 +98,9 @@ async def test_process_file_incrementally_reports_zero_chunk_file_as_skipped_emp
 
     empty_file = tmp_path / "scan.txt"
     empty_file.write_text("")
-    kb = _kb_with_fake_vector()
+    s3_key = "knowledge_bases/kb/scan.txt"
+    document_id = _document_id_for_source_identity(s3_key)
+    kb = _kb_with_fake_vector([{"document_id": document_id, "content": "obsolete searchable content"}])
     kb._initialized = True
     # knowledge_base.py binds these at module import, so patch the consuming module.
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_current_tenant", MagicMock(return_value="tenant-a"))
@@ -109,11 +109,15 @@ async def test_process_file_incrementally_reports_zero_chunk_file_as_skipped_emp
         lambda _tenant: SimpleNamespace(download_kb_file=AsyncMock(return_value=str(empty_file))),
     )
 
-    result = await kb.process_file_incrementally("knowledge_bases/kb/scan.txt", force_reprocess=True)
+    result = await kb.add_content(s3_key=s3_key, force_reprocess=True)
 
     assert result["status"] == "skipped_empty"
     assert result["chunk_count"] == 0
-    assert result["s3_key"] == "knowledge_bases/kb/scan.txt"
+    assert result["s3_key"] == s3_key
+    assert kb._vector_db.documents == []
+    assert kb.source_paths == [s3_key]
+    assert kb._chunkless_source_paths == {s3_key}
+    kb.save_to_database.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -189,6 +193,76 @@ async def test_kb_search_applies_top_level_timeout(monkeypatch):
 
     with pytest.raises(SearchError, match="timed out"):
         await kb.search("slow", params=SearchParams())
+
+
+@pytest.mark.asyncio
+async def test_kb_search_marks_retrieval_span_on_failure_and_closes_without_traceback(monkeypatch):
+    kb = _kb_with_fake_vector()
+    span = SimpleNamespace(error=0, tags={})
+    operations: list[str] = []
+
+    def set_tags(tags):
+        operations.append("mark")
+        span.tags.update(tags)
+
+    span.set_tags = set_tags
+
+    def close():
+        operations.append("close")
+
+    llmobs_handle = SimpleNamespace(span=span, annotate=Mock(), close=close)
+
+    async def failed_search(*_args, **_kwargs):
+        raise RuntimeError("provider failed api_key=sk-live-kb-secret")
+
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.start_llmobs_span",
+        lambda *_args, **_kwargs: llmobs_handle,
+    )
+    monkeypatch.setattr("framework.knowledge.knowledge_base.SearchOrchestrator.search", failed_search)
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await kb._search_impl("pricing", params=SearchParams())
+
+    assert span.error == 1
+    assert operations == ["mark", "close"]
+    assert "sk-live-kb-secret" not in span.tags["error.message"]
+    assert "Traceback" not in span.tags["error.message"]
+    llmobs_handle.annotate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_kb_search_closes_retrieval_span_without_marking_cancellation(monkeypatch):
+    kb = _kb_with_fake_vector()
+    span = SimpleNamespace(error=0, tags={})
+    operations: list[str] = []
+
+    def set_tags(tags):
+        operations.append("mark")
+        span.tags.update(tags)
+
+    span.set_tags = set_tags
+
+    def close():
+        operations.append("close")
+
+    llmobs_handle = SimpleNamespace(span=span, annotate=Mock(), close=close)
+
+    async def cancelled_search(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.start_llmobs_span",
+        lambda *_args, **_kwargs: llmobs_handle,
+    )
+    monkeypatch.setattr("framework.knowledge.knowledge_base.SearchOrchestrator.search", cancelled_search)
+
+    with pytest.raises(asyncio.CancelledError):
+        await kb._search_impl("pricing", params=SearchParams())
+
+    assert span.error == 0
+    assert operations == ["close"]
+    llmobs_handle.annotate.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -351,6 +425,128 @@ async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatc
 
     assert [doc.id for doc in results] == ["doc"]
     kb._embedder.embed_query.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_kb_search_filters_managed_files_before_returning_chat_evidence(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    blocked = Document(
+        id="chunk-blocked",
+        content="blocked content",
+        metadata={"score": 1.0, "document_id": "doc-blocked", "source_file": "blocked.md"},
+    )
+    allowed = Document(
+        id="chunk-allowed",
+        content="allowed content",
+        metadata={"score": 0.9, "document_id": "doc-allowed", "source_file": "allowed.md"},
+    )
+
+    async def _keyword_response(_self, params):
+        return SearchResponse(
+            results=[blocked, allowed],
+            total_found=2,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=None,
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _keyword_response)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_auth_principal", lambda: object())
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_managed_file_is_enabled",
+        lambda _principal, *, document_id, **_kwargs: document_id != "doc-blocked",
+    )
+
+    results = await kb._search_impl("pricing", params=SearchParams(search_type="keyword"))
+
+    assert [document.id for document in results] == ["chunk-allowed"]
+
+
+@pytest.mark.asyncio
+async def test_kb_search_pushes_canonical_managed_file_denial_before_top_k(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._id = "kb-1"
+    captured_filters = None
+    captured_denials = None
+
+    async def _keyword_response(_self, params):
+        nonlocal captured_filters, captured_denials
+        captured_filters = params.metadata_filters
+        captured_denials = params.denied_resource_ids
+        return SearchResponse(
+            results=[
+                Document(
+                    id="chunk-allowed",
+                    content="allowed content",
+                    metadata={"score": 0.9, "document_id": "doc-allowed"},
+                )
+            ],
+            total_found=1,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=None,
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _keyword_response)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_auth_principal", lambda: object())
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_denied_managed_file_document_ids",
+        lambda _principal, *, kb_id: ["doc-blocked"] if kb_id == "kb-1" else [],
+    )
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_managed_file_is_enabled",
+        lambda *_args, **_kwargs: True,
+    )
+
+    results = await kb._search_impl(
+        "pricing", params=SearchParams(search_type="keyword", top_k=1, metadata_filters={"approved": False})
+    )
+
+    assert captured_filters == {"approved": False}
+    assert [document.id for document in results] == ["chunk-allowed"]
+    assert captured_denials == ["doc-blocked"]
+
+
+@pytest.mark.asyncio
+async def test_kb_search_pushes_legacy_file_alias_denial_before_top_k(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    captured_filters = None
+    captured_denials = None
+
+    async def _keyword_response(_self, params):
+        nonlocal captured_filters, captured_denials
+        captured_filters = params.metadata_filters
+        captured_denials = params.denied_resource_ids
+        return SearchResponse(
+            results=[Document(id="chunk-allowed", content="allowed", metadata={"document_id": "doc-allowed"})],
+            total_found=1,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=None,
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _keyword_response)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_auth_principal", lambda: object())
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_denied_managed_file_document_ids",
+        lambda *_args, **_kwargs: ["legacy-file.md"],
+    )
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_denied_managed_file_names",
+        lambda *_args, **_kwargs: ["legacy-file.md"],
+    )
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_managed_file_is_enabled",
+        lambda *_args, **_kwargs: True,
+    )
+
+    results = await kb._search_impl(
+        "pricing", params=SearchParams(search_type="keyword", top_k=1, metadata_filters={"approved": False})
+    )
+
+    assert captured_filters == {"approved": False}
+    assert [document.id for document in results] == ["chunk-allowed"]
+    assert captured_denials is not None and set(captured_denials) == {"legacy-file.md"}
 
 
 @pytest.mark.asyncio

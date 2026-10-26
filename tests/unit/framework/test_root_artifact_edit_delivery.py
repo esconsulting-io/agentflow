@@ -12,6 +12,7 @@ and the ``ConversationService`` query; the SQL filter itself is pinned in
 ``test_root_artifact_action_parts_after_seq_filters_to_user_action_events``.
 """
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -26,10 +27,10 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
-from framework.agents.message_seq import message_seq, strip_seq_keys
+from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import ExecutionContext
+from framework.models.executable import EventType, ExecutionContext
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 pytestmark = pytest.mark.unit
@@ -82,12 +83,19 @@ def _run_state(*, max_turns: int = 3, root_user_message_seq: int | None = 5) -> 
     return run_state
 
 
+_EDIT_STARTED_AT = datetime(2026, 8, 23, 17, 4, 5, tzinfo=timezone.utc)
+# The delivered continuation is a replayed user-role row, so it carries the
+# same ``<sent_at/>`` anchor every other replayed user row does.
+_EDIT_ANCHOR = '<turn_context>\n<sent_at utc="2026-08-23T17:04:05+00:00"/>\n</turn_context>\n\n'
+
+
 def _edit_part(*, part_id: str = "ctx_action_art_1_user_edited_e1", seq: int = 10) -> SimpleNamespace:
     return SimpleNamespace(
         id=part_id,
         seq=seq,
         content=_EDIT_CONTENT,
         extra_metadata={"trigger_type": "artifact_action"},
+        started_at=_EDIT_STARTED_AT,
     )
 
 
@@ -123,6 +131,31 @@ async def _collect_outcomes(agent, context, run_state, *, appended_part_ids: set
     return outcomes
 
 
+async def _collect_events_and_outcomes(agent, context, run_state, *, appended_part_ids: set[str]):
+    events = []
+    outcomes = []
+    async for event, outcome in agent._run_turn(
+        context=context,
+        run_state=run_state,
+        conversation_part_ids_appended_as_continuations=appended_part_ids,
+    ):
+        if event is not None:
+            events.append(event)
+        if outcome is not None:
+            outcomes.append(outcome)
+    return events, outcomes
+
+
+def _phase_events(events, event_type: EventType, phase_name: str):
+    return [
+        event
+        for event in events
+        if event.type == event_type
+        and event.metadata is not None
+        and event.metadata.additional_data.get("phase_name") == phase_name
+    ]
+
+
 @pytest.mark.asyncio
 async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatch):
     agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
@@ -148,12 +181,16 @@ async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatc
     assert outcomes == [TurnOutcome.COMPLETED]
     # Queried against the root user-message seq, not re-loaded history.
     assert query_calls == [5]
-    edit_messages = [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    edit_messages = [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     assert len(edit_messages) == 1
     # Delivered as a marked user continuation carrying its source row seq.
-    assert strip_seq_keys([edit_messages[0]]) == [
-        {"role": "user", "content": _EDIT_CONTENT, INJECTED_CONTINUATION_KEY: True}
-    ]
+    anchored_edit = dict(edit_messages[0])
+    anchored_edit.pop(SEQ_KEY, None)
+    assert anchored_edit == {
+        "role": "user",
+        "content": _EDIT_ANCHOR + _EDIT_CONTENT,
+        INJECTED_CONTINUATION_KEY: True,
+    }
     assert message_seq(edit_messages[0]) == 10
     assert edit_part.id in appended_part_ids
 
@@ -180,7 +217,7 @@ async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatc
     await _collect_outcomes(agent, context, run_state, appended_part_ids=appended_part_ids)
     await _collect_outcomes(agent, context, run_state, appended_part_ids=appended_part_ids)
 
-    edit_messages = [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    edit_messages = [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     assert len(edit_messages) == 1
 
 
@@ -205,6 +242,34 @@ async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
     outcomes = await _collect_outcomes(agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.COMPLETED]
+
+
+@pytest.mark.asyncio
+async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
+    """The two root continuation reads are visible as their own awaited work."""
+    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _root_context()
+    run_state = _run_state()
+    query_calls: list[int] = []
+
+    async def _get_root_artifact_action_parts_after_seq(*, after_seq, **_kwargs):
+        query_calls.append(after_seq)
+        return []
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
+        _get_root_artifact_action_parts_after_seq,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+    assert query_calls == [5, 5]
+    for phase_name in ("check_turn_continuations", "check_completion_continuations"):
+        assert len(_phase_events(events, EventType.START, phase_name)) == 1
+        assert len(_phase_events(events, EventType.END, phase_name)) == 1
+    completion_end = _phase_events(events, EventType.END, "check_completion_continuations")[0]
+    assert completion_end.content["result"] == {"turn": 1, "pending": False}
 
 
 @pytest.mark.asyncio
@@ -253,11 +318,22 @@ async def test_artifact_action_query_failure_does_not_crash_turn(monkeypatch):
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(agent, context, run_state, appended_part_ids=set())
+    events = [
+        event
+        async for event in agent._run_turn_loop(
+            context=context,
+            run_state=run_state,
+        )
+    ]
 
     # Best-effort: the failed query is swallowed and the turn still completes.
-    assert outcomes == [TurnOutcome.COMPLETED]
-    assert not [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    assert run_state.turn_state.completed is True
+    assert not [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
+    for phase_name in ("check_turn_continuations", "check_completion_continuations"):
+        phase_ends = _phase_events(events, EventType.END, phase_name)
+        assert len(phase_ends) == 1
+        assert phase_ends[0].content["success"] is False
+        assert phase_ends[0].content["error_type"] == "RuntimeError"
 
 
 @pytest.mark.asyncio
@@ -313,14 +389,15 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
     monkeypatch.setattr(Agent, "_run_forced_final_turn", _unexpected_forced_final)
 
-    async for _event in agent._run_turn_loop(context=context, run_state=run_state):
-        pass
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     assert run_state.turn_budget.completion_continuation_rechecks == 1
     assert run_state.turn_budget.completion_continuation_extensions_granted == 1
     assert run_state.turn_state.completed is True
-    edit_messages = [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    edit_messages = [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     assert len(edit_messages) == 1
+    completion_end = _phase_events(events, EventType.END, "check_completion_continuations")[0]
+    assert completion_end.content["result"]["pending"] is True
 
 
 class _CapturingSelectSession:

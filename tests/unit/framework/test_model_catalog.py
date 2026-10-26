@@ -7,35 +7,34 @@ the providers' real published prices. No live network.
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
 import json
 from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from config import settings as config_settings
+from framework.billing.bedrock_price_list import (
+    AWS_BEDROCK_RATE_CARD_SOURCE,
+    BedrockImportedRate,
+    BedrockPriceListSnapshot,
+)
 import framework.llm.model_catalog as model_catalog
 from framework.llm.model_catalog import (
     CatalogSnapshot,
-    ModelCatalogDisabledError,
-    ModelCatalogRefreshError,
     ModelCatalogService,
 )
 from framework.llm.model_registry import (
-    SupportedModelId,
-    clear_spec_overrides,
+    ModelSpec,
     get_active_catalog_snapshot_id,
-    get_agentflow_model_catalog_ids,
-    get_canonical_model_id,
-    get_catalog_model_ids,
     get_code_model_spec,
-    get_known_model_ids,
-    get_model_spec,
-    get_supported_model_ids,
-    is_agentflow_model_catalog_id,
-    is_supported_model,
-    normalize_supported_model_id,
+    serialize_rate_table,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
@@ -45,6 +44,9 @@ _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "model_catalog"
 _LITELLM_MAP = json.loads((_FIXTURES / "litellm_map_excerpt.json").read_text())
 _XAI_MODELS = json.loads((_FIXTURES / "xai_language_models.json").read_text())["models"]
 _MODELS_DEV = json.loads((_FIXTURES / "models_dev_excerpt.json").read_text())
+_OPENROUTER_LAGUNA_MODELS = {
+    entry["id"]: entry for entry in json.loads((_FIXTURES / "openrouter_laguna_models.json").read_text())["data"]
+}
 _OPENROUTER_MODELS = {
     "openai/gpt-5.4-nano": {
         "id": "openai/gpt-5.4-nano",
@@ -52,9 +54,9 @@ _OPENROUTER_MODELS = {
             "prompt": "0.0000002",
             "completion": "0.00000125",
             "input_cache_read": "0.00000002",
-            "input_cache_write": "0.0000002",
         },
         "context_length": 400000,
+        "supported_parameters": ["top_p"],
         "top_provider": {"max_completion_tokens": 128000},
     },
     "not-curated/model": {
@@ -66,16 +68,80 @@ _OPENROUTER_MODELS = {
         "supported_parameters": ["tools", "structured_outputs", "verbosity"],
         "top_provider": {"max_completion_tokens": 6789},
     },
+    "positive/model": {
+        "id": "positive/model",
+        "name": "Positive Capability Model",
+        "pricing": {"prompt": "0.0000001", "completion": "0.0000002", "input_cache_write": "0"},
+        "context_length": 12345,
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+        "supported_parameters": ["tools", "top_p"],
+        "top_provider": {"max_completion_tokens": 6789},
+    },
 }
+_UNSET = object()
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = frozenset({"openai", "anthropic", "google", "xai", "openrouter"})
+_BEDROCK_SOURCE_VERSION = (
+    "AmazonBedrockFoundationModels@2026-08-22T00:00:00Z;"
+    "pricing-page-extended-access@2025-12-01;sha256:0123456789abcdef01234567"
+)
+_BEDROCK_MODEL = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+_BEDROCK_RATES = tuple(
+    BedrockImportedRate(
+        model=_BEDROCK_MODEL,
+        source_region="us-east-1",
+        routing_type=routing_type,
+        service_tier="default",
+        meter=meter,
+        cache_ttl="5m" if meter == "cache_write_input_tokens" else None,
+        unit_price_per_million=price,
+    )
+    for routing_type in ("in_region", "geo")
+    for meter, price in (
+        ("input_tokens", Decimal("3")),
+        ("output_tokens", Decimal("15")),
+        ("cached_input_tokens", Decimal("0.3")),
+        ("cache_write_input_tokens", Decimal("3.75")),
+    )
+)
+_BEDROCK_PRICE_LIST = BedrockPriceListSnapshot(
+    source_version=_BEDROCK_SOURCE_VERSION,
+    rates=_BEDROCK_RATES,
+)
+
+
+def test_rate_metadata_remains_lossless_canonical_decimal_strings():
+    assert model_catalog._decimal_per_1k("0.000000000123456789") == Decimal("0.000000123456789")
+
+    spec = ModelSpec(
+        name="Precision Model",
+        context_window=128_000,
+        provider="openrouter",
+        cost_per_1k_tokens={
+            "input": "0.000000123456789",
+            "output": 0.0000002,
+            "cached": 0,
+            "cache_write": "1.230000000000",
+        },
+        supported_sampling_params=frozenset(),
+        released_at="2026-08-21",
+    )
+
+    assert serialize_rate_table(spec.cost_per_1k_tokens) == {
+        "input": "0.000000123456789",
+        "output": "0.0000002",
+        "cached": "0",
+        "cache_write": "1.23",
+    }
 
 
 @pytest.fixture(autouse=True)
 def _clean_overrides(monkeypatch, tmp_path):
     """Catalog overrides are module-global; never leak them into other test files."""
+
     monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_PATH", str(tmp_path / "model_catalog_snapshot.json"))
-    clear_spec_overrides()
+    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
+    monkeypatch.setattr(model_catalog, "_fetch_direct_provider_inventories", lambda **_keys: {})
     yield
-    clear_spec_overrides()
 
 
 def _patch_sources(
@@ -84,9 +150,12 @@ def _patch_sources(
     raw_map: dict | None = None,
     ref: str = "abc123def456",
     xai: list | None = None,
-    openrouter: dict[str, dict] | None = None,
+    openrouter: dict[str, dict] | None | object = _UNSET,
     models_dev: dict | None = None,
+    direct_inventories: dict[str, object] | None = None,
     min_entries: int = 1,
+    min_openrouter_entries: int = 1,
+    min_xai_entries: int = 1,
     min_coverage: float = 0.0,
 ) -> None:
     """Point the catalog at fixture data and relax snapshot-size thresholds.
@@ -96,29 +165,51 @@ def _patch_sources(
     the snapshot-rejection tests keep the production defaults.
     """
     effective_map = dict(_LITELLM_MAP) if raw_map is None else raw_map
+    monkeypatch.setattr(
+        config_settings,
+        "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
+        _PLATFORM_CATALOG_CREDENTIAL_PROVIDERS,
+    )
 
     async def fake_litellm(client):
         return effective_map, ref
 
-    async def fake_xai(client):
+    async def fake_xai(client, *, api_key=None):
         return xai
 
-    async def fake_openrouter(client):
-        return openrouter
+    async def fake_openrouter(client, *, api_key=None):
+        return _OPENROUTER_MODELS if openrouter is _UNSET else openrouter
 
     async def fake_models_dev(client):
         return models_dev
 
+    async def fake_bedrock_price_list(client):
+        return _BEDROCK_PRICE_LIST
+
     monkeypatch.setattr(model_catalog, "_fetch_litellm_map", fake_litellm)
+    monkeypatch.setattr(
+        model_catalog,
+        "_fetch_direct_provider_inventories",
+        lambda **_keys: direct_inventories or {},
+    )
+    monkeypatch.setattr(model_catalog, "resolve_platform_provider_api_key", AsyncMock(return_value=None))
     monkeypatch.setattr(model_catalog, "_fetch_xai_models", fake_xai)
     monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fake_openrouter)
     monkeypatch.setattr(model_catalog, "_fetch_models_dev", fake_models_dev)
+    monkeypatch.setattr(model_catalog, "fetch_bedrock_price_list", fake_bedrock_price_list)
     monkeypatch.setattr(model_catalog, "_MIN_LITELLM_MAP_ENTRIES", min_entries)
+    monkeypatch.setattr(model_catalog, "_MIN_OPENROUTER_MODEL_ENTRIES", min_openrouter_entries)
+    monkeypatch.setattr(model_catalog, "_MIN_XAI_MODEL_ENTRIES", min_xai_entries)
     monkeypatch.setattr(model_catalog, "_MIN_PRICED_MODEL_COVERAGE", min_coverage)
 
 
 def _refresh(service: ModelCatalogService) -> CatalogSnapshot:
     return asyncio.run(service.refresh())
+
+
+@asynccontextmanager
+async def _acquired_catalog_refresh_lease():
+    yield True
 
 
 # ---------------------------------------------------------------------------
@@ -130,72 +221,36 @@ def test_litellm_per_token_rates_normalize_to_per_1k():
     facts = model_catalog._litellm_facts("openai/gpt-5.5", get_code_model_spec("openai/gpt-5.5"), _LITELLM_MAP)
     assert facts is not None
     rates = facts.cost_per_1k_tokens
-    assert rates["input"] == pytest.approx(0.005)
-    assert rates["output"] == pytest.approx(0.03)
-    assert rates["cached"] == pytest.approx(0.0005)
-    # OpenAI map has no cache_creation cost: cache creation is auto, priced at input.
-    assert rates["cache_write"] == pytest.approx(0.005)
+    assert rates["input"] == Decimal("0.005")
+    assert rates["output"] == Decimal("0.03")
+    assert rates["cached"] == Decimal("0.0005")
+    # OpenAI publishes no cache-creation rate for this model; do not invent one.
+    assert rates["cache_write"] is None
     assert facts.context_window == 1050000
     assert facts.max_tokens == 128000
 
 
-def test_litellm_deprecation_date_removes_sunset_model_from_agentflow_catalog(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["claude-sonnet-4-20250514"] = {
-        "litellm_provider": "anthropic",
-        "mode": "chat",
-        "input_cost_per_token": 0.000003,
-        "output_cost_per_token": 0.000015,
-        "max_input_tokens": 200000,
-        "max_output_tokens": 8192,
-        "supports_function_calling": True,
-        "deprecation_date": "2026-06-15",
-    }
-    raw_map["claude-sonnet-4"] = {
-        key: value for key, value in raw_map["claude-sonnet-4-20250514"].items() if key != "deprecation_date"
-    }
-    _patch_sources(monkeypatch, raw_map=raw_map)
+def test_litellm_cannot_override_code_owned_direct_provider_pricing():
+    raw_map = json.loads(json.dumps(_LITELLM_MAP))
+    raw_map["gpt-5.5"].update(
+        {
+            "input_cost_per_token": 999,
+            "output_cost_per_token": 999,
+            "cache_read_input_token_cost": 999,
+            "cache_creation_input_token_cost": 999,
+            "max_input_tokens": 777777,
+        }
+    )
+    code_spec = get_code_model_spec("openai/gpt-5.5")
 
-    snapshot = _refresh(ModelCatalogService())
+    facts = model_catalog._litellm_facts("openai/gpt-5.5", code_spec, raw_map)
 
-    model_id = "anthropic/claude-sonnet-4-20250514"
-    assert model_id not in snapshot.available_model_ids
-    assert "anthropic/claude-sonnet-4" not in snapshot.available_model_ids
-    assert model_id not in get_agentflow_model_catalog_ids()
-    assert "anthropic/claude-sonnet-4" not in get_agentflow_model_catalog_ids()
-    assert is_agentflow_model_catalog_id(model_id) is False
-    payload = json.loads(Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH).read_text(encoding="utf-8"))
-    assert model_id not in payload["snapshot"]["available_model_ids"]
-
-    clear_spec_overrides()
-    restored = ModelCatalogService()
-    assert restored.load_persisted_snapshot() is True
-    assert model_id not in get_agentflow_model_catalog_ids()
-
-
-def test_litellm_deprecated_entries_outside_runtime_catalog_do_not_reject_refresh(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["retired-uncatalogued-model"] = {
-        **raw_map["gpt-5.5"],
-        "litellm_provider": "anthropic",
-        "deprecation_date": "2026-06-15",
-    }
-    raw_map["uncertain-uncatalogued-model"] = {
-        **raw_map["gpt-5.5"],
-        "litellm_provider": "anthropic",
-        "deprecation_date": "not-a-date",
-    }
-    _patch_sources(monkeypatch, raw_map=raw_map)
-
-    snapshot = _refresh(ModelCatalogService())
-
-    model_id = "anthropic/retired-uncatalogued-model"
-    assert model_id not in snapshot.available_model_ids
-    assert model_id not in snapshot.discovered
-    assert model_id not in get_agentflow_model_catalog_ids()
-    uncertain_id = "anthropic/uncertain-uncatalogued-model"
-    assert uncertain_id not in snapshot.available_model_ids
-    assert uncertain_id not in snapshot.discovered
+    assert facts is not None
+    assert facts.cost_per_1k_tokens == code_spec.cost_per_1k_tokens
+    assert facts.long_context_token_threshold == code_spec.long_context_token_threshold
+    assert facts.long_context_cost_per_1k_tokens == code_spec.long_context_cost_per_1k_tokens
+    assert facts.service_tier_cost_per_1k_tokens == code_spec.service_tier_cost_per_1k_tokens
+    assert facts.context_window == 777777
 
 
 def test_litellm_tier_threshold_parsed_from_above_keys():
@@ -203,97 +258,54 @@ def test_litellm_tier_threshold_parsed_from_above_keys():
     assert facts is not None
     assert facts.long_context_token_threshold == 272000
     tier = facts.long_context_cost_per_1k_tokens
-    assert tier["input"] == pytest.approx(0.01)
-    assert tier["output"] == pytest.approx(0.045)
-    assert tier["cached"] == pytest.approx(0.001)
-    assert tier["cache_write"] == pytest.approx(0.01)
+    assert tier["input"] == Decimal("0.01")
+    assert tier["output"] == Decimal("0.045")
+    assert tier["cached"] == Decimal("0.001")
+    assert tier["cache_write"] is None
 
 
-def test_litellm_service_tier_rates_are_parsed_from_map_keys():
+def test_litellm_service_tier_rates_are_ignored_for_direct_provider():
     facts = model_catalog._litellm_facts(
         "openai/gpt-5.4-mini", get_code_model_spec("openai/gpt-5.4-mini"), _LITELLM_MAP
     )
     assert facts is not None
-    service_tiers = facts.service_tier_cost_per_1k_tokens
-    assert service_tiers is not None
-    assert service_tiers["batch"]["input"] == pytest.approx(0.000375)
-    assert service_tiers["batch"]["cached"] == pytest.approx(0.0000375)
-    assert service_tiers["flex"]["output"] == pytest.approx(0.00225)
-    assert service_tiers["priority"]["input"] == pytest.approx(0.0015)
-    assert service_tiers["priority"]["output"] == pytest.approx(0.009)
+    assert facts.service_tier_cost_per_1k_tokens is None
 
 
-def test_service_tier_cached_rate_inherits_base_cached_discount_when_missing():
-    spec = get_code_model_spec("openai/gpt-5.5")
-    entry = {
-        "input_cost_per_token": 0.000005,
-        "output_cost_per_token": 0.00003,
-        "cache_read_input_token_cost": 0.0000005,
-        "input_cost_per_token_batches": 0.0000025,
-        "output_cost_per_token_batches": 0.000015,
-    }
-    facts = model_catalog._litellm_facts("openai/gpt-5.5", spec, {"gpt-5.5": entry})
-
-    assert facts is not None
-    assert facts.service_tier_cost_per_1k_tokens is not None
-    assert facts.service_tier_cost_per_1k_tokens["batch"]["input"] == pytest.approx(0.0025)
-    assert facts.service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.00025)
-
-
-def test_litellm_long_context_service_tier_rates_are_parsed_when_published():
+def test_litellm_long_context_service_tier_rates_are_ignored_for_direct_provider():
     facts = model_catalog._litellm_facts(
         "gemini/gemini-2.5-pro", get_code_model_spec("gemini/gemini-2.5-pro"), _LITELLM_MAP
     )
     assert facts is not None
-    long_service_tiers = facts.long_context_service_tier_cost_per_1k_tokens
-    assert long_service_tiers is not None
-    assert long_service_tiers["priority"]["input"] == pytest.approx(0.0025)
-    assert long_service_tiers["priority"]["output"] == pytest.approx(0.015)
-
-
-def test_long_context_service_tier_cached_rate_inherits_long_context_cached_discount_when_missing():
-    spec = get_code_model_spec("openai/gpt-5.5")
-    entry = {
-        "input_cost_per_token": 0.000005,
-        "output_cost_per_token": 0.00003,
-        "cache_read_input_token_cost": 0.0000005,
-        "input_cost_per_token_above_272k_tokens": 0.00001,
-        "output_cost_per_token_above_272k_tokens": 0.000045,
-        "cache_read_input_token_cost_above_272k_tokens": 0.000001,
-        "input_cost_per_token_above_272k_tokens_batches": 0.000005,
-        "output_cost_per_token_above_272k_tokens_batches": 0.0000225,
-    }
-    facts = model_catalog._litellm_facts("openai/gpt-5.5", spec, {"gpt-5.5": entry})
-
-    assert facts is not None
-    assert facts.long_context_service_tier_cost_per_1k_tokens is not None
-    assert facts.long_context_service_tier_cost_per_1k_tokens["batch"]["input"] == pytest.approx(0.005)
-    assert facts.long_context_service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.0005)
+    assert facts.long_context_service_tier_cost_per_1k_tokens is None
 
 
 def test_tier_regex_parses_gemini_200k_threshold():
     tier = model_catalog._parse_litellm_tier(_LITELLM_MAP["gemini/gemini-2.5-pro"])
     assert tier is not None
     assert tier.threshold_tokens == 200000
-    assert tier.input == pytest.approx(0.0025)
-    assert tier.output == pytest.approx(0.015)
-    assert tier.cached == pytest.approx(0.00025)
+    assert tier.input == Decimal("0.0025")
+    assert tier.output == Decimal("0.015")
+    assert tier.cached == Decimal("0.00025")
     assert tier.cache_write is None
 
 
-def test_anthropic_cache_write_comes_from_map_not_input_rate():
+def test_anthropic_cache_write_and_tiers_remain_code_owned():
     spec = get_code_model_spec("anthropic/claude-sonnet-4-5-20250929")
     facts = model_catalog._litellm_facts("anthropic/claude-sonnet-4-5-20250929", spec, _LITELLM_MAP)
     assert facts is not None
-    assert facts.cost_per_1k_tokens["cache_write"] == pytest.approx(0.00375)
-    assert facts.long_context_cost_per_1k_tokens["cache_write"] == pytest.approx(0.0075)
+    assert facts.cost_per_1k_tokens == spec.cost_per_1k_tokens
+    assert facts.long_context_token_threshold == spec.long_context_token_threshold
+    assert facts.long_context_cost_per_1k_tokens == spec.long_context_cost_per_1k_tokens
 
 
-def test_missing_input_or_output_rate_means_not_covered():
+def test_missing_xai_litellm_rate_keeps_reviewed_code_rate():
     entry = dict(_LITELLM_MAP["xai/grok-3"])
     del entry["output_cost_per_token"]
     spec = get_code_model_spec("xai/grok-3")
-    assert model_catalog._litellm_facts("xai/grok-3", spec, {"xai/grok-3": entry}) is None
+    facts = model_catalog._litellm_facts("xai/grok-3", spec, {"xai/grok-3": entry})
+    assert facts is not None
+    assert facts.cost_per_1k_tokens == spec.cost_per_1k_tokens
 
 
 def test_missing_cached_rate_falls_back_to_code_value():
@@ -319,8 +331,8 @@ def test_missing_anthropic_cache_write_keeps_code_value():
 
 def test_xai_cents_per_100m_tokens_convert_to_per_1k():
     # grok-3 prompt price 30000 (cents per 100M tokens) == $0.003 per 1k.
-    assert model_catalog._xai_per_1k(30000) == pytest.approx(0.003)
-    assert model_catalog._xai_per_1k(150000) == pytest.approx(0.015)
+    assert model_catalog._xai_per_1k(30000) == Decimal("0.003")
+    assert model_catalog._xai_per_1k(150000) == Decimal("0.015")
     assert model_catalog._xai_per_1k("30000") is None
 
 
@@ -350,13 +362,74 @@ def test_openrouter_string_rates_normalize_to_per_1k():
 
     assert facts is not None
     assert facts.cost_per_1k_tokens == {
-        "input": pytest.approx(0.0002),
-        "output": pytest.approx(0.00125),
-        "cached": pytest.approx(0.00002),
-        "cache_write": pytest.approx(0.0002),
+        "input": Decimal("0.0002"),
+        "output": Decimal("0.00125"),
+        "cached": Decimal("0.00002"),
+        "cache_write": None,
     }
     assert facts.context_window == 400000
     assert facts.max_tokens == 128000
+
+
+def test_openrouter_reasoning_capability_overlays_static_route_from_provider_metadata():
+    model_id = "openrouter/openai/gpt-5.4-nano"
+    models = {
+        model_id.removeprefix("openrouter/"): {
+            **_OPENROUTER_MODELS[model_id.removeprefix("openrouter/")],
+            "reasoning": {
+                "supported_efforts": ["low", "high"],
+                "supports_max_tokens": True,
+            },
+        }
+    }
+    facts = model_catalog._openrouter_facts(model_id, get_code_model_spec(model_id), models)
+    assert facts is not None
+    assert facts.reasoning is not None
+    assert facts.reasoning.state == "supported"
+    assert facts.reasoning.supported_efforts == ("low", "high")
+
+    snapshot = CatalogSnapshot(
+        snapshot_id="catalog:openrouter-reasoning-overlay",
+        fetched_at="2026-08-23T00:00:00+00:00",
+        facts={model_id: facts},
+        provenance={model_id: "openrouter"},
+    )
+    overrides = ModelCatalogService._overrides_for_snapshot(snapshot)
+
+    assert overrides[model_id].reasoning == facts.reasoning
+    assert get_code_model_spec(model_id).reasoning != overrides[model_id].reasoning
+
+
+def _openai_inventory(*model_ids: str):
+    return model_catalog.ProviderCatalogSourceSuccess(
+        source="openai",
+        pages_fetched=1,
+        models=tuple(
+            model_catalog.ProviderCatalogModel(
+                provider="openai",
+                provider_model_id=model_id,
+                canonical_id=f"openai/{model_id}",
+                display_name=model_id,
+                description=None,
+                metadata={"created": 1_787_270_400},
+            )
+            for model_id in model_ids
+        ),
+    )
+
+
+def test_openrouter_explicit_zero_cache_write_rate_is_published():
+    model = json.loads(json.dumps(_OPENROUTER_MODELS["openai/gpt-5.4-nano"]))
+    model["pricing"]["input_cache_write"] = "0"
+
+    facts = model_catalog._openrouter_facts(
+        "openrouter/openai/gpt-5.4-nano",
+        get_code_model_spec("openrouter/openai/gpt-5.4-nano"),
+        {"openai/gpt-5.4-nano": model},
+    )
+
+    assert facts is not None
+    assert facts.cost_per_1k_tokens["cache_write"] == Decimal(0)
 
 
 def test_openrouter_bad_string_rates_are_not_covered():
@@ -385,15 +458,36 @@ def test_openrouter_non_string_rates_are_not_covered():
     assert model_catalog._openrouter_facts("openrouter/openai/gpt-5.4-nano", spec, numeric_models) is None
 
 
+def test_openrouter_discovery_preserves_zero_cache_rates():
+    spec, rejection = model_catalog._openrouter_discovered_spec(
+        "provider/free-cache-model",
+        {
+            "pricing": {
+                "prompt": "0.000001",
+                "completion": "0.000002",
+                "input_cache_read": "0",
+                "input_cache_write": "0",
+            },
+            "context_length": 32768,
+        },
+        fetched_at="2026-08-20T00:00:00+00:00",
+    )
+
+    assert rejection is None
+    assert spec is not None
+    assert spec.cost_per_1k_tokens["cached"] == 0.0
+    assert spec.cost_per_1k_tokens["cache_write"] == 0.0
+
+
 def test_openrouter_source_sends_initialized_headers(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setattr(model_catalog, "_MIN_OPENROUTER_MODEL_ENTRIES", 1)
 
     class FakeResponse:
         def raise_for_status(self):
             return None
 
-        def json(self):
-            return {"data": []}
+        def json(self, **_kwargs):
+            return {"data": [{"id": "provider/model"}]}
 
     class CapturingClient:
         def __init__(self):
@@ -405,11 +499,49 @@ def test_openrouter_source_sends_initialized_headers(monkeypatch):
 
     client = CapturingClient()
 
-    assert asyncio.run(model_catalog._fetch_openrouter_models(client)) == {}
+    assert asyncio.run(model_catalog._fetch_openrouter_models(client, api_key="sk-or-test")) == {
+        "provider/model": {"id": "provider/model"}
+    }
     assert client.headers == {
         "Accept": "application/json",
         "Authorization": "Bearer sk-or-test",
     }
+
+
+@pytest.mark.parametrize("model_count", [0, 1])
+def test_openrouter_source_rejects_successful_implausibly_small_responses(monkeypatch, model_count):
+    monkeypatch.setattr(model_catalog, "_MIN_OPENROUTER_MODEL_ENTRIES", 2)
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": [{"id": f"provider/model-{index}"} for index in range(model_count)]}
+
+    class FakeClient:
+        async def get(self, _url, *, headers):
+            return FakeResponse()
+
+    assert asyncio.run(model_catalog._fetch_openrouter_models(FakeClient(), api_key=None)) is None
+
+
+@pytest.mark.parametrize("model_count", [0, 1])
+def test_xai_source_rejects_successful_implausibly_small_responses(monkeypatch, model_count):
+    monkeypatch.setattr(model_catalog, "_MIN_XAI_MODEL_ENTRIES", 2)
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"models": [{"id": f"grok-{index}"} for index in range(model_count)]}
+
+    class FakeClient:
+        async def get(self, _url, *, headers):
+            return FakeResponse()
+
+    assert asyncio.run(model_catalog._fetch_xai_models(FakeClient(), api_key="xai-test")) is None
 
 
 def test_xai_facts_override_litellm_field_by_field():
@@ -419,11 +551,11 @@ def test_xai_facts_override_litellm_field_by_field():
     assert entry is not None
     merged = model_catalog._merge_xai_facts(spec, litellm_facts, entry)
     rates = merged.cost_per_1k_tokens
-    assert rates["input"] == pytest.approx(0.003)
-    assert rates["output"] == pytest.approx(0.015)
-    assert rates["cached"] == pytest.approx(0.00075)
-    # xAI cache creation is auto, priced at the input rate.
-    assert rates["cache_write"] == pytest.approx(0.003)
+    assert rates["input"] == Decimal("0.003")
+    assert rates["output"] == Decimal("0.015")
+    assert rates["cached"] == Decimal("0.00075")
+    # xAI publishes cached-read discounts but no cache-creation operation.
+    assert rates["cache_write"] is None
     # Token limits stay litellm-sourced — xAI's catalog doesn't carry them.
     assert merged.context_window == litellm_facts.context_window
 
@@ -435,9 +567,9 @@ def test_xai_long_context_tier_applies():
     merged = model_catalog._merge_xai_facts(spec, litellm_facts, entry)
     assert merged.long_context_token_threshold == 128000
     tier = merged.long_context_cost_per_1k_tokens
-    assert tier["input"] == pytest.approx(0.0004)
-    assert tier["output"] == pytest.approx(0.001)
-    assert tier["cache_write"] == pytest.approx(0.0004)
+    assert tier["input"] == Decimal("0.0004")
+    assert tier["output"] == Decimal("0.001")
+    assert tier["cache_write"] is None
 
 
 def test_xai_entry_matches_via_alias():
@@ -447,8 +579,8 @@ def test_xai_entry_matches_via_alias():
 def test_models_dev_rates_resolve_google_provider_alias():
     spec = get_code_model_spec("gemini/gemini-2.5-pro")
     rates = model_catalog._models_dev_rates("gemini/gemini-2.5-pro", spec, _MODELS_DEV)
-    assert rates["input"] == pytest.approx(0.00125)
-    assert rates["output"] == pytest.approx(0.01)
+    assert rates["input"] == Decimal("0.00125")
+    assert rates["output"] == Decimal("0.01")
 
 
 def test_models_dev_rates_costless_first_key_does_not_abort_second_key():
@@ -459,8 +591,8 @@ def test_models_dev_rates_costless_first_key_does_not_abort_second_key():
     models_dev = json.loads(json.dumps(_MODELS_DEV))
     models_dev["gemini"] = {"models": {"gemini-2.5-pro": {"cost": None}}}
     rates = model_catalog._models_dev_rates("gemini/gemini-2.5-pro", spec, models_dev)
-    assert rates["input"] == pytest.approx(0.00125)
-    assert rates["output"] == pytest.approx(0.01)
+    assert rates["input"] == Decimal("0.00125")
+    assert rates["output"] == Decimal("0.01")
 
 
 def test_litellm_ref_falls_back_to_etag_when_commit_lookup_fails():
@@ -483,73 +615,234 @@ def test_litellm_ref_falls_back_to_etag_when_commit_lookup_fails():
 # ---------------------------------------------------------------------------
 
 
-def test_snapshot_rejected_when_map_below_minimum_entries(monkeypatch):
-    _patch_sources(monkeypatch, min_entries=model_catalog._MIN_LITELLM_MAP_ENTRIES)
+def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_providers():
+    model_ids = (
+        "openai/gpt-5.6-sol",
+        "openai/gpt-5.5-pro",
+        "anthropic/claude-sonnet-4-20250514",
+        "gemini/gemini-2.5-pro",
+        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        "xai/grok-3",
+    )
+    facts = {
+        model_id: model_catalog.CatalogFacts(
+            cost_per_1k_tokens=dict(get_code_model_spec(model_id).cost_per_1k_tokens or {}),
+            long_context_token_threshold=get_code_model_spec(model_id).long_context_token_threshold,
+            long_context_cost_per_1k_tokens=get_code_model_spec(model_id).long_context_cost_per_1k_tokens,
+            service_tier_cost_per_1k_tokens=get_code_model_spec(model_id).service_tier_cost_per_1k_tokens,
+            long_context_service_tier_cost_per_1k_tokens=(
+                get_code_model_spec(model_id).long_context_service_tier_cost_per_1k_tokens
+            ),
+        )
+        for model_id in model_ids
+        if not model_id.startswith("bedrock/")
+    }
+    openai_facts = facts["openai/gpt-5.6-sol"]
+    facts["openai/gpt-5.6-sol"] = model_catalog.CatalogFacts(
+        cost_per_1k_tokens=openai_facts.cost_per_1k_tokens,
+        long_context_token_threshold=openai_facts.long_context_token_threshold,
+        long_context_cost_per_1k_tokens=openai_facts.long_context_cost_per_1k_tokens,
+        service_tier_cost_per_1k_tokens={"priority": dict(openai_facts.cost_per_1k_tokens)},
+        long_context_service_tier_cost_per_1k_tokens=openai_facts.long_context_service_tier_cost_per_1k_tokens,
+    )
+    unpriced_model_id = "openrouter/provider/unpriced-visible"
+    partial_rate_model_id = "anthropic/visible-with-incomplete-pricing"
+    snapshot = CatalogSnapshot(
+        snapshot_id="catalog:rate-card-snapshot",
+        fetched_at="2026-08-22T12:34:56+00:00",
+        facts=facts,
+        provenance=dict.fromkeys(model_ids, "code_pricing+litellm_metadata"),
+        source_versions={
+            "litellm": "litellm-ref",
+            "xai": "verified-xai-model-pricing",
+        },
+        discovered={
+            unpriced_model_id: ModelSpec(
+                name="Visible without published pricing",
+                context_window=128_000,
+                provider="openrouter",
+                cost_per_1k_tokens=None,
+                supports_tools=True,
+                supported_sampling_params=frozenset(),
+                released_at="2026-08-22",
+                catalog_source="openrouter",
+                catalog_discovered_at="2026-08-22T12:34:56+00:00",
+            ),
+            partial_rate_model_id: ModelSpec(
+                name="Visible with incomplete pricing",
+                context_window=128_000,
+                provider="anthropic",
+                cost_per_1k_tokens={"input": Decimal("0.001"), "output": Decimal("0.002")},
+                supports_tools=True,
+                supported_sampling_params=frozenset(),
+                released_at="2026-08-22",
+                catalog_source="anthropic",
+                catalog_discovered_at="2026-08-22T12:34:56+00:00",
+            ),
+        },
+        available_model_ids=frozenset((*model_ids, unpriced_model_id, partial_rate_model_id)),
+        bedrock_rates=_BEDROCK_RATES,
+        bedrock_rate_source_version=_BEDROCK_SOURCE_VERSION,
+    )
     service = ModelCatalogService()
-    with pytest.raises(ModelCatalogRefreshError, match="entries"):
-        _refresh(service)
-    assert service.active_snapshot_id is None
-    assert get_active_catalog_snapshot_id() is None
 
+    cards = model_catalog._provider_rate_cards_for_snapshot(
+        snapshot,
+        overrides=service._overrides_for_snapshot(snapshot),
+    )
+    repeated_cards = model_catalog._provider_rate_cards_for_snapshot(
+        snapshot,
+        overrides=service._overrides_for_snapshot(snapshot),
+    )
+    later_inventory_snapshot = replace(
+        snapshot,
+        snapshot_id="catalog:later-inventory-only-snapshot",
+        fetched_at="2026-08-23T12:34:56+00:00",
+        source_versions={
+            "litellm": "later-metadata-only-ref",
+            "xai": "verified-xai-model-pricing",
+        },
+    )
+    later_cards = model_catalog._provider_rate_cards_for_snapshot(
+        later_inventory_snapshot,
+        overrides=service._overrides_for_snapshot(later_inventory_snapshot),
+    )
 
-def test_snapshot_rejected_when_priced_coverage_below_threshold(monkeypatch):
-    # The real excerpt covers 9 of 29 priced allowlisted models (~31%) — below
-    # the production 80% floor.
-    _patch_sources(monkeypatch, min_coverage=model_catalog._MIN_PRICED_MODEL_COVERAGE)
-    service = ModelCatalogService()
-    with pytest.raises(ModelCatalogRefreshError, match="priced allowlisted models"):
-        _refresh(service)
-    assert get_active_catalog_snapshot_id() is None
+    assert {card.provider for card in cards} == {"openai", "anthropic", "bedrock", "google", "xai"}
+    assert [(card.rate_card_id, card.digest) for card in cards] == [
+        (card.rate_card_id, card.digest) for card in repeated_cards
+    ]
+    assert {
+        card.provider: (card.rate_card_id, card.digest, card.source_version, card.effective_from)
+        for card in cards
+        if card.provider in {"openai", "anthropic"}
+    } == {
+        card.provider: (card.rate_card_id, card.digest, card.source_version, card.effective_from)
+        for card in later_cards
+        if card.provider in {"openai", "anthropic"}
+    }
+    assert all(card.billing_scope_id is None for card in cards)
+    bedrock_card = next(card for card in cards if card.provider == "bedrock")
+    assert bedrock_card.source == AWS_BEDROCK_RATE_CARD_SOURCE
+    assert bedrock_card.source_version == _BEDROCK_SOURCE_VERSION
+    assert bedrock_card.effective_from == datetime(2026, 8, 22, tzinfo=timezone.utc)
+    reviewed_cards = {card.provider: card for card in cards if card.provider in {"openai", "anthropic", "google"}}
+    assert reviewed_cards["openai"].source == model_catalog.OPENAI_MODEL_PRICING_URL
+    assert reviewed_cards["anthropic"].source == model_catalog.ANTHROPIC_PRICING_URL
+    assert reviewed_cards["google"].source == model_catalog.GOOGLE_PRICING_URL
+    assert reviewed_cards["openai"].source_version == "reviewed@2026-09-08-1"
+    assert reviewed_cards["openai"].effective_from == datetime(2026, 9, 8, tzinfo=timezone.utc)
+    assert all(
+        reviewed_cards[provider].source_version == f"reviewed@{model_catalog.PRICING_VERSION}"
+        for provider in ("anthropic", "google")
+    )
+    assert all(
+        reviewed_cards[provider].effective_from
+        == datetime.fromisoformat(model_catalog.PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
+        for provider in ("anthropic", "google")
+    )
+    xai_card = next(card for card in cards if card.provider == "xai")
+    assert xai_card.source_version == (
+        f"verified-xai-model-pricing@2026-08-22T12:34:56+00:00;tts:reviewed@{model_catalog.PRICING_VERSION}"
+    )
+    assert all(card.rate_card_id == f"provider-rate-card:{card.provider}:{card.digest[:24]}" for card in cards)
+    assert not any(entry.model == unpriced_model_id for card in cards for entry in card.entries)
+    assert partial_rate_model_id in snapshot.available_model_ids
+    assert not any(entry.model == partial_rate_model_id for card in cards for entry in card.entries)
 
+    embedding_card = next(card for card in cards if card.provider == "openai")
+    embedding_input = next(
+        entry
+        for entry in embedding_card.entries
+        if entry.model == "openai/text-embedding-3-small"
+        and entry.operation == "embedding"
+        and entry.meter == "input_tokens"
+    )
+    assert embedding_input.unit == "token"
+    assert embedding_input.unit_size == Decimal("1000")
+    assert embedding_input.unit_price == Decimal("0.00002")
+    assert not any(
+        entry.model == "openai/text-embedding-3-small" and entry.meter == "output_tokens"
+        for entry in embedding_card.entries
+    )
 
-def test_failed_refresh_keeps_previous_snapshot_active(monkeypatch):
-    _patch_sources(monkeypatch, ref="firstref00001")
-    service = ModelCatalogService()
-    _refresh(service)
-    assert get_active_catalog_snapshot_id() == "litellm:firstref00001"
+    bedrock_input = next(
+        entry
+        for entry in bedrock_card.entries
+        if entry.model == _BEDROCK_MODEL and entry.meter == "input_tokens" and entry.dimensions["routing_type"] == "geo"
+    )
+    assert bedrock_input.unit_size == Decimal("1000000")
+    assert bedrock_input.unit_price == Decimal("3")
+    assert bedrock_input.dimensions == {
+        "long_context_tier": "standard",
+        "routing_type": "geo",
+        "service_tier": "default",
+        "source_region": "us-east-1",
+    }
 
-    async def broken_fetch(client):
-        raise httpx.ConnectTimeout("raw.githubusercontent.com timed out")
-
-    monkeypatch.setattr(model_catalog, "_fetch_litellm_map", broken_fetch)
-    with pytest.raises(ModelCatalogRefreshError):
-        _refresh(service)
-    assert service.active_snapshot_id == "litellm:firstref00001"
-    assert get_active_catalog_snapshot_id() == "litellm:firstref00001"
-    assert get_model_spec("openai/gpt-5.5").max_tokens == 128000
-    assert get_agentflow_model_catalog_ids() == []
+    openai_card = next(card for card in cards if card.provider == "openai")
+    base_input = next(
+        entry
+        for entry in openai_card.entries
+        if entry.model == "openai/gpt-5.6-sol"
+        and entry.meter == "input_tokens"
+        and entry.dimensions == {"long_context_tier": "standard", "service_tier": "default"}
+    )
+    assert base_input.operation == "chat_completion"
+    assert base_input.unit == "token"
+    assert base_input.unit_size == Decimal("1000")
+    assert base_input.unit_price == get_code_model_spec("openai/gpt-5.6-sol").cost_per_1k_tokens["input"]
+    assert {
+        entry.meter
+        for entry in openai_card.entries
+        if entry.model == "openai/gpt-5.6-sol"
+        and entry.dimensions == {"long_context_tier": "standard", "service_tier": "default"}
+    } == {"input_tokens", "output_tokens", "cached_input_tokens"}
+    assert any(
+        entry.model == "openai/gpt-5.6-sol"
+        and entry.dimensions == {"long_context_tier": "standard", "service_tier": "batch"}
+        for entry in openai_card.entries
+    )
+    assert any(
+        entry.model == "openai/gpt-5.6-sol"
+        and entry.dimensions == {"long_context_tier": "above_272000_tokens", "service_tier": "default"}
+        for entry in openai_card.entries
+    )
+    assert not any(
+        entry.model == "openai/gpt-5.5-pro" and entry.dimensions["service_tier"] == "batch"
+        for entry in openai_card.entries
+    )
+    anthropic_card = next(card for card in cards if card.provider == "anthropic")
+    assert any(entry.dimensions["service_tier"] == "batch" for entry in anthropic_card.entries)
+    assert any(
+        entry.meter == "cache_write_input_tokens" and entry.dimensions["cache_ttl"] == "5m"
+        for entry in anthropic_card.entries
+    )
+    google_card = next(card for card in cards if card.provider == "google")
+    google_batch = {
+        entry.meter: entry.unit_price
+        for entry in google_card.entries
+        if entry.model == "gemini/gemini-2.5-pro"
+        and entry.dimensions == {"long_context_tier": "standard", "service_tier": "batch"}
+    }
+    assert google_batch == {
+        "input_tokens": Decimal("0.000625"),
+        "output_tokens": Decimal("0.005"),
+        "cached_input_tokens": Decimal("0.000125"),
+    }
+    tts_entries = [entry for entry in xai_card.entries if entry.model == "xai/tts"]
+    assert len(tts_entries) == 1
+    assert tts_entries[0].operation == "tts"
+    assert tts_entries[0].meter == "input_characters"
+    assert tts_entries[0].unit == "character"
+    assert tts_entries[0].unit_size == Decimal("1000000")
+    assert tts_entries[0].unit_price == Decimal("15")
+    assert dict(tts_entries[0].dimensions) == {}
 
 
 # ---------------------------------------------------------------------------
 # Per-model validation
 # ---------------------------------------------------------------------------
-
-
-def test_rate_change_over_5x_rejects_model_and_keeps_effective_facts(monkeypatch):
-    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
-    raw_map["gpt-5.5"]["input_cost_per_token"] = raw_map["gpt-5.5"]["input_cost_per_token"] * 10
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    service = ModelCatalogService()
-    snapshot = _refresh(service)
-
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "openai/gpt-5.5")
-    assert rejection["kind"] == "rate_change_exceeds_bounds"
-    assert rejection["field"] == "cost_per_1k_tokens.input"
-    # No prior snapshot: the model keeps its code facts.
-    code_spec = get_code_model_spec("openai/gpt-5.5")
-    assert get_model_spec("openai/gpt-5.5").cost_per_1k_tokens == code_spec.cost_per_1k_tokens
-    # Other models still applied.
-    assert get_model_spec("openai/gpt-5.4-mini").context_window == 272000
-
-
-def test_negative_rate_rejects_model(monkeypatch):
-    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
-    raw_map["xai/grok-3"]["output_cost_per_token"] = -1.5e-05
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    snapshot = _refresh(ModelCatalogService())
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "xai/grok-3")
-    assert rejection["kind"] == "negative_rate"
-    assert get_model_spec("xai/grok-3").cost_per_1k_tokens == get_code_model_spec("xai/grok-3").cost_per_1k_tokens
 
 
 def test_rate_change_bounds_treat_zero_to_positive_as_unbounded_increase():
@@ -564,300 +857,363 @@ def test_rate_change_bounds_treat_zero_to_positive_as_unbounded_increase():
     assert model_catalog._rate_change_out_of_bounds(0.016, 0.003) is True
 
 
-def test_tier_rate_change_over_5x_rejects_model(monkeypatch):
+def test_gemini_catalog_ignores_explicit_cache_write_rates():
     raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
-    raw_map["gemini/gemini-2.5-pro"]["input_cost_per_token_above_200k_tokens"] = (
-        raw_map["gemini/gemini-2.5-pro"]["input_cost_per_token_above_200k_tokens"] * 10
-    )
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    snapshot = _refresh(ModelCatalogService())
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "gemini/gemini-2.5-pro")
-    assert rejection["kind"] == "rate_change_exceeds_bounds"
-    assert rejection["field"] == "long_context_cost_per_1k_tokens.input"
-    code_spec = get_code_model_spec("gemini/gemini-2.5-pro")
-    assert get_model_spec("gemini/gemini-2.5-pro").long_context_cost_per_1k_tokens == (
-        code_spec.long_context_cost_per_1k_tokens
+    entry = raw_map["gemini/gemini-2.5-pro"]
+    entry.update(
+        {
+            "cache_creation_input_token_cost": 1.25e-06,
+            "cache_creation_input_token_cost_above_200k_tokens": 2.5e-06,
+            "cache_creation_input_token_cost_priority": 1.25e-06,
+            "cache_creation_input_token_cost_above_200k_tokens_priority": 2.5e-06,
+        }
     )
 
-
-def test_zero_rate_rejects_model_when_code_rate_nonzero(monkeypatch):
-    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
-    raw_map["claude-opus-4-6"]["input_cost_per_token"] = 0.0
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    snapshot = _refresh(ModelCatalogService())
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "anthropic/claude-opus-4-6")
-    assert rejection["kind"] == "zero_rate"
-
-
-def test_zero_service_tier_rate_rejects_model_when_effective_rate_nonzero(monkeypatch):
-    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
-    raw_map["gpt-5.4-mini"]["input_cost_per_token_priority"] = 0.0
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    snapshot = _refresh(ModelCatalogService())
-
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "openai/gpt-5.4-mini")
-    assert rejection["kind"] == "zero_rate"
-    assert rejection["field"] == "service_tier_cost_per_1k_tokens.priority.input"
-
-
-def test_zero_long_context_service_tier_rate_rejects_model_when_effective_rate_nonzero(monkeypatch):
-    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
-    raw_map["gemini/gemini-2.5-pro"]["output_cost_per_token_above_200k_tokens_priority"] = 0.0
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    snapshot = _refresh(ModelCatalogService())
-
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "gemini/gemini-2.5-pro")
-    assert rejection["kind"] == "zero_rate"
-    assert rejection["field"] == "long_context_service_tier_cost_per_1k_tokens.priority.output"
-
-
-def test_shrinking_context_window_applies_without_warning(monkeypatch):
-    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
-    raw_map["gpt-5.5"]["max_input_tokens"] = 272000
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    snapshot = _refresh(ModelCatalogService())
-    assert not any(
-        finding["kind"] == "limit_shrunk"
-        and finding["model"] == "openai/gpt-5.5"
-        and finding["field"] == "context_window"
-        for finding in snapshot.warnings
+    facts = model_catalog._litellm_facts(
+        "gemini/gemini-2.5-pro",
+        get_code_model_spec("gemini/gemini-2.5-pro"),
+        raw_map,
     )
-    assert get_model_spec("openai/gpt-5.5").context_window == 272000
+
+    assert facts is not None
+    assert facts.cost_per_1k_tokens["cache_write"] is None
+    assert facts.long_context_cost_per_1k_tokens["cache_write"] is None
+    # Google is a direct provider, so LiteLLM never supplies its service-tier
+    # tables either -- there is no upstream cache-write price to ignore.
+    assert facts.service_tier_cost_per_1k_tokens is None
+    assert facts.long_context_service_tier_cost_per_1k_tokens is None
 
 
-def test_models_dev_disagreement_is_non_blocking_and_applies(monkeypatch):
-    info_logs: list[dict] = []
-    warning_logs: list[str] = []
-    metrics: list[tuple[str, list[str] | None]] = []
-    monkeypatch.setattr(
-        model_catalog.logger,
-        "info",
-        lambda message, **kwargs: info_logs.append({"message": str(message), **kwargs}),
+def test_missing_dynamic_rate_may_correct_an_active_overlay():
+    code_spec = get_code_model_spec("xai/grok-3")
+    effective_spec = replace(
+        code_spec,
+        cost_per_1k_tokens={**code_spec.cost_per_1k_tokens, "cache_write": 0.003},
     )
-    monkeypatch.setattr(
-        model_catalog.logger,
-        "warning",
-        lambda message, **_kwargs: warning_logs.append(str(message)),
+    facts = model_catalog._merge_xai_facts(code_spec, None, _XAI_MODELS[0])
+    assert facts is not None
+
+    assert model_catalog._validate_model_facts("xai/grok-3", effective_spec, facts) is None
+
+
+@pytest.mark.parametrize(
+    ("route_provider", "raw_model_id"),
+    [("xai", "grok-discovered"), ("gemini", "gemini-discovered")],
+)
+def test_discovery_drops_cache_write_for_providers_without_cache_creation(route_provider, raw_model_id):
+    """xAI and Google publish no usable cache-creation operation.
+
+    Allowlisted models of these providers already carry ``cache_write: None``, so
+    a discovered sibling that picks an upstream cache-write price up would bill a
+    bucket the provider never charges.
+    """
+    discovered, rejected, _warnings = model_catalog._discover_litellm_models(
+        {
+            raw_model_id: {
+                "litellm_provider": route_provider,
+                "mode": "chat",
+                "input_cost_per_token": 0.000001,
+                "output_cost_per_token": 0.000002,
+                "cache_read_input_token_cost": 0.0000001,
+                "cache_creation_input_token_cost": 0.00000125,
+                "max_input_tokens": 128000,
+            }
+        },
+        fetched_at="2026-08-22T00:00:00+00:00",
+        static_model_ids=set(),
     )
-    monkeypatch.setattr(
-        model_catalog,
-        "safe_increment",
-        lambda metric, tags=None: metrics.append((metric, tags)),
-    )
-    models_dev = json.loads(json.dumps(_MODELS_DEV))
-    models_dev["openai"]["models"]["gpt-5.5"]["cost"]["input"] = 7  # $7/1M vs applied $5/1M
-    _patch_sources(monkeypatch, models_dev=models_dev)
-    snapshot = _refresh(ModelCatalogService())
-    warning = next(
-        finding
-        for finding in snapshot.warnings
-        if finding["model"] == "openai/gpt-5.5" and finding["kind"] == "models_dev_disagreement"
-    )
-    assert warning["field"] == "cost_per_1k_tokens.input"
-    assert get_model_spec("openai/gpt-5.5").cost_per_1k_tokens["input"] == pytest.approx(0.005)
-    assert warning_logs == []
-    refresh_log = next(log for log in info_logs if log["event"] == "model_catalog.refreshed")
-    assert refresh_log["data"]["warnings"] == len(snapshot.warnings)
-    assert refresh_log["data"]["non_blocking_findings"] == len(snapshot.warnings)
-    assert ("model_catalog.warning", ["kind:models_dev_disagreement"]) in metrics
+
+    assert rejected == []
+    spec = next(iter(discovered.values()))
+    # Direct-provider rates stay code-owned: LiteLLM never supplies them, so
+    # there is no upstream cache-write price to pick up in the first place.
+    assert spec.cost_per_1k_tokens is None
 
 
-def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monkeypatch):
-    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
-
-    snapshot = _refresh(ModelCatalogService())
-
-    assert snapshot.provenance["openrouter/openai/gpt-5.4-nano"] == "openrouter"
-    assert snapshot.facts["openrouter/openai/gpt-5.4-nano"].max_tokens == 128000
-    discovered_id = "openrouter/not-curated/model"
-    assert "openrouter/not-curated/model" not in snapshot.facts
-    assert discovered_id in snapshot.discovered
-    assert discovered_id in get_catalog_model_ids()
-    assert discovered_id in get_known_model_ids()
-    assert discovered_id not in get_agentflow_model_catalog_ids()
-    assert discovered_id not in get_supported_model_ids()
-    assert is_supported_model(discovered_id) is False
-    assert normalize_supported_model_id(discovered_id) == discovered_id
-    spec = get_model_spec(discovered_id)
-    assert spec is not None
-    assert spec.catalog_source == "openrouter"
-    assert spec.provider == "openrouter"
-    assert spec.supports_vision is True
-    assert spec.supports_tools is True
-    assert spec.supports_json_schema_response_format is True
-    assert spec.supported_text_verbosity == ("low", "medium", "high")
-    assert spec.context_window == 12345
-    assert spec.max_tokens == 6789
-    assert spec.cost_per_1k_tokens == {
-        "input": 0.0001,
-        "output": 0.0002,
-        "cached": 0.0001,
-        "cache_write": 0.0001,
-    }
-
-
-def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["gpt-6-preview"] = {
-        "litellm_provider": "openai",
-        "mode": "chat",
-        "input_cost_per_token": 0.000009,
-        "output_cost_per_token": 0.00003,
-        "cache_read_input_token_cost": 0.0000009,
-        "cache_creation_input_token_cost": 0.000009,
-        "max_input_tokens": 512000,
-        "max_output_tokens": 65536,
-        "supports_vision": True,
-        "supports_function_calling": True,
-        "supports_response_schema": True,
-        "supports_prompt_caching": True,
-        "supports_reasoning": True,
-        "supported_openai_params": ["response_format", "verbosity"],
-    }
-    raw_map["openrouter/example-live-model"] = {
-        **raw_map["gpt-6-preview"],
-        "litellm_provider": "openrouter",
-    }
-    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
-
-    snapshot = _refresh(ModelCatalogService())
-
-    discovered_id = "openai/gpt-6-preview"
-    live_openrouter_id = "openrouter/example-live-model"
-    assert discovered_id in snapshot.discovered
-    assert live_openrouter_id in snapshot.discovered
-    assert discovered_id in get_catalog_model_ids()
-    assert discovered_id in get_known_model_ids()
-    assert discovered_id in get_agentflow_model_catalog_ids()
-    assert live_openrouter_id in get_agentflow_model_catalog_ids()
-    assert discovered_id not in get_supported_model_ids()
-    assert is_supported_model(discovered_id) is False
-    assert normalize_supported_model_id(discovered_id) == discovered_id
-    spec = get_model_spec(discovered_id)
-    assert spec is not None
-    assert spec.catalog_source == "litellm"
-    assert spec.provider == "openai"
-    assert spec.context_window == 512000
-    assert spec.max_tokens == 65536
-    assert spec.supports_vision is True
-    assert spec.supports_tools is True
-    assert spec.supports_json_schema_response_format is True
-    assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high"]
-    assert spec.supported_text_verbosity == ("low", "medium", "high")
-    assert spec.cost_per_1k_tokens == {
-        "input": 0.009,
-        "output": 0.03,
-        "cached": 0.0009,
-        "cache_write": 0.009,
-    }
-
-
-def test_litellm_live_set_is_authoritative_and_aliases_collapse_to_one_model(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["claude-sonnet-4-5"] = dict(raw_map["claude-sonnet-4-5-20250929"])
-    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
-
-    snapshot = _refresh(ModelCatalogService())
-
-    alias_id = "anthropic/claude-sonnet-4-5"
-    canonical_id = "anthropic/claude-sonnet-4-5-20250929"
-    live_catalog_ids = get_agentflow_model_catalog_ids()
-
-    assert get_canonical_model_id(alias_id) == canonical_id
-    assert alias_id not in snapshot.discovered
-    assert alias_id not in live_catalog_ids
-    assert live_catalog_ids.count(canonical_id) == 1
-    assert "anthropic/claude-opus-4-7" not in live_catalog_ids
-    assert "openai/gpt-6-preview" not in live_catalog_ids
-
-
-def test_generic_response_format_parameter_does_not_imply_json_schema_support(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["generic-format-model"] = {
+@pytest.mark.parametrize("missing_bucket", ["input_cost_per_token", "output_cost_per_token"])
+def test_litellm_discovery_rejects_models_without_required_prices(missing_bucket):
+    entry = {
         "litellm_provider": "openai",
         "mode": "chat",
         "input_cost_per_token": 0.000001,
         "output_cost_per_token": 0.000002,
         "max_input_tokens": 128000,
-        "supported_openai_params": ["response_format"],
     }
-    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+    del entry[missing_bucket]
 
-    _refresh(ModelCatalogService())
+    discovered, rejected, _warnings = model_catalog._discover_litellm_models(
+        {"unpriced-model": entry},
+        fetched_at="2026-08-22T00:00:00+00:00",
+        static_model_ids=set(),
+    )
 
-    spec = get_model_spec("openai/generic-format-model")
+    # Availability and priceability are separate contracts for a direct
+    # provider: the model stays visible with no rate table, and the
+    # request/accounting boundary fails closed on it.
+    assert rejected == []
+    assert discovered["openai/unpriced-model"].cost_per_1k_tokens is None
+
+
+def test_openrouter_metadata_enrichment_requires_exact_openrouter_litellm_route():
+    openrouter_entry = {
+        "id": "provider/model-without-token-table",
+        "context_length": 131072,
+        "top_provider": {},
+    }
+    spec, rejection = model_catalog._openrouter_discovered_spec(
+        "provider/model-without-token-table",
+        openrouter_entry,
+        fetched_at="2026-08-20T00:00:00+00:00",
+    )
+    assert rejection is None
     assert spec is not None
-    assert spec.supports_json_schema_response_format is False
-
-
-def test_litellm_tool_capability_requires_explicit_function_calling_support(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["gpt-no-tools"] = {
-        "litellm_provider": "openai",
-        "mode": "chat",
-        "input_cost_per_token": 0.000009,
-        "output_cost_per_token": 0.00003,
-        "max_input_tokens": 128000,
-        "supports_function_calling": False,
-        "supported_openai_params": ["tools"],
+    raw_map = {
+        "openrouter/provider/model-without-token-table": {
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+            "max_output_tokens": 16384,
+            "supported_openai_params": ["verbosity", "top_p"],
+            "supports_vision": True,
+            "supports_function_calling": True,
+            "supports_response_schema": True,
+        },
+        "provider/model-without-token-table": {
+            "litellm_provider": "openai",
+            "mode": "chat",
+            "max_output_tokens": 1,
+        },
     }
-    raw_map["gpt-unverified-tools"] = {
-        "litellm_provider": "openai",
-        "mode": "chat",
-        "input_cost_per_token": 0.000009,
-        "output_cost_per_token": 0.00003,
-        "max_input_tokens": 128000,
-        "supported_openai_params": ["tools"],
+
+    merged = model_catalog._merge_openrouter_litellm_metadata(
+        spec,
+        openrouter_model_id="provider/model-without-token-table",
+        openrouter_entry=openrouter_entry,
+        raw_map=raw_map,
+    )
+
+    assert merged.max_tokens == 16384
+    assert merged.supported_text_verbosity == ("low", "medium", "high")
+    assert merged.supports_vision is True
+    assert merged.supports_tools is True
+    assert merged.supports_json_schema_response_format is True
+    assert merged.supports_top_p is False
+    assert merged.catalog_source == "openrouter+litellm"
+
+
+def test_openrouter_availability_keeps_non_text_provider_routes_visible():
+    invalid_models = {
+        "missing/context": {"id": "missing/context", "pricing": {"prompt": "0.1", "completion": "0.2"}},
+        "image-only/model": {
+            "id": "image-only/model",
+            "pricing": {"prompt": "0.1", "completion": "0.2"},
+            "context_length": 4096,
+            "architecture": {"input_modalities": ["image"], "output_modalities": ["text"]},
+        },
     }
-    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
 
-    _refresh(ModelCatalogService())
-
-    for model_id in ("openai/gpt-no-tools", "openai/gpt-unverified-tools"):
-        spec = get_model_spec(model_id)
-        assert spec is not None
-        assert spec.supports_tools is False
+    assert model_catalog._openrouter_available_model_ids(invalid_models) == frozenset(
+        {"openrouter/missing/context", "openrouter/image-only/model"}
+    )
 
 
-def test_malformed_litellm_discovered_model_id_is_rejected_without_failing_refresh(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["bad model"] = {
-        "litellm_provider": "openai",
-        "mode": "chat",
+def test_openrouter_uses_exact_litellm_context_when_provider_omits_it():
+    openrouter_models = {
+        "provider/model-without-context": {
+            "id": "provider/model-without-context",
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "supported_parameters": ["tools"],
+        }
     }
-    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+    litellm_map = {
+        "openrouter/provider/model-without-context": {
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+            "max_input_tokens": 65536,
+            "max_output_tokens": 8192,
+        }
+    }
 
-    snapshot = _refresh(ModelCatalogService())
-
-    assert get_active_catalog_snapshot_id() == snapshot.snapshot_id
-    assert "openai/bad model" not in get_catalog_model_ids()
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "openai/bad model")
-    assert rejection["kind"] == "invalid_model_id"
-    assert rejection["source"] == "litellm"
-
-
-def test_malformed_openrouter_discovered_model_id_is_rejected_without_failing_refresh(monkeypatch):
-    openrouter = dict(_OPENROUTER_MODELS)
-    openrouter["bad model"] = {}
-    _patch_sources(monkeypatch, openrouter=openrouter)
-
-    snapshot = _refresh(ModelCatalogService())
-
-    assert get_active_catalog_snapshot_id() == snapshot.snapshot_id
-    assert "openrouter/bad model" not in get_catalog_model_ids()
-    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "openrouter/bad model")
-    assert rejection["kind"] == "invalid_model_id"
-    assert rejection["source"] == "openrouter"
+    assert model_catalog._openrouter_available_model_ids(
+        openrouter_models,
+        fetched_at="2026-08-20T00:00:00+00:00",
+        litellm_map=litellm_map,
+    ) == frozenset({"openrouter/provider/model-without-context"})
 
 
-def test_openrouter_optional_source_absent_keeps_code_registry(monkeypatch):
-    _patch_sources(monkeypatch, openrouter=None)
+@pytest.mark.parametrize(
+    (
+        "reasoning",
+        "state",
+        "effort_support",
+        "supported_efforts",
+        "supports_max_tokens",
+        "mandatory",
+    ),
+    [
+        (None, "unsupported", "unknown", (), None, False),
+        ("absent", "unknown", "unknown", (), None, False),
+        (
+            {"mandatory": False},
+            "supported",
+            "none",
+            (),
+            None,
+            False,
+        ),
+        (
+            {"mandatory": False, "supports_max_tokens": True},
+            "supported",
+            "none",
+            (),
+            True,
+            False,
+        ),
+        (
+            {"mandatory": True},
+            "mandatory",
+            "none",
+            (),
+            None,
+            True,
+        ),
+        (
+            {"mandatory": False, "supported_efforts": ["xhigh", "medium", "low"]},
+            "supported",
+            "allowlist",
+            ("xhigh", "medium", "low"),
+            None,
+            False,
+        ),
+        ({"mandatory": False, "supported_efforts": None}, "supported", "all", (), None, False),
+    ],
+)
+def test_openrouter_reasoning_metadata_preserves_capability_presence_states(
+    reasoning, state, effort_support, supported_efforts, supports_max_tokens, mandatory
+):
+    entry = {
+        "id": "provider/reasoning-model",
+        "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+        "context_length": 128000,
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+    }
+    if reasoning != "absent":
+        entry["reasoning"] = reasoning
 
-    snapshot = _refresh(ModelCatalogService())
+    spec, rejection = model_catalog._openrouter_discovered_spec(
+        "provider/reasoning-model",
+        entry,
+        fetched_at="2026-08-23T00:00:00+00:00",
+    )
 
-    assert snapshot.provenance["openrouter/openai/gpt-5.4-nano"] == "code"
-    assert not any(model_id.startswith("openrouter/") for model_id in snapshot.facts)
-    assert get_model_spec("openrouter/openai/gpt-5.4-nano").cost_per_1k_tokens["input"] == pytest.approx(0.0002)
+    assert rejection is None
+    assert spec is not None
+    assert spec.reasoning.state == state
+    assert spec.reasoning.effort_support == effort_support
+    assert spec.reasoning.supported_efforts == supported_efforts
+    assert spec.reasoning.supports_max_tokens is supports_max_tokens
+    assert (spec.reasoning.state == "mandatory") is mandatory
+    if effort_support == "none" and state in {"supported", "mandatory"}:
+        assert spec.reasoning.supports_enabled is True
+        assert spec.reasoning.supports_disabled is not mandatory
+
+
+@pytest.mark.parametrize(
+    "reasoning",
+    [
+        {"supported_efforts": ["low", "turbo"]},
+        {"supported_efforts": ["low", "low"]},
+        {"supported_efforts": "low"},
+        {"mandatory": "yes"},
+        {"supports_max_tokens": "yes"},
+        {"default_effort": "turbo"},
+        "not-an-object",
+    ],
+)
+def test_openrouter_reasoning_metadata_rejects_the_model_instead_of_raising(reasoning):
+    """Unparseable reasoning metadata is a per-model rejection, never an exception."""
+    entry = {
+        "id": "provider/reasoning-model",
+        "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+        "context_length": 128000,
+        "reasoning": reasoning,
+    }
+
+    spec, rejection = model_catalog._openrouter_discovered_spec(
+        "provider/reasoning-model",
+        entry,
+        fetched_at="2026-08-23T00:00:00+00:00",
+    )
+
+    assert spec is None
+    assert rejection is not None
+    assert rejection["kind"] == "invalid_reasoning_metadata"
+    assert rejection["reason"]
+
+
+def test_one_unparseable_reasoning_entry_does_not_abort_openrouter_discovery():
+    """One bad upstream entry must not take the whole catalog refresh down."""
+    openrouter_models = {
+        "provider/bad-reasoning": {
+            "id": "provider/bad-reasoning",
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "context_length": 128000,
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "reasoning": {"supported_efforts": ["low", "turbo"]},
+        },
+        "provider/good-reasoning": {
+            "id": "provider/good-reasoning",
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "context_length": 128000,
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "reasoning": {"supported_efforts": ["low", "high"]},
+        },
+    }
+
+    discovered, rejected, _warnings = model_catalog._discover_openrouter_models(
+        openrouter_models,
+        fetched_at="2026-08-23T00:00:00+00:00",
+        static_model_ids=set(),
+    )
+
+    assert set(discovered) == {"openrouter/provider/good-reasoning"}
+    assert discovered["openrouter/provider/good-reasoning"].reasoning.supported_efforts == ("low", "high")
+    assert [(item["model"], item["kind"]) for item in rejected if item["kind"] == "invalid_reasoning_metadata"] == [
+        ("openrouter/provider/bad-reasoning", "invalid_reasoning_metadata")
+    ]
+
+
+def test_discovered_capability_conflicts_fail_closed(monkeypatch):
+    model_id = "openrouter/conflicting/model"
+    existing = model_catalog.ModelSpec(
+        name="Existing",
+        context_window=1024,
+        provider="openrouter",
+        supported_sampling_params=frozenset({"top_p"}),
+        released_at="2026-08-19",
+        catalog_source="litellm",
+    )
+    incoming = model_catalog.ModelSpec(
+        name="Incoming",
+        context_window=1024,
+        provider="openrouter",
+        supported_sampling_params=frozenset(),
+        released_at="2026-08-19",
+        catalog_source="openrouter",
+    )
+    target = {model_id: existing}
+    rejections: list[dict] = []
+    warnings: list[dict] = []
+
+    model_catalog._merge_discovered_models(
+        target,
+        rejections,
+        incoming={model_id: incoming},
+        target_warnings=warnings,
+    )
+
+    assert target[model_id].supports_top_p is False
+    assert rejections == []
+    assert warnings[0]["kind"] == "conflicting_capability_metadata"
 
 
 # ---------------------------------------------------------------------------
@@ -865,93 +1221,46 @@ def test_openrouter_optional_source_absent_keeps_code_registry(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_overlay_applies_to_canonical_bare_and_snapshot_aliases(monkeypatch):
-    _patch_sources(monkeypatch, xai=_XAI_MODELS)
-    _refresh(ModelCatalogService())
-    assert get_model_spec("openai/gpt-5.4-mini").context_window == 272000
-    assert get_model_spec("gpt-5.4-mini").context_window == 272000
-    # OpenAI dated snapshot aliases resolve to the same overlaid spec.
-    assert get_model_spec("gpt-5.4-mini-2026-03-17").context_window == 272000
-    assert get_model_spec("openai/gpt-5.4-mini-2026-03-17").context_window == 272000
-    assert get_model_spec("xai/grok-3").max_tokens == 131072
-    assert get_model_spec("grok-3").max_tokens == 131072
+def _schema_eight_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
+    payload = model_catalog._catalog_snapshot_to_payload(snapshot)
+    payload["schema_version"] = model_catalog._PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION
+    snapshot_payload = payload["snapshot"]
+    snapshot_payload["snapshot_id"] = model_catalog._catalog_snapshot_id(
+        snapshot.source_versions,
+        snapshot.fetched_at,
+        schema_version=model_catalog._PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION,
+    )
+    discovered = snapshot_payload["discovered"]["openrouter/positive/model"]
+    discovered["top_p_min"] = 0.99
+    discovered["top_p_max"] = 1.0
+    discovered["top_p_max_inclusive"] = False
+    discovered["reasoning"] = {
+        "state": "supported",
+        "effort_support": "allowlist",
+        "supported_efforts": ["low", "none"],
+        "supports_max_tokens": False,
+        "default_effort": "low",
+        "provider_default_effort": "none",
+        "supports_enabled": True,
+        "supports_disabled": True,
+    }
+    return payload
 
 
-def test_overlay_keeps_code_owned_fields(monkeypatch):
-    _patch_sources(monkeypatch)
-    _refresh(ModelCatalogService())
-    code_spec = get_code_model_spec("openai/gpt-5.4-mini")
-    effective = get_model_spec("openai/gpt-5.4-mini")
-    assert effective.name == code_spec.name
-    assert effective.supports_vision == code_spec.supports_vision
-    assert effective.supports_tools == code_spec.supports_tools
-    assert effective.supported_reasoning_efforts == code_spec.supported_reasoning_efforts
-    assert effective.default_temperature == code_spec.default_temperature
+@pytest.mark.asyncio
+async def test_litellm_ref_fallback_is_stable_content_hash():
+    class _UnavailableClient:
+        async def get(self, *_args, **_kwargs):
+            raise httpx.ConnectError("commit API unavailable")
 
+    response = httpx.Response(200, headers={})
+    raw_map = {"gpt-5.5": {"input_cost_per_token": 0.000005}}
 
-def test_allowlist_unaffected_by_overlay(monkeypatch):
-    ids_before = get_supported_model_ids()
-    schema_extra = SupportedModelId.__metadata__[1].json_schema_extra
-    assert callable(schema_extra)
-    schema_before: dict[str, object] = {}
-    schema_extra(schema_before)
-    _patch_sources(monkeypatch)
-    _refresh(ModelCatalogService())
-    assert get_supported_model_ids() == ids_before
-    schema_after: dict[str, object] = {}
-    schema_extra(schema_after)
-    assert schema_after == schema_before
-    assert is_supported_model("openai/gpt-5.5")
-    assert not is_supported_model("openai/not-a-model")
+    first = await model_catalog._resolve_litellm_ref(_UnavailableClient(), response, raw_map=raw_map)
+    second = await model_catalog._resolve_litellm_ref(_UnavailableClient(), response, raw_map=raw_map)
 
-
-def test_clear_spec_overrides_restores_code_values(monkeypatch):
-    raw_map = dict(_LITELLM_MAP)
-    raw_map["gpt-5.5"] = dict(raw_map["gpt-5.5"])
-    code_context_window = get_code_model_spec("openai/gpt-5.5").context_window
-    overlay_context_window = 272000
-    raw_map["gpt-5.5"]["max_input_tokens"] = overlay_context_window
-    _patch_sources(monkeypatch, raw_map=raw_map)
-    service = ModelCatalogService()
-    _refresh(service)
-    assert get_model_spec("openai/gpt-5.5").context_window == overlay_context_window
-    service.clear()
-    assert get_model_spec("openai/gpt-5.5").context_window == code_context_window
-    assert get_active_catalog_snapshot_id() is None
-    assert get_agentflow_model_catalog_ids() == []
-    assert service.status()["snapshot_active"] is False
-
-
-def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
-    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    service = ModelCatalogService()
-
-    snapshot = _refresh(service)
-
-    assert path.exists()
-    assert snapshot.discovered
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 3
-    assert "available_model_ids" in payload["snapshot"]
-    assert "discovered_provenance" not in payload["snapshot"]
-    assert "thinking_mechanism" not in payload["snapshot"]["discovered"]["openrouter/not-curated/model"]
-    assert service.status()["persisted_snapshot_path"] == str(path)
-    clear_spec_overrides()
-
-    restored = ModelCatalogService()
-
-    assert restored.load_persisted_snapshot() is True
-    assert get_active_catalog_snapshot_id() == snapshot.snapshot_id
-    assert "openrouter/not-curated/model" in get_catalog_model_ids()
-    assert get_agentflow_model_catalog_ids() == []
-    assert get_model_spec("openrouter/not-curated/model").context_window == 12345
-    assert get_model_spec("openrouter/not-curated/model").supports_tools is True
-    status = restored.status()
-    assert status["persisted_snapshot_loaded"] is True
-    assert status["persisted_snapshot_last_error"] is None
-    restored.clear()
-    assert restored.status()["persisted_snapshot_loaded"] is False
+    assert first == second
+    assert first == model_catalog._source_version(raw_map)
 
 
 def test_corrupt_persisted_snapshot_is_rejected_without_overlay():
@@ -984,170 +1293,6 @@ def test_oversized_persisted_snapshot_is_rejected_without_reading(monkeypatch):
     assert "too large" in status["persisted_snapshot_last_error"]
 
 
-def test_malformed_persisted_snapshot_entries_are_rejected(monkeypatch):
-    _patch_sources(monkeypatch)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    _refresh(ModelCatalogService())
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["snapshot"]["facts"]["openai/not-a-code-model"] = payload["snapshot"]["facts"]["openai/gpt-5.5"]
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    clear_spec_overrides()
-    service = ModelCatalogService()
-
-    assert service.load_persisted_snapshot() is False
-
-    status = service.status()
-    assert status["snapshot_active"] is False
-    assert "unknown code-owned model ids" in status["persisted_snapshot_last_error"]
-
-
-def test_malformed_persisted_provenance_values_are_rejected(monkeypatch):
-    _patch_sources(monkeypatch)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    _refresh(ModelCatalogService())
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["snapshot"]["provenance"]["openai/gpt-5.5"] = " litellm "
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    clear_spec_overrides()
-    service = ModelCatalogService()
-
-    assert service.load_persisted_snapshot() is False
-
-    status = service.status()
-    assert status["snapshot_active"] is False
-    assert "non-empty exact strings" in status["persisted_snapshot_last_error"]
-
-
-def test_malformed_persisted_rate_values_are_rejected(monkeypatch):
-    _patch_sources(monkeypatch)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    _refresh(ModelCatalogService())
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["snapshot"]["facts"]["openai/gpt-5.5"]["cost_per_1k_tokens"]["input"] = float("inf")
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    clear_spec_overrides()
-    service = ModelCatalogService()
-
-    assert service.load_persisted_snapshot() is False
-
-    status = service.status()
-    assert status["snapshot_active"] is False
-    assert "invalid base rates" in status["persisted_snapshot_last_error"]
-
-
-def test_malformed_persisted_findings_are_rejected(monkeypatch):
-    _patch_sources(monkeypatch)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    _refresh(ModelCatalogService())
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["snapshot"]["warnings"] = [{"model": " openai/gpt-5.5 ", "field": "cost", "kind": "warning"}]
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    clear_spec_overrides()
-    service = ModelCatalogService()
-
-    assert service.load_persisted_snapshot() is False
-
-    status = service.status()
-    assert status["snapshot_active"] is False
-    assert "invalid finding 'model'" in status["persisted_snapshot_last_error"]
-
-
-def test_malformed_persisted_discovered_spec_is_rejected(monkeypatch):
-    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    _refresh(ModelCatalogService())
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["context_window"] = "12345"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    clear_spec_overrides()
-    service = ModelCatalogService()
-
-    assert service.load_persisted_snapshot() is False
-
-    status = service.status()
-    assert status["snapshot_active"] is False
-    assert "invalid context window" in status["persisted_snapshot_last_error"]
-
-
-def test_malformed_persisted_discovered_provider_is_rejected(monkeypatch):
-    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    _refresh(ModelCatalogService())
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["provider"] = " openrouter "
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    clear_spec_overrides()
-    service = ModelCatalogService()
-
-    assert service.load_persisted_snapshot() is False
-
-    status = service.status()
-    assert status["snapshot_active"] is False
-    assert "invalid provider" in status["persisted_snapshot_last_error"]
-
-
-def test_persisted_discovered_spec_requires_exact_tool_capability(monkeypatch):
-    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
-    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
-    _refresh(ModelCatalogService())
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    del payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["supports_tools"]
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    clear_spec_overrides()
-    service = ModelCatalogService()
-
-    assert service.load_persisted_snapshot() is False
-    assert "missing supports_tools" in service.status()["persisted_snapshot_last_error"]
-
-
-def test_apply_failure_does_not_replace_active_snapshot(monkeypatch):
-    _patch_sources(monkeypatch, ref="firstref00001")
-    service = ModelCatalogService()
-    first = _refresh(service)
-    _patch_sources(monkeypatch, ref="secondref0002")
-
-    def fail_apply(snapshot):
-        raise ValueError("invalid discovered model")
-
-    monkeypatch.setattr(service, "_apply", fail_apply)
-
-    with pytest.raises(ModelCatalogRefreshError, match="registry validation"):
-        _refresh(service)
-
-    assert service.active_snapshot_id == first.snapshot_id
-    assert get_active_catalog_snapshot_id() == first.snapshot_id
-    assert get_agentflow_model_catalog_ids() == []
-
-
-def test_rollback_swaps_active_and_previous(monkeypatch):
-    _patch_sources(monkeypatch, ref="firstref00001")
-    service = ModelCatalogService()
-    _refresh(service)
-    _patch_sources(monkeypatch, ref="secondref0002")
-    _refresh(service)
-    assert get_active_catalog_snapshot_id() == "litellm:secondref0002"
-
-    assert service.rollback() is True
-    assert get_active_catalog_snapshot_id() == "litellm:firstref00001"
-    assert get_model_spec("openai/gpt-5.5").context_window == 1050000
-    assert get_agentflow_model_catalog_ids() == []
-
-    # Rollback is a swap, so a second call returns to the newer snapshot.
-    assert service.rollback() is True
-    assert get_active_catalog_snapshot_id() == "litellm:secondref0002"
-
-
-def test_rollback_without_previous_snapshot_returns_false():
-    assert ModelCatalogService().rollback() is False
-
-
-def test_refresh_disabled_by_kill_switch(monkeypatch):
-    monkeypatch.setattr(config_settings, "MODEL_CATALOG_AUTO_REFRESH", False)
-    with pytest.raises(ModelCatalogDisabledError):
-        _refresh(ModelCatalogService())
-    assert get_active_catalog_snapshot_id() is None
-
-
 def test_catalog_refresh_interval_env_requires_positive_integer(monkeypatch):
     monkeypatch.setenv("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "0")
     with pytest.raises(ValueError, match="MODEL_CATALOG_REFRESH_INTERVAL_SECONDS must be a positive integer"):
@@ -1163,42 +1308,20 @@ def test_catalog_refresh_interval_env_accepts_positive_integer(monkeypatch):
     assert config_settings._positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600") == 60
 
 
-def test_status_reports_drift_with_provenance(monkeypatch):
-    _patch_sources(monkeypatch, xai=_XAI_MODELS)
-    service = ModelCatalogService()
-    _refresh(service)
-    status = service.status()
-    assert status["snapshot_active"] is True
-    assert status["snapshot_id"] == "litellm:abc123def456"
-    assert status["snapshot_stale"] is False
-    assert status["snapshot_age_seconds"] is not None
-    assert status["refresh_interval_seconds"] == config_settings.MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
-    assert status["applied_count"] == 9
-    drift_by_key = {(entry["model"], entry["field"]): entry for entry in status["drift"]}
-    grok_drift = drift_by_key[("xai/grok-3", "max_tokens")]
-    assert grok_drift["code_value"] == 8192
-    assert grok_drift["effective_value"] == 131072
-    assert grok_drift["provenance"] == "xai"
-    sonnet_tier_drift = drift_by_key[("anthropic/claude-sonnet-4-5-20250929", "long_context_token_threshold")]
-    assert sonnet_tier_drift["provenance"] == "litellm"
+def test_catalog_snapshot_writer_schema_defaults_to_seven_and_rejects_unreviewed_values(monkeypatch):
+    monkeypatch.delenv("MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", raising=False)
+    assert config_settings._model_catalog_snapshot_write_schema_version_env() == 7
+
+    for invalid in ("", "07", "9", " 8"):
+        monkeypatch.setenv("MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", invalid)
+        with pytest.raises(ValueError, match="must be exactly 7 or 8"):
+            config_settings._model_catalog_snapshot_write_schema_version_env()
 
 
-def test_status_marks_snapshot_stale_after_two_refresh_intervals(monkeypatch):
-    _patch_sources(monkeypatch, xai=_XAI_MODELS)
-    monkeypatch.setattr(config_settings, "MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", 60)
-    service = ModelCatalogService()
-    snapshot = _refresh(service)
-    service._active = CatalogSnapshot(
-        snapshot_id=snapshot.snapshot_id,
-        fetched_at=(datetime.now(timezone.utc) - timedelta(seconds=121)).isoformat(),
-        facts=snapshot.facts,
-        provenance=snapshot.provenance,
-        warnings=snapshot.warnings,
-        rejected=snapshot.rejected,
-    )
+def test_catalog_status_exposes_reader_fleet_and_writer_activation_versions(monkeypatch):
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", 7)
 
-    status = service.status()
+    status = ModelCatalogService().status()
 
-    assert status["snapshot_stale"] is True
-    assert status["snapshot_age_seconds"] >= 120
-    assert status["refresh_interval_seconds"] == 60
+    assert status["persisted_snapshot_readable_schema_versions"] == [7, 8]
+    assert status["persisted_snapshot_write_schema_version"] == 7

@@ -59,6 +59,49 @@ The development container listens on `http://localhost:8001`; production
 available target. Non-Docker local PostgreSQL is an option via `make db-setup`
 (runs `scripts/local-postgres-setup.sh`).
 
+### Fully local knowledge-base uploads
+
+Knowledge-base source files normally use tenant-scoped AWS S3 buckets. For
+local uploads, start the optional LocalStack S3 service and point the
+API at it through the existing endpoint override:
+
+```bash
+make local-s3-start
+
+export S3_ENDPOINT_URL=http://localhost:4566
+export AWS_ACCESS_KEY_ID=test
+export AWS_SECRET_ACCESS_KEY=test
+export AWS_REGION=us-east-1
+export KB_CREATION_OPERATIONS_ENABLED=true
+
+make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" \
+  PYTHON_BIN=.venv/bin/python
+```
+
+Use `http://localstack:4566` instead when the API itself runs in Docker Compose.
+Restart the API after changing the endpoint because tenant S3 clients are cached
+for the process lifetime. The default LocalStack Community container keeps its
+objects only for the current emulator session; after restarting it, reprovision
+the tenant bucket and upload the test files again. Removing `S3_ENDPOINT_URL`
+and restarting the API returns it to AWS S3. A LocalStack image with licensed
+snapshot persistence can be selected through `LOCALSTACK_IMAGE` without an
+application-code change.
+
+### Attachment upload limits
+
+Chat attachments accept up to **100 MiB (104,857,600 bytes) per file** and
+25 files per message. `GET /api/v1/attachments/policy` is the authoritative
+client contract; the Python and TypeScript SDKs expose it as
+`client.attachments.get_policy()`. The UI labels binary sizes as MB.
+
+Keep `AGENTFLOW_MAX_REQUEST_BODY_BYTES` and any upstream proxy body limit
+above the per-file cap to allow multipart overhead; the API defaults to
+104 MiB. Upload requests include parsing time, so clients must allow enough
+time for both transfer and processing. Storage acceptance does not imply
+that an entire file fits in model context: inline text remains bounded at
+50,000 tokens per file, with paginated `read_file` access to the original.
+Image vision processing retains its separate 20 MiB limit.
+
 ## Architecture
 
 Read [`docs/architecture.md`](docs/architecture.md) to trace a request
@@ -91,7 +134,8 @@ uv run ruff check . --fix && uv run ruff format .
 uv run pyright
 
 # Tests (pytest is the source of truth; see tests/README.md)
-uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+make test-quick
+make test-unit-parallel
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
 uv run bash scripts/run_ci_tests.sh
 
@@ -105,7 +149,7 @@ uv lock                            # regenerate uv.lock after pyproject changes
 uv lock --check                    # verify lockfile is current (CI runs this)
 ```
 
-CI and Docker pin `uv==0.11.7`; keep your local `uv` on the same version
+CI and Docker pin `uv==0.13.4`; keep your local `uv` on the same version
 to avoid lockfile drift.
 
 ## Extending
@@ -134,6 +178,20 @@ Descriptors may also contribute a packaged, single-head Alembic versions root.
 Core migrates its lineage first, then extension lineages in deterministic order;
 each extension has an isolated PostgreSQL schema and version table, and all
 configured heads participate in readiness.
+
+An extension can opt its installation into shared chat preferences with
+`AgentFlowExtension(..., tenant_chat_settings=True)`. The default is `False`,
+preserving per-user preferences (including Syncly). If any loaded extension
+opts in, `/api/v1/settings` reads and chat execution use `tenant_config.chat_settings`;
+PATCH and reset require tenant-admin authority, and responses have `user_id: null`.
+HQ/account overrides continue to overlay this baseline. Apply migration
+`0251_tenant_chat_settings` before enabling the flag. Shared preferences start
+from application defaults; existing personal settings are neither copied nor deleted.
+Turning the flag off restores the existing per-user settings. The `edit_settings`
+tool's user scope rejects writes in shared mode; tenant admins use the settings API.
+This flag covers the complete chat-preferences document, including personalization,
+appearance, memory, and default chat agent. Agent display names remain independently
+tenant-owned. Downgrading the migration removes the shared document.
 
 Inspect what a given agent has registered:
 

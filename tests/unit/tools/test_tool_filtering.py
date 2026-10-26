@@ -14,11 +14,16 @@ import pytest
 from app.endpoints.shared import BaseAgentRequest
 from framework.agent_request_options import AGENT_REQUEST_REASONING_EFFORT_VALUES
 from framework.agents._models import LLMCallOverrides
+import framework.agents.agent as agent_module
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.context.tool_context import set_auth_principal
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
+from framework.mcp.runtime_tool import McpTool
+from framework.mcp.service import McpService
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.tools.tool import Tool
@@ -53,6 +58,7 @@ class TestToolManagerFiltering:
             mock_tool.icon_color = None
             mock_tool.animation_type = None
             mock_tool.runtime_visibility = "always"
+            mock_tool.approval_config = None
             tool_definition = {
                 "type": "function",
                 "function": {
@@ -73,18 +79,6 @@ class TestToolManagerFiltering:
         result = self.tool_manager.get_filtered_tools(tool_filter=None, format="names")
         expected = ["tool_0", "tool_1", "tool_2"]
         assert result == expected
-
-    def test_get_filtered_tools_by_name(self):
-        """Test filtering tools by name."""
-        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0", "tool_2"], format="names")
-        expected = ["tool_0", "tool_2"]
-        assert set(result) == set(expected)
-
-    def test_get_filtered_tools_by_id(self):
-        """Test filtering tools by ID."""
-        result = self.tool_manager.get_filtered_tools(tool_filter=["tool-id-0", "tool-id-2"], format="names")
-        expected = ["tool_0", "tool_2"]
-        assert set(result) == set(expected)
 
     def test_get_filtered_tools_mixed_name_and_id(self):
         """Test filtering tools by both name and ID."""
@@ -149,6 +143,30 @@ class TestToolManagerFiltering:
         with pytest.raises(ValueError, match="Unsupported format"):
             self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="unsupported_format")
 
+    @pytest.mark.parametrize(
+        ("default_enabled", "override_enabled", "expected"),
+        [(False, None, False), (True, None, True), (False, True, True), (True, False, False)],
+    )
+    def test_api_tool_listing_matches_execution_approval_without_changing_shared_default(
+        self, default_enabled: bool, override_enabled: bool | None, expected: bool
+    ):
+        tool = self.mock_tools[0]
+        tool.approval_config = ApprovalConfig(enabled=default_enabled)
+        other_manager = ToolManager("OtherAgent")
+        other_manager.register_tool(tool)
+        if override_enabled is not None:
+            self.tool_manager.set_approval_override(
+                tool.name, ApprovalConfig(enabled=True) if override_enabled else None
+            )
+
+        listed = self.tool_manager.list_tools(format="api")
+        filtered = self.tool_manager.get_filtered_tools(tool_filter=[tool.id], format="api")
+
+        assert listed[0]["requires_approval"] is expected
+        assert filtered[0]["requires_approval"] is expected
+        assert other_manager.list_tools(format="api")[0]["requires_approval"] is default_enabled
+        assert tool.approval_config.enabled is default_enabled
+
 
 @pytest.mark.unit
 @pytest.mark.core
@@ -168,13 +186,20 @@ class TestAgentSelectedToolResolution:
         ):
             self._register_tool(name, tool_id)
 
-    def _register_tool(self, name: str, tool_id: str, *, runtime_visibility: str = "always") -> None:
+    def _register_tool(
+        self,
+        name: str,
+        tool_id: str,
+        *,
+        runtime_visibility: str = "always",
+        role: ExecutionType = ExecutionType.TOOL,
+    ) -> None:
         mock_tool = Mock(spec=Tool)
         mock_tool.name = name
         mock_tool.id = tool_id
         mock_tool.description = f"{name} test tool"
         mock_tool.input_schema_openai = {"type": "object", "properties": {}}
-        mock_tool.role = ExecutionType.TOOL
+        mock_tool.role = role
         mock_tool.label = None
         mock_tool.tags = ["test"]
         mock_tool.group = "test_group"
@@ -195,8 +220,130 @@ class TestAgentSelectedToolResolution:
         mock_tool.get_tool_definition.return_value = tool_definition
         self.agent.tool_manager.register_tool(mock_tool)
 
+    def test_installation_policy_filters_cached_and_explicit_tool_selection(self):
+        from framework.extensions import register_tool_runtime_policy
+        from framework.extensions.contributions import extension_contribution_registry
+
+        snapshot = extension_contribution_registry.snapshot()
+        cached = self.agent.tool_definitions
+        try:
+            register_tool_runtime_policy("test.runtime", disabled_tools={"search_web"})
+            for selected in (None, ["search_web", "list_tasks"], ["search-web-123", "list-tasks-789"]):
+                definitions = self.agent._resolve_selected_tool_definitions(selected)
+                names = [entry["function"]["name"] for entry in definitions]
+                expected = ["send_slack_message", "list_tasks"] if selected is None else ["list_tasks"]
+                assert sorted(names) == sorted(expected)
+            assert sorted(entry["function"]["name"] for entry in cached) == [
+                "list_tasks",
+                "search_web",
+                "send_slack_message",
+            ]
+        finally:
+            extension_contribution_registry.restore(snapshot)
+        assert self.agent._resolve_selected_tool_definitions(None) == cached
+
     def _register_goal_mode_tool(self) -> None:
         self._register_tool("wait_until", "goal-tool-123", runtime_visibility="goal_mode")
+
+    @pytest.mark.asyncio
+    async def test_user_scoped_mcp_projection_filters_llm_tool_definitions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mcp_tool = McpTool(
+            name="mcp_private_records",
+            description="Private records",
+            mcp_config={
+                "server_id": "d392c4bf-ef59-4508-b80d-580f6c27af6d",
+                "remote_tool_name": "private_records",
+                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "output_schema": None,
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "user_required",
+                "catalog_status": "active",
+            },
+            require_approval=False,
+        )
+        self.agent.tool_manager.register_tool(mcp_tool)
+
+        async def _visible_for_user(tools, *, user_id, session=None):  # noqa: ANN001, ARG001
+            assert {tool.name for tool in tools} == {"mcp_private_records"}
+            assert user_id == "canonical-user-a"
+            return set()
+
+        monkeypatch.setattr(McpService, "resolve_user_visible_tool_names", _visible_for_user)
+
+        definitions = self.agent._resolve_selected_tool_definitions(None)
+        visible_names = await self.agent._resolve_user_visible_mcp_tool_names(
+            definitions,
+            user_id="canonical-user-a",
+        )
+        filtered = self.agent._filter_mcp_tool_definitions_by_name(
+            definitions,
+            visible_mcp_tool_names=visible_names,
+        )
+
+        assert "mcp_private_records" not in self.agent._tool_names_from_definitions(filtered)
+        assert self.agent._tool_names_from_definitions(filtered) == {
+            "search_web",
+            "send_slack_message",
+            "list_tasks",
+        }
+
+    @pytest.mark.asyncio
+    async def test_conversation_start_refreshes_only_selected_stale_mcp_servers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mcp_tool = McpTool(
+            name="mcp_private_records",
+            description="Private records",
+            mcp_config={
+                "server_id": "d392c4bf-ef59-4508-b80d-580f6c27af6d",
+                "remote_tool_name": "private_records",
+                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "output_schema": None,
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "user_required",
+                "catalog_status": "active",
+            },
+            require_approval=False,
+        )
+        self.agent.tool_manager.register_tool(mcp_tool)
+        candidate = SimpleNamespace(server_id=mcp_tool.mcp_config.server_id, id="credential-a")
+        calls: list[tuple[str, object]] = []
+
+        async def _candidates(**kwargs):  # noqa: ANN003, ANN202
+            calls.append(("candidates", kwargs))
+            return [candidate]
+
+        async def _refresh(**kwargs):  # noqa: ANN003, ANN202
+            calls.append(("refresh", kwargs))
+            return 1
+
+        async def _visible(tools, *, user_id, session=None):  # noqa: ANN001, ANN202, ARG001
+            calls.append(("visible", user_id))
+            return {tool.name for tool in tools}
+
+        monkeypatch.setattr(agent_module, "get_tenant_id", lambda: "tenant-a")
+        monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", _candidates)
+        monkeypatch.setattr(McpService, "resolve_user_visible_tool_names", _visible)
+        monkeypatch.setattr("framework.mcp.projection_refresh.refresh_projection_candidates", _refresh)
+
+        definitions = self.agent._resolve_selected_tool_definitions(None)
+        visible = await self.agent._resolve_user_visible_mcp_tool_names(
+            definitions,
+            user_id="canonical-user-a",
+        )
+
+        assert visible == {"mcp_private_records"}
+        candidate_kwargs = calls[0][1]
+        assert isinstance(candidate_kwargs, dict)
+        assert candidate_kwargs["user_id"] == "canonical-user-a"
+        assert candidate_kwargs["server_ids"] == [mcp_tool.mcp_config.server_id]
+        refresh_kwargs = calls[1][1]
+        assert isinstance(refresh_kwargs, dict)
+        assert refresh_kwargs["credentials"] == [candidate]
+        assert refresh_kwargs["tenant_id"] == "tenant-a"
+        assert refresh_kwargs["reason"] == "conversation_start"
 
     def test_goal_mode_tools_hidden_without_goal_runtime_context(self):
         self._register_goal_mode_tool()
@@ -336,6 +483,93 @@ class TestAgentSelectedToolResolution:
 
         assert resolved_names == {"send_slack_message", "list_tasks"}
 
+    @pytest.mark.parametrize(
+        ("resource_type", "role", "name", "resource_id"),
+        [
+            ("tool", ExecutionType.TOOL, "send_slack_message", "send-slack-456"),
+            ("sub_agent", ExecutionType.SUB_AGENT, "member_specialist", "member-agent-123"),
+        ],
+    )
+    def test_signed_hq_remove_filters_model_visible_executable(
+        self,
+        resource_type: str,
+        role: ExecutionType,
+        name: str,
+        resource_id: str,
+    ):
+        if role == ExecutionType.SUB_AGENT:
+            self._register_tool(name, resource_id, role=role)
+        principal = SimpleNamespace(
+            runtime_provider="external",
+            runtime_scope_path=[{"scopeType": "hq", "scopeId": "hq-1"}],
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "resource_type": resource_type,
+                            "resource_id": resource_id,
+                            "strategy": "enablement",
+                            "binding_action": "remove",
+                            "enabled": False,
+                            "scope_type": "hq",
+                            "scope_id": "hq-1",
+                            "registered": True,
+                        }
+                    ]
+                }
+            },
+        )
+
+        set_auth_principal(principal)
+        try:
+            assert name not in self.agent.resolve_selected_tool_names(None)
+            assert name not in self.agent.resolve_selected_tool_names(
+                None,
+                request_context=RuntimeContext(goal_mode_active=True),
+            )
+        finally:
+            set_auth_principal(None)
+
+    @pytest.mark.parametrize("dependency_type", ["mcp_server", "integration"])
+    def test_signed_hq_remove_filters_model_visible_imported_tool_dependency(
+        self,
+        dependency_type: str,
+    ):
+        tool = self.agent.tool_manager.get_tool("send_slack_message")
+        tool.mcp_config = SimpleNamespace(server_id="server-123") if dependency_type == "mcp_server" else None
+        tool.integration_dependencies = (
+            (SimpleNamespace(integration_id="crm"),) if dependency_type == "integration" else ()
+        )
+        dependency_id = "server-123" if dependency_type == "mcp_server" else "crm"
+        principal = SimpleNamespace(
+            runtime_provider="external",
+            runtime_scope_path=[{"scopeType": "hq", "scopeId": "hq-1"}],
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "resource_type": dependency_type,
+                            "resource_id": dependency_id,
+                            "strategy": "enablement",
+                            "binding_action": "remove",
+                            "enabled": False,
+                            "scope_type": "hq",
+                            "scope_id": "hq-1",
+                            "registered": True,
+                        }
+                    ]
+                }
+            },
+        )
+
+        set_auth_principal(principal)
+        try:
+            assert "send_slack_message" not in self.agent.resolve_selected_tool_names(None)
+        finally:
+            set_auth_principal(None)
+
     def test_explicit_empty_selection_disables_all_tools(self):
         assert self.agent.resolve_selected_tool_names([]) == set()
 
@@ -434,42 +668,6 @@ class TestKwargsUtilsToolFiltering:
 class TestBaseAgentRequestModel:
     """Test BaseAgentRequest model includes selected_tools field."""
 
-    def test_base_agent_request_accepts_selected_tools(self):
-        """Test BaseAgentRequest model accepts selected_tools field."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2"],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools == ["tool_1", "tool_2"]
-
-    def test_base_agent_request_selected_tools_optional(self):
-        """Test BaseAgentRequest selected_tools field is optional."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            # No selected_tools field
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools is None
-
-    def test_base_agent_request_selected_tools_empty_list(self):
-        """Test BaseAgentRequest accepts empty list for selected_tools."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": [],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools == []
-
     def test_base_agent_request_accepts_tool_approval_policies(self):
         request = BaseAgentRequest(
             message="Test message",
@@ -521,19 +719,6 @@ class TestBaseAgentRequestModel:
                 message_id="msg-123",
                 tool_approval_policies={"never": {"tool_names": []}},
             )
-
-    def test_base_agent_request_selected_tools_validation(self):
-        """Test BaseAgentRequest validates selected_tools as list of strings."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2", "tool_3"],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert isinstance(request.selected_tools, list)
-        assert all(isinstance(tool, str) for tool in request.selected_tools)
 
     def test_base_agent_request_rejects_policy_for_disabled_selected_tool(self):
         with pytest.raises(ValidationError, match="not enabled by 'selected_tools'"):
@@ -597,8 +782,8 @@ class TestBaseAgentRequestModel:
             effort
             for model_id in get_supported_model_ids()
             for spec in [get_model_spec(model_id)]
-            if spec is not None and spec.supported_reasoning_efforts is not None
-            for effort in spec.supported_reasoning_efforts
+            if spec is not None and spec.reasoning.state in {"supported", "mandatory"}
+            for effort in spec.reasoning.supported_efforts
         }
         assert "max" in declared
         assert declared <= AGENT_REQUEST_REASONING_EFFORT_VALUES

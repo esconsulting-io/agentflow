@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 import inspect
@@ -17,6 +18,12 @@ from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter
 
 from framework.base_client import BaseClientSingleton, register_client
+from framework.extensions.model_pricing import (
+    ExtensionModelPricingContributionError,
+    ExtensionModelPricingProvenance,
+    ExtensionModelPricingSource,
+    build_extension_model_pricing_provenance,
+)
 from framework.security.redaction import redact_text
 
 if TYPE_CHECKING:
@@ -78,6 +85,9 @@ class ExtensionPlatformModelPolicyContribution:
     policy_id: str
     model_specs: Mapping[str, ModelSpec]
     platform_model_replacements: Mapping[str, str]
+    production_model_pricing: Mapping[str, ExtensionModelPricingProvenance] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +97,23 @@ class ExtensionStreamingTagsContribution:
     owner_id: str
     buffered_tags: frozenset[str]
     unbuffered_tags: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogExposurePolicyContribution:
+    """Installation policy for resources omitted from client configuration catalogs."""
+
+    policy_id: str
+    hidden_tools: frozenset[str]
+    hidden_artifacts: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRuntimePolicyContribution:
+    """Installation-wide tools excluded from model selection and execution."""
+
+    policy_id: str
+    disabled_tools: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +130,8 @@ class ExtensionContributionSnapshot:
     shutdown_hooks: Mapping[str, ExtensionShutdownHook]
     platform_model_policies: Mapping[str, ExtensionPlatformModelPolicyContribution]
     streaming_tags: Mapping[str, ExtensionStreamingTagsContribution]
+    catalog_exposure_policies: Mapping[str, CatalogExposurePolicyContribution]
+    tool_runtime_policies: Mapping[str, ToolRuntimePolicyContribution]
 
 
 class ExtensionContributionRegistry:
@@ -121,7 +150,89 @@ class ExtensionContributionRegistry:
         self._shutdown_hooks: dict[str, ExtensionShutdownHook] = {}
         self._platform_model_policies: dict[str, ExtensionPlatformModelPolicyContribution] = {}
         self._streaming_tags: dict[str, ExtensionStreamingTagsContribution] = {}
+        self._catalog_exposure_policies: dict[str, CatalogExposurePolicyContribution] = {}
+        self._tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = {}
+        self._disabled_runtime_tools: frozenset[str] = frozenset()
         self._lock = threading.RLock()
+
+    def register_tool_runtime_policy(self, policy_id: str, *, disabled_tools: Iterable[str]) -> None:
+        """Add an installation restriction, independent of catalog visibility or assignments."""
+        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+            raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
+        if isinstance(disabled_tools, str):
+            raise ExtensionContributionError("disabled_tools must be an iterable of exact names")
+        names = tuple(disabled_tools)
+        if not names or any(not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name) for name in names):
+            raise ExtensionContributionError("disabled_tools must contain lowercase snake_case tool names")
+        if len(names) != len(set(names)):
+            raise ExtensionContributionError("disabled_tools must not contain duplicates")
+        contribution = ToolRuntimePolicyContribution(policy_id, frozenset(names))
+        with self._lock:
+            existing = self._tool_runtime_policies.get(policy_id)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"tool runtime policy {policy_id!r} is already registered")
+            self._tool_runtime_policies[policy_id] = contribution
+            self._disabled_runtime_tools = self._disabled_runtime_tools | contribution.disabled_tools
+
+    def is_tool_runtime_enabled(self, tool_name: str) -> bool:
+        """Check the immutable union without persistence or per-call rebuilding."""
+        return tool_name not in self._disabled_runtime_tools
+
+    def register_catalog_exposure_policy(
+        self,
+        policy_id: str,
+        *,
+        hidden_tools: Iterable[str] = (),
+        hidden_artifacts: Iterable[str] = (),
+    ) -> None:
+        """Register one additive, process-wide client catalog exposure policy.
+
+        Unknown resource names are intentionally accepted. A policy can therefore
+        deploy before the core version that introduces a resource and remain
+        installed after a later core version removes it.
+        """
+        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+            raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
+        if isinstance(hidden_tools, str) or isinstance(hidden_artifacts, str):
+            raise ExtensionContributionError("hidden_tools and hidden_artifacts must be iterables of exact names")
+
+        tools = tuple(hidden_tools)
+        artifacts = tuple(hidden_artifacts)
+        if not tools and not artifacts:
+            raise ExtensionContributionError("a catalog exposure policy must hide at least one tool or artifact")
+        invalid_tools = sorted(
+            repr(name) for name in tools if not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name)
+        )
+        if invalid_tools:
+            raise ExtensionContributionError(
+                f"hidden_tools must contain lowercase snake_case tool names: {invalid_tools}"
+            )
+        invalid_artifacts = sorted(
+            repr(name) for name in artifacts if not isinstance(name, str) or not _ARTIFACT_NAME_RE.fullmatch(name)
+        )
+        if invalid_artifacts:
+            raise ExtensionContributionError(
+                f"hidden_artifacts must contain lowercase snake_case artifact names: {invalid_artifacts}"
+            )
+        if len(tools) != len(set(tools)):
+            raise ExtensionContributionError("hidden_tools must not contain duplicates")
+        if len(artifacts) != len(set(artifacts)):
+            raise ExtensionContributionError("hidden_artifacts must not contain duplicates")
+
+        contribution = CatalogExposurePolicyContribution(
+            policy_id=policy_id,
+            hidden_tools=frozenset(tools),
+            hidden_artifacts=frozenset(artifacts),
+        )
+        with self._lock:
+            existing = self._catalog_exposure_policies.get(policy_id)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"catalog exposure policy {policy_id!r} is already registered")
+            self._catalog_exposure_policies[policy_id] = contribution
 
     def register_platform_model_policy(
         self,
@@ -129,21 +240,30 @@ class ExtensionContributionRegistry:
         *,
         model_specs: Mapping[str, ModelSpec],
         platform_model_replacements: Mapping[str, str],
+        production_model_pricing: Mapping[str, ExtensionModelPricingSource] | None = None,
     ) -> None:
+        """Collect one policy; completed-union validation runs after all extension callbacks."""
         if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
             raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
-        if not isinstance(model_specs, Mapping) or not isinstance(platform_model_replacements, Mapping):
-            raise ExtensionContributionError("model_specs and platform_model_replacements must be mappings")
+        if (
+            not isinstance(model_specs, Mapping)
+            or not isinstance(platform_model_replacements, Mapping)
+            or (production_model_pricing is not None and not isinstance(production_model_pricing, Mapping))
+        ):
+            raise ExtensionContributionError(
+                "model_specs, platform_model_replacements, and production_model_pricing must be mappings"
+            )
 
-        specs = dict(model_specs)
+        # ModelSpec remains mutable for historical callers. Keep registry-owned
+        # copies so extension module globals cannot alter a registered schedule.
+        specs = copy.deepcopy(dict(model_specs))
         replacements = dict(platform_model_replacements)
-        if not specs and not replacements:
+        pricing_sources = dict(production_model_pricing or {})
+        if not specs and not replacements and not pricing_sources:
             raise ExtensionContributionError("a platform model policy must contribute specs or replacements")
 
         from framework.llm.model_registry import (
             ModelSpec,
-            get_code_model_spec,
-            get_model_category,
             get_supported_model_ids,
             is_provider_qualified_catalog_model_id,
             validate_model_specs,
@@ -168,6 +288,34 @@ class ExtensionContributionRegistry:
             )
         validate_model_specs(specs, source=f"Extension platform model policy {policy_id!r}")
 
+        pricing_without_owned_specs = sorted(set(pricing_sources) - set(specs))
+        if pricing_without_owned_specs:
+            raise ExtensionContributionError(
+                f"production_model_pricing ids must be owned by the same policy: {pricing_without_owned_specs}"
+            )
+        invalid_pricing_sources = sorted(
+            model_id
+            for model_id, source in pricing_sources.items()
+            if not isinstance(source, ExtensionModelPricingSource)
+        )
+        if invalid_pricing_sources:
+            raise ExtensionContributionError(
+                "production_model_pricing values must be ExtensionModelPricingSource instances: "
+                f"{invalid_pricing_sources}"
+            )
+        try:
+            pricing_provenance = {
+                model_id: build_extension_model_pricing_provenance(
+                    policy_id=policy_id,
+                    model_id=model_id,
+                    spec=specs[model_id],
+                    source=source,
+                )
+                for model_id, source in pricing_sources.items()
+            }
+        except ExtensionModelPricingContributionError as exc:
+            raise ExtensionContributionError(str(exc)) from exc
+
         invalid_replacements = sorted(
             repr(source_id)
             for source_id, target_id in replacements.items()
@@ -190,6 +338,7 @@ class ExtensionContributionRegistry:
                 policy_id=policy_id,
                 model_specs=MappingProxyType(specs),
                 platform_model_replacements=MappingProxyType(replacements),
+                production_model_pricing=MappingProxyType(pricing_provenance),
             )
             if existing == contribution:
                 return
@@ -199,41 +348,63 @@ class ExtensionContributionRegistry:
             existing_specs = {
                 model_id for registered in self._platform_model_policies.values() for model_id in registered.model_specs
             }
-            duplicate_specs = sorted(set(specs) & (set(get_supported_model_ids()) | existing_specs))
+            core_model_ids = set(get_supported_model_ids()) - existing_specs
+            duplicate_core_specs = sorted(set(specs) & core_model_ids)
+            if duplicate_core_specs:
+                raise ExtensionContributionError(
+                    f"extension model specs duplicate existing code-owned model ids: {duplicate_core_specs}"
+                )
+            self._platform_model_policies[policy_id] = contribution
+
+    def validate_platform_model_policies(self) -> None:
+        """Validate cross-extension model ownership against the completed union."""
+        from framework.llm.model_registry import get_code_model_spec, get_model_category, get_supported_model_ids
+
+        with self._lock:
+            policies = tuple(
+                self._platform_model_policies[policy_id] for policy_id in sorted(self._platform_model_policies)
+            )
+
+            spec_owners: dict[str, list[str]] = {}
+            replacement_owners: dict[str, list[str]] = {}
+            replacements: dict[str, str] = {}
+            for policy in policies:
+                for model_id in policy.model_specs:
+                    spec_owners.setdefault(model_id, []).append(policy.policy_id)
+                for source_id, target_id in policy.platform_model_replacements.items():
+                    replacement_owners.setdefault(source_id, []).append(policy.policy_id)
+                    replacements[source_id] = target_id
+
+            duplicate_specs = {model_id: owners for model_id, owners in spec_owners.items() if len(owners) > 1}
             if duplicate_specs:
                 raise ExtensionContributionError(
-                    f"extension model specs duplicate existing code-owned model ids: {duplicate_specs}"
+                    f"extension model specs already have an owner in the completed union: {duplicate_specs}"
                 )
-            existing_sources = {
-                source_id
-                for registered in self._platform_model_policies.values()
-                for source_id in registered.platform_model_replacements
+            duplicate_sources = {
+                source_id: owners for source_id, owners in replacement_owners.items() if len(owners) > 1
             }
-            duplicate_sources = sorted(set(replacements) & existing_sources)
             if duplicate_sources:
                 raise ExtensionContributionError(
                     f"platform model replacement sources already have an owner: {duplicate_sources}"
                 )
 
-            available_ids = set(get_supported_model_ids()) | set(specs)
+            available_ids = set(get_supported_model_ids())
             unknown_sources = sorted(set(replacements) - available_ids)
             unknown_targets = sorted(set(replacements.values()) - available_ids)
             if unknown_sources or unknown_targets:
                 raise ExtensionContributionError(
-                    "platform model replacements reference unknown model ids: "
+                    "platform model replacements reference unknown model ids in the completed union: "
                     f"unknown_sources={unknown_sources}, unknown_targets={unknown_targets}"
                 )
             invalid_targets = sorted(
                 target_id
                 for target_id in set(replacements.values())
-                if get_model_category(target_id) != "chat"
-                or not (specs.get(target_id) or get_code_model_spec(target_id)).supports_tools
+                if get_model_category(target_id) != "chat" or not get_code_model_spec(target_id).supports_tools
             )
             if invalid_targets:
                 raise ExtensionContributionError(
                     f"platform model replacement targets must be tool-capable chat models: {invalid_targets}"
                 )
-            self._platform_model_policies[policy_id] = contribution
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
         if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
@@ -510,6 +681,24 @@ class ExtensionContributionRegistry:
                 for model_id, spec in self._platform_model_policies[policy_id].model_specs.items()
             }
 
+    def platform_model_spec(self, model_id: str) -> ModelSpec | None:
+        """Return one exact contributed model spec without rebuilding the full map."""
+        with self._lock:
+            for policy_id in sorted(self._platform_model_policies):
+                spec = self._platform_model_policies[policy_id].model_specs.get(model_id)
+                if spec is not None:
+                    return spec
+        return None
+
+    def production_model_pricing_for_model(self, model_id: str) -> ExtensionModelPricingProvenance | None:
+        """Return pricing provenance for one exact model without rebuilding the full map."""
+        with self._lock:
+            for policy_id in sorted(self._platform_model_policies):
+                provenance = self._platform_model_policies[policy_id].production_model_pricing.get(model_id)
+                if provenance is not None:
+                    return provenance
+        return None
+
     def platform_model_replacements(self) -> dict[str, str]:
         with self._lock:
             return {
@@ -545,6 +734,26 @@ class ExtensionContributionRegistry:
     def streaming_tags(self) -> tuple[ExtensionStreamingTagsContribution, ...]:
         with self._lock:
             return tuple(self._streaming_tags[owner_id] for owner_id in sorted(self._streaming_tags))
+
+    def catalog_exposure_policies(self) -> tuple[CatalogExposurePolicyContribution, ...]:
+        with self._lock:
+            return tuple(
+                self._catalog_exposure_policies[policy_id] for policy_id in sorted(self._catalog_exposure_policies)
+            )
+
+    def hidden_catalog_tool_names(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(
+                tool_name for policy in self._catalog_exposure_policies.values() for tool_name in policy.hidden_tools
+            )
+
+    def hidden_catalog_artifact_names(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(
+                artifact_name
+                for policy in self._catalog_exposure_policies.values()
+                for artifact_name in policy.hidden_artifacts
+            )
 
     def validate_streaming_tags(self, *, reserved_tags: Collection[str]) -> None:
         """Reject extension tags claimed by core or registered artifacts."""
@@ -656,6 +865,8 @@ class ExtensionContributionRegistry:
                 shutdown_hooks=dict(self._shutdown_hooks),
                 platform_model_policies=dict(self._platform_model_policies),
                 streaming_tags=dict(self._streaming_tags),
+                catalog_exposure_policies=dict(self._catalog_exposure_policies),
+                tool_runtime_policies=dict(self._tool_runtime_policies),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -684,6 +895,12 @@ class ExtensionContributionRegistry:
             self._platform_model_policies.update(snapshot.platform_model_policies)
             self._streaming_tags.clear()
             self._streaming_tags.update(snapshot.streaming_tags)
+            self._catalog_exposure_policies.clear()
+            self._catalog_exposure_policies.update(snapshot.catalog_exposure_policies)
+            self._tool_runtime_policies = dict(snapshot.tool_runtime_policies)
+            self._disabled_runtime_tools = frozenset(
+                name for policy in self._tool_runtime_policies.values() for name in policy.disabled_tools
+            )
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -692,6 +909,25 @@ extension_contribution_registry = ExtensionContributionRegistry()
 def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> None:
     """Add default tool assignments for a code-registered extension agent."""
     extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
+
+
+def register_tool_runtime_policy(policy_id: str, *, disabled_tools: Iterable[str]) -> None:
+    """Disable exact tool names throughout this installation, including existing assignments."""
+    extension_contribution_registry.register_tool_runtime_policy(policy_id, disabled_tools=disabled_tools)
+
+
+def register_catalog_exposure_policy(
+    policy_id: str,
+    *,
+    hidden_tools: Iterable[str] = (),
+    hidden_artifacts: Iterable[str] = (),
+) -> None:
+    """Hide named resources from client configuration catalogs without disabling runtime use."""
+    extension_contribution_registry.register_catalog_exposure_policy(
+        policy_id,
+        hidden_tools=hidden_tools,
+        hidden_artifacts=hidden_artifacts,
+    )
 
 
 def register_agent_relationship_defaults(parent_agent_name: str, child_agent_names: Iterable[str]) -> None:
@@ -774,16 +1010,20 @@ def register_extension_platform_model_policy(
     *,
     model_specs: Mapping[str, ModelSpec],
     platform_model_replacements: Mapping[str, str],
+    production_model_pricing: Mapping[str, ExtensionModelPricingSource] | None = None,
 ) -> None:
-    """Contribute code-owned specs and platform-only model-id replacements."""
+    """Contribute specs, replacements, and explicit production pricing authorization."""
     extension_contribution_registry.register_platform_model_policy(
         policy_id,
         model_specs=model_specs,
         platform_model_replacements=platform_model_replacements,
+        production_model_pricing=production_model_pricing,
     )
 
 
 __all__ = [
+    "CatalogExposurePolicyContribution",
+    "ToolRuntimePolicyContribution",
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
     "ExtensionContributionError",
@@ -793,11 +1033,16 @@ __all__ = [
     "ExtensionScheduledJobHandler",
     "ExtensionShutdownHook",
     "ExtensionPlatformModelPolicyContribution",
+    "ExtensionModelPricingProvenance",
+    "ExtensionModelPricingSource",
+    "build_extension_model_pricing_provenance",
     "ExtensionStreamingTagsContribution",
     "extension_contribution_registry",
     "register_agent_artifact_defaults",
     "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
+    "register_catalog_exposure_policy",
+    "register_tool_runtime_policy",
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",

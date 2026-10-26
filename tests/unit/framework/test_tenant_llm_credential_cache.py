@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.llm import litellm_service
-from framework.llm.litellm_service import _BudgetReservationBundle
 from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import (
     _KEY_CACHE_MAX,
@@ -41,20 +40,6 @@ def _empty_credential_cache():
     _credential_cache.clear()
 
 
-@pytest.fixture()
-def _no_capacity_reservation(monkeypatch):
-    """Neutralize the budget/rate-limit half of the governance path.
-
-    Credentials resolve concurrently with capacity reservation; these tests are
-    about the credential half only, and the budget half needs Redis.
-    """
-    monkeypatch.setattr(
-        litellm_service,
-        "check_and_reserve_tenant_capacity",
-        AsyncMock(return_value=_BudgetReservationBundle()),
-    )
-
-
 def _stub_resolver(monkeypatch, *, params_by_tenant: dict[str, dict[str, str]]) -> AsyncMock:
     """Patch the resolver so each tenant resolves to a distinguishable key."""
 
@@ -73,16 +58,16 @@ def _credential_span(response_metadata: dict) -> dict:
     return credential_spans[0]
 
 
-async def _governed_lookup(tenant_id: str | None, model: str, *, context: object) -> tuple[object, dict]:
+async def _cached_lookup(tenant_id: str | None, model: str, *, context: object) -> tuple[object, dict]:
     """Run one turn's credential lookup and return (credentials, its span)."""
+    del context
     response_metadata: dict = {}
-    governed = await litellm_service._resolve_litellm_credentials_with_governance(
+    credentials = await litellm_service._resolve_cached_litellm_credentials(
         tenant_id,
-        context=context,
         target_model=model,
         response_metadata=response_metadata,
     )
-    return governed.credentials, _credential_span(response_metadata)
+    return credentials, _credential_span(response_metadata)
 
 
 # ---------------------------------------------------------------------------
@@ -90,7 +75,7 @@ async def _governed_lookup(tenant_id: str | None, model: str, *, context: object
 # ---------------------------------------------------------------------------
 
 
-async def test_second_turn_with_a_fresh_execution_context_hits_the_cache(monkeypatch, _no_capacity_reservation):
+async def test_second_turn_with_a_fresh_execution_context_hits_the_cache(monkeypatch):
     """The cache is process-wide, not per-execution.
 
     Each agent turn builds a new ExecutionContext. The old context-scoped cache
@@ -98,9 +83,9 @@ async def test_second_turn_with_a_fresh_execution_context_hits_the_cache(monkeyp
     """
     resolver = _stub_resolver(monkeypatch, params_by_tenant={"tenant-a": {"api_key": "sk-a"}})
 
-    first_credentials, first_span = await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    first_credentials, first_span = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
     # A brand-new context object stands in for the next agent turn.
-    second_credentials, second_span = await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    second_credentials, second_span = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
 
     assert resolver.await_count == 1
     assert first_span["result"]["cache_hit"] is False
@@ -114,15 +99,15 @@ async def test_second_turn_with_a_fresh_execution_context_hits_the_cache(monkeyp
 # ---------------------------------------------------------------------------
 
 
-async def test_another_tenant_never_receives_a_cached_credential(monkeypatch, _no_capacity_reservation):
+async def test_another_tenant_never_receives_a_cached_credential(monkeypatch):
     """Tenant B must never be handed tenant A's key."""
     resolver = _stub_resolver(
         monkeypatch,
         params_by_tenant={"tenant-a": {"api_key": "sk-tenant-a"}, "tenant-b": {"api_key": "sk-tenant-b"}},
     )
 
-    a_credentials, _ = await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
-    b_credentials, b_span = await _governed_lookup("tenant-b", _MODEL, context=SimpleNamespace())
+    a_credentials, _ = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    b_credentials, b_span = await _cached_lookup("tenant-b", _MODEL, context=SimpleNamespace())
 
     assert a_credentials.params == {"api_key": "sk-tenant-a"}
     assert b_credentials.params == {"api_key": "sk-tenant-b"}
@@ -137,12 +122,26 @@ def test_cache_lookup_is_scoped_to_the_tenant_that_stored_it():
     assert cached_tenant_litellm_credentials("tenant-a", _MODEL).params == {"api_key": "sk-tenant-a"}
 
 
-async def test_a_different_model_does_not_reuse_the_cached_entry(monkeypatch, _no_capacity_reservation):
+def test_cache_preserves_billing_identity_with_the_credential_params():
+    credentials = ResolvedLiteLLMCredentials(
+        params={"api_key": "sk-tenant-a"},
+        billing_scope_id="pbs_scope",
+        credential_version_id="pcv_version",
+        billing_scope_kind="byo",
+    )
+
+    store_tenant_litellm_credentials("tenant-a", _MODEL, credentials)
+
+    cached = cached_tenant_litellm_credentials("tenant-a", _MODEL)
+    assert cached == credentials
+
+
+async def test_a_different_model_does_not_reuse_the_cached_entry(monkeypatch):
     """Models can map to different providers, so a per-tenant-only key is wrong too."""
     resolver = _stub_resolver(monkeypatch, params_by_tenant={"tenant-a": {"api_key": "sk-a"}})
 
-    _, first_span = await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
-    _, second_span = await _governed_lookup("tenant-a", _OTHER_MODEL, context=SimpleNamespace())
+    _, first_span = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    _, second_span = await _cached_lookup("tenant-a", _OTHER_MODEL, context=SimpleNamespace())
 
     assert first_span["result"]["cache_hit"] is False
     assert second_span["result"]["cache_hit"] is False
@@ -195,13 +194,13 @@ def test_the_entry_expires_at_the_ttl(monkeypatch):
     assert _credential_cache == {}
 
 
-async def test_an_expired_entry_forces_a_fresh_resolution(monkeypatch, _no_capacity_reservation):
+async def test_an_expired_entry_forces_a_fresh_resolution(monkeypatch):
     clock = _FakeClock(monkeypatch)
     resolver = _stub_resolver(monkeypatch, params_by_tenant={"tenant-a": {"api_key": "sk-a"}})
 
-    await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
     clock.advance(_KEY_CACHE_TTL + 1)
-    _, span = await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    _, span = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
 
     assert span["result"]["cache_hit"] is False
     assert resolver.await_count == 2
@@ -229,14 +228,14 @@ def test_a_tenant_write_path_busts_the_cached_credential():
     assert cached_tenant_litellm_credentials("tenant-b", _MODEL).params == {"api_key": "sk-b"}
 
 
-async def test_a_rotated_key_is_served_immediately_after_invalidation(monkeypatch, _no_capacity_reservation):
+async def test_a_rotated_key_is_served_immediately_after_invalidation(monkeypatch):
     keys = {"tenant-a": {"api_key": "sk-old"}}
     resolver = _stub_resolver(monkeypatch, params_by_tenant=keys)
 
-    await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
     keys["tenant-a"] = {"api_key": "sk-rotated"}
     invalidate_tenant_litellm_credentials("tenant-a")
-    credentials, span = await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    credentials, span = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
 
     assert credentials.params == {"api_key": "sk-rotated"}
     assert span["result"]["cache_hit"] is False
@@ -248,19 +247,19 @@ async def test_a_rotated_key_is_served_immediately_after_invalidation(monkeypatc
 # ---------------------------------------------------------------------------
 
 
-async def test_a_failed_resolution_is_not_cached(monkeypatch, _no_capacity_reservation):
+async def test_a_failed_resolution_is_not_cached(monkeypatch):
     """A transient failure must not become a TTL-long outage for the tenant."""
     resolver = AsyncMock(side_effect=RuntimeError("tenant DB unavailable"))
     monkeypatch.setattr(litellm_service, "resolve_tenant_litellm_credentials", resolver)
 
     with pytest.raises(RuntimeError, match="tenant DB unavailable"):
-        await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+        await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
 
     assert _credential_cache == {}
 
     resolver.side_effect = None
     resolver.return_value = ResolvedLiteLLMCredentials({"api_key": "sk-recovered"})
-    credentials, _ = await _governed_lookup("tenant-a", _MODEL, context=SimpleNamespace())
+    credentials, _ = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
 
     assert credentials.params == {"api_key": "sk-recovered"}
 

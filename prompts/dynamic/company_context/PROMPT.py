@@ -19,6 +19,7 @@ from html import escape
 
 from config.settings import MAIN_AGENT_NAME
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.catalog_block import make_scope_key
 from framework.services.brand_profile_service import get_tenant_overview
 
 
@@ -28,6 +29,7 @@ from framework.services.brand_profile_service import get_tenant_overview
     category="context",
     configurable=True,
     cache_scope="tenant",
+    scope_key=make_scope_key(lambda: None),
     description="Tenant company name, website, and overview from the brand settings page.",
 )
 async def render() -> str:

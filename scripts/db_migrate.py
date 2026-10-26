@@ -24,6 +24,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(dotenv_path=project_root / ".env")
 
+from framework.database.connection import close_database  # noqa: E402
 from framework.extensions.migrations import run_migration_plan  # noqa: E402
 
 # Configure logging
@@ -157,23 +158,26 @@ def main(*, migrations_only: bool = False) -> int:
         logger.error("Migration failed, exiting with error code 1")
         return 1
 
-    if migrations_only:
-        logger.info("Migration-only mode completed successfully")
-        return 0
+    # Keep every async database stage on one event loop. ``get_database()``
+    # caches tenant engines, so separate ``asyncio.run()`` calls would bind the
+    # cached asyncpg connections to a loop that closes before verification.
+    with asyncio.Runner() as runner:
+        try:
+            if migrations_only:
+                logger.info("Migration-only mode completed successfully")
+                return 0
 
-    sync_success = run_code_sync()
-    if not sync_success:
-        logger.error("Post-migration code sync failed, exiting with error code 1")
-        return 1
+            sync_success = run_code_sync()
+            if not sync_success:
+                logger.error("Post-migration code sync failed, exiting with error code 1")
+                return 1
 
-    # Verify database (async)
-    async def verify():
-        return await verify_database()
-
-    verification_success = asyncio.run(verify())
-    if not verification_success:
-        logger.error("Database verification failed, exiting with error code 1")
-        return 1
+            verification_success = runner.run(verify_database())
+            if not verification_success:
+                logger.error("Database verification failed, exiting with error code 1")
+                return 1
+        finally:
+            runner.run(close_database())
 
     logger.info("=" * 60)
     logger.info("✅ All migrations and verifications completed successfully")

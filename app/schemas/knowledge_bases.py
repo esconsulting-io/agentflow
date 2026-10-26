@@ -12,8 +12,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS, get_global_default, get_global_mmr_lambda
-from framework.knowledge.search_models import SearchParams, _validate_metadata_filters
+from framework.knowledge.search_models import SearchParams
 
 
 def _normalize_retrieval_weights(model: Any) -> None:
@@ -162,6 +163,8 @@ class KBSearchRequest(BaseModel):
         self.query = q
 
         _normalize_retrieval_weights(self)
+        if self.metadata_filters is not None:
+            validate_metadata_filters(self.metadata_filters)
         return self
 
     def to_search_params(
@@ -227,8 +230,8 @@ class RetrievalOptions(BaseModel):
     def _normalize_and_validate(self) -> RetrievalOptions:
         _normalize_retrieval_weights(self)
 
-        if self.metadata_filters:
-            _validate_metadata_filters(self.metadata_filters)
+        if self.metadata_filters is not None:
+            validate_metadata_filters(self.metadata_filters)
 
         return self
 

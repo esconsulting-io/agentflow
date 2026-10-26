@@ -31,7 +31,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         self.prompts.append(messages[0]["content"])
@@ -93,7 +93,7 @@ async def test_first_system_anchored_refinement_stays_chronological(monkeypatch)
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=10, keep_messages=4),
+        config=MemoryConfig(keep_messages=4),
         llm_service=llm,
     )
 
@@ -116,6 +116,7 @@ async def test_first_system_anchored_refinement_stays_chronological(monkeypatch)
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_chronological_recent",
+        summarize_even_if_under_limit=True,
     )
 
     # First system anchored at index 0.
@@ -143,7 +144,7 @@ async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_pr
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=10, keep_messages=4),
+        config=MemoryConfig(keep_messages=4),
         llm_service=llm,
     )
 
@@ -165,6 +166,7 @@ async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_pr
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_chronological_summarized",
+        summarize_even_if_under_limit=True,
     )
 
     # Anchored system prompt + summary + recent tail.
@@ -188,7 +190,7 @@ async def test_first_system_message_role_preserved_at_index_zero(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=8, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=llm,
     )
 
@@ -215,7 +217,7 @@ async def test_no_first_system_message_history_compacts_without_anchor(monkeypat
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=6, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=llm,
     )
 
@@ -227,6 +229,7 @@ async def test_no_first_system_message_history_compacts_without_anchor(monkeypat
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_no_system_prompt",
+        summarize_even_if_under_limit=True,
     )
 
     # No system anchor — leading slot is the summary.

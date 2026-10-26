@@ -4,6 +4,7 @@ chat-completions fallback providers, stream adapters, and reasoning capture.
 """
 
 from contextlib import contextmanager
+from decimal import Decimal
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,13 +12,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from litellm.exceptions import BadRequestError, ContextWindowExceededError, RateLimitError
 import pytest
 
+from config.settings import DEFAULT_AGENT_MAX_TOKENS
 from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
     LLMProtocolError,
+    ProviderCostReceiptMissingError,
     RedactedProviderDiagnosticError,
+    _BudgetReservationBundle,
 )
-from framework.models.enums import MessageRole
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 
 
 def previous_response_not_found_error(message: str, *, body: dict | None = None) -> BadRequestError:
@@ -39,8 +43,34 @@ SLACK_GET_MESSAGE_TOOL = {
 }
 
 
+def _resolved_credentials(params: dict | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        params=params or {},
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        billing_scope_kind="platform",
+        pricing_authorization="standard_list",
+    )
+
+
+def _attach_required_provider_receipt(result, *, model: str) -> None:
+    """Keep general response-path fixtures valid under exact-receipt accounting."""
+    if not model.startswith("xai/"):
+        return
+    usage = getattr(result, "usage", None)
+    if usage is not None and not hasattr(usage, "cost_in_usd_ticks"):
+        usage.cost_in_usd_ticks = 0
+
+
 @contextmanager
-def mocked_non_stream_responses(fake_result, *, model: str = "xai/grok-4"):
+def mocked_non_stream_responses(
+    fake_result,
+    *,
+    model: str = "xai/grok-4",
+    attach_receipt: bool = True,
+):
+    if attach_receipt:
+        _attach_required_provider_receipt(fake_result, model=model)
     with (
         patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
         patch(
@@ -49,9 +79,20 @@ def mocked_non_stream_responses(fake_result, *, model: str = "xai/grok-4"):
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=SimpleNamespace(params={})),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    params={},
+                    billing_scope_id="billing-scope-test",
+                    credential_version_id="credential-version-test",
+                    billing_scope_kind="platform",
+                    pricing_authorization="standard_list",
+                )
+            ),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -244,24 +285,36 @@ class TestMessagesToResponsesInput:
 
 
 class TestToolsToResponsesFormat:
-    def test_converts_chat_completions_format(self):
+    @pytest.mark.parametrize("strict", [None, False, True])
+    def test_converts_chat_completions_format(self, strict):
         tools = [
             {
                 "type": "function",
                 "function": {
                     "name": "get_weather",
                     "description": "Get weather",
-                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}, "units": {"type": "string"}},
+                        "required": ["city"],
+                    },
                 },
             },
         ]
+        if strict is not None:
+            tools[0]["function"]["strict"] = strict
         result = LiteLLMService._tools_to_responses_format(tools)
         assert result == [
             {
                 "type": "function",
                 "name": "get_weather",
                 "description": "Get weather",
-                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}, "units": {"type": "string"}},
+                    "required": ["city"],
+                },
+                "strict": strict if strict is not None else False,
             },
         ]
 
@@ -298,7 +351,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -316,7 +369,7 @@ class TestStreamAdapter:
         async def fake_stream():
             yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="partial")
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="without a terminal event"):
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
@@ -354,7 +407,7 @@ class TestStreamAdapter:
                 response=SimpleNamespace(id="resp_parts", output=[]),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -379,7 +432,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -423,7 +476,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -447,7 +500,7 @@ class TestStreamAdapter:
         async def fake_stream():
             yield SimpleNamespace(type=event_type, error=SimpleNamespace(message="provider failed"))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="provider failure event"):
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
@@ -480,7 +533,7 @@ class TestStreamAdapter:
         async def fake_stream():
             yield failure_event
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError) as exc_info:
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
@@ -511,7 +564,7 @@ class TestStreamAdapter:
                 response=SimpleNamespace(id="resp_single", output=[]),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -542,7 +595,7 @@ class TestStreamAdapter:
                 response=SimpleNamespace(id="resp_safe", output=[]),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -602,7 +655,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -646,7 +699,7 @@ class TestStreamAdapter:
             )
             yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_unicode", output=[]))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         chunks = []
         async for chunk in service._adapt_responses_stream(
             fake_stream(),
@@ -672,7 +725,7 @@ class TestStreamAdapter:
                 delta='I am checking the Slack message.to=slack_get_message 尚度json{"channel":"C1"}',
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="public assistant text"):
             async for _ in service._adapt_responses_stream(
                 fake_stream(),
@@ -693,7 +746,7 @@ class TestStreamAdapter:
                 delta='assistant To=slack_get_message {"channel":"C1"}',
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="public assistant text"):
             async for _ in service._adapt_responses_stream(
                 fake_stream(),
@@ -719,7 +772,7 @@ class TestStreamAdapter:
                 delta='slack_get_message {"channel":"C1"}',
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         visible_content = []
         with pytest.raises(LLMProtocolError, match="public assistant text"):
             async for chunk in service._adapt_responses_stream(
@@ -749,7 +802,7 @@ class TestStreamAdapter:
             )
             yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_harmless", output=[]))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         visible_content = []
         async for chunk in service._adapt_responses_stream(
             fake_stream(),
@@ -781,7 +834,7 @@ class TestStreamAdapter:
             )
             yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_lookbehind", output=[]))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         visible_content = []
         async for chunk in service._adapt_responses_stream(
             fake_stream(),
@@ -813,7 +866,7 @@ class TestStreamAdapter:
             )
             yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_prefix", output=[]))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         visible_content = []
         async for chunk in service._adapt_responses_stream(
             fake_stream(),
@@ -850,7 +903,7 @@ class TestStreamAdapter:
                 delta=text,
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="public assistant text"):
             async for _ in service._adapt_responses_stream(
                 fake_stream(),
@@ -872,7 +925,7 @@ class TestStreamAdapter:
             )
             yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_unicode", output=[]))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         chunks = []
         async for chunk in service._adapt_responses_stream(
             fake_stream(),
@@ -896,7 +949,7 @@ class TestStreamAdapter:
             yield SimpleNamespace(type="response.refusal.done")
             yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_refusal", output=[]))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
             chunks.append(chunk)
@@ -913,7 +966,7 @@ class TestStreamAdapter:
                 delta="Hello",
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="missing required output_index"):
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
@@ -930,7 +983,7 @@ class TestStreamAdapter:
                 delta="Hello",
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="invalid output_index"):
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
@@ -988,7 +1041,7 @@ class TestStreamAdapter:
             for event in events:
                 yield event
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match=error_match):
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
@@ -1012,7 +1065,7 @@ class TestStreamAdapter:
                 event.item = item
             yield event
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match=error_match):
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
@@ -1039,7 +1092,7 @@ class TestStreamAdapter:
                 delta='to=slack_get_message {"channel":"C1"}',
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(LLMProtocolError, match="non-message output item"):
             async for _ in service._adapt_responses_stream(
                 fake_stream(),
@@ -1088,7 +1141,7 @@ class TestStreamAdapter:
                 response=SimpleNamespace(id="resp_dict_item", output=[]),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -1122,7 +1175,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         async for _ in service._adapt_responses_stream(fake_stream(), meta):
             pass
@@ -1146,7 +1199,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -1169,7 +1222,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         with pytest.raises(ValueError, match="provider shape regression"):
             async for _ in service._adapt_responses_stream(fake_stream(), {}):
                 pass
@@ -1194,7 +1247,7 @@ class TestStreamAdapter:
                 ),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         async for _ in service._adapt_responses_stream(fake_stream(), meta):
             pass
@@ -1218,7 +1271,7 @@ class TestStreamAdapter:
                 response=SimpleNamespace(id="resp_reason", output=[]),
             )
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         meta: dict = {}
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), meta):
@@ -1237,7 +1290,7 @@ class TestStreamAdapter:
             yield SimpleNamespace(type="response.reasoning_text.done")
             yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_reason_text", output=[]))
 
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         chunks = []
         async for chunk in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
             chunks.append(chunk)
@@ -1260,10 +1313,9 @@ class TestCreateResponse:
         turn 1. The native chat-completions adapter round-trips them
         correctly, so non-``previous_response_id`` providers dispatch there.
         """
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         resolved_model = SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")
         resolve_tenant_model = AsyncMock(return_value=resolved_model)
-        pricing_guard = MagicMock()
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1274,10 +1326,9 @@ class TestCreateResponse:
         with (
             patch("framework.llm.litellm_service.litellm") as mock_litellm,
             patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_tenant_model),
-            patch("framework.llm.litellm_service._require_model_pricing", new=pricing_guard),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(return_value=SimpleNamespace(params={})),
+                new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
                 "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
@@ -1321,7 +1372,6 @@ class TestCreateResponse:
             mock_litellm.acompletion.assert_called_once()
             mock_litellm.aresponses.assert_not_called()
             resolve_tenant_model.assert_awaited_once()
-            pricing_guard.assert_called_once_with("anthropic/claude-sonnet-4-20250514", service_tier=None)
             call_kwargs = mock_litellm.acompletion.call_args[1]
             assert call_kwargs["model"] == "anthropic/claude-sonnet-4-20250514"
             assert call_kwargs["max_tokens"] == 200
@@ -1332,29 +1382,34 @@ class TestCreateResponse:
             assert call_kwargs["seed"] == 123
 
     @pytest.mark.asyncio
-    async def test_openrouter_routes_to_chat_completions_and_never_aresponses(self):
+    @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4-nano", "openrouter/anthropic/claude-sonnet-4.6"])
+    async def test_openrouter_routes_to_chat_completions_and_never_aresponses(self, model):
         """OpenRouter is chat-only: create_response falls back to acompletion()."""
-        service = LiteLLMService()
-        model = "openrouter/openai/gpt-5.4-nano"
+        service = LiteLLMService(enable_cost_tracking=False)
         resolved_model = SimpleNamespace(model=model)
         resolve_tenant_model = AsyncMock(return_value=resolved_model)
-        pricing_guard = MagicMock()
 
         async def fake_stream():
             yield SimpleNamespace(
                 choices=[SimpleNamespace(delta=SimpleNamespace(content="hello", tool_calls=None), finish_reason=None)]
+            )
+            yield SimpleNamespace(
+                choices=[],
+                usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, cost=0),
             )
 
         meta: dict = {"previous_response_id": "resp_prev"}
         with (
             patch("framework.llm.litellm_service.litellm") as mock_litellm,
             patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_tenant_model),
-            patch("framework.llm.litellm_service._require_model_pricing", new=pricing_guard),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(return_value=SimpleNamespace(params={})),
+                new=AsyncMock(return_value=_resolved_credentials()),
             ),
-            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
+            ),
             patch("framework.llm.litellm_service.install_shared_http_client"),
             patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
             patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -1370,7 +1425,8 @@ class TestCreateResponse:
             mock_litellm.aresponses = AsyncMock()
 
             stream = await service.create_response(
-                messages=[{"role": "user", "content": "hi"}],
+                messages=[{"role": "system", "content": "Stable instructions."}, {"role": "user", "content": "hi"}],
+                tools=[SLACK_GET_MESSAGE_TOOL],
                 model=model,
                 temperature=0.7,
                 stream=True,
@@ -1388,7 +1444,6 @@ class TestCreateResponse:
             mock_litellm.acompletion.assert_called_once()
             mock_litellm.aresponses.assert_not_called()
             resolve_tenant_model.assert_awaited_once()
-            pricing_guard.assert_called_with(model, service_tier=None)
             call_kwargs = mock_litellm.acompletion.call_args.kwargs
             assert call_kwargs["model"] == model
             assert call_kwargs["stream"] is True
@@ -1396,11 +1451,26 @@ class TestCreateResponse:
             assert "previous_response_id" not in call_kwargs
             assert "response_id" not in meta
             assert content == "hello"
+            if model.startswith("openrouter/anthropic/"):
+                from litellm.llms.openrouter.chat.transformation import OpenrouterConfig
+
+                body = OpenrouterConfig().transform_request(
+                    model=model.removeprefix("openrouter/"),
+                    messages=call_kwargs["messages"],
+                    optional_params={"tools": call_kwargs["tools"]},
+                    litellm_params={},
+                    headers={},
+                )
+                assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+                assert body["tools"][-1]["cache_control"] == {"type": "ephemeral"}
+            else:
+                assert call_kwargs["messages"][0]["content"] == "Stable instructions."
+                assert "cache_control" not in call_kwargs["tools"][-1]
 
     @pytest.mark.asyncio
     async def test_chat_completion_public_text_protocol_leak_fails_at_llm_boundary(self):
         """Chat-completion streams get the same public-text channel validation."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1435,7 +1505,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_chat_completion_public_text_protocol_split_across_deltas_fails_before_visible_content(self):
         """Chat-completion public text validation must handle provider chunk boundaries."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1479,15 +1549,16 @@ class TestCreateResponse:
         assert visible_content == []
 
     @pytest.mark.asyncio
-    async def test_chat_completion_buffered_public_text_flushes_on_terminal_chunk(self):
+    @pytest.mark.parametrize("text", ["analysis to=", "[", "[System:"])
+    async def test_chat_completion_buffered_public_text_flushes_on_terminal_chunk(self, text):
         """Withheld safe text must not be emitted after the provider terminal chunk."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
                 choices=[
                     SimpleNamespace(
-                        delta=SimpleNamespace(content="analysis to=", tool_calls=None),
+                        delta=SimpleNamespace(content=text, tool_calls=None),
                         finish_reason=None,
                     )
                 ]
@@ -1517,13 +1588,13 @@ class TestCreateResponse:
             chunks = [chunk async for chunk in stream]
 
         assert [(chunk.choices[0].delta.content, chunk.choices[0].finish_reason) for chunk in chunks] == [
-            ("analysis to=", "stop")
+            (text, "stop")
         ]
 
     @pytest.mark.asyncio
     async def test_chat_completion_harmless_to_marker_streams_without_buffering_until_end(self):
         """Chat-completion public text validation should not buffer marker-shaped prose."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1571,7 +1642,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_chat_completion_completed_non_tool_prefix_streams_without_buffering_until_end(self):
         """Chat-completion should not buffer a complete non-tool token that prefixes a tool name."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1625,7 +1696,7 @@ class TestCreateResponse:
         Messages API ``content`` array, so signatures survive the round-trip
         and extended thinking stays enabled on turn 2+.
         """
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1649,6 +1720,9 @@ class TestCreateResponse:
                         "content": "",
                         "reasoning_content": "I should inspect Salesforce before querying.",
                         "thinking_blocks": [thinking_block],
+                        # Every message carrying signed blocks names the model
+                        # that signed them; the dispatch fence drops the rest.
+                        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-20250514"},
                         "tool_calls": [
                             {
                                 "id": "call_salesforce_1",
@@ -1685,11 +1759,12 @@ class TestCreateResponse:
             assistant_msgs = [m for m in call_kwargs["messages"] if m.get("role") == "assistant"]
             assert len(assistant_msgs) == 1
             assert assistant_msgs[0]["thinking_blocks"] == [thinking_block]
+            assert "reasoning_content" not in assistant_msgs[0]
 
     @pytest.mark.asyncio
     async def test_openai_calls_aresponses(self):
         """OpenAI models also call aresponses()."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
@@ -1710,10 +1785,40 @@ class TestCreateResponse:
             mock_litellm.budget_duration = "30d"
 
             stream = await service.create_response(
-                messages=[{"role": "user", "content": "hi"}],
+                messages=[
+                    {"role": "user", "content": "lookup"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "lookup", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_1",
+                        "content": "result",
+                        CACHED_TOOL_RESULT_KEY: {"cache_id": "cr_summary123"},
+                    },
+                    {"role": "user", "content": "continue"},
+                ],
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "lookup",
+                            "description": "Look up a value",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
                 response_metadata=meta,
                 request_timeout=240,
             )
@@ -1722,7 +1827,11 @@ class TestCreateResponse:
                 chunks.append(chunk)
 
             mock_litellm.aresponses.assert_called_once()
+            assert CACHED_TOOL_RESULT_KEY not in json.dumps(mock_litellm.aresponses.call_args.kwargs["input"])
             assert mock_litellm.aresponses.call_args.kwargs["timeout"] == 240
+            assert mock_litellm.aresponses.call_args.kwargs["context_management"] == [
+                {"type": "compaction", "compact_threshold": 945_000}
+            ]
             assert any(
                 getattr(c.choices[0].delta, "content", None) == "ok"
                 for c in chunks
@@ -1730,9 +1839,53 @@ class TestCreateResponse:
             )
 
     @pytest.mark.asyncio
+    async def test_xai_chained_responses_do_not_claim_openai_native_compaction(self):
+        # The subject is the request shape, not settlement. xAI requires an
+        # exact provider cost receipt, which this hand-built stream has no way
+        # to carry, so cost tracking is off rather than faked.
+        service = LiteLLMService(enable_cost_tracking=False)
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_xai", output=[]))
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hello"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=True,
+            )
+            async for _ in stream:
+                pass
+
+            assert "context_management" not in mock_litellm.aresponses.call_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_openai_native_compaction_requires_registered_context_window(self):
+        service = LiteLLMService(enable_cost_tracking=False)
+
+        with (
+            patch("framework.llm.litellm_service.get_model_context_window", return_value=None),
+            pytest.raises(LLMProtocolError, match="requires a known context window"),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+            )
+
+    @pytest.mark.asyncio
     async def test_non_stream_response_uses_the_shared_handler_selected_after_governance(self):
         """Credential/capacity waits must not leave the provider call holding a stale handler."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         stale_handler = object()
         current_handler = {"value": stale_handler}
         replacement_handler = object()
@@ -1743,18 +1896,15 @@ class TestCreateResponse:
             usage=SimpleNamespace(input_tokens=1, output_tokens=1),
         )
 
-        async def resolve_governance(*_args, **_kwargs):
+        async def resolve_credentials(*_args, **_kwargs):
             current_handler["value"] = replacement_handler
-            return SimpleNamespace(
-                credentials=SimpleNamespace(params={}),
-                budget_reservations=SimpleNamespace(has_reservations=False),
-            )
+            return _resolved_credentials()
 
         with (
             mocked_non_stream_responses(fake_result) as mock_litellm,
             patch(
-                "framework.llm.litellm_service._resolve_litellm_credentials_with_governance",
-                new=resolve_governance,
+                "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+                new=resolve_credentials,
             ),
             patch(
                 "framework.llm.litellm_service._install_shared_http_client_for_request",
@@ -1774,7 +1924,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_stream_retry_reacquires_the_shared_responses_handler(self):
         """A pool rebuilt after one failed open must be used by the next provider attempt."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         first_handler = object()
         current_handler = {"value": first_handler}
         replacement_handler = object()
@@ -1824,8 +1974,8 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_max_tokens_maps_to_max_output_tokens_on_responses_path(self):
-        """max_tokens becomes max_output_tokens on the aresponses() path; None sends no cap."""
-        service = LiteLLMService()
+        """max_tokens maps to Responses and an omitted value gets the finite hard-stop default."""
+        service = LiteLLMService(enable_cost_tracking=False)
 
         def fake_stream():
             async def _stream():
@@ -1866,12 +2016,12 @@ class TestCreateResponse:
             async for _ in stream:
                 pass
 
-            assert "max_output_tokens" not in mock_litellm.aresponses.call_args.kwargs
+            assert mock_litellm.aresponses.call_args.kwargs["max_output_tokens"] == DEFAULT_AGENT_MAX_TOKENS
 
     @pytest.mark.asyncio
     async def test_previous_response_id_with_user_follow_up_sends_latest_user(self):
         """User follow-up with previous_response_id sends only the latest user content."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1918,12 +2068,64 @@ class TestCreateResponse:
             assert provider_request["input"] == call_kwargs["input"]
 
     @pytest.mark.asyncio
+    async def test_full_history_responses_snapshot_records_the_wire_payload(self):
+        """A non-chained Responses call still records what it sent.
+
+        The snapshot blob holds the chat-shaped ``messages`` the caller passed;
+        ``input`` is the Responses-API translation of it. They are not the same
+        bytes, so dropping ``input``/``tools`` from the recorded provider
+        request as "already blob-backed" lost the only copy of the wire form.
+        """
+        service = LiteLLMService(enable_cost_tracking=False)
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_full", output=[]),
+            )
+
+        tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": MessageRole.SYSTEM, "content": "Be helpful"},
+                    {"role": MessageRole.USER, "content": "first question"},
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                tools=tools,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+
+            provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
+            assert provider_request["input"] == call_kwargs["input"]
+            assert provider_request["tools"] == call_kwargs["tools"]
+            assert provider_request["model"] == "openai/gpt-5.4"
+            assert provider_request["stream"] is True
+            assert snapshot.await_args.kwargs["tools"] == tools
+
+    @pytest.mark.asyncio
     async def test_previous_response_id_ignored_for_non_native_provider(self):
         """Non-server-side providers (Anthropic, Gemini, ...) dispatch to
         chat completions and send full history. ``previous_response_id`` is
         ignored regardless of what the caller passes because those providers
         don't manage state server-side."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1957,7 +2159,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_previous_response_id_with_tool_results_sends_function_call_outputs(self):
         """Tool-continuation turns send trailing tool outputs as function_call_output items."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -2018,7 +2220,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_previous_response_id_with_only_tool_result_sends_function_call_output(self):
         """Minimal continuations can provide only the new tool output; all local messages are pending."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -2065,7 +2267,7 @@ class TestCreateResponse:
     async def test_previous_response_id_tool_results_with_trailing_user_message_sends_both(self):
         """A user message trailing tool results (sub-agent injection) must not
         displace the pending function_call_output items — both ship, in order."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -2136,7 +2338,7 @@ class TestCreateResponse:
         """The forced final turn on a chained conversation delivers pending tool
         outputs AND the wrap-up steering message, with tools attached and
         tool_choice="none"."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         steering = "Your tool-calling budget is exhausted. Do not attempt further tool calls."
 
         async def fake_stream():
@@ -2210,7 +2412,7 @@ class TestCreateResponse:
     @pytest.mark.parametrize("tools", (None, []))
     async def test_toolless_responses_request_with_pending_tool_history_raises(self, tools):
         """Replaying pending tool-call history with no tools is rejected before provider dispatch."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
             mock_litellm.aresponses = AsyncMock()
@@ -2244,7 +2446,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_toolless_responses_request_with_completed_tool_history_dispatches(self):
         """Resolved older tool turns are historical context, not a pending tool continuation."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -2296,7 +2498,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_toolless_continuation_with_pending_tool_outputs_raises(self):
         """Pending function_call_output items on a chained continuation require tools."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
             mock_litellm.aresponses = AsyncMock()
@@ -2330,7 +2532,7 @@ class TestCreateResponse:
     async def test_toolless_chat_completions_dispatch_with_pending_tool_history_raises(self):
         """The chat-completions fallback (Anthropic/Gemini) gets the same
         request-layer invariant before dispatch."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         with patch("framework.llm.litellm_service.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock()
@@ -2366,7 +2568,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_previous_response_id_normalizes_chat_user_content_parts_for_openai(self):
         """Continuation input for OpenAI gpt-5 normalizes chat content parts."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -2416,7 +2618,7 @@ class TestCreateResponse:
     )
     async def test_previous_response_id_not_found_raises_specific_error(self, provider_error_message):
         """Missing chained response ids surface as invalid continuation pointers."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
@@ -2452,7 +2654,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_previous_response_id_not_found_records_non_stream_failure_usage(self):
         """Non-stream stale continuations must settle the budget reservation before raising."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
@@ -2499,24 +2701,16 @@ class TestCreateResponse:
         service = LiteLLMService()
         fake_result = SimpleNamespace(
             id="resp_xai",
+            model="grok-4",
             output=[],
             usage=SimpleNamespace(
                 input_tokens=10,
                 output_tokens=5,
                 input_tokens_details=SimpleNamespace(cached_tokens=6),
+                cost_in_usd_ticks=300_000_000,
             ),
             service_tier="default",
         )
-        fake_breakdown = {
-            "input_cost_usd": 0.01,
-            "output_cost_usd": 0.02,
-            "cached_cost_usd": 0.0,
-            "cache_write_cost_usd": 0.0,
-            "total_cost_usd": 0.03,
-            "pricing_version": "test-pricing",
-            "pricing_basis": {"model_name": "xai/grok-4"},
-        }
-
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch(
@@ -2525,11 +2719,13 @@ class TestCreateResponse:
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(return_value=SimpleNamespace(params={})),
+                new=AsyncMock(return_value=_resolved_credentials()),
             ),
-            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
+            ),
             patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
-            patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2560,7 +2756,6 @@ class TestCreateResponse:
         emitted_histograms = [call.kwargs["histograms"] for call in emit_metrics.call_args_list]
         assert any("llm.completion_seconds" in histograms for histograms in emitted_histograms)
         assert all("llm.ttft_seconds" not in histograms for histograms in emitted_histograms)
-        assert compute_cost.call_args.kwargs["service_tier"] == "default"
         usage_event.assert_awaited_once()
         pricing_basis = usage_event.await_args.kwargs["pricing_basis"]
         assert pricing_basis["requested_service_tier"] == "flex"
@@ -2569,33 +2764,80 @@ class TestCreateResponse:
         assert pricing_basis["service_tier_source"] == "provider"
         usage_payload = usage_event.await_args.kwargs
         assert usage_payload["cached_tokens"] == 6
+        assert usage_payload["metadata"]["provider_response_model"] == "grok-4"
+        assert usage_payload["metadata"]["provider_response_id"] == "resp_xai"
         assert "provider_usage" in usage_payload["metadata"]
         provider_usage = usage_payload["metadata"]["provider_usage"]
         assert provider_usage["input_tokens_details"]["cached_tokens"] == 6
 
     @pytest.mark.asyncio
-    async def test_non_stream_responses_pricing_drift_bills_requested_model_floor(self):
+    async def test_non_stream_responses_missing_exact_receipt_fails_closed(self):
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai_pending_receipt",
+            output=[],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+
+        with (
+            mocked_non_stream_responses(fake_result, attach_receipt=False),
+            pytest.raises(ProviderCostReceiptMissingError),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                response_metadata={},
+                tenant_id="tenant-123",
+                usage_event_key="usage-response-pending-receipt",
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("receipt_case", ["malformed", "conflicting"])
+    async def test_non_stream_responses_invalid_receipt_fails_without_zero_cost_usage(
+        self,
+        receipt_case,
+    ):
+        usage = SimpleNamespace(input_tokens=10, output_tokens=5, cost_in_usd_ticks="invalid")
+        hidden_params = {}
+        if receipt_case == "conflicting":
+            usage.cost_in_usd_ticks = 10
+            hidden_params = {
+                "original_response": SimpleNamespace(
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5, cost_in_usd_ticks=20)
+                )
+            }
+        fake_result = SimpleNamespace(
+            id=f"resp_xai_{receipt_case}_receipt",
+            output=[],
+            usage=usage,
+            _hidden_params=hidden_params,
+        )
+
+        with (
+            mocked_non_stream_responses(fake_result, attach_receipt=False),
+            pytest.raises(ProviderCostReceiptMissingError),
+        ):
+            await LiteLLMService().create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                response_metadata={},
+                tenant_id="tenant-123",
+                usage_event_key=f"usage-response-invalid-{receipt_case}",
+            )
+
+    @pytest.mark.asyncio
+    async def test_non_stream_responses_pricing_drift_uses_exact_provider_receipt(self):
         service = LiteLLMService()
         fake_result = SimpleNamespace(
             id="resp_xai",
             model="xai/grok-4-provider-drift",
             output=[],
-            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5, cost_in_usd_ticks=370_000_000),
         )
-        fallback_breakdown = {
-            "input_cost_usd": 0.01,
-            "output_cost_usd": 0.02,
-            "cached_cost_usd": 0.003,
-            "cache_write_cost_usd": 0.004,
-            "total_cost_usd": 0.037,
-            "pricing_version": "test-pricing",
-            "pricing_basis": {"model_name": "xai/grok-4", "pricing_version": "test-pricing"},
-        }
-
-        def _compute_cost(**kwargs):
-            if kwargs["model_name"] == "xai/grok-4":
-                return fallback_breakdown
-            raise KeyError("provider model drift")
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
@@ -2605,13 +2847,12 @@ class TestCreateResponse:
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(return_value=SimpleNamespace(params={})),
+                new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
                 "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
                 new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
-            patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost),
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2641,13 +2882,13 @@ class TestCreateResponse:
         usage_event.assert_awaited_once()
         usage_payload = usage_event.await_args.kwargs
         assert usage_payload["success"] is True
-        assert usage_payload["total_cost_usd"] == pytest.approx(0.037)
-        assert usage_payload["pricing_basis"]["cost_accounting_fallback"] == "requested_model_floor"
-        assert usage_payload["pricing_basis"]["unpriced_provider_model_name"] == ("xai/grok-4-provider-drift")
+        assert usage_payload["total_cost_usd"] == Decimal("0.037")
+        assert usage_payload["pricing_basis"]["cost_source"] == "provider_reported_total"
+        assert usage_payload["pricing_basis"]["provider_reported_cost_source"] == "usage.cost_in_usd_ticks"
 
     @pytest.mark.asyncio
     async def test_non_stream_responses_public_text_protocol_leak_fails_at_llm_boundary(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         fake_result = SimpleNamespace(
             id="resp_xai",
             output_text='analysis to=slack_get_message {"channel":"C1"}',
@@ -2670,7 +2911,7 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_non_stream_responses_output_content_protocol_leak_fails_at_llm_boundary(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         fake_result = SimpleNamespace(
             id="resp_xai",
             output=[
@@ -2702,7 +2943,7 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_non_stream_responses_invalid_output_text_type_fails_at_llm_boundary(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         fake_result = SimpleNamespace(
             id="resp_xai",
             output_text={"text": "hello"},
@@ -2733,7 +2974,7 @@ class TestCreateResponse:
     )
     @pytest.mark.asyncio
     async def test_non_stream_responses_invalid_output_shape_fails_at_llm_boundary(self, output, error_match):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         fake_result = SimpleNamespace(
             id="resp_xai",
             output=output,
@@ -2755,7 +2996,7 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_create_response_releases_budget_when_credential_resolution_fails(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         context = SimpleNamespace(user_id="auth0|alice")
         with (
             patch(
@@ -2789,7 +3030,7 @@ class TestCreateResponse:
         ``retry_manager`` backoff and the ``app/asgi.py`` 429 mapping engage --
         not a flattened ``RuntimeError`` that matches no handler.
         """
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(
@@ -2820,7 +3061,7 @@ class TestCreateResponse:
         agent's reactive history-trimming recovery (which catches that exact
         type) can engage instead of a hard failure.
         """
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(
@@ -2850,7 +3091,7 @@ class TestCreateResponse:
         must also propagate as the typed litellm ``RateLimitError`` -- the
         stream metrics wrapper must not flatten it to ``RuntimeError``.
         """
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def failing_stream():
             yield SimpleNamespace(
@@ -2886,7 +3127,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_tools_converted_to_responses_api_format(self):
         """Tools in chat-completions format are flattened to Responses API format before calling aresponses()."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -2956,7 +3197,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_no_tools_omits_tools_param(self):
         """When no tools are provided, tools key is absent from aresponses() kwargs."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -2991,14 +3232,16 @@ class TestCreateResponse:
         [
             ("openai/gpt-5.4", None),
             ("openai/gpt-5.4-mini", None),
-            # GPT-5.5 also fixes temperature at 1.0, proving top_p support is
-            # not inferred from variable-temperature support.
-            ("openai/gpt-5.5", 0.8),
+            # GPT-5.5 also fixes temperature at 1.0; fixed-temperature support
+            # does not imply Top P support.
+            ("openai/gpt-5.5", None),
+            ("openai/gpt-5.4-nano", 0.8),
         ],
     )
     async def test_responses_request_honors_code_owned_top_p_support(self, model, expected_top_p):
         """The outgoing Responses request honors the provider contract, not LiteLLM's stale capability map."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
+        response_metadata: dict = {}
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3006,7 +3249,10 @@ class TestCreateResponse:
                 response=SimpleNamespace(id="resp_sampling", output=[]),
             )
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.observability.metrics.safe_increment") as mock_increment,
+        ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3020,6 +3266,7 @@ class TestCreateResponse:
                 top_p=0.8,
                 stream=True,
                 execution_role="sub_agent",
+                response_metadata=response_metadata,
             )
             async for _ in stream:
                 pass
@@ -3028,14 +3275,128 @@ class TestCreateResponse:
             if expected_top_p is None:
                 assert "temperature" not in call_kwargs
                 assert "top_p" not in call_kwargs
+                mock_increment.assert_called_once_with("llm.param_dropped", tags=["param:top_p", "provider:openai"])
+                diagnostics = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["fields"]
+                assert diagnostics["omitted_top_p"] is True
+                assert diagnostics["top_p_omission_reason"] == "model_capability"
             else:
                 assert "temperature" not in call_kwargs
                 assert call_kwargs["top_p"] == expected_top_p
+                mock_increment.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_reasoning_params_passed_in_both_formats(self):
-        """OpenAI Responses calls carry both reasoning and reasoning_effort."""
-        service = LiteLLMService()
+    async def test_responses_request_leaves_top_p_unset_when_no_override_is_requested(self):
+        service = LiteLLMService(enable_cost_tracking=False)
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_default_sampling", output=[]),
+            )
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.observability.metrics.safe_increment") as mock_increment,
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.4-nano",
+                temperature=1.0,
+                stream=True,
+                execution_role="sub_agent",
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args.kwargs
+            assert "top_p" not in call_kwargs
+            mock_increment.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "supported_sampling_params", "expected_top_p"),
+        [
+            ("openai/unknown-model", None, None),
+            ("openai/discovered-empty", frozenset(), None),
+            ("openai/discovered-malformed", frozenset(), None),
+            ("openai/discovered-top-p", frozenset({"top_p"}), 0.8),
+        ],
+    )
+    async def test_responses_request_fails_closed_for_unknown_and_discovered_sampling_metadata(
+        self,
+        model,
+        supported_sampling_params,
+        expected_top_p,
+    ):
+        """Only explicit discovered capability metadata may enable Top P."""
+        service = LiteLLMService(enable_cost_tracking=False)
+        spec = (
+            None
+            if supported_sampling_params is None
+            else SimpleNamespace(
+                supported_sampling_params=supported_sampling_params,
+                min_temperature=0.0,
+                max_temperature=2.0,
+            )
+        )
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_discovered_sampling", output=[]),
+            )
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service.get_model_spec", return_value=spec),
+            patch("framework.llm.litellm_service.get_model_context_window", return_value=100_000),
+            patch("framework.observability.metrics.safe_increment") as mock_increment,
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model=model,
+                temperature=1.0,
+                top_p=0.8,
+                stream=True,
+                execution_role="sub_agent",
+                _resolved_model=SimpleNamespace(model=model),
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args.kwargs
+            top_p_omission_calls = [
+                call
+                for call in mock_increment.call_args_list
+                if call.args[0] == "llm.param_dropped" and call.kwargs["tags"][0] == "param:top_p"
+            ]
+            if expected_top_p is None:
+                assert "top_p" not in call_kwargs
+                assert len(top_p_omission_calls) == 1
+                assert top_p_omission_calls[0].kwargs["tags"] == [
+                    "param:top_p",
+                    "provider:openai",
+                ]
+            else:
+                assert call_kwargs["top_p"] == expected_top_p
+                assert not top_p_omission_calls
+
+    @pytest.mark.asyncio
+    async def test_reasoning_params_use_canonical_responses_shape(self):
+        """OpenAI Responses calls use the canonical reasoning object."""
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3061,13 +3422,13 @@ class TestCreateResponse:
                 pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert "reasoning" in call_kwargs
-            assert "reasoning_effort" in call_kwargs
+            assert call_kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
+            assert "reasoning_effort" not in call_kwargs
 
     @pytest.mark.asyncio
     async def test_reasoning_effort_none_is_sent(self):
         """'none' is a valid Responses API value and must be sent when requested."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3082,25 +3443,24 @@ class TestCreateResponse:
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
 
-            with patch("framework.llm.litellm_service.map_reasoning_effort_for_model", return_value="none"):
-                stream = await service.create_response(
-                    messages=[{"role": "user", "content": "Hi"}],
-                    model="openai/gpt-5.4",
-                    temperature=0.7,
-                    stream=True,
-                    reasoning_effort="none",
-                )
-                async for _ in stream:
-                    pass
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                reasoning_effort="none",
+            )
+            async for _ in stream:
+                pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "none"
+            assert "reasoning_effort" not in call_kwargs
 
     @pytest.mark.asyncio
-    async def test_no_reasoning_effort_defaults_to_low_with_auto_summary(self):
-        """Unset reasoning uses explicit low/auto kwargs on reasoning-capable models."""
-        service = LiteLLMService()
+    async def test_no_reasoning_effort_omits_reasoning_parameters(self):
+        """Unset reasoning remains omitted instead of selecting a hidden default."""
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3125,14 +3485,27 @@ class TestCreateResponse:
                 pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert call_kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "low"
+            assert "reasoning" not in call_kwargs
+            assert "reasoning_effort" not in call_kwargs
 
-    @pytest.mark.parametrize("reasoning_effort", [None, "low"])
+    @pytest.mark.parametrize(
+        ("reasoning_effort", "expected_reasoning", "expected_mode"),
+        [
+            # An omitted intent stays omitted: there is nothing to protect.
+            (None, None, "omitted"),
+            # Low reasoning under a tiny output cap is disabled instead. Hidden
+            # reasoning bills against max_output_tokens, so leaving it on
+            # returns an empty response. gpt-5.4 supports "none", so this is a
+            # value the model actually accepts, and the rewrite is reported in
+            # the reasoning_disabled_reason diagnostic rather than hidden.
+            ("low", {"effort": "none", "summary": "auto"}, "effort"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_low_reasoning_is_disabled_for_tiny_responses_output_budget(self, reasoning_effort):
-        """Small max_output_tokens should protect visible output over low reasoning."""
-        service = LiteLLMService()
+    async def test_low_reasoning_is_disabled_for_tiny_responses_output_budget(
+        self, reasoning_effort, expected_reasoning, expected_mode
+    ):
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3163,15 +3536,20 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["max_output_tokens"] == 96
-            assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "none"
+            assert "reasoning_effort" not in call_kwargs
+            if expected_reasoning is None:
+                assert "reasoning" not in call_kwargs
+            else:
+                assert call_kwargs["reasoning"] == expected_reasoning
             fields = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["fields"]
-            assert fields["reasoning_disabled_reason"] == "low_reasoning_tight_output_budget"
+            assert fields["reasoning_mode"] == expected_mode
+            # Telemetry reports the effort that was actually sent.
+            assert fields.get("reasoning_effort") == (expected_reasoning or {}).get("effort")
 
     @pytest.mark.asyncio
     async def test_explicit_high_reasoning_survives_tiny_responses_output_budget(self):
         """The low-budget guard does not override stronger caller intent."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3199,12 +3577,12 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "high"
+            assert "reasoning_effort" not in call_kwargs
 
     @pytest.mark.asyncio
     async def test_sub_agent_no_reasoning_effort_omits_reasoning_params(self):
         """Unset sub-agent reasoning stays unset instead of inheriting chat defaults."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3236,12 +3614,16 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_no_reasoning_effort_omits_reasoning_params_for_non_reasoning_model(self):
         """The old omission contract still applies when the target model has no reasoning support."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
                 type="response.completed",
-                response=SimpleNamespace(id="resp_non_reasoning", output=[]),
+                response=SimpleNamespace(
+                    id="resp_non_reasoning",
+                    output=[],
+                    usage=SimpleNamespace(input_tokens=0, output_tokens=0, cost_in_usd_ticks=0),
+                ),
             )
 
         with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
@@ -3267,7 +3649,7 @@ class TestCreateResponse:
     @pytest.mark.asyncio
     async def test_basic_prompt_no_tools_no_reasoning_succeeds(self):
         """Simplest possible prompt: no tools, no explicit reasoning. Must not crash."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Hello!")
@@ -3309,7 +3691,7 @@ class TestCreateResponse:
 class TestCreateResponseLLMObs:
     @pytest.mark.asyncio
     async def test_responses_stream_handles_disabled_llmobs_payloads(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         service.enable_cost_tracking = False
         service.enable_token_counting = False
 
@@ -3356,9 +3738,12 @@ class TestCreateResponseLLMObs:
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(return_value=SimpleNamespace(params={})),
+                new=AsyncMock(return_value=_resolved_credentials()),
             ),
-            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
+            ),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -3381,7 +3766,42 @@ class TestCreateResponseLLMObs:
 
     @pytest.mark.asyncio
     async def test_llmobs_annotations_cover_prompt_input_output_and_metrics(self):
+        from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+
         service = LiteLLMService()
+        execution_charge = ExecutionCharge(
+            source="rate_card",
+            source_reference="rate-card-observability-test",
+            lines=(
+                BillableLineItem(
+                    meter="input_tokens",
+                    quantity=Decimal(5),
+                    unit="token",
+                    unit_size=Decimal(1),
+                    unit_price=Decimal("0.025"),
+                    amount=Decimal("0.125"),
+                ),
+                BillableLineItem(
+                    meter="output_tokens",
+                    quantity=Decimal(7),
+                    unit="token",
+                    unit_size=Decimal(7),
+                    unit_price=Decimal("0.25"),
+                    amount=Decimal("0.25"),
+                ),
+            ),
+            total=Decimal("0.375"),
+        )
+        exact_breakdown = {
+            "input_cost_usd": Decimal("0.125"),
+            "output_cost_usd": Decimal("0.25"),
+            "cached_cost_usd": Decimal(0),
+            "cache_write_cost_usd": Decimal(0),
+            "total_cost_usd": Decimal("0.375"),
+            "pricing_version": "test",
+            "pricing_basis": {"model_name": "openai/gpt-5.4-mini", "pricing_version": "test"},
+            "execution_charge": execution_charge,
+        }
 
         async def fake_stream():
             yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Hello")
@@ -3467,17 +3887,10 @@ class TestCreateResponseLLMObs:
             patch("framework.llm.litellm_service.annotate_llmobs_span") as mock_llmobs_annotate,
             patch("framework.llm.litellm_service.finish_llm_span") as mock_finish_llmobs_span,
             patch(
-                "framework.llm.litellm_service.compute_cost",
-                return_value={
-                    "input_cost_usd": 0.125,
-                    "output_cost_usd": 0.25,
-                    "cached_cost_usd": 0.0,
-                    "cache_write_cost_usd": 0.0,
-                    "total_cost_usd": 0.375,
-                    "pricing_version": "test",
-                    "pricing_basis": {"model_name": "openai/gpt-5.4-mini", "pricing_version": "test"},
-                },
+                "framework.llm.litellm_service._cost_breakdown_for_exact_model",
+                return_value=(exact_breakdown, False),
             ),
+            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
             patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
         ):
@@ -3575,7 +3988,10 @@ class TestCreateResponseLLMObs:
 
     @pytest.mark.asyncio
     async def test_llmobs_span_is_finished_when_aresponses_raises(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
+        requested_model = "openai/gpt-5.4-mini"
+        resolved_model = "openai/gpt-5.4"
+        arm_dispatch = AsyncMock(return_value=None)
 
         fake_llmobs_span = SimpleNamespace(
             span=SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
@@ -3599,6 +4015,11 @@ class TestCreateResponseLLMObs:
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
+            ),
+            patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
             patch(
                 "framework.llm.litellm_service.annotation_context",
                 side_effect=fake_annotation_context,
@@ -3624,18 +4045,20 @@ class TestCreateResponseLLMObs:
             with pytest.raises(RuntimeError):
                 await service.create_response(
                     messages=[{"role": "user", "content": "Hi"}],
-                    model="openai/gpt-5.4-mini",
+                    model=requested_model,
                     temperature=0.7,
                     stream=True,
                     response_metadata={},
                 )
 
+        assert arm_dispatch.await_args.kwargs["requested_model_name"] == requested_model
+        assert arm_dispatch.await_args.kwargs["resolved_model_name"] == resolved_model
         assert finished
         assert finished[0][0][0] == fake_llmobs_span
 
     @pytest.mark.asyncio
     async def test_non_stream_response_span_gets_redacted_provider_exception(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         secret = "provider-secret-value"
 
         class FakeSpanContext:
@@ -3660,10 +4083,13 @@ class TestCreateResponseLLMObs:
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
-            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
+            ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(return_value=SimpleNamespace(params={})),
+                new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
@@ -3755,6 +4181,36 @@ class TestResponsesTerminalMetadata:
                 {},
                 model="openai/gpt-5.4",
             )
+
+    def test_terminal_metadata_counts_applied_compaction_without_persisting_blob(self):
+        service = LiteLLMService.__new__(LiteLLMService)
+        metadata: dict = {}
+
+        with patch("framework.observability.metrics.safe_increment") as increment:
+            service._capture_responses_terminal_metadata(
+                SimpleNamespace(
+                    id="resp_compacted",
+                    output=[
+                        SimpleNamespace(
+                            type="compaction",
+                            id="cmp_1",
+                            encrypted_content="ENCRYPTED_COMPACTION",
+                            created_by="provider-output-only",
+                        )
+                    ],
+                    usage=None,
+                ),
+                metadata,
+                model="openai/gpt-5.4",
+            )
+
+        assert metadata["_responses_terminal"]["compaction_item_count"] == 1
+        assert "compaction_items" not in metadata
+        increment.assert_called_once_with(
+            "context_ledger.events",
+            tags=["decision:compaction", "outcome:applied"],
+            include_tenant=False,
+        )
 
 
 class TestEncryptedReasoningCapture:
@@ -3924,7 +4380,7 @@ class TestEncryptedReasoningReplay:
     async def test_full_rebuild_replays_reasoning_and_requests_include(self):
         """Non-chained OpenAI request: include is set and the in-flight tool
         loop's reasoning items are replayed in the converted input."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3979,7 +4435,7 @@ class TestEncryptedReasoningReplay:
         """Chained continuation: the server already holds reasoning state, so
         the minimal input carries no reasoning items even when the history
         messages have payloads attached."""
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -4023,7 +4479,7 @@ class TestEncryptedReasoningReplay:
 
     @pytest.mark.asyncio
     async def test_include_not_requested_for_xai(self):
-        service = LiteLLMService()
+        service = LiteLLMService(enable_cost_tracking=False)
         fake_result = SimpleNamespace(
             id="resp_xai",
             output=[],
@@ -4093,3 +4549,67 @@ class TestUnpairedFunctionCallRepair:
         assert json.loads(outputs_by_call_id["call_missing"])["status"] == "cancelled"
         # The real tool output is untouched and arrives exactly once.
         assert sum(1 for item in result if item.get("type") == "function_call_output") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ("[Sys", "tem: Empty message ", "content sanitised to satisfy protocol]"),
+        ("[Sys", "tem: Empty message ", "content sanitised to satisfy pretty]"),
+        ("[Sys", "tem: Empty message ", "content sani"),
+        ("[Sys", "tem: Empty message "),
+    ],
+    ids=["complete", "altered-suffix", "eof-mid-word", "eof-after-message"],
+)
+async def test_internal_placeholder_never_reaches_stream_or_durable_text(monkeypatch, chunks):
+    """Split internal text is rejected before any assistant text can be saved."""
+    from unittest.mock import AsyncMock
+
+    from framework.agents._models import ChatTurnPayload
+    from framework.agents.agent import Agent
+    from framework.models.executable import Event, ExecutionContext
+
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = Agent(name="PlaceholderBoundary")
+    context = ExecutionContext(call_id="call_placeholder", root_call_id="call_placeholder", conversation_id="conv_qa")
+
+    async def provider_stream():
+        for text in chunks:
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta=text)
+        yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_placeholder", output=[]))
+
+    async def chat(**kwargs):
+        text = ""
+        async for chunk in service._adapt_responses_stream(provider_stream(), {}, model="anthropic/claude-sonnet-4-6"):
+            if chunk.choices[0].delta.content:
+                text += chunk.choices[0].delta.content
+                yield Event.delta(call_id=context.call_id, content=chunk.choices[0].delta.content), None
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response=text,
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+                finish_reason="stop",
+            ),
+        )
+
+    monkeypatch.setattr(agent, "chat", chat)
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    outbox = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", outbox)
+    visible = []
+    with pytest.raises(LLMProtocolError, match="internal empty-message placeholder"):
+        async for event, _ in agent._process_chat_turn(context):
+            if event is not None and isinstance(event.content, str):
+                visible.append(event.content)
+    assert visible == []
+    begin.assert_not_awaited()
+    checkpoint.assert_not_awaited()
+    outbox.assert_not_awaited()

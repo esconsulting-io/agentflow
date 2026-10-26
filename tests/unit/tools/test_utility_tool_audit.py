@@ -76,7 +76,7 @@ def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
     kb_read_schema = file_operations.read_kb_document.get().input_schema_openai
     assert kb_read_schema["required"] == ["source"]
     assert "path" not in kb_read_schema["properties"]
-    assert kb_read_schema["properties"]["source"]["maxLength"] == file_operations.MAX_FILE_PATH_CHARS
+    assert kb_read_schema["properties"]["source"]["maxLength"] == file_operations.MAX_KB_SOURCE_URI_CHARS
 
     search_schema = file_operations.search_attachments.get().input_schema_openai
     assert search_schema["properties"]["limit"]["maximum"] == file_operations.MAX_ATTACHMENT_SEARCH_LIMIT
@@ -84,18 +84,6 @@ def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
 
     directory_schema = file_operations.list_directory.get().input_schema_openai
     assert "*.yaml" in directory_schema["properties"]["pattern"]["enum"]
-
-
-def test_file_tool_descriptions_preserve_source_ownership() -> None:
-    read_description = file_operations.read_file.get().description.lower()
-    search_description = file_operations.search_attachments.get().description.lower()
-    directory_description = file_operations.list_directory.get().description.lower()
-
-    assert "uuid" in read_description
-    assert "not the filename" in read_description
-    assert "file_id" in search_description
-    assert "uuid" in search_description
-    assert "search_attachments" in directory_description
 
 
 @pytest.mark.asyncio

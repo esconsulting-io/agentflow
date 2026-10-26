@@ -4,16 +4,21 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from app.asgi import app
 from app.endpoints import attachments as attachments_endpoints, document_viewer as document_viewer_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.models.agent_models import AgentConfig
+import framework.services.agent_catalog_service as catalog_service
 import framework.services.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -48,6 +53,7 @@ def attachments_harness(monkeypatch):
         "ingest_calls": [],
         "search_results": [],
         "search_calls": [],
+        "count_calls": [],
         "attachment_contents": {},
         "attachment_metadata": {},
         "delete_success_default": True,
@@ -57,6 +63,16 @@ def attachments_harness(monkeypatch):
         "download_calls": [],
         "s3_service_tenants": [],
     }
+
+    @asynccontextmanager
+    async def session_scope():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    monkeypatch.setattr(
+        attachments_endpoints,
+        "get_database",
+        AsyncMock(return_value=SimpleNamespace(async_session_factory=session_scope)),
+    )
 
     previous_user_override = app.dependency_overrides.get(get_current_user)
 
@@ -68,10 +84,17 @@ def attachments_harness(monkeypatch):
             name="Attachment Tester",
         )
 
-    async def _get_agent_by_id(agent_id: str):
+    async def _get_agent_by_id(agent_id: str, *, session=None):
         if agent_id not in state["known_agents"]:
             raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
-        return SimpleNamespace(name=f"Agent {agent_id}", _db_agent_id=state["agent_db_ids"].get(agent_id))
+        db_agent_id = state["agent_db_ids"].get(agent_id)
+        state["last_agent_metadata_id"] = db_agent_id or agent_id
+        return SimpleNamespace(name=f"Agent {agent_id}", _db_agent_id=db_agent_id)
+
+    async def _get_conversation(conversation_id: str):
+        if conversation_id != "convo-1":
+            return None
+        return SimpleNamespace(id=conversation_id, agent_id=state.get("last_agent_metadata_id", AGENT_ID))
 
     async def _ingest_file(
         file_path: str,
@@ -96,24 +119,63 @@ def attachments_harness(monkeypatch):
     async def _search_attachment_files(
         query: str,
         file_type: str,
+        file_types: list[str] | None,
+        size_category: str | None,
         conversation_id: str,
         agent_id: str,
         limit: int,
         tenant: str,
+        offset: int,
+        viewer_user_id: str | None,
+        session=None,
     ) -> list[dict[str, Any]]:
         state["search_calls"].append(
             {
                 "query": query,
                 "file_type": file_type,
+                "file_types": file_types,
+                "size_category": size_category,
                 "conversation_id": conversation_id,
                 "agent_id": agent_id,
                 "limit": limit,
+                "offset": offset,
+                "viewer_user_id": viewer_user_id,
                 "tenant": tenant,
             }
         )
         return list(state["search_results"])
 
-    async def _get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
+    async def _count_attachment_files(
+        query: str,
+        file_type: str,
+        file_types: list[str] | None,
+        size_category: str | None,
+        conversation_id: str,
+        agent_id: str,
+        viewer_user_id: str | None,
+        tenant: str,
+        session=None,
+    ) -> int:
+        state["count_calls"].append(
+            {
+                "query": query,
+                "file_type": file_type,
+                "file_types": file_types,
+                "size_category": size_category,
+                "conversation_id": conversation_id,
+                "agent_id": agent_id,
+                "viewer_user_id": viewer_user_id,
+                "tenant": tenant,
+            }
+        )
+        return len(state["search_results"])
+
+    async def _get_attachment_content(
+        file_id: str,
+        tenant: str | None = None,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         return state["attachment_contents"].get(file_id)
 
     async def _get_authorized_attachment_metadata(
@@ -131,14 +193,11 @@ def attachments_harness(monkeypatch):
         state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
         return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
 
-    async def _allow_conversation_access(_conversation_id: str, _user_id: str) -> None:
+    async def _allow_conversation_access(_conversation_id: str, _user_id: str, *, session=None) -> None:
         return None
 
-    async def _filter_authorized_attachments(
-        attachments: list[dict[str, Any]],
-        _current_user: AuthenticatedPrincipal,
-    ) -> list[dict[str, Any]]:
-        return attachments
+    async def _is_tenant_admin_principal(*_args, **_kwargs) -> bool:
+        return False
 
     class _FakeS3Service:
         async def download_file(self, key: str, return_content: bool = False):
@@ -151,16 +210,19 @@ def attachments_harness(monkeypatch):
 
     app.dependency_overrides[get_current_user] = _current_user
     monkeypatch.setattr(attachments_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(attachments_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
+    monkeypatch.setattr(attachments_endpoints.ConversationService, "get_conversation", _get_conversation)
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
     monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
+    monkeypatch.setattr(attachments_endpoints, "count_attachment_files", _count_attachment_files)
     monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(
         attachments_endpoints, "get_authorized_attachment_metadata", _get_authorized_attachment_metadata
     )
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
     monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _allow_conversation_access)
-    monkeypatch.setattr(attachments_endpoints, "filter_authorized_attachments", _filter_authorized_attachments)
-    monkeypatch.setattr(document_viewer_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(attachments_endpoints, "is_tenant_admin_principal", _is_tenant_admin_principal)
+    monkeypatch.setattr(document_viewer_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(
         document_viewer_endpoints,
@@ -287,7 +349,9 @@ async def test_list_attachments_returns_query_context(api_client: AsyncClient, a
         params={
             "conversation_id": "conv-a",
             "file_type": ".txt",
+            "file_types": [".txt", ".pdf"],
             "query": "alpha",
+            "size_category": "small",
             "limit": 5,
         },
     )
@@ -303,12 +367,41 @@ async def test_list_attachments_returns_query_context(api_client: AsyncClient, a
         {
             "query": "alpha",
             "file_type": ".txt",
+            "file_types": [".txt", ".pdf"],
+            "size_category": "small",
             "conversation_id": "conv-a",
             "agent_id": AGENT_ID,
             "limit": 5,
+            "offset": 0,
+            "viewer_user_id": canonical_test_user_id("auth0|attachments-test-user"),
             "tenant": "test-tenant",
         }
     ]
+
+
+async def test_list_attachments_rejects_unknown_size_category(api_client: AsyncClient, attachments_harness):
+    response = await api_client.get(
+        f"/api/v1/agents/{AGENT_ID}/attachments",
+        params={"size_category": "huge"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "size_category must be one of: small, medium, large"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"size_category": "bogus"}, {"conversation_id": "  convo-1  "}],
+    ids=["size-category", "padded-conversation-id"],
+)
+async def test_list_attachments_reports_unknown_agent_before_invalid_query(
+    api_client: AsyncClient, attachments_harness, params
+):
+    response = await api_client.get("/api/v1/agents/missing-agent/attachments", params=params)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Agent with ID 'missing-agent' not found"
+    assert attachments_harness["search_calls"] == []
 
 
 async def test_list_attachments_returns_500_for_invalid_metadata(api_client: AsyncClient, attachments_harness):
@@ -437,7 +530,9 @@ async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, att
 
 
 async def test_inline_content_disposition_sanitizes_uploaded_filename():
-    header = attachments_endpoints._content_disposition('bad"\r\nX-Evil: 1/../résumé.txt', disposition="inline")
+    from app.endpoints.download_headers import content_disposition
+
+    header = content_disposition('bad"\r\nX-Evil: 1/../résumé.txt', disposition="inline")
 
     assert "\r" not in header
     assert "\n" not in header
@@ -481,3 +576,52 @@ async def test_download_attachment_requires_s3_key(api_client: AsyncClient, atta
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment file-no-key has no S3 key"
+
+
+def _unregistered_system_agent(agent_id: str, **_kwargs) -> AgentConfig:
+    return AgentConfig(id=agent_id, name="UnregisteredSystemAgent", is_system_agent=True, is_active=True)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", ""),
+        ("GET", "/file-1"),
+        ("DELETE", "/file-1"),
+        ("GET", "/file-1/download"),
+    ],
+    ids=["list", "detail", "delete", "download"],
+)
+@pytest.mark.parametrize(
+    ("get_agent", "detail"),
+    [
+        (
+            AsyncMock(side_effect=OperationalError("SELECT agents", {}, ConnectionResetError("reset"))),
+            "Agent registry could not load the requested agent.",
+        ),
+        (AsyncMock(side_effect=_unregistered_system_agent), "Agent registry could not build the requested agent."),
+    ],
+    ids=["database-error", "missing-implementation"],
+)
+async def test_agent_lookup_failures_stay_registry_unavailable(
+    attachments_harness, monkeypatch, method, path, get_agent, detail
+):
+    """The metadata lookup keeps the 503 the registry lookup gave these routes."""
+
+    @asynccontextmanager
+    async def lease():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    catalog_db = SimpleNamespace(async_session_factory=lease, get_agent=get_agent)
+    monkeypatch.setattr(catalog_service, "get_database", AsyncMock(return_value=catalog_db))
+    monkeypatch.setattr(
+        attachments_endpoints, "get_active_agent_catalog_entry", catalog_service.get_active_agent_catalog_entry
+    )
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.request(method, f"/api/v1/agents/{AGENT_ID}/attachments{path}")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == detail
+    assert attachments_harness["search_calls"] == []

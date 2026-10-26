@@ -18,6 +18,7 @@ from typing import Any
 from config.settings import settings
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.message_seq import SEQ_KEY
+from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -26,9 +27,9 @@ from framework.database.base import (
     compare_variant_index,
     split_compare_variant_root_call_id,
 )
-from framework.database.connection import get_current_tenant
+from framework.database.connection import resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import MessageRole, normalize_role
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole, normalize_role
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
@@ -44,6 +45,7 @@ from framework.services.execution_contract import (
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     sub_agent_result_for_parent,
+    tool_result_from_storage,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
@@ -51,6 +53,12 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
+
+REASONING_PROVENANCE_KEY = "reasoning_provenance"
+# Persisted signed blocks written before provenance was introduced cannot be
+# safely replayed after a provider/model switch. Keep that state explicit on
+# rebuilt messages so the LLM boundary can fail closed without guessing.
+REASONING_PROVENANCE_LEGACY_MISSING = {"status": "legacy_missing"}
 
 _HIDDEN_COMPACTION_EVENT_BLOCKS = frozenset({"history_compacted"})
 _SYSTEM_EVENT_INNER_BLOCK_RE = re.compile(r"\A<system_events>\s*<([A-Za-z_][\w.-]*)(?:\s[^>]*)?>", re.DOTALL)
@@ -99,10 +107,25 @@ def _tool_result_to_json_string_with_retrieval_source(
         result,
         tool_name=tool_name,
         tool_call_id=tool_call_id,
-        include_retrieval_hint=retrieval_source is not None,
         retrieval_source=retrieval_source,
         error_result=error_result,
     )
+
+
+def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
+    """Return the compact cached-result summary persisted on *part*, if any.
+
+    ``ToolExecutor`` writes the domain summarizer's payload under
+    ``extra_metadata[CACHED_TOOL_RESULT_KEY]`` for ``cache=`` tools. Both
+    rebuild scopes render that payload in place of the full ``output_data`` and
+    re-attach it to the rebuilt message as a sidecar, so
+    ``evict_stale_tool_results`` leaves the summary — and the ``cr_`` cache
+    reference inside it — intact. An empty dict is not a summary and falls
+    through to the full-output rendering.
+    """
+    extra = getattr(part, "extra_metadata", None)
+    cached = extra.get(CACHED_TOOL_RESULT_KEY) if isinstance(extra, dict) else None
+    return cached if isinstance(cached, dict) and cached else None
 
 
 # ---------------------------------------------------------------------------
@@ -116,9 +139,9 @@ def _tool_result_to_json_string_with_retrieval_source(
 # ``{tenant}:{conversation_id}``. ``history`` is the pre-built LLM-ready
 # messages, each carrying its source part seq under the reserved ``_seq`` key.
 # ``structural_version`` tracks replacement/compaction mutations that can
-# change already-covered rows. Ordinary appends keep the same structural
-# version, letting readers fetch ``seq > max_seq`` and extend the snapshot
-# instead of scanning and rebuilding the whole conversation every turn.
+# change already-covered rows. ``append_seq`` tracks every append, including
+# one whose assigned part seq is below the snapshot max; readers use both
+# cursors before taking the bounded delta path.
 #
 # ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
 # role values as plain strings and they round-trip cleanly; downstream
@@ -130,8 +153,8 @@ def _tool_result_to_json_string_with_retrieval_source(
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 6
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 3
+_HISTORY_CACHE_SCHEMA_VERSION = 10
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 8
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -145,30 +168,59 @@ _sub_agent_history_cache = SharedCache(
 )
 
 
-def _cache_key(conversation_id: str) -> str:
+async def invalidate_history_caches(conversation_id: str) -> None:
+    """Remove root and sub-agent snapshots for a deleted conversation.
+
+    Unlike the read paths, which degrade to an uncached rebuild when the tenant
+    is unknown, deletion is a guarantee: skipping would leave a deleted
+    conversation's snapshots readable. The tenant is resolved the same way the
+    storage layer resolves it — request ContextVar first, then the single-tenant
+    identity (``TENANT`` / local-dev ``DATABASE_URL``) that ``get_database``
+    itself would use for the delete. Only when both are absent is the invariant
+    actually broken, and that fails loudly (``get_database`` would refuse the
+    same delete for the same reason).
+    """
+    tenant_id = get_tenant_id() or resolved_tenant_name()
+    if tenant_id is None:
+        raise RuntimeError(
+            "Tenant identity is unresolvable — cannot invalidate history caches for a deleted conversation"
+        )
+    await _history_cache.delete(f"{tenant_id}:{conversation_id}")
+    await _sub_agent_history_cache.delete_prefix(f"{tenant_id}:{conversation_id}:sub-agent:")
+
+
+def _cache_key(conversation_id: str) -> str | None:
     """Namespace the cache key by tenant so a shared Redis instance can't
     leak snapshots across tenants (defense in depth — conversation IDs
     are globally unique today, but this future-proofs the isolation).
 
-    Historical user messages use timezone-independent ``<sent_at>`` anchors.
-    The active turn's full localized datetime block is injected after rebuild,
-    so the replay snapshot no longer needs to vary by viewer timezone.
+    The key does not carry a viewer timezone. Every user message in the
+    snapshot -- historical and active alike -- renders the same
+    timezone-independent ``<sent_at/>`` UTC anchor, and the viewer's timezone
+    reaches the model once, statically, in the ``<current_user>`` block. So a
+    snapshot is valid for every viewer of the conversation.
     """
-    tenant = get_current_tenant() or ""
-    return f"{tenant}:{conversation_id}"
+    tenant_id = get_tenant_id()
+    if tenant_id is None:
+        logger.error("History cache access without tenant context; skipping cache")
+        return None
+    return f"{tenant_id}:{conversation_id}"
 
 
 def _sub_agent_history_cache_key(
     conversation_id: str,
     tool_name: str,
     structural_version: int,
-) -> str:
+) -> str | None:
     # Intentionally omit before_seq so later delegations of the same sub-agent
     # can extend one scoped snapshot. Reads still pass before_seq to the delta
     # query and filter cached messages before returning, so earlier cutoffs do
     # not see future scoped rows.
-    tenant = get_current_tenant() or ""
-    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"
+    tenant_id = get_tenant_id()
+    if tenant_id is None:
+        logger.error("Sub-agent history cache access without tenant context; skipping cache")
+        return None
+    return f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"
 
 
 def _max_seq_from_messages(messages: list[Any]) -> int | None:
@@ -205,34 +257,88 @@ def _filter_history_before_seq(history: list[Any], before_seq: int) -> list[dict
     return filtered
 
 
-def wrap_user_content_with_sent_at_anchor(content: Any, started_at: Any) -> Any:
-    """Prepend a compact ``<sent_at/>`` anchor to a historical user message.
+def resolve_user_turn_started_at(
+    persisted_started_at: datetime | None,
+    run_started_at: datetime,
+) -> datetime:
+    """Resolve the send time stamped on this run's newest user message.
 
-    Gives the LLM a temporal anchor on prior user turns without replaying the
-    full active-turn datetime reminder on every historical message. The anchor
-    is timezone-independent so root history snapshots can be cached per
-    conversation instead of per viewer timezone.
+    Time reaches the model only through ``<sent_at/>`` anchors, so every run
+    must produce one for its newest message.
 
-    Returns ``content`` unchanged when ``started_at`` is missing so the
-    call site stays a one-liner.
+    1. The persisted ``conversation_parts.started_at`` of the user row this run
+       was started for. Immutable, so every future rebuild of that part renders
+       the identical anchor and the prompt-cache prefix survives. An eval
+       fixture set's frozen moment is already *in* this value: the fixture
+       clock is applied where the row is written, not read back here, so a
+       fixture run's live anchor and its rebuilt anchor are the same bytes by
+       construction rather than by two code paths agreeing.
+    2. This run's start instant, read once and fixed for the whole run. Only
+       reachable for runs whose trigger message is never persisted and
+       therefore never rebuilt, so a clock read here cannot desynchronize a
+       later replay. Being fixed per run also keeps the intra-run tool loop
+       byte-stable.
+    """
+    return persisted_started_at if persisted_started_at is not None else run_started_at
+
+
+def serialize_tool_call_arguments(arguments: dict[str, Any]) -> str:
+    """Render tool-call arguments as every model-bound copy carries them.
+
+    This is the single rendering site for an assistant ``tool_calls`` entry's
+    ``arguments`` string. The live tool loop routes the model's emitted JSON
+    through it before appending the assistant message, and both history
+    rebuilders route the persisted ``input_data`` through it, so the same tool
+    call renders the same bytes on the turn it was made and on every later
+    rebuild. Persisted arguments live in JSONB, which does not keep the model's
+    key order, and providers differ in separator and non-ASCII escaping; any
+    rendering that depended on either would change the bytes of a replayed turn
+    and cost that turn's prompt-cache read on the next request.
+    """
+    return json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+
+
+def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
+    """Stamp one user-role message with its persisted send time, in place.
+
+    This is the single rendering site for the ``<sent_at/>`` anchor. Every
+    producer of a user-role message routes through it -- the root rebuilder,
+    the sub-agent scoped rebuilder, the live turn-start append, and the
+    continuation-injection sites -- so the same conversation part renders the
+    same bytes no matter which path assembled the request. Any second
+    implementation would reintroduce a one-turn prompt-cache break the moment
+    the two drifted.
+
+    ``started_at`` is the part's immutable creation timestamp, never a wall
+    clock read at assembly time: the anchor must be reproducible on every
+    future rebuild of the same part, and existing conversations must pick up
+    anchors retroactively. A part with no ``started_at`` is left unstamped.
+    The stamp is rendered onto the model-bound copy and is never persisted, so
+    stored content stays the user's exact words for the audit trail and the
+    SPA's message bubbles.
+
+    The anchor is timezone-independent so root history snapshots can be cached
+    per conversation instead of per viewer timezone; the viewer's timezone
+    reaches the model once, statically, in the ``<current_user>`` block.
     """
     if not isinstance(started_at, datetime):
-        return content
+        return
     moment_utc = started_at.replace(microsecond=0)
     if moment_utc.tzinfo is None:
         logger.debug("Historical started_at is naive; treating it as UTC")
         moment_utc = moment_utc.replace(tzinfo=timezone.utc)
     else:
         moment_utc = moment_utc.astimezone(timezone.utc)
-    sent_at = moment_utc.isoformat()
-    reminder = wrap_turn_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
+    anchor = wrap_turn_context(f'<sent_at utc="{xml_attr(moment_utc.isoformat())}"/>')
+    content = message.get("content")
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
-        # reminder renders inline with image parts.
-        return [{"type": "text", "text": reminder}, *content]
+        # anchor renders inline with image parts.
+        message["content"] = [{"type": "text", "text": anchor}, *content]
+        return
     # String / None / anything else — coerce to str and prepend.
     body = content or ""
-    return f"{reminder}\n\n{body}" if body else reminder
+    message["content"] = f"{anchor}\n\n{body}" if body else anchor
 
 
 def _is_real_user_part(part: Any) -> bool:
@@ -276,8 +382,6 @@ def _history_replay_enrichment_ttl_user_turns() -> int:
 
 def _summarize_replayed_enrichment_omission(
     enrichment_data: dict[str, Any],
-    *,
-    user_turns_after: int,
 ) -> str:
     lines: list[str] = []
     names_refetch_tool = False
@@ -368,7 +472,6 @@ def _summarize_replayed_enrichment_omission(
     lines = [
         (
             f'<replay_enrichment_omitted reason="stale_history" '
-            f'user_turns_after="{user_turns_after}" '
             f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}">'
         ),
         f"Historical retrieval/reminder payloads for this user turn were omitted from replay. {directive}",
@@ -381,13 +484,8 @@ def _summarize_replayed_enrichment_omission(
 def _decay_replayed_user_enrichment(
     raw_content: Any,
     enrichment_data: dict[str, Any],
-    *,
-    user_turns_after: int,
 ) -> Any:
-    stub = _summarize_replayed_enrichment_omission(
-        enrichment_data,
-        user_turns_after=user_turns_after,
-    )
+    stub = _summarize_replayed_enrichment_omission(enrichment_data)
     if isinstance(raw_content, list):
         # Multipart content is the raw user message. Keep it intact and append
         # the omission stub as a text part so vision/file parts remain visible
@@ -429,21 +527,21 @@ async def rebuild(
     redundant DB queries when no new parts have been appended.
     """
     use_cache = parent_call_id is None and min_seq is None
+    cache_key = _cache_key(conversation_id) if use_cache else None
     initial_structural_version = _conversation_structural_version(conversation) if use_cache else None
-    if use_cache and initial_structural_version is None:
-        initial_structural_version = await _get_conversation_structural_version(conversation_id)
+    initial_append_seq = _conversation_append_seq(conversation) if use_cache else None
+    if use_cache and (initial_structural_version is None or initial_append_seq is None):
+        initial_structural_version, initial_append_seq = await _get_conversation_snapshot_versions(conversation_id)
     # The cache is only consulted (read AND written) when we hold a concrete
-    # structural_version to key freshness against. A None version (DB error
-    # swallowed in ``_get_conversation_structural_version`` or a missing column)
-    # means we cannot tell whether a cached snapshot still reflects the active
-    # rows, so force the full active-rows re-query and never write an unversioned
-    # entry that would poison the cache.
-    cache_versioned = use_cache and initial_structural_version is not None
-
+    # structural_version and append_seq to key freshness against. A missing
+    # cursor (DB error or an older schema) means we cannot tell whether a
+    # cached snapshot still reflects the active rows, so force the full
+    # active-rows re-query and never write an unversioned entry that would
+    # poison the cache.
     cached_history: list[Any] | None = None
     cached_max_seq: int | None = None
-    if cache_versioned:
-        cache_key = _cache_key(conversation_id)
+    cached_append_seq: int | None = None
+    if cache_key is not None and initial_structural_version is not None and initial_append_seq is not None:
         snapshot = await _history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
             await _history_cache.delete(cache_key)
@@ -451,9 +549,18 @@ async def rebuild(
         if isinstance(snapshot, dict) and snapshot.get("structural_version") == initial_structural_version:
             snapshot_history = snapshot.get("history")
             snapshot_max_seq = snapshot.get("max_seq")
-            if isinstance(snapshot_history, list) and isinstance(snapshot_max_seq, int):
+            snapshot_append_seq = snapshot.get("append_seq")
+            if (
+                isinstance(snapshot_history, list)
+                and isinstance(snapshot_max_seq, int)
+                and isinstance(snapshot_append_seq, int)
+            ):
                 cached_history = snapshot_history
                 cached_max_seq = snapshot_max_seq
+                cached_append_seq = snapshot_append_seq
+
+    if cached_history is not None and cached_append_seq == initial_append_seq:
+        return list(cached_history)
 
     # Full rebuild (cache miss, expired, malformed, or structure changed), or
     # delta rebuild (same structure, ordinary appends only).
@@ -461,15 +568,45 @@ async def rebuild(
         conversation_id,
         limit=None,
         min_seq=cached_max_seq if cached_history else min_seq,
+        hydrate_trace_payloads=False,
     )
-    if cached_history is not None and _delta_window_splits_compare_group(all_parts):
+    append_delta = (
+        initial_append_seq - cached_append_seq
+        if cached_append_seq is not None and initial_append_seq is not None
+        else None
+    )
+    # ``append_seq`` also advances for non-part activity, so this count is a
+    # conservative lower bound: seeing fewer rows than the cursor delta means
+    # at least one append is outside the seq window (or is still invisible).
+    out_of_order_delta = (
+        append_delta is not None
+        and append_delta != 0
+        and (
+            append_delta < 0
+            or not all_parts
+            or len(all_parts) < append_delta
+            or any(
+                isinstance((seq := getattr(part, "seq", None)), int) and seq <= (cached_max_seq or 0)
+                for part in all_parts
+            )
+        )
+    )
+    if cached_history is not None and (
+        _delta_window_splits_compare_group(all_parts)
+        or any(is_execution_response_part_type(part.part_type) for part in all_parts)
+        or out_of_order_delta
+    ):
         # One compare group has to be resolved by a single pass over every
-        # variant, and this window can only see the later ones — abandon the
+        # variant, and a late response needs the cached request row to pair
+        # correctly. These windows can only see the later rows — abandon the
         # snapshot and rebuild from all active rows.
-        logger.debug(f"history cache: compare variants span the delta window for {conversation_id}; full rebuild")
-        all_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None, min_seq=min_seq)
+        logger.debug("History cache delta requires full rebuild")
+        all_parts = await ConversationService.get_conversation_parts(
+            conversation_id, limit=None, min_seq=min_seq, hydrate_trace_payloads=False
+        )
         cached_history = None
         cached_max_seq = None
+        cached_append_seq = None
     if not all_parts:
         return list(cached_history) if cached_history is not None else []
 
@@ -478,18 +615,18 @@ async def rebuild(
     history = [*cached_history, *rebuilt_history] if cached_history is not None else rebuilt_history
     max_seq = _max_known_seq(cached_max_seq, _max_seq_from_parts(all_parts), _max_seq_from_messages(history))
 
-    if cache_versioned and history:
-        # Reuse the structural_version read at the top of the rebuild instead of a
-        # second point read. A concurrent part append during the rebuild bumps
-        # append_seq but leaves structural_version unchanged; the next reader
-        # delta-fetches from this snapshot's max_seq. A concurrent structural
-        # mutation keys a different version and forces a full rebuild.
+    if cache_key is not None and initial_structural_version is not None and initial_append_seq is not None and history:
+        # Reuse the cursor read at the top of the rebuild instead of a second
+        # point read. A concurrent append during the rebuild leaves a stale
+        # append_seq in this snapshot, so the next reader takes a full rebuild
+        # rather than missing an out-of-order row below max_seq. A concurrent
+        # structural mutation keys a different version and forces a full rebuild.
         # Each message carries its source part seq under ``_seq``.
-        cache_key = _cache_key(conversation_id)
         snapshot = {
             "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
             "history": list(history),
             "structural_version": initial_structural_version,
+            "append_seq": initial_append_seq,
             "max_seq": max_seq,
         }
         _history_cache.set_local(cache_key, snapshot)
@@ -508,15 +645,22 @@ def _conversation_structural_version(conversation: Any | None) -> int | None:
     return value if isinstance(value, int) else None
 
 
-async def _get_conversation_structural_version(conversation_id: str) -> int | None:
-    try:
-        conversation = await ConversationService.get_conversation(conversation_id)
-    except Exception as exc:  # noqa: BLE001 — cache freshness should not break replay fallback
-        logger.debug(f"history cache: structural_version lookup failed for {conversation_id}: {exc}")
-        return None
+def _conversation_append_seq(conversation: Any | None) -> int | None:
     if conversation is None:
         return None
-    return _conversation_structural_version(conversation)
+    value = getattr(conversation, "append_seq", None)
+    return value if isinstance(value, int) else None
+
+
+async def _get_conversation_snapshot_versions(conversation_id: str) -> tuple[int | None, int | None]:
+    try:
+        conversation = await ConversationService.get_conversation(conversation_id)
+    except Exception:  # noqa: BLE001 — cache freshness should not break replay fallback
+        logger.debug("History cache snapshot cursor lookup failed")
+        return None, None
+    if conversation is None:
+        return None, None
+    return _conversation_structural_version(conversation), _conversation_append_seq(conversation)
 
 
 async def get_sub_agent_scoped_history_cached(
@@ -533,12 +677,18 @@ async def get_sub_agent_scoped_history_cached(
     shared cache payloads. Treat message dictionaries as immutable; replace list
     entries when pruning/evicting instead of mutating nested values.
     """
-    initial_structural_version = await _get_conversation_structural_version(conversation_id)
+    initial_structural_version, initial_append_seq = await _get_conversation_snapshot_versions(conversation_id)
+    cache_key = (
+        _sub_agent_history_cache_key(conversation_id, tool_name, initial_structural_version)
+        if initial_structural_version is not None
+        else None
+    )
 
     cached_history: list[Any] | None = None
     cached_max_seq: int | None = None
-    if initial_structural_version is not None:
-        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_structural_version)
+    cached_before_seq: int | None = None
+    cached_append_seq: int | None = None
+    if cache_key is not None and initial_append_seq is not None:
         snapshot = await _sub_agent_history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION:
             await _sub_agent_history_cache.delete(cache_key)
@@ -546,9 +696,26 @@ async def get_sub_agent_scoped_history_cached(
         if isinstance(snapshot, dict):
             snapshot_history = snapshot.get("history")
             snapshot_max_seq = snapshot.get("max_seq")
-            if isinstance(snapshot_history, list) and isinstance(snapshot_max_seq, int):
+            snapshot_before_seq = snapshot.get("before_seq")
+            snapshot_append_seq = snapshot.get("append_seq")
+            if (
+                isinstance(snapshot_history, list)
+                and isinstance(snapshot_max_seq, int)
+                and isinstance(snapshot_before_seq, int)
+                and isinstance(snapshot_append_seq, int)
+            ):
                 cached_history = snapshot_history
                 cached_max_seq = snapshot_max_seq
+                cached_before_seq = snapshot_before_seq
+                cached_append_seq = snapshot_append_seq
+
+    if (
+        cached_history is not None
+        and cached_before_seq is not None
+        and cached_append_seq == initial_append_seq
+        and before_seq <= cached_before_seq
+    ):
+        return _filter_history_before_seq(cached_history, before_seq)
 
     parts = await ConversationService.get_sub_agent_history(
         conversation_id=conversation_id,
@@ -556,22 +723,32 @@ async def get_sub_agent_scoped_history_cached(
         before_seq=before_seq,
         min_seq=cached_max_seq,
     )
-    if not parts:
-        return _filter_history_before_seq(cached_history, before_seq) if cached_history is not None else []
+    if not parts and cached_history is None:
+        return []
+    if parts and cached_history is not None and any(is_execution_response_part_type(part.part_type) for part in parts):
+        parts = await ConversationService.get_sub_agent_history(
+            conversation_id=conversation_id,
+            tool_name=tool_name,
+            before_seq=before_seq,
+            min_seq=None,
+        )
+        cached_history = None
+        cached_max_seq = None
 
-    rebuilt_history = await asyncio.to_thread(build_sub_agent_scoped_history, parts)
+    rebuilt_history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
     history = [*cached_history, *rebuilt_history] if cached_history is not None else rebuilt_history
 
-    if initial_structural_version is not None:
+    if cache_key is not None and initial_append_seq is not None:
         # Reuse the structural_version read at the top instead of a second point
         # read. Ordinary appends to this scoped history are discovered via
         # min_seq=max_seq on the next read; structural mutations key a different
         # entry and force a full scoped rebuild.
-        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_structural_version)
         max_seq = _max_known_seq(cached_max_seq, _max_seq_from_parts(parts), _max_seq_from_messages(history))
         payload: dict[str, Any] = {
             "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
             "structural_version": initial_structural_version,
+            "append_seq": initial_append_seq,
+            "before_seq": before_seq,
             "max_seq": max_seq,
             "history": list(history),
         }
@@ -752,6 +929,7 @@ class _TextSegment:
     content: str | None
     seq: int | None
     thinking_blocks: list[dict[str, Any]] | None
+    reasoning_provenance: dict[str, Any] | None
     reasoning: str | None
     # OpenAI encrypted reasoning payload persisted on the agent_text row of a
     # tool-LESS turn (``_complete_or_record_turn_text``). ``None`` when the row
@@ -912,8 +1090,17 @@ class _HistoryRebuilder:
                 # 1. Some LLM APIs don't support multiple system messages
                 # 2. User-role context is more reliably attended to for injected content
                 # 3. The content is not LLM instructions but factual context (e.g., compaction markers)
+                #
+                # They carry the same ``<sent_at/>`` anchor as real user turns:
+                # an event says *when* something happened, and goal-transition
+                # events are read as a timeline, so an undated one is close to
+                # useless. The anchor is byte-stable for the same reason it is
+                # on user turns -- it derives from the part's immutable
+                # ``started_at``, never from a clock read at assembly.
+                event_message: dict[str, Any] = {"role": MessageRole.USER, "content": part.content or ""}
+                stamp_user_message(event_message, part.started_at)
                 self._append(
-                    {"role": MessageRole.USER, "content": part.content or ""},
+                    event_message,
                     part.seq if isinstance(part.seq, int) else None,
                 )
                 i += 1
@@ -922,9 +1109,9 @@ class _HistoryRebuilder:
                 # Collect the consecutive transcript run into one segment per
                 # ``agent_text`` row. Each text row is a distinct provider turn:
                 # its signed Anthropic ``thinking_blocks`` (on the row's
-                # ``extra_metadata``, written by ``_complete_or_record_turn_text``)
-                # must ride on its OWN assistant message, not be merged across
-                # turns. Reasoning rows accumulate into the pending buffer and
+                # ``extra_metadata``, written by the agent turn persistence
+                # path) must ride on its OWN assistant message, not be merged
+                # across turns. Reasoning rows accumulate into the pending buffer and
                 # attach to the next text row's segment (matching the sub-agent
                 # rebuild and the live path in tool_executor.py).
                 segments: list[_TextSegment] = []
@@ -941,6 +1128,7 @@ class _HistoryRebuilder:
                             content=cur.content or None,
                             seq=cur.seq if isinstance(cur.seq, int) else None,
                             thinking_blocks=_thinking_blocks_from_part(cur),
+                            reasoning_provenance=_reasoning_provenance_from_part(cur),
                             reasoning="\n\n".join(pending_reasoning) if pending_reasoning else None,
                             reasoning_items=_reasoning_items_from_part(cur),
                         )
@@ -960,7 +1148,7 @@ class _HistoryRebuilder:
                 tool_parts, i = self._collect_tool_request_parts(parts, i, n)
                 tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
                 seq_hint = _min_seq(tool_seqs)
-                self._append_assistant_tool_turn(tool_parts, force_empty_content=True, seq_hint=seq_hint)
+                self._append_assistant_tool_turn(tool_parts, seq_hint=seq_hint)
 
             elif is_execution_response_part_type(part.part_type):
                 i += 1
@@ -998,13 +1186,10 @@ class _HistoryRebuilder:
             self._append_assistant_tool_turn(
                 tool_parts,
                 last.content if last is not None else None,
-                # A tool turn with no text body still carries an empty content
-                # string so its shape matches the sub-agent rebuild's seeded
-                # assistant message and the live path's assistant turn.
-                force_empty_content=last is None or not last.content,
                 seq_hint=seq_hint,
                 reasoning_content=reasoning_content,
                 thinking_blocks=last.thinking_blocks if last is not None else None,
+                reasoning_provenance=last.reasoning_provenance if last is not None else None,
             )
             return
 
@@ -1014,6 +1199,7 @@ class _HistoryRebuilder:
                     content=last.content,
                     seq=last.seq,
                     thinking_blocks=last.thinking_blocks,
+                    reasoning_provenance=last.reasoning_provenance,
                     reasoning=reasoning_content,
                     reasoning_items=last.reasoning_items,
                 )
@@ -1022,11 +1208,12 @@ class _HistoryRebuilder:
             # Reasoning-only turn with no text body and no tool calls (e.g. a
             # final turn that emitted only reasoning). Emit it so the reasoning
             # round-trips instead of vanishing.
-            msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": ""}
+            msg: dict[str, Any] = {"role": MessageRole.ASSISTANT}
             _attach_assistant_reasoning(
                 msg,
                 reasoning_content=reasoning_content,
                 thinking_blocks=None,
+                reasoning_provenance=None,
                 reasoning_items=None,
             )
             self._append(msg, None)
@@ -1039,11 +1226,14 @@ class _HistoryRebuilder:
         """
         if not seg.content and not seg.reasoning and not seg.thinking_blocks and not seg.reasoning_items:
             return
-        msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": seg.content or ""}
+        msg: dict[str, Any] = {"role": MessageRole.ASSISTANT}
+        if seg.content and seg.content.strip():
+            msg["content"] = seg.content
         _attach_assistant_reasoning(
             msg,
             reasoning_content=seg.reasoning,
             thinking_blocks=seg.thinking_blocks,
+            reasoning_provenance=seg.reasoning_provenance,
             reasoning_items=seg.reasoning_items,
         )
         self._append(msg, seg.seq)
@@ -1216,15 +1406,11 @@ class _HistoryRebuilder:
             user_content = _decay_replayed_user_enrichment(
                 part.content,
                 enrichment_data,
-                user_turns_after=user_turns_after,
             )
         else:
             user_content = replay_content if replay_content is not None else (part.content or "")
-        user_content = wrap_user_content_with_sent_at_anchor(
-            user_content,
-            getattr(part, "started_at", None),
-        )
         message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
+        stamp_user_message(message, part.started_at)
         # Parent-agent continuation injections replay as user-role rows but are
         # not real user turns. Carry the hydration-retention marker so the
         # eviction sweep treats them the same as the live-injected dicts; the
@@ -1265,7 +1451,7 @@ class _HistoryRebuilder:
                 "type": "function",
                 "function": {
                     "name": tp.tool_name or "",
-                    "arguments": json.dumps(tp.input_data, ensure_ascii=False) if tp.input_data else "{}",
+                    "arguments": serialize_tool_call_arguments(tp.input_data) if tp.input_data else "{}",
                 },
             }
             thought_signature = _thought_signature_from_part(tp)
@@ -1284,9 +1470,8 @@ class _HistoryRebuilder:
         response_part = self._response_part_for_request(tp)
         source = response_part or tp
 
-        extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
-        cached = extra.get("cached_tool_result")
-        if isinstance(cached, dict) and cached:
+        cached = _cached_tool_result_summary(source)
+        if cached is not None:
             return _tool_result_to_json_string_with_retrieval_source(
                 cached,
                 source_part=source,
@@ -1298,7 +1483,7 @@ class _HistoryRebuilder:
             return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
             return _tool_result_to_json_string_with_retrieval_source(
-                _llm_visible_execution_output(source.output_data),
+                tool_result_from_storage(source.output_data, metadata=getattr(source, "extra_metadata", None)),
                 source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
@@ -1347,27 +1532,34 @@ class _HistoryRebuilder:
             tc_id = tp.call_id
             if not isinstance(tc_id, str) or not tc_id.strip():
                 continue
-            self._append(
-                {
-                    "role": MessageRole.TOOL,
-                    "tool_call_id": tc_id,
-                    "name": tp.tool_name,
-                    "content": self._build_tool_result(tp) or "No output",
-                },
-                seq_cache.get(tc_id),
-            )
+            response_part = self._response_part_for_request(tp)
+            source = response_part or tp
+            cached = _cached_tool_result_summary(source)
+            message: dict[str, Any] = {
+                "role": MessageRole.TOOL,
+                "tool_call_id": tc_id,
+                "name": tp.tool_name,
+                "content": self._build_tool_result(tp) or "No output",
+            }
+            if cached is not None:
+                message[CACHED_TOOL_RESULT_KEY] = cached
+            self._append(message, seq_cache.get(tc_id))
 
     def _append_assistant_tool_turn(
         self,
         tool_parts: list[Any],
         content: str | None = None,
         *,
-        force_empty_content: bool = False,
         seq_hint: int | None = None,
         reasoning_content: str | None = None,
         thinking_blocks: list[dict[str, Any]] | None = None,
+        reasoning_provenance: dict[str, Any] | None = None,
     ) -> None:
         tool_parts = _dedupe_tool_request_parts(tool_parts)
+        if thinking_blocks is None:
+            thinking_blocks = _thinking_blocks_from_tool_parts(tool_parts)
+        if reasoning_provenance is None:
+            reasoning_provenance = _reasoning_provenance_from_tool_parts(tool_parts)
         tool_calls = self._build_tool_calls(tool_parts)
         if not tool_calls:
             if content:
@@ -1376,6 +1568,7 @@ class _HistoryRebuilder:
                     msg,
                     reasoning_content=reasoning_content,
                     thinking_blocks=thinking_blocks,
+                    reasoning_provenance=reasoning_provenance,
                     reasoning_items=None,
                 )
                 self._append(msg, seq_hint)
@@ -1386,12 +1579,11 @@ class _HistoryRebuilder:
         }
         if content:
             msg["content"] = content
-        elif force_empty_content:
-            msg["content"] = ""
         _attach_assistant_reasoning(
             msg,
             reasoning_content=reasoning_content,
             thinking_blocks=thinking_blocks,
+            reasoning_provenance=reasoning_provenance,
             reasoning_items=_reasoning_items_from_tool_parts(tool_parts),
         )
         self._append(msg, seq_hint)
@@ -1416,24 +1608,11 @@ def _completed_without_output_content(tool_name: str | None, tool_call_id: str |
         completed_without_output_tool_result(tool_name),
         tool_name=tool_name,
         tool_call_id=tool_call_id,
-        include_retrieval_hint=True,
     )
 
 
 def _is_completed_without_output_marker(output_data: Any, tool_name: str | None) -> bool:
     return isinstance(output_data, dict) and output_data == completed_without_output_tool_result(tool_name)
-
-
-def _llm_visible_execution_output(output_data: Any) -> Any:
-    """Decode the executor's exact scalar persistence envelope for replay."""
-    if (
-        isinstance(output_data, dict)
-        and set(output_data) == {"result", "type"}
-        and output_data.get("type") in {"string", "other"}
-        and isinstance(output_data.get("result"), str)
-    ):
-        return output_data["result"]
-    return output_data
 
 
 def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
@@ -1464,12 +1643,12 @@ def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
 
 
 def _thinking_blocks_from_part(part: Any) -> list[dict[str, Any]] | None:
-    """Read Anthropic signed extended-thinking blocks off an agent_text row.
+    """Read Anthropic signed extended-thinking blocks off a persisted part.
 
-    ``_complete_or_record_turn_text`` persists them on the text row's
-    ``extra_metadata["thinking_blocks"]``; rebuilders re-attach them to the
-    assistant message so Anthropic accepts the chained request (it rejects
-    a turn whose signed thinking blocks aren't replayed verbatim).
+    Text turns store them on the assistant row; tool-only turns store them on
+    their first request row. Rebuilders re-attach them to the assistant
+    message so Anthropic accepts the chained request (it rejects a turn whose
+    signed thinking blocks aren't replayed verbatim).
     """
     extra = getattr(part, "extra_metadata", None)
     if not isinstance(extra, dict):
@@ -1478,11 +1657,42 @@ def _thinking_blocks_from_part(part: Any) -> list[dict[str, Any]] | None:
     return blocks if isinstance(blocks, list) and blocks else None
 
 
+def _reasoning_provenance_from_part(part: Any) -> dict[str, Any] | None:
+    """Read signed-block provenance, preserving an explicit legacy-missing state."""
+    blocks = _thinking_blocks_from_part(part)
+    if blocks is None:
+        return None
+    extra = getattr(part, "extra_metadata", None)
+    provenance = extra.get(REASONING_PROVENANCE_KEY) if isinstance(extra, dict) else None
+    if isinstance(provenance, dict):
+        return dict(provenance)
+    return dict(REASONING_PROVENANCE_LEGACY_MISSING)
+
+
+def _thinking_blocks_from_tool_parts(tool_parts: list[Any]) -> list[dict[str, Any]] | None:
+    """Return the signed blocks persisted on the first tool request carrying them."""
+    for part in tool_parts:
+        blocks = _thinking_blocks_from_part(part)
+        if blocks is not None:
+            return blocks
+    return None
+
+
+def _reasoning_provenance_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | None:
+    """Return provenance from the first tool request carrying signed blocks."""
+    for part in tool_parts:
+        provenance = _reasoning_provenance_from_part(part)
+        if provenance is not None:
+            return provenance
+    return None
+
+
 def _attach_assistant_reasoning(
     msg: dict[str, Any],
     *,
     reasoning_content: str | None,
     thinking_blocks: list[dict[str, Any]] | None,
+    reasoning_provenance: dict[str, Any] | None,
     reasoning_items: dict[str, Any] | None,
 ) -> None:
     """Attach the turn's reasoning metadata to a rebuilt assistant message.
@@ -1498,6 +1708,8 @@ def _attach_assistant_reasoning(
         msg["reasoning_content"] = reasoning_content
     if thinking_blocks:
         msg["thinking_blocks"] = thinking_blocks
+        if reasoning_provenance is not None:
+            msg[REASONING_PROVENANCE_KEY] = dict(reasoning_provenance)
     if reasoning_items is not None:
         msg["reasoning_items"] = reasoning_items
 
@@ -1569,7 +1781,7 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
             },
         )
         arguments = {}
-    arguments_json = json.dumps(arguments, ensure_ascii=False)
+    arguments_json = serialize_tool_call_arguments(arguments)
     tool_call: dict[str, Any] = {
         "id": call_id,
         "type": "function",
@@ -1591,14 +1803,27 @@ def format_tool_response_content(part: Any) -> str:
     applies the same size-bounding as the root rebuild (``_build_tool_result``)
     and the live ``ToolExecutor.execute()`` path —
     an oversized result must be truncated identically on rebuild and live.
+
+    A ``cache=`` tool's compact summary wins over the full ``output_data`` for
+    the same reason it does in the root rebuild: the payload is already in the
+    result cache, so replaying it inline into a re-delegated sub-agent's scoped
+    history is pure token waste.
     """
+    cached = _cached_tool_result_summary(part)
+    if cached is not None:
+        return _tool_result_to_json_string_with_retrieval_source(
+            cached,
+            source_part=part,
+            tool_name=part.tool_name,
+            tool_call_id=part.call_id,
+        )
     if _is_completed_without_output_marker(part.output_data, part.tool_name) or (
         part.status == "completed" and part.output_data is None
     ):
         return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
         return _tool_result_to_json_string_with_retrieval_source(
-            _llm_visible_execution_output(part.output_data),
+            tool_result_from_storage(part.output_data, metadata=getattr(part, "extra_metadata", None)),
             source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
@@ -1682,7 +1907,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
         if pending_assistant is None and not pending_tool_calls:
             return
         assistant_msg: dict[str, Any] = (
-            dict(pending_assistant) if pending_assistant is not None else {"role": "assistant", "content": ""}
+            dict(pending_assistant) if pending_assistant is not None else {"role": "assistant"}
         )
         if pending_tool_calls:
             # Within-turn call-id dedup is scope-specific to the sub-agent
@@ -1701,12 +1926,13 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                 deduped_tool_calls.append((tool_call, request_seq))
             pending_tool_calls = deduped_tool_calls
             assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
-            # OpenAI encrypted reasoning payload persisted on the iteration's
-            # first tool_request row — round-trips like ``thinking_blocks``.
+            # OpenAI encrypted reasoning payload and Anthropic signed blocks
+            # persisted on the iteration's first tool_request row.
             _attach_assistant_reasoning(
                 assistant_msg,
                 reasoning_content=None,
-                thinking_blocks=None,
+                thinking_blocks=_thinking_blocks_from_tool_parts(pending_tool_parts),
+                reasoning_provenance=_reasoning_provenance_from_tool_parts(pending_tool_parts),
                 reasoning_items=_reasoning_items_from_tool_parts(pending_tool_parts),
             )
         assistant_seq = (
@@ -1726,17 +1952,19 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             response = response_candidates[0] if response_candidates else None
             if response is not None:
                 response_seq = getattr(response, "seq", None)
-                history.append(
-                    _stamp(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "name": tool_call.get("function", {}).get("name", ""),
-                            "content": format_tool_response_content(response),
-                        },
-                        response_seq if isinstance(response_seq, int) else None,
-                    )
-                )
+                tool_message: dict[str, Any] = {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": tool_call.get("function", {}).get("name", ""),
+                    "content": format_tool_response_content(response),
+                }
+                # Same sidecar the root rebuild attaches: it marks the content as
+                # an already-compact cached summary so ``evict_stale_tool_results``
+                # does not replace it (and its ``cr_`` reference) with a stub.
+                cached = _cached_tool_result_summary(response)
+                if cached is not None:
+                    tool_message[CACHED_TOOL_RESULT_KEY] = cached
+                history.append(_stamp(tool_message, response_seq if isinstance(response_seq, int) else None))
                 continue
             request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
             content = (
@@ -1769,12 +1997,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             pending_reasoning = None  # orphaned reasoning before a user turn — drop
             if part.content:
                 part_seq = getattr(part, "seq", None)
-                history.append(
-                    _stamp(
-                        {"role": "user", "content": part.content},
-                        part_seq if isinstance(part_seq, int) else None,
-                    )
-                )
+                delegated_message: dict[str, Any] = {"role": "user", "content": part.content}
+                stamp_user_message(delegated_message, part.started_at)
+                history.append(_stamp(delegated_message, part_seq if isinstance(part_seq, int) else None))
             continue
         if part.part_type == AGENT_REASONING_PART_TYPE:
             if part.content:
@@ -1784,7 +2009,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             # New iteration starts here — flush the previous iteration's
             # assistant + tool messages.
             _flush_assistant()
-            pending_assistant = {"role": "assistant", "content": part.content or ""}
+            pending_assistant = {"role": "assistant"}
+            if part.content and part.content.strip():
+                pending_assistant["content"] = part.content
             part_seq = getattr(part, "seq", None)
             pending_assistant_seq = part_seq if isinstance(part_seq, int) else None
             # Reasoning rows persisted before this agent_text belong to this
@@ -1797,6 +2024,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                 pending_assistant,
                 reasoning_content=pending_reasoning,
                 thinking_blocks=_thinking_blocks_from_part(part),
+                reasoning_provenance=_reasoning_provenance_from_part(part),
                 reasoning_items=_reasoning_items_from_part(part),
             )
             pending_reasoning = None
@@ -1808,11 +2036,12 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             # reasoning attaches here (matching the root rebuild and the live
             # path in tool_executor.py:546-547) instead of leaking forward.
             if pending_assistant is None and pending_reasoning:
-                pending_assistant = {"role": "assistant", "content": ""}
+                pending_assistant = {"role": "assistant"}
                 _attach_assistant_reasoning(
                     pending_assistant,
                     reasoning_content=pending_reasoning,
                     thinking_blocks=None,
+                    reasoning_provenance=None,
                     reasoning_items=None,
                 )
                 pending_reasoning = None
@@ -1833,11 +2062,12 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
     # reasoning-only final turn.
     if pending_reasoning:
         _flush_assistant()
-        pending_assistant = {"role": "assistant", "content": ""}
+        pending_assistant = {"role": "assistant"}
         _attach_assistant_reasoning(
             pending_assistant,
             reasoning_content=pending_reasoning,
             thinking_blocks=None,
+            reasoning_provenance=None,
             reasoning_items=None,
         )
     _flush_assistant()

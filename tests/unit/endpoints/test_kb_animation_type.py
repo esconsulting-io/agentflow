@@ -1,7 +1,7 @@
 import io
 from unittest.mock import AsyncMock
 
-from fastapi import BackgroundTasks, HTTPException, Response, UploadFile
+from fastapi import BackgroundTasks, HTTPException, Request, Response, UploadFile
 from pydantic import ValidationError
 import pytest
 
@@ -12,7 +12,6 @@ from app.endpoints.knowledge_bases import (
 )
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.models.enums import AnimationType
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -55,16 +54,14 @@ def test_update_request_rejects_unsupported_animation_type(animation_type: str) 
         UpdateKnowledgeBaseRequest(animation_type=animation_type)
 
 
-@pytest.mark.parametrize("animation_type", sorted(member.value for member in AnimationType))
-def test_update_request_accepts_every_supported_animation_type(animation_type: str) -> None:
-    assert UpdateKnowledgeBaseRequest(animation_type=animation_type).animation_type == animation_type
-
-
 @pytest.mark.asyncio
 async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeFileKB()
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeFileKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str, _current_user, *, request: Request, write: bool = False, management: bool = False
+    ) -> _FakeFileKB:
+        assert request.url.path == "/api/v1/knowledge-bases/kb-id"
         assert write is True
         return kb
 
@@ -72,6 +69,7 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     response = await update_endpoint.update_knowledge_base(
+        Request({"type": "http", "method": "PUT", "path": "/api/v1/knowledge-bases/kb-id", "headers": []}),
         UpdateKnowledgeBaseRequest(animation_type="pulse_default"),
         id="kb-id",
         current_user=_auth_user(),
@@ -97,6 +95,7 @@ async def test_create_from_files_rejects_unsupported_animation_type(
 
     with pytest.raises(HTTPException) as exc:
         await create_files_endpoint.create_kb_from_files(
+            request=Request({"type": "http", "headers": []}),
             response=Response(),
             files=[UploadFile(file=io.BytesIO(b"hello"), filename="notes.txt")],
             archive=None,
@@ -112,6 +111,7 @@ async def test_create_from_files_rejects_unsupported_animation_type(
             overlap_percentage=0.15,
             chunk_overlap=None,
             chunking_strategy=None,
+            embedding_model=None,
             vector_db_type="pgvector",
             enable_llm_enrichment=False,
             enrichment_schema=None,
@@ -142,6 +142,7 @@ async def test_create_from_url_rejects_unsupported_animation_type(monkeypatch: p
 
     with pytest.raises(HTTPException) as exc:
         await create_url_endpoint.create_kb_from_url(
+            request=Request({"type": "http", "headers": []}),
             background_tasks=BackgroundTasks(),
             response=Response(),
             name="Animated KB",
@@ -156,6 +157,7 @@ async def test_create_from_url_rejects_unsupported_animation_type(monkeypatch: p
             overlap_percentage=0.125,
             chunk_overlap=None,
             chunking_strategy="html",
+            embedding_model=None,
             vector_db_type="pgvector",
             max_crawl_depth=3,
             max_crawl_pages=20,

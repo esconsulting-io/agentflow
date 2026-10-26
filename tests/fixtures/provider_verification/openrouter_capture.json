@@ -1,0 +1,26 @@
+{
+  "schema_version": "provider-pricing-capture/v1",
+  "captured_at": "2026-08-21T12:00:00Z",
+  "provider": "openrouter",
+  "model": "openrouter/example/model",
+  "route": {
+    "provider": "openrouter",
+    "url": "https://openrouter.ai/api/v1/chat/completions"
+  },
+  "response_headers": {
+    "x-request-id": "req-openrouter-fixture",
+    "x-generation-id": "gen-openrouter-fixture"
+  },
+  "response": {
+    "id": "gen-openrouter-fixture",
+    "model": "example/model",
+    "usage": {
+      "prompt_tokens": 1000,
+      "completion_tokens": 500,
+      "prompt_tokens_details": {
+        "cached_tokens": 200
+      },
+      "cost": 0.001820000000000000123456789
+    }
+  }
+}

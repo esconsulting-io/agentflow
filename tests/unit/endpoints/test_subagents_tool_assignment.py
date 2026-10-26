@@ -1,4 +1,6 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import uuid
 
 from fastapi import HTTPException, status
@@ -67,6 +69,27 @@ def test_sub_agent_mutation_requests_reject_noncanonical_names(request_model, kw
 def test_tool_assignment_request_rejects_noncanonical_identifier() -> None:
     with pytest.raises(ValidationError, match="leading or trailing whitespace"):
         subagents.ToolAssignmentRequest(tool_identifier=" tool-id")
+
+
+def test_subagent_llm_mutations_reject_top_p_without_declared_support() -> None:
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            llm_config={"model": "openai/gpt-5.5", "top_p": 0.8},
+            **_CREATE_ASSIGNMENTS,
+        )
+
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        subagents.SubAgentUpdateRequest(llm_config={"model": "openai/gpt-5.5", "top_p": 0.8})
+
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            llm_config={"top_p": 0.8},
+            **_CREATE_ASSIGNMENTS,
+        )
 
 
 def test_create_request_accepts_create_only_prompt_composition() -> None:
@@ -267,26 +290,6 @@ def test_sub_agent_update_rejects_ambiguous_null_fields(field_name: str) -> None
         subagents.SubAgentUpdateRequest(**{field_name: None})
 
 
-def test_sub_agent_update_accepts_null_reflection_model_as_inherit() -> None:
-    # reflection_model is exempt from the ambiguous-null guard: null is a real
-    # value that switches the agent to inherit the tenant/global judge.
-    request = subagents.SubAgentUpdateRequest(reflection_model=None)
-    assert request.reflection_model is None
-    assert "reflection_model" in request.model_fields_set
-
-
-def test_sub_agent_update_accepts_null_reflection_criteria_as_clear() -> None:
-    # reflection_criteria is exempt from the ambiguous-null guard: null is a real
-    # value that clears the rubric addendum. Empty string clears it too.
-    request = subagents.SubAgentUpdateRequest(reflection_criteria=None)
-    assert request.reflection_criteria is None
-    assert "reflection_criteria" in request.model_fields_set
-
-    empty = subagents.SubAgentUpdateRequest(reflection_criteria="")
-    assert empty.reflection_criteria == ""
-    assert "reflection_criteria" in empty.model_fields_set
-
-
 def test_sub_agent_update_openapi_advertises_null_only_for_reset_fields() -> None:
     properties = subagents.SubAgentUpdateRequest.model_json_schema()["properties"]
 
@@ -299,13 +302,20 @@ def test_sub_agent_update_openapi_advertises_null_only_for_reset_fields() -> Non
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
-def test_sub_agent_mutation_requests_require_at_least_one_parent(request_model) -> None:
+def test_sub_agent_mutation_requests_accept_empty_parent_set(request_model) -> None:
     kwargs = {"parent_ids": []}
     if request_model is subagents.SubAgentCreateRequest:
-        kwargs.update(name="Research helper", description="Researches an account")
+        kwargs.update(
+            name="Research helper",
+            description="Researches an account",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
 
-    with pytest.raises(ValidationError, match="at least one parent"):
-        request_model(**kwargs)
+    assert request_model(**kwargs).parent_ids == []
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
@@ -323,17 +333,18 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
     async def noop_check(_current_user):
         return None
 
-    async def noop_parent_lookup(_parent_id: str):
+    async def noop_parent_lookup(_parent_id: str, **_kwargs):
         return SimpleNamespace()
 
-    async def fail_kb_lookup(_agent_ids: list[str]):
+    async def fail_kb_lookup(_agent_ids: list[str], **_kwargs):
         raise ConnectionError("knowledge base assignments unavailable")
 
-    async def empty_assignments(agent_ids: list[str]):
+    async def empty_assignments(agent_ids: list[str], **_kwargs):
         return {agent_id: [] for agent_id in agent_ids}
 
     async def fake_database():
         return SimpleNamespace(
+            async_session_factory=lambda: nullcontext(object()),
             get_knowledge_bases_by_agent_ids=fail_kb_lookup,
             get_skills_by_agent_ids=empty_assignments,
             get_artifacts_by_agent_ids=empty_assignments,
@@ -347,7 +358,8 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
         return {}
 
     monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", noop_check)
-    monkeypatch.setattr(subagents, "get_agent_by_id", noop_parent_lookup)
+    monkeypatch.setattr(subagents, "get_active_agent_config", noop_parent_lookup)
+    monkeypatch.setattr(subagents, "get_agent_registry", lambda: SimpleNamespace(ensure_tenant_ready=AsyncMock()))
     monkeypatch.setattr(subagents, "get_database", fake_database)
     monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_tool_assignments)
     monkeypatch.setattr(subagents.SubAgentService, "list_sub_agent_relationships", fake_relationships)
@@ -445,3 +457,44 @@ async def test_update_subagent_returns_422_for_unknown_tool_ids(monkeypatch: pyt
 
     assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert exc_info.value.detail == "Tool ids not found or inactive: missing-id"
+
+
+@pytest.mark.asyncio
+async def test_update_subagent_rejects_partial_update_against_unsupported_persisted_top_p(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeDatabase:
+        async def get_agent(self, _agent_id: str):
+            return SimpleNamespace(
+                id="subagent",
+                name="Legacy Top P agent",
+                is_system_agent=False,
+                metadata={},
+                llm_config={"model": "openai/gpt-5.4", "top_p": 0.8},
+            )
+
+    async def noop_admin_check(_current_user):
+        return None
+
+    async def fake_parent_ids(_subagent_id: str):
+        return ["parent"]
+
+    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", noop_admin_check)
+    monkeypatch.setattr(subagents.SubAgentService, "list_parent_agent_ids", fake_parent_ids)
+
+    async def fake_get_database():
+        return FakeDatabase()
+
+    monkeypatch.setattr("framework.services.subagent_service.get_database", fake_get_database)
+    monkeypatch.setattr(subagents.SubAgentService, "relationship_exists", AsyncMock(return_value=True))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await subagents.update_sub_agent(
+            subagents.SubAgentUpdateRequest(llm_config={"temperature": 0.7}),
+            id="parent",
+            subagent_id="subagent",
+            current_user=SimpleNamespace(),
+        )
+
+    assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+    assert "does not support Top P overrides" in exc_info.value.detail

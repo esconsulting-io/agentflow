@@ -24,11 +24,16 @@ INJECTED_CONTINUATION_KEY = "_injected_continuation"
 # next request. The LLM layer strips it before provider dispatch.
 USER_TURN_STARTED_AT_KEY = "_user_turn_started_at"
 
-# Internal marker on the temporary trailing system message that carries
-# request-scoped runtime context. Prompt-cache placement skips it because it is
-# deliberately outside the persisted history prefix; provider dispatch strips
-# it like the other internal message keys.
+# Internal marker on temporary trailing system messages carrying current-turn
+# runtime context or steering feedback. Prompt-cache placement skips them
+# because they are deliberately outside the persisted history prefix; provider
+# dispatch strips the marker like the other internal message keys.
 ACTIVE_TURN_RUNTIME_CONTEXT_KEY = "_active_turn_runtime_context"
+
+# Internal sidecar on tool messages whose content is a compact cached-result
+# summary. Hydration retention must not replace the summary because it carries
+# the durable cache reference; the LLM layer strips this sidecar before dispatch.
+CACHED_TOOL_RESULT_KEY = "cached_tool_result"
 
 # Sidecar key stamped on the system message dict by the prompt mixin when the
 # system prompt has stable prefixes followed by per-user/session-volatile text.

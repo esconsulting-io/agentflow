@@ -73,38 +73,112 @@ def strip_artifact_markers(text: str) -> str:
     return _ARTIFACT_MARKER_RE.sub("", text).strip()
 
 
+def _artifact_result_delta_from_event(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Return an ``artifact_result_delta`` payload from a raw or wrapped SSE event."""
+    if not isinstance(event, dict):
+        return None
+    if event.get("type") == "artifact_result_delta" and isinstance(event.get("artifact_id"), str):
+        return event
+    content = event.get("content")
+    if isinstance(content, dict) and content.get("type") == "artifact_result_delta":
+        return content
+    return None
+
+
+def _body_looks_like_sendable_email(text: str) -> bool:
+    """Return True when text looks like a sendable email, not internal notes."""
+    stripped = text.lstrip()
+    if stripped.startswith(("- ", "* ", "• ")):
+        return False
+    lower = stripped.lower()
+    return lower.startswith(("hi ", "hello ", "hey ", "dear ", "hi,", "hello,", "hey,", "dear,")) or (
+        "\nbest" in lower or "\nthanks" in lower
+    )
+
+
+def _preferred_email_body(*candidates: Any) -> str | None:
+    """Prefer a sendable email body over a later notes stub."""
+    email_bodies = [
+        text.strip()
+        for text in candidates
+        if isinstance(text, str) and text.strip() and _body_looks_like_sendable_email(text)
+    ]
+    if email_bodies:
+        return max(email_bodies, key=len)
+    return None
+
+
 def _artifact_delta_score(artifact_content: dict[str, Any], state: dict[str, Any]) -> int:
-    """Rank streamed artifact snapshots; higher is more complete."""
+    """Rank streamed artifact snapshots; higher is more complete.
+
+    A sendable email body outranks ``complete`` status so a later notes stub
+    cannot replace a draft that already streamed ``Hi … / Best``.
+    """
     score = 0
-    if state.get("stream_status") == "complete":
-        score += 1000
+    status = state.get("stream_status")
+    if status == "complete":
+        score += 100
+    elif status == "error":
+        score -= 500
     body = artifact_content.get("body")
     if isinstance(body, str):
         score += len(body)
+        if _body_looks_like_sendable_email(body):
+            score += 2000
     score += sum(1 for value in artifact_content.values() if value not in (None, "", {}, []))
     return score
 
 
 def extract_artifact_content_from_events(events: list[dict[str, Any]], artifact_id: str) -> dict[str, Any] | None:
     """Return the most complete artifact content snapshot from streamed eval events."""
+    snapshot = extract_artifact_snapshot_from_events(events, artifact_id)
+    if snapshot is None:
+        return None
+    content = snapshot.get("content")
+    return content if isinstance(content, dict) else None
+
+
+def extract_artifact_snapshot_from_events(events: list[dict[str, Any]], artifact_id: str) -> dict[str, Any] | None:
+    """Return the best artifact snapshot (content/state/preview) from streamed eval events."""
     best: dict[str, Any] | None = None
     best_score = -1
+    email_bodies: list[str] = []
     for event in events:
-        content = event.get("content")
-        if not isinstance(content, dict) or content.get("type") != "artifact_result_delta":
-            continue
-        if content.get("artifact_id") != artifact_id:
+        content = _artifact_result_delta_from_event(event)
+        if content is None or content.get("artifact_id") != artifact_id:
             continue
         artifact_content = content.get("content")
         if not isinstance(artifact_content, dict):
-            continue
+            artifact_content = {}
         state = content.get("state")
         if not isinstance(state, dict):
             state = {}
+        preview = content.get("preview")
+        if not isinstance(preview, dict):
+            preview = None
+        preferred = _preferred_email_body(
+            artifact_content.get("body"),
+            None if preview is None else preview.get("body_preview"),
+        )
+        if preferred:
+            email_bodies.append(preferred)
         score = _artifact_delta_score(artifact_content, state)
         if score > best_score:
             best_score = score
-            best = artifact_content
+            best = {
+                "content": artifact_content,
+                "state": state,
+                "preview": preview,
+            }
+    if best is None:
+        return None
+    best_email_body = _preferred_email_body(*email_bodies)
+    current_body = best["content"].get("body") if isinstance(best.get("content"), dict) else None
+    if best_email_body and current_body != best_email_body:
+        best["content"] = {**best["content"], "body": best_email_body}
+        preview = best.get("preview")
+        if isinstance(preview, dict):
+            best["preview"] = {**preview, "body_preview": best_email_body}
     return best
 
 
@@ -416,6 +490,7 @@ def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
         source_conversation_id=payload.get("source_conversation_id") or payload.get("dataset_id") or "unknown",
         agent=payload.get("agent", "MainAgent"),
         tags=[str(tag) for tag in payload.get("tags") or [] if str(tag).strip()],
+        guardrails_enabled=bool(payload.get("guardrails_enabled", False)),
         turns=turns,
     )
 
@@ -619,6 +694,227 @@ def parse_logged_calls(log_entry: dict[str, str], key: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip() and item.strip() != "none"]
 
 
+def _coerce_mapping(value: Any) -> dict[str, Any]:
+    """Return a dict from trace event content/metadata, including JSON strings."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
+def _event_call_type(event: dict[str, Any]) -> str | None:
+    metadata = _coerce_mapping(event.get("metadata"))
+    call_type = metadata.get("call_type")
+    if isinstance(call_type, str) and call_type.strip():
+        return call_type.strip()
+    call_type = event.get("call_type")
+    return call_type.strip() if isinstance(call_type, str) and call_type.strip() else None
+
+
+def _truncate_for_judge(text: str, *, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    return text[: max_chars - 3] + "..."
+
+
+def _extract_web_citations_from_value(value: object, seen_urls: set[str]) -> list[tuple[str, str]]:
+    """Collect (title, url) pairs from nested search_web citation objects."""
+    citations: list[tuple[str, str]] = []
+    if isinstance(value, dict):
+        citation = value.get("citation")
+        if isinstance(citation, dict):
+            url = citation.get("url")
+            if isinstance(url, str) and url.strip():
+                normalized_url = url.strip()
+                if normalized_url not in seen_urls:
+                    seen_urls.add(normalized_url)
+                    title = citation.get("title") or citation.get("source_name") or ""
+                    citations.append((str(title).strip(), normalized_url))
+        for child in value.values():
+            citations.extend(_extract_web_citations_from_value(child, seen_urls))
+    elif isinstance(value, list):
+        for item in value:
+            citations.extend(_extract_web_citations_from_value(item, seen_urls))
+    return citations
+
+
+def _format_search_web_output_for_judge(result: object, *, max_chars: int) -> str:
+    """Summarize search_web output with explicit source list for judge grounding."""
+    citations = _extract_web_citations_from_value(result, set())
+    parts: list[str] = []
+    hit_lines: list[str] = []
+    if isinstance(result, dict):
+        results = result.get("results")
+        if isinstance(results, list):
+            for item in results[:8]:
+                if not isinstance(item, dict):
+                    continue
+                citation = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+                nested = citation.get("citation") if isinstance(citation, dict) else {}
+                if not isinstance(nested, dict):
+                    nested = {}
+                title = item.get("title") or nested.get("title") or nested.get("source_name") or ""
+                url = item.get("url") or nested.get("url") or ""
+                date = item.get("date") or item.get("published_at") or nested.get("date") or ""
+                snippet = item.get("snippet") or item.get("content") or nested.get("description") or ""
+                if not any((title, url, date, snippet)):
+                    continue
+                line = f"  - {title or '(untitled)'}"
+                if url:
+                    line += f": {url}"
+                if date:
+                    line += f" (date: {date})"
+                if snippet:
+                    line += f" — {_truncate_for_judge(str(snippet).strip(), max_chars=180)}"
+                hit_lines.append(line)
+            first = results[0] if results else None
+            if isinstance(first, dict):
+                content = first.get("content")
+                if isinstance(content, str) and content.strip() and not first.get("snippet"):
+                    parts.append(
+                        f"Synthesis preview: {_truncate_for_judge(content.strip(), max_chars=max(200, max_chars // 3))}"
+                    )
+    if hit_lines:
+        parts.insert(0, "Hits:\n" + "\n".join(hit_lines))
+    elif citations:
+        source_lines = [f"  - {title}: {url}" if title else f"  - {url}" for title, url in citations]
+        parts.insert(0, "Sources:\n" + "\n".join(source_lines))
+
+    if parts:
+        return _truncate_for_judge("\n".join(parts), max_chars=max_chars)
+
+    return _serialize_tool_output(result, max_chars=max_chars)
+
+
+def _serialize_tool_output(value: object, *, max_chars: int) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        text = value.strip()
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            text = str(value).strip()
+    return _truncate_for_judge(text, max_chars=max_chars)
+
+
+_JUDGE_TOOL_INPUT_KEYS = (
+    "query",
+    "account_id",
+    "account_ids",
+    "contact_id",
+    "email_id",
+    "thread_id",
+    "meeting_uuid",
+    "meeting_uuids",
+    "record_id",
+    "object_type",
+    "name",
+    "sender_email",
+    "recipient_email",
+    "days",
+)
+
+
+def _tool_input_from_start_content(content: dict[str, Any]) -> object:
+    raw = content.get("input")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return raw.strip()
+        return parsed
+    return raw
+
+
+def _format_tool_input_for_judge(value: object, *, max_chars: int = 400) -> str:
+    if value in (None, "", [], {}):
+        return ""
+    if isinstance(value, dict):
+        compact = {
+            key: value[key] for key in _JUDGE_TOOL_INPUT_KEYS if key in value and value[key] not in (None, "", [], {})
+        }
+        return _serialize_tool_output(compact or value, max_chars=max_chars)
+    return _truncate_for_judge(str(value).strip(), max_chars=max_chars)
+
+
+def format_tool_log_for_judge(
+    actual_tool_log: list[str],
+    trace_entry: dict[str, Any] | None = None,
+    *,
+    max_output_chars: int = 4000,
+) -> str:
+    """Format executed tools plus trace outputs for the LLM judge."""
+    outputs: list[tuple[str, str]] = []
+    if isinstance(trace_entry, dict):
+        events = trace_entry.get("events")
+        if isinstance(events, list):
+            call_id_to_name: dict[str, str] = {}
+            call_id_to_args: dict[str, str] = {}
+            for event in events:
+                if not isinstance(event, dict) or event.get("type") != "start":
+                    continue
+                if _event_call_type(event) != "tool":
+                    continue
+                call_id = event.get("call_id")
+                content = _coerce_mapping(event.get("content"))
+                raw_name = content.get("name")
+                name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+                if isinstance(call_id, str) and name:
+                    call_id_to_name[call_id] = name
+                    args = _format_tool_input_for_judge(_tool_input_from_start_content(content))
+                    if args:
+                        call_id_to_args[call_id] = args
+
+            for event in events:
+                if not isinstance(event, dict) or event.get("type") != "end":
+                    continue
+                if _event_call_type(event) != "tool":
+                    continue
+                content = _coerce_mapping(event.get("content"))
+                if not content:
+                    continue
+                call_id = event.get("call_id")
+                name = call_id_to_name.get(call_id) if isinstance(call_id, str) else None
+                if not name:
+                    raw_name = content.get("name")
+                    if isinstance(raw_name, str) and raw_name.strip():
+                        name = raw_name.strip()
+                if not name:
+                    continue
+                result = content.get("result")
+                if result is None:
+                    result = {key: value for key, value in content.items() if key not in {"name", "role"}}
+                    if not result:
+                        continue
+                if name == "search_web":
+                    serialized = _format_search_web_output_for_judge(result, max_chars=max_output_chars)
+                else:
+                    serialized = _serialize_tool_output(result, max_chars=max_output_chars)
+                args = call_id_to_args.get(call_id) if isinstance(call_id, str) else ""
+                if args:
+                    serialized = f"args={args} → {serialized}" if serialized else f"args={args}"
+                if serialized:
+                    outputs.append((name, serialized))
+
+    if not outputs:
+        return ", ".join(actual_tool_log) if actual_tool_log else "(no tools executed)"
+
+    lines = [f"- {name}: {output}" for name, output in outputs]
+    output_names = {name for name, _ in outputs}
+    extras = [name for name in actual_tool_log if name not in output_names]
+    if extras:
+        lines.append(f"- (names only, no output captured): {', '.join(extras)}")
+    return "\n".join(lines)
+
+
 def compute_tool_f1(expected: list[str], actual: list[str]) -> float | None:
     """Set-based F1 between reference and replayed tool trajectories.
 
@@ -719,10 +1015,16 @@ def parse_run_log(log_path: str) -> dict[str, dict]:
         body = blocks[i + 1].strip()
         entry: dict[str, str] = {}
         current_key: str | None = None
-        for line in body.split("\n"):
-            if line == "---":
-                break
-            if line.startswith("---"):
+        # Writer ends each block with a footer line of exactly `---`. Do not treat
+        # markdown horizontal rules inside `response` as that footer — those are
+        # agent text (e.g. section breaks in a triage writeup).
+        lines = body.split("\n")
+        while lines and lines[-1] == "":
+            lines.pop()
+        if lines and lines[-1] == "---":
+            lines.pop()
+        for line in lines:
+            if line.startswith("---") and current_key != "response":
                 current_key = None
                 continue
             if ": " in line:
@@ -738,3 +1040,27 @@ def parse_run_log(log_path: str) -> dict[str, dict]:
         i += 2
 
     return entries
+
+
+def resolve_actual_response(
+    log_entry: dict | None,
+    trace_entry: dict | None,
+) -> str:
+    """Return the complete agent response from the run log or trace sidecar.
+
+    Prefer the longer `final_response` from traces.jsonl when the parsed run log
+    is truncated (historically caused by markdown `---` lines in the answer).
+    """
+    logged = ""
+    if isinstance(log_entry, dict):
+        candidate = log_entry.get("response")
+        if isinstance(candidate, str):
+            logged = candidate
+    traced = ""
+    if isinstance(trace_entry, dict):
+        candidate = trace_entry.get("final_response")
+        if isinstance(candidate, str):
+            traced = candidate
+    if len(traced) > len(logged):
+        return traced
+    return logged

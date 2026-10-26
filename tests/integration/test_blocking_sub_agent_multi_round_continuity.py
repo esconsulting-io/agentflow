@@ -16,6 +16,8 @@ The scope key is the sub-agent TYPE (``tool_name``), not a per-instance handle:
 same sub-agent type MERGE into one replayed history.
 """
 
+from datetime import datetime, timezone
+
 import pytest
 
 from framework.agents.agent import Agent
@@ -91,6 +93,7 @@ async def _persist_round(
         root_call_id=parent_call_id,
         content=user_text,
         seq=request_seq + 1,
+        started_at=datetime(2026, 4, 20, 14, 30, 5, tzinfo=timezone.utc),
     )
     await ExecutionService.record_agent_text_segment(
         conversation_id=conversation_id,

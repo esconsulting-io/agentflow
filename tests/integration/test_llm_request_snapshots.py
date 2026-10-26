@@ -19,6 +19,8 @@ fixture, then clears only this module's tables before/after each test.
 from __future__ import annotations
 
 import asyncio
+import base64
+import gzip
 import os
 from types import SimpleNamespace
 
@@ -27,8 +29,8 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.services.llm_request_snapshot_service import (
-    _canonical_bytes,
     _compress_b64,
+    _redacted_canonical_bytes,
     _sha256,
     _system_prefix_messages,
     get_request_snapshot,
@@ -42,6 +44,12 @@ from framework.services.outbox_handlers import (
 )
 from framework.services.outbox_service import enqueue_outbox
 from framework.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+    truncate_exact_usage_events,
+)
 from tools.basic.calculator import calculator
 
 pytestmark = [
@@ -61,11 +69,13 @@ async def _cleanup_tables(processing_tenant):
         "DELETE FROM llm_request_blobs",
         "DELETE FROM persistence_outbox",
         "DELETE FROM llm_usage_events",
+        "DELETE FROM tenant_month_spend",
     )
     for _phase in ("before", "after"):
         async with db.async_session_factory() as session:
             for stmt in statements:
                 await session.execute(sa.text(stmt))
+            await truncate_exact_usage_events(session)
             await session.commit()
         if _phase == "before":
             yield
@@ -77,13 +87,13 @@ def _payload(
     tools=None,
     usage_event_key="usage_snap_1",
     call_id="call_snap_1",
-    rebuild_hash_matched_at_capture=None,
+    capture_reason=None,
     history_scope="conversation",
     params=None,
 ) -> dict:
     """Build a handler payload exactly as ``record_llm_request_snapshot`` would."""
-    system_bytes = _canonical_bytes(_system_prefix_messages(messages))
-    messages_bytes = _canonical_bytes(messages)
+    system_bytes = _redacted_canonical_bytes(_system_prefix_messages(messages))
+    messages_bytes = _redacted_canonical_bytes(messages)
     payload = {
         "usage_event_key": usage_event_key,
         "call_id": call_id,
@@ -91,14 +101,14 @@ def _payload(
         "messages_hash": _sha256(messages_bytes).hex(),
         "messages_blob_b64": _compress_b64(messages_bytes),
         "messages_byte_size": len(messages_bytes),
-        "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
+        "capture_reason": capture_reason,
         "history_scope": history_scope,
         "params": params if params is not None else {"model": "openai/gpt-5.4", "temperature": 1.0},
         "system_blob_b64": _compress_b64(system_bytes),
         "system_byte_size": len(system_bytes),
     }
     if tools:
-        tools_bytes = _canonical_bytes(tools)
+        tools_bytes = _redacted_canonical_bytes(tools)
         payload["tools_hash"] = _sha256(tools_bytes).hex()
         payload["tools_blob_b64"] = _compress_b64(tools_bytes)
         payload["tools_byte_size"] = len(tools_bytes)
@@ -111,7 +121,7 @@ async def _fetch_snapshots() -> list[dict]:
         result = await session.execute(
             sa.text(
                 "SELECT usage_event_key, call_id, system_hash, tools_hash, messages_hash, "
-                "rebuild_hash_matched_at_capture, history_scope, params, created_at "
+                "capture_reason, history_scope, params, created_at "
                 "FROM llm_request_snapshots ORDER BY created_at ASC"
             )
         )
@@ -121,24 +131,34 @@ async def _fetch_snapshots() -> list[dict]:
 async def _insert_usage_event(*, usage_event_key: str, call_id: str, conversation_id: str) -> None:
     """Seed the ``llm_usage_events`` row the read path joins to for ``conversation_id``."""
     db = await get_database()
+    tenant_name = os.getenv("TENANT", "syncly")
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
                 """
                 INSERT INTO llm_usage_events (
                     tenant_name, principal_type, provider, model_name, pricing_version,
-                    usage_event_key, call_id, conversation_id, success
+                    usage_event_key, call_id, conversation_id, success,
+                    """
+                + CANONICAL_USAGE_COLUMNS_SQL
+                + """
                 ) VALUES (
                     :tenant_name, 'human', 'openai', 'openai/gpt-5.4', 'test-pricing',
-                    :usage_event_key, :call_id, :conversation_id, true
+                    :usage_event_key, :call_id, :conversation_id, true,
+                    """
+                + CANONICAL_USAGE_VALUES_SQL
+                + """
                 )
                 """
             ),
             {
-                "tenant_name": os.getenv("TENANT", "syncly"),
+                "tenant_name": tenant_name,
                 "usage_event_key": usage_event_key,
                 "call_id": call_id,
                 "conversation_id": conversation_id,
+                # Without a budget subject this row is fenced: a migrated
+                # database has the canonical schema active from the start.
+                **canonical_usage_params(tenant_name=tenant_name, created_at=None),
             },
         )
         await session.commit()
@@ -153,12 +173,35 @@ async def _count_blobs() -> int:
 
 class TestRecordLlmRequestSnapshotHandler:
     @pytest.mark.asyncio
-    async def test_direct_handler_writes_snapshot_and_blobs(self):
+    @pytest.mark.parametrize("with_tools", [False, True])
+    async def test_direct_handler_writes_snapshot_and_blobs(self, with_tools):
         messages = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "Hi"}]
         tools = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
-        await _record_llm_request_snapshot(
-            _payload(messages=messages, tools=tools, rebuild_hash_matched_at_capture=True)
-        )
+        payload = _payload(messages=messages, tools=tools if with_tools else None, capture_reason="verified")
+        db = await get_database()
+        blob_inserts = []
+
+        def capture(_connection, _cursor, statement, _parameters, _context, _executemany):
+            if statement.startswith("INSERT INTO llm_request_blobs"):
+                blob_inserts.append(statement)
+
+        sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            await _record_llm_request_snapshot(payload)
+        finally:
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+        assert len(blob_inserts) == 1
+        async with db.async_session_factory() as session:
+            stored = (await session.execute(sa.text("SELECT hash, content, byte_size FROM llm_request_blobs"))).all()
+        expected = {
+            bytes.fromhex(payload[f"{kind}_hash"]): (
+                base64.b64decode(payload[f"{kind}_blob_b64"]),
+                payload[f"{kind}_byte_size"],
+            )
+            for kind in (["system", "messages", "tools"] if with_tools else ["system", "messages"])
+        }
+        assert {row.hash: (row.content, row.byte_size) for row in stored} == expected
+        assert all(len(gzip.decompress(row.content)) == row.byte_size for row in stored)
 
         rows = await _fetch_snapshots()
         assert len(rows) == 1
@@ -166,12 +209,12 @@ class TestRecordLlmRequestSnapshotHandler:
         assert row["usage_event_key"] == "usage_snap_1"
         assert row["call_id"] == "call_snap_1"
         assert row["system_hash"] is not None
-        assert row["tools_hash"] is not None
+        assert row["tools_hash"] == (bytes.fromhex(payload["tools_hash"]) if with_tools else None)
         assert row["params"] == {"model": "openai/gpt-5.4", "temperature": 1.0}
-        assert row["rebuild_hash_matched_at_capture"] is True
+        assert row["capture_reason"] == "verified"
         assert row["history_scope"] == "conversation"
         # Prefix, exact messages, and tools blobs all landed.
-        assert await _count_blobs() == 3
+        assert await _count_blobs() == (3 if with_tools else 2)
 
     @pytest.mark.asyncio
     async def test_no_tools_leaves_tools_hash_null_and_one_blob(self):
@@ -334,7 +377,7 @@ class TestRecordLlmRequestSnapshotHandler:
         snapshot = await get_request_snapshot("call_responses_continuation")
 
         assert snapshot is not None
-        assert snapshot.rebuild_hash_matched_at_capture is None
+        assert snapshot.capture_reason == "continuation"
         assert snapshot.fidelity == "unknown"
         assert snapshot.provider_request["previous_response_id"] == "resp_previous"
 
@@ -432,7 +475,7 @@ class TestRequestSnapshotRedaction:
     @pytest.mark.asyncio
     async def test_calculator_tool_description_survives_snapshot_redaction(self):
         tool_schema = calculator._tool.get_tool_definition()
-        expected_tools_hash = _sha256(_canonical_bytes([tool_schema]))
+        expected_tools_hash = _sha256(_redacted_canonical_bytes([tool_schema]))
 
         ctx = SimpleNamespace(call_id="call_calculator_schema")
         await record_llm_request_snapshot(
@@ -477,7 +520,7 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot is not None
         assert snapshot.conversation_id is None
         assert snapshot.system == [{"role": "system", "content": "Be helpful and concise."}]
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "verified_at_capture"
         assert snapshot.reconstructed_messages == [{"role": "system", "content": "Be helpful and concise."}]
 
@@ -498,7 +541,7 @@ class TestGetRequestSnapshotReadPath:
         snapshot = await get_request_snapshot("call_developer_prefix")
         assert snapshot is not None
         assert snapshot.system == messages
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "verified_at_capture"
         assert snapshot.reconstructed_messages == messages
 
@@ -543,7 +586,7 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot.request_messages == messages
         assert snapshot.messages_hash_matches is True
         # messages_hash verifies against a faithful (system-only) reconstruction.
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "verified_at_capture"
         assert snapshot.params == {"model": "openai/gpt-5.4", "temperature": 0.0}
 
@@ -571,7 +614,7 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot is not None
         assert snapshot.request_messages == messages
         assert snapshot.messages_hash_matches is False
-        assert snapshot.rebuild_hash_matched_at_capture is False
+        assert snapshot.capture_reason == "mismatch"
         assert snapshot.fidelity == "mismatch_at_capture"
 
     @pytest.mark.asyncio
@@ -599,10 +642,10 @@ class TestGetRequestSnapshotReadPath:
         await _drain_until_clear()
 
         rows = await _fetch_snapshots()
-        assert rows[0]["rebuild_hash_matched_at_capture"] is False
+        assert rows[0]["capture_reason"] == "mismatch"
         snapshot = await get_request_snapshot("call_broken")
         assert snapshot is not None
-        assert snapshot.rebuild_hash_matched_at_capture is False
+        assert snapshot.capture_reason == "mismatch"
         assert snapshot.fidelity == "mismatch_at_capture"
 
     @pytest.mark.asyncio
@@ -640,7 +683,7 @@ class TestGetRequestSnapshotReadPath:
 
         snapshot = await get_request_snapshot("call_adv")
         assert snapshot is not None
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "conversation_advanced"
 
     @pytest.mark.asyncio

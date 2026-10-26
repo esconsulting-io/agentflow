@@ -8,6 +8,8 @@ and batched ``delete_objects`` calls.
 """
 
 from datetime import datetime, timezone
+from pathlib import Path
+import tempfile
 
 import pytest
 
@@ -87,6 +89,41 @@ async def test_list_files_paginates_past_one_thousand_keys(monkeypatch):
     assert files[0]["key"] == "k0"
     assert files[-1]["key"] == "k1499"
     assert fake._paginator.calls == [{"Bucket": service.bucket_name, "Prefix": "knowledge_bases/foo/"}]
+
+
+async def test_download_file_uses_one_owned_temp_file_and_cleans_failed_download(monkeypatch, tmp_path):
+    original_mkstemp = tempfile.mkstemp
+    created_paths: list[Path] = []
+
+    def _mkstemp(*, prefix: str, suffix: str):
+        fd, path = original_mkstemp(prefix=prefix, suffix=suffix, dir=tmp_path)
+        created_paths.append(Path(path))
+        return fd, path
+
+    class _Client:
+        def __init__(self, should_fail: bool):
+            self.should_fail = should_fail
+
+        def download_file(self, _bucket: str, _key: str, path: str):
+            if self.should_fail:
+                raise RuntimeError("download failed")
+            Path(path).write_bytes(b"content")
+
+    monkeypatch.setattr(tempfile, "mkstemp", _mkstemp)
+    service = module.S3Service("acme")
+    success_client = _Client(should_fail=False)
+    monkeypatch.setattr(service, "_get_s3_client", lambda: success_client)
+
+    path = Path(await service.download_file("attachments/report.txt"))
+    assert path.parent == tmp_path
+    assert path.read_bytes() == b"content"
+    path.unlink()
+
+    failure_client = _Client(should_fail=True)
+    monkeypatch.setattr(service, "_get_s3_client", lambda: failure_client)
+    with pytest.raises(RuntimeError, match="download failed"):
+        await service.download_file("attachments/report.txt")
+    assert created_paths[-1].exists() is False
 
 
 async def test_list_files_respects_explicit_max_keys_across_pages(monkeypatch):

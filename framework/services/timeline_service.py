@@ -9,6 +9,7 @@ consumed by the conversation-timeline endpoint.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 from framework.context_usage import public_context_usage_from_metrics
@@ -30,10 +31,15 @@ from framework.database.base import (
 from framework.guardrails.review import (
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
+    index_runs_by_message_id,
 )
+from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.security.redaction import redact_value
 from framework.services.agent_chat_error_classifier import classification_from_error_info
+from framework.services.chat_configuration_events import chat_configuration_event_part_id
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
@@ -48,6 +54,28 @@ from framework.services.system_events import (
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
+
+
+def _execution_error_content(error_info: dict[str, Any], output_data: Any) -> dict[str, Any]:
+    """Restore public executable diagnostics retained in the durable result.
+
+    Dispatch historically stored only error_message in error_info. The result
+    still carries the canonical error envelope, including connection actions.
+    Project its declared diagnostic fields, not arbitrary tool output.
+    """
+    if (
+        not isinstance(output_data, dict)
+        or not isinstance(output_data.get("error_type"), str)
+        or not isinstance(output_data.get("error_message"), str)
+        or error_info.get("error_type") not in (None, output_data["error_type"])
+    ):
+        return redact_value(error_info)
+    content = classification_from_error_info(output_data)
+    for key in ("error_type", "error_message", "error_info", "details"):
+        if key in output_data:
+            content[key] = output_data[key]
+    content.update(error_info)
+    return redact_value(content)
 
 
 def _is_timeline_execution_request_part_type(part_type: str | None) -> bool:
@@ -108,7 +136,7 @@ def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -
     stored in extra_metadata.cached_tool_result. Use that instead of the
     full output_data to keep the timeline API response small.
     """
-    cached = extra_metadata.get("cached_tool_result")
+    cached = extra_metadata.get(CACHED_TOOL_RESULT_KEY)
     if not cached or not isinstance(cached, dict):
         return output_data
     summary = cached.get("summary")
@@ -233,6 +261,17 @@ _ASSISTANT_NUMERIC_METADATA_KEYS = (
     "primary_context_window_size",
     "primary_context_usage_percentage",
 )
+_ASSISTANT_COST_METADATA_KEYS = frozenset(
+    {
+        "primary_total_cost_usd",
+        "primary_input_cost_usd",
+        "primary_output_cost_usd",
+        "primary_cached_cost_usd",
+        "primary_cache_write_cost_usd",
+    }
+)
+_CANONICAL_COST_PATTERN = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?$")
+_EXACT_COST_SOURCES = frozenset({"published_rate", "provider_reported_total"})
 
 
 def _metric_number(metrics: dict[str, Any], key: str) -> int | float | None:
@@ -242,7 +281,16 @@ def _metric_number(metrics: dict[str, Any], key: str) -> int | float | None:
     return value
 
 
-def _is_invalid_metric_number(value: Any) -> bool:
+def _metric_cost(metrics: dict[str, Any], key: str) -> str | None:
+    value = metrics.get(key)
+    if isinstance(value, str) and _CANONICAL_COST_PATTERN.fullmatch(value):
+        return value
+    return None
+
+
+def _is_invalid_metric_number(key: str, value: Any) -> bool:
+    if key in _ASSISTANT_COST_METADATA_KEYS:
+        return _metric_cost({key: value}, key) is None and value is not None
     return value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)))
 
 
@@ -250,7 +298,7 @@ def _warn_invalid_metric_numbers(metrics: dict[str, Any], *, call_id: str | None
     invalid_metrics = [
         {"metric_key": key, "metric_type": type(metrics[key]).__name__}
         for key in _ASSISTANT_NUMERIC_METADATA_KEYS
-        if key in metrics and _is_invalid_metric_number(metrics[key])
+        if key in metrics and _is_invalid_metric_number(key, metrics[key])
     ]
     if not invalid_metrics:
         return
@@ -272,6 +320,20 @@ def _metric_string(metrics: dict[str, Any], key: str) -> str | None:
     if not stripped:
         return None
     return stripped
+
+
+def _metric_pricing_basis(metrics: dict[str, Any], *, call_id: str | None) -> dict[str, Any] | None:
+    value = metrics.get("primary_pricing_basis")
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return dict(value)
+    logger.warning(
+        "Timeline assistant metadata rejected invalid pricing basis",
+        event="timeline.assistant_metadata_pricing_basis_invalid",
+        data={"call_id": call_id, "metric_type": type(value).__name__},
+    )
+    return None
 
 
 def _provider_for_assistant_metadata(metrics: dict[str, Any], model: Any, call_id: str | None) -> str | None:
@@ -337,9 +399,9 @@ def build_assistant_metadata(
 
     _warn_invalid_metric_numbers(cm, call_id=call_id)
 
-    total_cost = _metric_number(cm, "primary_total_cost_usd")
-    if total_cost is None:
-        total_cost = getattr(metric, "total_cost", None)
+    pricing_basis = _metric_pricing_basis(cm, call_id=call_id)
+    has_exact_cost = pricing_basis is not None and pricing_basis.get("cost_source") in _EXACT_COST_SOURCES
+    total_cost = _metric_cost(cm, "primary_total_cost_usd") if has_exact_cost else None
     result = {
         "provider": _provider_for_assistant_metadata(cm, model, call_id),
         "model": model,
@@ -348,22 +410,31 @@ def build_assistant_metadata(
         "output_tokens": _metric_number(cm, "primary_output_tokens"),
         "cached_tokens": _metric_number(cm, "primary_cache_read_tokens"),
         "cache_write_tokens": _metric_number(cm, "primary_cache_creation_tokens"),
-        "cost": getattr(metric, "total_cost", None),
+        "cost": total_cost,
         "total_cost_usd": total_cost,
-        "input_cost_usd": _metric_number(cm, "primary_input_cost_usd"),
-        "output_cost_usd": _metric_number(cm, "primary_output_cost_usd"),
-        "cached_cost_usd": _metric_number(cm, "primary_cached_cost_usd"),
-        "cache_write_cost_usd": _metric_number(cm, "primary_cache_write_cost_usd"),
+        "input_cost_usd": _metric_cost(cm, "primary_input_cost_usd") if has_exact_cost else None,
+        "output_cost_usd": _metric_cost(cm, "primary_output_cost_usd") if has_exact_cost else None,
+        "cached_cost_usd": _metric_cost(cm, "primary_cached_cost_usd") if has_exact_cost else None,
+        "cache_write_cost_usd": _metric_cost(cm, "primary_cache_write_cost_usd") if has_exact_cost else None,
         "duration": getattr(metric, "duration_ms", None),
         "context_window_size": _metric_number(cm, "primary_context_window_size"),
         "context_usage_percentage": _metric_number(cm, "primary_context_usage_percentage"),
     }
+    for metric_key, metadata_key in (
+        ("primary_requested_model", "requested_model"),
+        ("primary_resolved_model", "resolved_model"),
+    ):
+        identity = _metric_string(cm, metric_key)
+        if identity is not None:
+            result[metadata_key] = identity
     context_usage = public_context_usage_from_metrics(cm)
     if context_usage is not None:
         result["context_usage"] = context_usage
     reasoning = cm.get("primary_reasoning_effort")
     if reasoning is not None:
         result["reasoning_effort"] = reasoning
+    if has_exact_cost:
+        result["pricing_basis"] = pricing_basis
     return result
 
 
@@ -382,20 +453,23 @@ class TimelineBuilder:
         metrics: list[Any],
         attachments: list[Any] | None = None,
         conversation_metadata: dict[str, Any] | None = None,
-        runs_by_message_id: dict[str, ConversationRunData] | None = None,
+        runs: list[ConversationRunData] | None = None,
         memory_recall_viewer_user_id: str | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
         self._attachments = attachments or []
         self._conversation_metadata = conversation_metadata or {}
-        self._runs_by_message_id = runs_by_message_id or {}
+        self._runs_by_message_id = index_runs_by_message_id(runs or [])
+        # Root identity also covers retained retries and model-comparison siblings.
+        self._runs_by_root_call_id = {run.root_call_id: run for run in reversed(runs or []) if run.root_call_id}
         self._memory_recall_viewer_user_id = memory_recall_viewer_user_id
 
         # Lookup tables built during _prepare()
         self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
         self._metrics_by_call_id: dict[str, Any] = {}
         self._root_parts: list[ConversationPartData] = []
+        self._chat_configuration_user_seqs_by_event_id: dict[str, int] = {}
         self._children_by_parent: dict[str, list[ConversationPartData]] = {}
         self._response_parts_by_call_id: dict[str, ConversationPartData] = {}
         self._compare_group_root_counts: dict[str, int] = {}
@@ -487,6 +561,13 @@ class TimelineBuilder:
         for p in self._parts:
             if p.parent_call_id is None:
                 self._root_parts.append(p)
+                if p.part_type == "user":
+                    self._chat_configuration_user_seqs_by_event_id[chat_configuration_event_part_id(p.id, "model")] = (
+                        p.seq
+                    )
+                    self._chat_configuration_user_seqs_by_event_id[
+                        chat_configuration_event_part_id(p.id, "root_agent")
+                    ] = p.seq
             else:
                 self._children_by_parent.setdefault(p.parent_call_id, []).append(p)
             if (
@@ -678,12 +759,16 @@ class TimelineBuilder:
             else None
         )
         dm = ep.display_metadata
-        # ``display_metadata`` is stamped from the executable's
-        # ``label or name`` at event time, so ``display_name`` is the
-        # authoritative field here. The ``tool_name`` fallback covers
-        # persisted events that lack a ``display_name``.
-        display_label = dm.get("display_name") or ep.tool_name
         call_type = self._call_type(ep.part_type)
+        from framework.agents.display_name import resolve_tool_display_name
+
+        # Format missing/raw tool labels at read time; retain authored labels
+        # and persisted execution identity without rewriting conversation parts.
+        display_label = (
+            resolve_tool_display_name(name=ep.tool_name or "", decorator_label=dm.get("display_name"))
+            if call_type == "tool"
+            else dm.get("display_name") or ep.tool_name
+        )
         input_payload = ep.input_data if isinstance(ep.input_data, dict) else {}
         is_non_blocking = input_payload.get("blocking") is False
         execution_status = response_part.status if response_part is not None else ep.status
@@ -943,7 +1028,6 @@ class TimelineBuilder:
         """Split durable system events from regular conversation parts."""
         sc_events: list[dict[str, Any]] = []
         non_sc: list[ConversationPartData] = []
-        turn_user_seq = next((part.seq for part in turn_parts if part.part_type == "user"), None)
         for p in turn_parts:
             if p.part_type in SYSTEM_EVENT_PART_TYPES:
                 sc_extra = p.extra_metadata
@@ -958,12 +1042,14 @@ class TimelineBuilder:
                     "seq": p.seq,
                     "metadata": self._system_event_metadata(sc_extra),
                 }
-                if (
-                    turn_user_seq is not None
-                    and system_event_timeline_position(sc_extra) == SystemEventTimelinePosition.BEFORE_TURN_USER
-                ):
-                    event["_timeline_sort_seq"] = turn_user_seq
-                    event["_timeline_sort_priority"] = 0
+                if system_event_timeline_position(sc_extra) == SystemEventTimelinePosition.BEFORE_TURN_USER:
+                    # Selector notices can be saved before their user row, which
+                    # groups them with the preceding turn. Their durable ID owns
+                    # the anchor; adjacency does not identify the affected turn.
+                    user_seq = self._chat_configuration_user_seqs_by_event_id.get(p.id)
+                    if user_seq is not None:
+                        event["_timeline_sort_seq"] = user_seq
+                        event["_timeline_sort_priority"] = 0
                 sc_events.append(event)
             else:
                 non_sc.append(p)
@@ -1016,6 +1102,9 @@ class TimelineBuilder:
             "seq": user_part.seq,
             "metadata": {},
         }
+        retrieval_mode = user_extra.get("retrieval_mode")
+        if retrieval_mode in RETRIEVAL_MODES:
+            msg["metadata"]["retrieval_mode"] = retrieval_mode
         run = self._runs_by_message_id.get(user_part.id)
         if run is not None:
             guardrail_review = guardrail_review_from_run_metadata(run.metadata)
@@ -1164,6 +1253,12 @@ class TimelineBuilder:
             # showed via variant_index.
             asst_metadata["root_call_id"] = root_call_id
             compare_group_id = compare_variant_group(root_call_id)
+            identity_run = self._runs_by_root_call_id.get(root_call_id) or self._runs_by_root_call_id.get(
+                compare_group_id
+            )
+            agent_id = identity_run.metadata.get("agent_id") if identity_run is not None else None
+            if isinstance(agent_id, str) and agent_id:
+                asst_metadata["agent_id"] = agent_id
             if compare_group_id and (
                 split_compare_variant_root_call_id(root_call_id) is not None
                 or self._compare_group_root_counts.get(compare_group_id, 0) > 1
@@ -1507,10 +1602,10 @@ class TimelineBuilder:
             "call_id": ep.call_id,
             "parent_call_id": ep.parent_call_id,
             "root_call_id": ep.root_call_id or ep.call_id,
-            "content": terminal_part.error_info,
+            "content": _execution_error_content(terminal_part.error_info, terminal_part.output_data),
             "display_config": {
                 "icon": "error",
-                "title": ep.tool_name,
+                "title": display_label if call_type == "tool" else ep.tool_name,
                 "duration_ms": terminal_part.duration_ms,
             },
             "metadata": {

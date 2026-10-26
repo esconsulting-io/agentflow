@@ -10,7 +10,19 @@ The provenance and ingestion configuration used to build or refresh a knowledge 
 
 ## Knowledge base availability
 
-Tenant-wide administrator policy that determines whether a knowledge base may appear in agent catalogs or be used during agent execution. Availability does not create, remove, or rewrite an agent registration.
+Administrator policy that determines whether a knowledge base may appear in agent catalogs or be used during agent execution. Tenant policy is the baseline; an effective scoped decision may further narrow or restore availability for a canonical scope path. Availability does not create, remove, or rewrite an agent registration.
+
+## Scope path
+
+The ordered provider-resolved ancestry used for scoped policy evaluation. A runtime scope path is canonical and authenticated; clients may not substitute a different path. Providers define their own hierarchy, such as product -> HQ -> account, before passing normalized scope references to AgentFlow core.
+
+## Effective resource decision
+
+The winning add, remove, or override for one resource after applying the tenant baseline and each scope-path level in order. The decision retains its source, action, enabled state, and public binding metadata even when the winner removes the resource.
+
+## Runtime policy snapshot
+
+The immutable server-owned record of effective scoped configuration and resource decisions for one authenticated principal and canonical partition. Runtime session tokens carry snapshot identity and integrity claims, while middleware reloads the snapshot and treats it as the maximum authority for catalogs, direct execution, and data access.
 
 ## Agent knowledge base registration
 
@@ -44,6 +56,14 @@ The platform-owned `data_provenance` block that tells an agent how to treat file
 
 The ordered tools, skills, artifacts, prompt blocks, and guardrails preselected for a user-created agent. These are creation-time recommendations for a flexible agent, not assignments inherited from `MainAgent` and not a statement about whether the agent will be invoked directly or by another agent.
 
+## Agent Lab candidate
+
+A selectable agent or sub-agent configuration in an Agent Lab experiment. Candidate identity is the persisted slot ID (`candidate_id`); repeated selections of the same agent are distinct candidates.
+
+## Agent Lab lane
+
+The execution record for one candidate in one Agent Lab prompt. A lane owns the child conversation and observed/run state; it is not another agent.
+
 ## Execution protocol block
 
 The platform-owned `execution_protocol` block containing universal task-completion and validation rules. It is distinct from user-authored guidance.
@@ -51,3 +71,58 @@ The platform-owned `execution_protocol` block containing universal task-completi
 ## Instructions block
 
 Optional user-authored guidance stored as the `instructions` block in an agent's namespace. It is not seeded for new agents and remains in the library, unselected, when the composition is reset.
+
+## MCP server configuration
+
+Tenant-owned configuration that makes an MCP server available and declares its authentication method. An OAuth MCP server can be enabled without any administrator connecting an account. Static-header credentials belong to the tenant; no-auth servers have no credential.
+
+## MCP user connection
+
+One user's OAuth grant for one tenant-configured MCP server. Administrator privileges do not change its ownership: an administrator who connects is still an individual user, and the grant is never shared with the tenant.
+
+## MCP tool catalog
+
+Tenant-local, access-neutral metadata describing tools exposed by an approved MCP server. Catalog presence and agent assignment do not grant access to an OAuth MCP tool.
+
+## MCP user tool projection
+
+The exact MCP tools observed through one user's current OAuth grant. For OAuth MCP servers, this projection determines which catalog tools may enter that user's conversation and execute. Static-header and no-auth MCP tools remain tenant-visible, and non-MCP tools are unaffected by this projection.
+## AgentFlow installation
+
+One independently operated AgentFlow deployment, identified by an immutable
+`AGENTFLOW_INSTALLATION_ID`. Replicas share that identity; an environment clone does not.
+
+## Installation-control database
+
+The installation-global PostgreSQL authority for the provider catalog and AgentFlow execution
+spend. It is separate from database-per-tenant application state and must be backed up,
+restored, and cloned together with the installation identity it owns.
+
+## Budget funder
+
+The single budget subject whose balance admits and is charged for one paid provider attempt. A funder is resolved
+before provider I/O and is distinct from both the authenticated actor and the business attribution subject. Xplor
+accounts use their HQ pool by default; an account uses its own fund only when independent mode is explicitly set for
+that account.
+
+## User budget limit
+
+An additional monthly admission limit for the initiating human. Both the funder's available budget and the user's
+limit must admit the request. A user limit does not create another funder or duplicate a provider charge; historical
+user spend and outstanding attempts count toward it even when the user's calls have different attribution scopes.
+
+## Budget actor
+
+The authenticated human, machine, service, or administrator that initiated an operation. Actor identity comes from
+the verified principal and cannot be replaced by a scope or budget extension.
+
+## Budget attribution subject
+
+The business scope to which usage is reported. Attribution does not decide which balance is enforced: an Xplor
+account remains the attribution subject when its HQ pool is the funder.
+
+## Budget context
+
+The immutable snapshot that carries exactly one funder plus separate actor and attribution subjects through queued,
+child-agent, and provider-attempt work. Core treats provider-owned scope identifiers as opaque and enforces only the
+generic separation and identity invariants.

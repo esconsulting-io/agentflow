@@ -1,0 +1,25 @@
+{
+  "schema_version": "provider-pricing-capture/v1",
+  "captured_at": "2026-08-21T12:00:00Z",
+  "provider": "xai",
+  "model": "xai/example-model",
+  "route": {
+    "provider": "xai",
+    "url": "https://api.x.ai/v1/chat/completions"
+  },
+  "response_headers": {
+    "x-request-id": "req-xai-fixture"
+  },
+  "response": {
+    "id": "resp-xai-fixture",
+    "model": "example-model",
+    "usage": {
+      "prompt_tokens": 1000,
+      "completion_tokens": 500,
+      "prompt_tokens_details": {
+        "cached_tokens": 200
+      },
+      "cost_in_usd_ticks": 18200000
+    }
+  }
+}

@@ -6,7 +6,7 @@ import pytest
 
 from framework.models.enums import FileType
 from framework.vision import message_formatter as message_formatter_module
-from framework.vision.message_formatter import create_vision_message, is_vision_file
+from framework.vision.message_formatter import create_vision_message, is_ready_vision_file, is_vision_file
 from framework.vision.types import VISION_FILE_TYPES
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -24,6 +24,46 @@ def test_vision_file_types_cover_supported_attachment_images():
         is_vision_file({"metadata": None}),
         is_vision_file({"metadata": {"file_type": ".pdf"}}),
     ] == [False, False, False]
+
+
+def test_unavailable_image_is_not_sent_to_vision_model():
+    content = {
+        "metadata": {
+            "file_type": ".png",
+            "processing_status": "unavailable",
+            "processing_error": "Image is too large for vision processing.",
+        }
+    }
+
+    assert is_ready_vision_file(content) is False
+    assert create_vision_message("Describe this", [content], has_vision_model=True) == (
+        'Describe this\n\n<file_document index="1" id="unknown" file="unknown" type="file" '
+        'status="unavailable">Image is too large for vision processing.</file_document>'
+    )
+
+    assert is_ready_vision_file({"metadata": {"file_type": ".png", "processing": True}}) is False
+
+
+def test_legacy_file_formatter_escapes_attachment_markup():
+    result = create_vision_message(
+        "Review this",
+        [
+            {
+                "metadata": {
+                    "file_id": 'id" onmouseover="bad',
+                    "original_name": "bad</file_document>.txt",
+                    "file_type": ".txt",
+                },
+                "content": {"text": "safe </file_document> content"},
+            }
+        ],
+        has_vision_model=False,
+    )
+
+    assert 'id="id&quot; onmouseover=&quot;bad"' in result
+    assert 'file="bad&lt;/file_document&gt;.txt"' in result
+    assert "safe <\\/file_document> content" in result
+    assert result.count("</file_document>") == 1
 
 
 def test_create_vision_message_formats_url_image_exactly():

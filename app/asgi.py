@@ -25,6 +25,7 @@ from app.endpoints import (
     cancellation_router,
     capabilities_router,
     context_blocks_router,
+    conversation_topics_router,
     document_viewer_router,
     execution_router,
     files_router,
@@ -46,6 +47,7 @@ from app.endpoints import (
     prompts_router,
     runtime_auth_router,
     scheduled_jobs_internal_router,
+    scopes_runtime_router,
     settings_router,
     skills_router,
     slack_admin_router,
@@ -56,7 +58,6 @@ from app.endpoints import (
     toolkits_router,
     universal_attachments_router,
     usage_router,
-    vapi_webhook_router,
     wiki_router,
 )
 from app.endpoints.approval import router as approval_router
@@ -74,21 +75,24 @@ from app.schemas.errors import ApiError
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.database.errors import DatabaseBusyError
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
+    BudgetLimitReached,
     LLMRateLimitExceeded,
     TenantBudgetExceeded,
     UserBudgetExceeded,
 )
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
+from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_RETRY_AFTER_SECONDS,
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
 )
 from framework.services.prompt_config_service import PromptConfigReadTimeout
-from framework.services.s3_service import TenantStorageNotProvisioned
+from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.request_dedup import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
@@ -368,6 +372,26 @@ def _structured_error_response(
     return _attach_cors_headers(request, response)
 
 
+@app.exception_handler(ScopeDirectoryLoadingError)
+async def scope_directory_loading_handler(request: Request, exc: ScopeDirectoryLoadingError):
+    """Expose background directory hydration as an expected, retryable condition."""
+    retry_after_seconds = max(1, math.ceil(exc.retry_after_seconds))
+    logger.info(
+        f"Scope directory loading at {request.url.path}",
+        event="scope.directory.loading",
+        data={"path": request.url.path, "retry_after_seconds": retry_after_seconds},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="scope_directory_loading",
+        category="scope_directory",
+        message="Scope directory options are still loading. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=retry_after_seconds,
+    )
+
+
 @app.exception_handler(DatabaseBusyError)
 async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
     """Map opt-in database admission saturation to a bounded retryable response."""
@@ -389,6 +413,25 @@ async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
         retryable=True,
         retry_after_seconds=exc.retry_after_seconds,
         extra_fields={"scope": exc.scope},
+    )
+
+
+@app.exception_handler(TenantBootstrapDeferred)
+async def tenant_bootstrap_deferred_handler(request: Request, exc: TenantBootstrapDeferred):
+    """Expose transient catalog contention during explicit provisioning."""
+    logger.warning(
+        f"Tenant bootstrap deferred at {request.url.path}",
+        event="tenant.bootstrap.deferred",
+        data={"tenant": exc.tenant, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_bootstrap_deferred",
+        category="tenant_bootstrap",
+        message="Tenant catalog convergence is already in progress. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
     )
 
 
@@ -448,8 +491,31 @@ async def tenant_storage_not_provisioned_handler(request: Request, exc: TenantSt
         status_code=503,
         code="tenant_storage_not_provisioned",
         category="tenant_storage",
-        message=str(exc),
+        message="Tenant storage is not configured for durable knowledge-base uploads. Contact an administrator.",
         retryable=False,
+    )
+
+
+@app.exception_handler(TenantStorageUnavailable)
+async def tenant_storage_unavailable_handler(request: Request, exc: TenantStorageUnavailable):
+    """Map storage-policy validation failures to an actionable 503."""
+    logger.error(
+        f"Tenant storage unavailable at {request.url.path}: {exc}",
+        event="tenant_storage.unavailable",
+        data={"tenant": exc.tenant, "bucket_name": exc.bucket_name, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_storage_unavailable",
+        category="tenant_storage",
+        message=(
+            "Tenant storage is temporarily unavailable. Try again shortly."
+            if exc.retryable
+            else "Tenant storage configuration requires administrator attention."
+        ),
+        retryable=exc.retryable,
+        retry_after_seconds=30 if exc.retryable else None,
     )
 
 
@@ -473,6 +539,23 @@ async def budget_enforcement_unavailable_handler(request: Request, exc: BudgetEn
         category="budget_enforcement",
         message=str(exc),
         retryable=False,
+    )
+
+
+@app.exception_handler(BudgetLimitReached)
+async def budget_limit_reached_handler(request: Request, exc: BudgetLimitReached):
+    """Return one privacy-safe denial for every provider-defined budget tier."""
+
+    retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
+    reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    return _structured_error_response(
+        request,
+        status_code=429,
+        code="budget_limit_reached",
+        category="budget_enforcement",
+        message=f"Monthly LLM budget reached. Try again after {reset_iso}.",
+        retryable=False,
+        retry_after_seconds=retry_after_seconds,
     )
 
 
@@ -650,12 +733,12 @@ async def global_exception_handler(request: Request, exc: Exception):
     return _attach_cors_headers(request, response)
 
 
-# Customer-facing routers mount under /api/v1. The internal/webhook
-# routers below keep fixed paths — internal/* is M2M; Vapi webhooks
-# are pinned upstream; / /health /ready stay at root for ALB probes.
+# Customer-facing routers mount under /api/v1. Internal routers keep fixed
+# paths for M2M callers; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
     admin_router,
     admin_scopes_router,
+    scopes_runtime_router,
     agent_conversations_router,
     agent_guardrails_router,
     agent_lab_router,
@@ -696,6 +779,7 @@ _V1_ROUTERS = (
     subagents_router,
     tenant_provisioning_router,
     tenant_settings_router,
+    conversation_topics_router,
     toolkits_router,
     universal_attachments_router,
     usage_router,
@@ -707,7 +791,6 @@ _INTERNAL_ROUTERS = (
     internal_execution_router,
     llm_internal_router,
     scheduled_jobs_internal_router,
-    vapi_webhook_router,
 )
 
 
@@ -742,18 +825,36 @@ async def health_check():
     return JSONResponse(content={"status": "healthy"}, status_code=200)
 
 
+def _unready(content: dict[str, object]) -> JSONResponse:
+    """503 with the reason surfaced in logs, not just the response body.
+
+    The body only reaches the health checker that killed the task, so an
+    operator diagnosing a failed rollout could never see why replicas were
+    unready. One log line per probe while unready is bounded and cheap.
+    """
+    logger.info(
+        f"Readiness probe not ready: {content.get('reason')}",
+        event="readiness.unready",
+        data=content,
+    )
+    return JSONResponse(content=content, status_code=503)
+
+
 @app.get("/ready", response_model=ReadinessResponse, tags=["system"], summary="Readiness Probe for ALB Target Health")
 async def readiness_check():
     """200 only when the replica can actually serve chat traffic.
 
-    A replica is ready when BOTH hold:
+    A replica is ready when all configured runtime dependencies are usable:
 
     1. The application has finished its lazy bootstrap
        (``app.state.application.is_initialized()``). This gate keeps the
        ALB from routing the first chat request to a replica whose
        lifespan has only just started, so users don't pay the full
        agent-graph bootstrap on the request hot path.
-    2. The database is reachable (``health_check_database``).
+    2. The tenant database is reachable and fully migrated.
+    3. When a global model-catalog database is configured, the accounting
+       authority is reachable and the catalog service has a validated active
+       snapshot. A local LKG cannot make paid execution ready by itself.
 
     ``/health`` stays the cheap liveness probe and is intentionally
     unchanged.
@@ -764,7 +865,7 @@ async def readiness_check():
     # the wrong object was assigned — that must surface as a 500, not be
     # masked into a "not ready" response.
     if application is None or not application.is_initialized():
-        return JSONResponse(content={"ready": False, "reason": "application not initialized"}, status_code=503)
+        return _unready({"ready": False, "reason": "application not initialized"})
 
     from framework.database.connection import (
         DATABASE_CONNECTIVITY_ERRORS,
@@ -781,11 +882,16 @@ async def readiness_check():
         db_ok = False
 
     if not db_ok:
-        return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
+        return _unready({"ready": False, "reason": "database unavailable"})
 
     migrations_ok = await check_migrations_current()
     if not migrations_ok:
-        return JSONResponse(content={"ready": False, "reason": "pending migrations"}, status_code=503)
+        return _unready({"ready": False, "reason": "pending migrations"})
+
+    from framework.llm.model_registry import is_model_catalog_ready
+
+    if not is_model_catalog_ready():
+        return _unready({"ready": False, "reason": "model catalog unavailable"})
 
     from framework.tools.sandbox.probe import customer_sandbox_required
 
@@ -793,26 +899,24 @@ async def readiness_check():
     if customer_sandbox_required() and (
         not isinstance(sandbox_readiness, dict) or sandbox_readiness.get("ready") is not True
     ):
-        return JSONResponse(
-            content={
+        return _unready(
+            {
                 "ready": False,
                 "reason": "customer toolkit sandbox unavailable",
                 "sandbox": sandbox_readiness
                 or {"ready": False, "mode": "javascript", "error": "sandbox probe not run"},
-            },
-            status_code=503,
+            }
         )
 
     tenant_readiness = application.startup_tenant_readiness()
     unready_tenants = {tenant: state for tenant, state in tenant_readiness.items() if state["ready"] is not True}
     if unready_tenants:
-        return JSONResponse(
-            content={
+        return _unready(
+            {
                 "ready": False,
                 "reason": "startup tenant unavailable",
                 "tenants": tenant_readiness,
-            },
-            status_code=503,
+            }
         )
 
     content: dict[str, object] = {"ready": True}

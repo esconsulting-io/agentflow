@@ -9,18 +9,21 @@ import asyncio
 from collections.abc import Coroutine
 from typing import Any, TypeVar
 
-from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Response, status
+from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Request, Response, status
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
+    parse_kb_metadata_field,
     parse_multi_vector_fields,
     parse_url_patterns,
     resolve_overlap_percentage,
     validate_kb_animation_type_request,
     validate_kb_config,
+    validate_kb_embedding_model,
     validate_kb_icon_request,
     validate_website_crawl_config,
 )
@@ -112,7 +115,11 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 
     async def _remove_failed_provisional_kb(error: Exception) -> None:
         try:
-            await delete_kb_resources_by_identity(kb_id=kb.id, kb_name=kb.name)
+            await delete_kb_resources_by_identity(
+                kb_id=kb.id,
+                kb_name=kb.name,
+                include_legacy_uploads=False,
+            )
         except Exception as cleanup_error:  # noqa: BLE001 — keep the failed row hidden if cleanup breaks
             logger.error(
                 "Could not clean up failed background URL knowledge base",
@@ -197,6 +204,7 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
     response_model_exclude_none=True,
 )
 async def create_kb_from_url(
+    request: Request,
     background_tasks: BackgroundTasks,
     response: Response,
     # Basic configuration
@@ -215,6 +223,7 @@ async def create_kb_from_url(
     overlap_percentage: float = Form(0.125),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form("html"),
+    embedding_model: str | None = Form(None),
     # Vector DB configuration
     vector_db_type: str = Form("pgvector"),
     # Website crawling configuration
@@ -256,6 +265,12 @@ async def create_kb_from_url(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
+    selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
+    if selected_scope_path is not None and not operations_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scoped knowledge-base creation requires durable creation operations.",
+        )
 
     # Validate URL format
     if not website_url or not website_url.strip():
@@ -279,7 +294,7 @@ async def create_kb_from_url(
     validate_kb_icon_request(icon)
     validate_kb_animation_type_request(animation_type)
     tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
-    kb_meta = parse_json_field(kb_metadata, "kb_metadata")
+    kb_meta = parse_kb_metadata_field(kb_metadata)
     parsed_enrichment_schema = (
         parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
     )
@@ -294,7 +309,9 @@ async def create_kb_from_url(
         overlap_percentage=overlap_percentage,
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
+        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
     )
+    await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
     from framework.knowledge.creation import (
         CreationConflictError,
@@ -317,6 +334,7 @@ async def create_kb_from_url(
             "chunk_size": chunk_size,
             "overlap_percentage": overlap_percentage,
             "chunking_strategy": chunking_strategy,
+            "embedding_model": embedding_model,
             "vector_db_type": vector_db_type,
             "kb_meta": kb_meta,
             "chunk_context_model": chunk_context_model,
@@ -358,7 +376,15 @@ async def create_kb_from_url(
                         },
                     )
                 ],
-                runtime_context={"tenant_id": current_user.tenant_name},
+                runtime_context={
+                    "tenant_id": current_user.tenant_name,
+                    "knowledge_base_binding": knowledge_base_binding_target(selected_scope_path),
+                    "budget_context": (
+                        current_user.runtime_budget_context.model_dump(mode="json", by_alias=True, exclude_none=True)
+                        if current_user.runtime_budget_context is not None
+                        else None
+                    ),
+                },
             )
         except CreationConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -385,6 +411,7 @@ async def create_kb_from_url(
         chunk_size=chunk_size,
         overlap_percentage=overlap_percentage,
         chunking_strategy=chunking_strategy,
+        embedding_model=embedding_model,
         vector_db_type=vector_db_type,
         kb_meta=kb_meta,
         # Enrichment
@@ -398,6 +425,7 @@ async def create_kb_from_url(
         is_public=True,
         created_by_user_id=current_user.user_id,
         tenant=current_user.tenant_name,
+        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
         # Source-specific knobs live under source_config[<source_type>].
         source_config={
             "website": {

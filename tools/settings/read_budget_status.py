@@ -1,0 +1,76 @@
+"""Context-bound read-only budget status for runtime agents."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import SQLAlchemyError
+
+from framework import ToolRuntimeContext, tool
+from framework.budget.status import load_context_budget_status_in_session
+from framework.context.tool_context import get_auth_principal
+from framework.database.connection import get_database
+from framework.exceptions import ToolError
+from framework.execution.runtime_sessions import (
+    RuntimeSessionReplayError,
+    revalidate_runtime_principal_in_session,
+)
+
+_TOOL_NAME = "read_budget_status"
+
+
+class ReadBudgetStatusResult(BaseModel):
+    """Privacy-bounded status for the budget attached to this execution."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    state: Literal["allowed", "near_exhaustion", "denied"]
+    category: Literal["monthly_llm_budget"] = "monthly_llm_budget"
+    period_start: str
+
+
+@tool(
+    name=_TOOL_NAME,
+    label="Read Budget Status",
+    description=(
+        "Read the coarse monthly LLM budget state bound to this authenticated runtime context. Returns only allowed, "
+        "near_exhaustion, or denied and the period; it cannot select another account, reveal financial amounts, or "
+        "change policy."
+    ),
+    tags=["budget", "cost", "status", "read"],
+    group="Settings",
+    icon="currency_dollar",
+    auth="user",
+    evictable=True,
+    cache="never",
+)
+async def read_budget_status(*, runtime: ToolRuntimeContext) -> ReadBudgetStatusResult:
+    """Read coarse hard-stop state for the current trusted budget context."""
+
+    principal = get_auth_principal()
+    if principal is None or runtime.budget_context is None:
+        raise ToolError("Budget status requires an authenticated runtime context.", tool_name=_TOOL_NAME)
+    if principal.runtime_budget_context != runtime.budget_context:
+        raise ToolError("Budget status context is stale or invalid.", tool_name=_TOOL_NAME)
+
+    try:
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            await revalidate_runtime_principal_in_session(session, principal=principal)
+            status = await load_context_budget_status_in_session(
+                session,
+                budget_context=runtime.budget_context,
+            )
+    except RuntimeSessionReplayError as exc:
+        raise ToolError("Budget status context is stale or invalid.", tool_name=_TOOL_NAME) from exc
+    except (SQLAlchemyError, TypeError, ValueError, RuntimeError) as exc:
+        raise ToolError("Budget status is temporarily unavailable.", tool_name=_TOOL_NAME) from exc
+
+    return ReadBudgetStatusResult(
+        state=status.state,
+        period_start=status.period_start,
+    )
+
+
+__all__ = ["ReadBudgetStatusResult", "read_budget_status"]

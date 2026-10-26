@@ -1,0 +1,84 @@
+from decimal import Decimal
+
+from pydantic import ValidationError
+import pytest
+
+from framework.budget.policy import (
+    MAX_BUDGET_COUNTER_RULES,
+    BudgetCounterRule,
+    BudgetPolicyDocument,
+    exact_usd,
+    registered_counter_rule_types,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def test_money_contract_rounds_caps_up_to_database_precision() -> None:
+    assert exact_usd("0.000000001") == Decimal("0.00000001")
+    assert exact_usd("1.234567891") == Decimal("1.23456790")
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        exact_usd("NaN")
+
+
+def test_policy_document_normalizes_rules_and_rejects_semantic_duplicates() -> None:
+    rule = {
+        "counter_kind": "provider",
+        "selector": {"provider": "openai"},
+        "monthly_cap_usd": "20",
+    }
+    policy = BudgetPolicyDocument(monthly_cap_usd="100", counter_rules={"provider-openai": rule})
+    assert policy.counter_rules["provider-openai"].monthly_cap_usd == Decimal("20.00000000")
+
+    with pytest.raises(ValidationError, match="duplicate semantic"):
+        BudgetPolicyDocument(
+            monthly_cap_usd="100",
+            counter_rules={"one": rule, "two": rule},
+        )
+
+
+def test_enabled_user_guardrail_requires_an_explicit_portable_default() -> None:
+    with pytest.raises(ValidationError, match="require user_monthly_cap_usd"):
+        BudgetPolicyDocument(monthly_cap_usd="100", user_budget_enabled=True)
+
+    policy = BudgetPolicyDocument(
+        monthly_cap_usd="100",
+        user_budget_enabled=True,
+        user_monthly_cap_usd="7.5",
+    )
+    assert policy.user_monthly_cap_usd == Decimal("7.50000000")
+
+
+def test_policy_rules_accept_only_registered_selector_shapes() -> None:
+    with pytest.raises(ValidationError, match="require selector"):
+        BudgetCounterRule(
+            counter_kind="model_family",
+            selector={"served_model": "premium"},
+            monthly_cap_usd="20",
+        )
+    with pytest.raises(ValidationError, match="normalized"):
+        BudgetCounterRule(
+            counter_kind="team",
+            selector={"team_id": " team-a"},
+            monthly_cap_usd="20",
+        )
+
+
+def test_policy_rule_map_is_bounded() -> None:
+    rules = {
+        f"team-{index}": {
+            "counter_kind": "team",
+            "selector": {"team_id": f"team-{index}"},
+            "monthly_cap_usd": "1",
+        }
+        for index in range(MAX_BUDGET_COUNTER_RULES + 1)
+    }
+    with pytest.raises(ValidationError, match="at most 128"):
+        BudgetPolicyDocument(monthly_cap_usd="100", counter_rules=rules)
+
+
+def test_registered_rule_vocabulary_is_bounded_and_server_advertised() -> None:
+    advertised = registered_counter_rule_types()
+    kinds = {entry["counter_kind"] for entry in advertised}
+    assert {"team", "model_family", "provider", "operation"} <= kinds
+    assert "served_model" not in kinds

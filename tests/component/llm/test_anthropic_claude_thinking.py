@@ -1,26 +1,24 @@
-"""Native thinking for direct Anthropic Claude 3.7+/4.x models.
+"""Native thinking for direct Anthropic Claude models.
 
-The model registry declares ``supported_reasoning_efforts`` for every
-thinking-capable ``anthropic/`` Claude spec, so ``create_chat_completion``
-sends ``reasoning_effort`` and LiteLLM translates it into Anthropic's native
-``thinking`` parameter. Two mechanisms exist:
+The model registry declares ``reasoning`` for every
+thinking-capable ``anthropic/`` Claude spec. Two mechanisms exist:
 
 - ``thinking_mechanism="budget"`` (Claude 4.0–4.5): LiteLLM maps the effort
   to ``{"type": "enabled", "budget_tokens": N}``; the service must fit the
-  budget under ``max_tokens`` (saturating clamp) and drop the sampling
+  budget under ``max_tokens`` and reject an unfit request, then drop the sampling
   params LiteLLM forwards verbatim.
-- ``thinking_mechanism="adaptive"`` (Claude 4.6+): LiteLLM maps every effort
-  to ``{"type": "adaptive"}`` plus ``output_config {"effort": ...}`` with no
+- ``thinking_mechanism="adaptive"`` (Claude 4.6+): the service sends native
+  ``{"type": "adaptive"}`` plus ``output_config {"effort": ...}`` with no
   ``budget_tokens``, so the clamp never engages; the service still drops the
-  sampling params. ``"xhigh"`` is accepted by LiteLLM's request-build gate
-  only on Opus 4.7+.
+  sampling params. The registry validates supported efforts independently
+  of LiteLLM's model-name recognition.
 
-Claude Opus 4.7+ additionally removed sampling parameters from the API
-(LiteLLM model map: ``supports_sampling_params=false``), so temperature and
-top_p are omitted for those specs even when thinking is off.
+Claude Opus 4.7+ additionally removed the configurable sampling parameters
+from the API, so the registry declares an empty supported-parameter set and
+the service omits them even when thinking is off.
 
-Only ``litellm.acompletion`` is mocked; param assembly, the registry mapping,
-and the effort -> thinking translation are exercised for real.
+Provider and accounting collaborators are doubled. Native request checks also
+exercise the pinned SDK's registration, validation and request encoder.
 """
 
 from __future__ import annotations
@@ -29,7 +27,9 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import litellm
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+from litellm.utils import get_optional_params
 import pytest
 
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
@@ -48,21 +48,43 @@ ANTHROPIC_THINKING_MODELS = [
     "anthropic/claude-haiku-4-5-20251001",
 ]
 
+ANTHROPIC_CURRENT_ADAPTIVE_MODELS = [
+    "anthropic/claude-fable-5-1",
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-haiku-5-5",
+]
+
 ANTHROPIC_ADAPTIVE_MODELS = [
     "anthropic/claude-opus-4-6",
     "anthropic/claude-sonnet-4-6",
     "anthropic/claude-opus-4-7",
     "anthropic/claude-opus-4-8",
+    "anthropic/claude-sonnet-5",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-fable-5",
+    "anthropic/claude-mythos-5",
+    *ANTHROPIC_CURRENT_ADAPTIVE_MODELS,
 ]
 
 # Opus 4.7+ accepts effort="xhigh" and rejects sampling params API-wide.
 ANTHROPIC_ADAPTIVE_XHIGH_MODELS = [
     "anthropic/claude-opus-4-7",
     "anthropic/claude-opus-4-8",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-fable-5",
+    "anthropic/claude-mythos-5",
+    *ANTHROPIC_CURRENT_ADAPTIVE_MODELS,
 ]
 ANTHROPIC_NO_SAMPLING_MODELS = [
     *ANTHROPIC_ADAPTIVE_XHIGH_MODELS,
+    "anthropic/claude-sonnet-5",
     "openrouter/anthropic/claude-opus-4.8",
+]
+ANTHROPIC_OPTIONAL_THINKING_NO_SAMPLING_MODELS = [
+    "anthropic/claude-opus-4-7",
+    "anthropic/claude-opus-4-8",
+    "anthropic/claude-haiku-5-5",
 ]
 ANTHROPIC_ADAPTIVE_4_6_MODELS = [
     "anthropic/claude-opus-4-6",
@@ -71,8 +93,15 @@ ANTHROPIC_ADAPTIVE_4_6_MODELS = [
 
 
 @pytest.fixture()
-def service():
+def service(monkeypatch):
     """Create a LiteLLMService with litellm global config writes suppressed."""
+    costs = dict(litellm.model_cost)
+    for model in ANTHROPIC_ADAPTIVE_MODELS:
+        for key in (model, model.split("/", 1)[1]):
+            if key in costs:
+                costs[key] = dict(costs[key])
+    monkeypatch.setattr(litellm, "model_cost", costs)
+    monkeypatch.setattr(litellm, "anthropic_models", set(litellm.anthropic_models))
     with patch("framework.llm.litellm_service.litellm"):
         from framework.llm.litellm_service import LiteLLMService
 
@@ -106,6 +135,7 @@ async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict
         patch("framework.observability.metrics.MetricsClient.get"),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        mock_litellm.register_model.side_effect = litellm.register_model
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
@@ -113,6 +143,42 @@ async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict
             **kwargs,
         )
         return mock_litellm.acompletion.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model,effort",
+    [
+        ("anthropic/claude-sonnet-5", "low"),
+        ("anthropic/claude-mythos-5", "xhigh"),
+        ("anthropic/claude-sonnet-4-6", "none"),
+    ],
+)
+async def test_native_adaptive_controls_reach_pinned_sdk_request_without_repricing(service, model, effort):
+    bare_model = model.split("/", 1)[1]
+    before_prices = {key: value for key, value in litellm.model_cost.get(model, {}).items() if "cost" in key}
+    params = await _complete_and_capture_params(
+        service, model=model, reasoning_effort=effort, max_tokens=8192, temperature=0.7
+    )
+    optional = get_optional_params(
+        model=bare_model,
+        custom_llm_provider="anthropic",
+        max_tokens=params["max_tokens"],
+        thinking=params["thinking"],
+        **({"output_config": params["output_config"]} if "output_config" in params else {}),
+    )
+    body = AnthropicConfig().transform_request(
+        model=bare_model,
+        messages=params["messages"],
+        optional_params=optional,
+        litellm_params={},
+        headers={},
+    )
+    assert body["thinking"] == {"type": "disabled" if effort == "none" else "adaptive"}
+    if effort != "none":
+        assert body["output_config"] == {"effort": effort}
+    assert body["max_tokens"] == 8192
+    assert {key: value for key, value in litellm.model_cost.get(model, {}).items() if "cost" in key} == before_prices
 
 
 @pytest.mark.asyncio
@@ -151,12 +217,6 @@ async def test_none_effort_disables_thinking_and_keeps_temperature(service, mode
 @pytest.mark.parametrize("model", ANTHROPIC_ADAPTIVE_MODELS)
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "max"])
 async def test_adaptive_effort_sent_and_sampling_params_dropped(service, model, effort):
-    # LiteLLM maps every effort on the 4.6+ generation to adaptive thinking:
-    # {"type": "adaptive"} with no budget_tokens (output_config carries the
-    # effort level at request-build time).
-    adaptive = AnthropicConfig._map_reasoning_effort(reasoning_effort=effort, model=model)
-    assert adaptive == {"type": "adaptive"}
-
     params = await _complete_and_capture_params(
         service,
         model=model,
@@ -165,7 +225,8 @@ async def test_adaptive_effort_sent_and_sampling_params_dropped(service, model, 
         max_tokens=8192,
         reasoning_effort=effort,
     )
-    assert params["reasoning_effort"] == effort
+    assert params["thinking"] == {"type": "adaptive"}
+    assert params["output_config"]["effort"] == effort
     # Anthropic rejects sampling overrides alongside thinking.
     assert "temperature" not in params
     assert "top_p" not in params
@@ -174,10 +235,6 @@ async def test_adaptive_effort_sent_and_sampling_params_dropped(service, model, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ANTHROPIC_ADAPTIVE_XHIGH_MODELS)
 async def test_adaptive_xhigh_sent_on_opus_4_7_plus(service, model):
-    # LiteLLM's request-build gate accepts output_config effort="xhigh" on
-    # Opus 4.7+ only.
-    assert AnthropicConfig._validate_effort_for_model(model, "xhigh") is None
-
     params = await _complete_and_capture_params(
         service,
         model=model,
@@ -186,7 +243,8 @@ async def test_adaptive_xhigh_sent_on_opus_4_7_plus(service, model):
         max_tokens=8192,
         reasoning_effort="xhigh",
     )
-    assert params["reasoning_effort"] == "xhigh"
+    assert params["thinking"] == {"type": "adaptive"}
+    assert params["output_config"]["effort"] == "xhigh"
     assert "temperature" not in params
     assert "top_p" not in params
 
@@ -222,18 +280,18 @@ async def test_adaptive_none_effort_disables_thinking_and_keeps_temperature(serv
         temperature=0.7,
         reasoning_effort="none",
     )
-    assert params["reasoning_effort"] == "none"
+    assert params["thinking"] == {"type": "disabled"}
     assert params["temperature"] == 0.7
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ANTHROPIC_ADAPTIVE_XHIGH_MODELS)
+@pytest.mark.parametrize("model", ANTHROPIC_OPTIONAL_THINKING_NO_SAMPLING_MODELS)
 async def test_opus_4_7_plus_never_sends_sampling_params(service, model):
     # Opus 4.7+ removed sampling parameters from the API entirely — even with
     # thinking off ("none"), temperature/top_p must be omitted.
     spec = get_model_spec(model)
     assert spec is not None
-    assert spec.supports_sampling_params is False
+    assert spec.supported_sampling_params == frozenset()
 
     params = await _complete_and_capture_params(
         service,
@@ -242,7 +300,7 @@ async def test_opus_4_7_plus_never_sends_sampling_params(service, model):
         top_p=0.9,
         reasoning_effort="none",
     )
-    assert params["reasoning_effort"] == "none"
+    assert params["thinking"] == {"type": "disabled"}
     assert "temperature" not in params
     assert "top_p" not in params
 
@@ -261,7 +319,8 @@ async def test_adaptive_efforts_never_budget_clamp(service, model):
             max_tokens=100,
             reasoning_effort="max",
         )
-        assert params["reasoning_effort"] == "max"
+        assert params["thinking"] == {"type": "adaptive"}
+        assert params["output_config"]["effort"] == "max"
         assert params["max_tokens"] == 100
         assert "temperature" not in params
         assert not any(
@@ -273,7 +332,7 @@ async def test_adaptive_efforts_never_budget_clamp(service, model):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS)
 async def test_unsupported_effort_raises_value_error(service, model):
-    with pytest.raises(ValueError, match="not supported by model"):
+    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
@@ -307,51 +366,29 @@ async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("effort", ["xhigh", "max"])
-async def test_unfit_effort_clamps_to_largest_fitting_budget(service, effort):
-    # budget_tokens must be strictly < max_tokens; the xhigh (8192) and max
-    # (16384) budgets do not fit an 8192-token response cap. Saturating
-    # clamp: degrade to "high" (4096), the largest declared effort whose
-    # budget fits, keep thinking on, and drop the sampling params.
-    with patch("framework.llm.litellm_service.logger") as mock_logger:
-        params = await _complete_and_capture_params(
+async def test_unfit_effort_is_rejected_instead_of_clamped(service, effort):
+    # The resolver preserves the caller's effort; the provider adapter rejects
+    # an Anthropic budget that cannot fit under max_tokens.
+    with pytest.raises(ValueError, match="must exceed reasoning budget"):
+        await _complete_and_capture_params(
             service,
             model="anthropic/claude-sonnet-4-5-20250929",
             temperature=0.7,
             max_tokens=8192,
             reasoning_effort=effort,
         )
-    assert params["reasoning_effort"] == "high"
-    assert "temperature" not in params
-    assert params["max_tokens"] == 8192
-    warning = next(
-        call.args[0] for call in mock_logger.warning.call_args_list if "Clamping reasoning_effort" in call.args[0]
-    )
-    assert f"'{effort}'" in warning
-    assert "'high'" in warning
-    assert "budget_tokens=4096" in warning
 
 
 @pytest.mark.asyncio
-async def test_small_max_tokens_skips_thinking_with_warning(service):
-    with patch("framework.llm.litellm_service.logger") as mock_logger:
-        params = await _complete_and_capture_params(
+async def test_small_max_tokens_rejects_reasoning_instead_of_skipping(service):
+    with pytest.raises(ValueError, match="must exceed reasoning budget"):
+        await _complete_and_capture_params(
             service,
             model="anthropic/claude-opus-4-5-20251101",
             temperature=0.7,
             max_tokens=100,
             reasoning_effort="low",
         )
-    # budget_tokens must be < max_tokens; a 100-token cap cannot fit even
-    # the smallest declared budget ("low" = 1024), so the request runs
-    # without thinking, keeps its sampling params, and warns.
-    assert "reasoning_effort" not in params
-    assert params["temperature"] == 0.7
-    assert params["max_tokens"] == 100
-    warning = next(
-        call.args[0] for call in mock_logger.warning.call_args_list if "Skipping reasoning_effort" in call.args[0]
-    )
-    assert "'low'" in warning
-    assert "max_tokens=100" in warning
 
 
 @pytest.mark.asyncio
@@ -371,10 +408,7 @@ async def test_default_effort_small_cap_runs_without_thinking(service):
 
 
 @pytest.mark.asyncio
-async def test_default_chat_reasoning_effort_enables_thinking(service):
-    from config.settings import DEFAULT_CHAT_REASONING_EFFORT
-
-    assert DEFAULT_CHAT_REASONING_EFFORT == "low"
+async def test_omitted_reasoning_effort_stays_omitted(service):
     params = await _complete_and_capture_params(
         service,
         model="anthropic/claude-sonnet-4-5-20250929",
@@ -382,8 +416,8 @@ async def test_default_chat_reasoning_effort_enables_thinking(service):
         max_tokens=8192,
         reasoning_effort=None,
     )
-    assert params["reasoning_effort"] == DEFAULT_CHAT_REASONING_EFFORT
-    assert "temperature" not in params
+    assert "reasoning_effort" not in params
+    assert params["temperature"] == 0.7
 
 
 BEDROCK_THINKING_MODELS = [
@@ -409,7 +443,7 @@ def test_anthropic_family_thinking_spec_coverage():
         for spec in [get_model_spec(model_id)]
         if spec is not None
         and spec.provider in ("anthropic", "bedrock")
-        and spec.supported_reasoning_efforts is not None
+        and spec.reasoning.state in {"supported", "mandatory"}
     ]
     assert sorted(declaring) == sorted(ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS + BEDROCK_THINKING_MODELS)
 
@@ -434,21 +468,21 @@ def test_thinking_mechanism_matches_declared_efforts():
         for spec in [get_model_spec(model_id)]
         if spec is not None
         and spec.provider in ("anthropic", "bedrock")
-        and spec.supported_reasoning_efforts is not None
+        and spec.reasoning.state in {"supported", "mandatory"}
         and spec.thinking_mechanism is None
     ]
     assert mechanism_less_declaring == []
 
 
-def test_sampling_params_removed_only_on_opus_4_7_plus():
-    """Locks supports_sampling_params=False to exactly the routed models whose
-    API rejects temperature/top_p outright (LiteLLM model map:
-    supports_sampling_params=false)."""
+def test_anthropic_sampling_capabilities_match_reviewed_models():
+    """Locks the empty sampling capability set for Anthropic routes."""
     no_sampling = [
         model_id
         for model_id in get_supported_model_ids()
         for spec in [get_model_spec(model_id)]
-        if spec is not None and not spec.supports_sampling_params
+        if spec is not None
+        and (spec.provider == "anthropic" or model_id.startswith("openrouter/anthropic/"))
+        and not spec.supported_sampling_params
     ]
     assert sorted(no_sampling) == sorted(ANTHROPIC_NO_SAMPLING_MODELS)
 
@@ -464,9 +498,9 @@ def test_every_supported_effort_budget_fits_under_spec_max_tokens(model):
     spec = get_model_spec(model)
     assert spec is not None
     assert spec.max_tokens is not None
-    assert spec.supported_reasoning_efforts
+    assert spec.reasoning.supported_efforts
 
-    for effort in spec.supported_reasoning_efforts:
+    for effort in spec.reasoning.supported_efforts:
         thinking = AnthropicConfig._map_reasoning_effort(
             reasoning_effort=effort,
             model=model,
@@ -479,24 +513,23 @@ def test_every_supported_effort_budget_fits_under_spec_max_tokens(model):
         assert 1024 <= thinking["budget_tokens"] < spec.max_tokens
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("model", _anthropic_family_specs_with_mechanism("adaptive"))
-def test_every_adaptive_effort_passes_litellm_request_gate(model):
-    """Locks every adaptive-mechanism spec's declared efforts against the
-    installed LiteLLM mapping: each effort maps to {"type": "adaptive"} with
-    no budget_tokens and clears LiteLLM's request-build effort gate, so no
-    declared effort can fail at the provider call.
-    """
+async def test_every_adaptive_effort_builds_native_request(service, model):
+    """Every reviewed adaptive effort reaches the native provider contract."""
     spec = get_model_spec(model)
     assert spec is not None
-    assert spec.supported_reasoning_efforts
+    assert spec.reasoning.supported_efforts
 
-    for effort in spec.supported_reasoning_efforts:
-        thinking = AnthropicConfig._map_reasoning_effort(
-            reasoning_effort=effort,
+    for effort in spec.reasoning.supported_efforts:
+        params = await _complete_and_capture_params(
+            service,
             model=model,
+            temperature=0.7,
+            reasoning_effort=effort,
         )
         if effort == "none":
-            assert thinking is None
+            assert params["thinking"] == {"type": "disabled"}
             continue
-        assert thinking == {"type": "adaptive"}
-        assert AnthropicConfig._validate_effort_for_model(model, effort) is None
+        assert params["thinking"] == {"type": "adaptive"}
+        assert params["output_config"]["effort"] == effort

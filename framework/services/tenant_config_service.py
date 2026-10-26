@@ -27,12 +27,14 @@ the cache stays coherent.
 from __future__ import annotations
 
 import json
-import time
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
+from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_MAX_LENGTH,
@@ -40,11 +42,17 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import GUARDRAIL_CADENCES, GuardrailCadence, GuardrailDefinition
 from framework.guardrails.model_probe import probe_guardrail_model
+from framework.guardrails.plan_cache import invalidate_agent_guardrail_cache
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.brand_value_utils import has_brand_value
+from framework.services.tenant_llm_service import (
+    get_available_guardrail_model_ids,
+    get_tenant_llm_service,
+)
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
 
@@ -52,15 +60,67 @@ logger = get_logger()
 # 0030_tenant_config so every tenant DB starts with exactly one row.
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 
+
+async def get_tenant_chat_settings() -> dict[str, Any]:
+    """Read shared preferences without creating state or caching across workers."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        return (
+            await session.execute(
+                sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+                {"id": _SINGLETON_ID},
+            )
+        ).scalar_one()
+
+
+async def update_tenant_chat_settings(
+    settings: dict[str, Any], *, updated_by: str, replace: bool = False
+) -> dict[str, Any]:
+    """Serialize shared PATCH/reset operations on the existing tenant singleton."""
+    from framework.services.settings_service import SettingsService
+
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        existing = (
+            await session.execute(
+                sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID) FOR UPDATE"),
+                {"id": _SINGLETON_ID},
+            )
+        ).scalar_one()
+        merged = (
+            settings
+            if replace
+            else SettingsService._deep_merge(SettingsService._validate_stored_settings(existing), settings)
+        )
+        validated = SettingsService._validate_stored_settings(merged)
+        await session.execute(
+            sa_text(
+                "UPDATE tenant_config SET chat_settings = CAST(:settings AS JSONB), "
+                "updated_by_user_id = :updated_by, updated_at = NOW() WHERE id = CAST(:id AS UUID)"
+            ),
+            {"id": _SINGLETON_ID, "settings": json.dumps(validated), "updated_by": updated_by},
+        )
+    return validated
+
+
 # Cache TTL for the tenant cap. The budget check runs on every LLM call,
 # so a DB round trip per call is unacceptable; 60s of staleness after an
 # admin PUT is acceptable and we bust the entry on write anyway.
 _CACHE_TTL_SECONDS = 60.0
 
-# Keyed by tenant name (the same key ContextVar identity used across the
-# app). Value is ``(monthly_budget_usd | None, expires_at_unix)``.
-_cache: dict[str, tuple[float | None, float]] = {}
-_service_tier_cache: dict[str, tuple[ServiceTier | None, float]] = {}
+# Both caches are keyed by tenant name, and a single process can be routed
+# traffic for any tenant in the installation, so the key space is only as
+# bounded as the customer list. An unbounded map here retains one entry per
+# tenant ever seen for the life of the worker. The bound makes the worst case
+# a DB round trip for the least-recently-used tenant instead of unbounded
+# growth; ``None`` is a cached answer in both ("no override configured"), so
+# reads test the ``MISSING`` sentinel rather than truthiness.
+_CACHE_MAX_ENTRIES = 1024
+
+_cache: TtlLruCache[str, float | None] = TtlLruCache(max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS)
+_service_tier_cache: TtlLruCache[str, ServiceTier | None] = TtlLruCache(
+    max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
+)
 
 
 def _validate_agent_display_name_key(value: object) -> str:
@@ -87,17 +147,29 @@ def _validate_guardrail_policy(value: object) -> str:
     return value
 
 
-def _validate_guardrail_model(value: object, allowed_models: tuple[str, ...]) -> str:
+def _validate_guardrail_model(value: object, available_models: tuple[str, ...]) -> str:
     if not isinstance(value, str):
         raise ValueError("model must be a string")
     if not value:
         raise ValueError("model must be a non-empty string")
     if value != value.strip():
         raise ValueError("model cannot include leading or trailing whitespace")
-    if value not in allowed_models:
-        allowed = ", ".join(sorted(allowed_models))
+    if value not in available_models:
+        allowed = ", ".join(sorted(available_models))
         raise ValueError(f"model must be one of: {allowed}")
     return value
+
+
+async def _get_available_guardrail_models(tenant: str, *, session: AsyncSession | None = None) -> tuple[str, ...]:
+    policy = await get_tenant_llm_service().get_model_policy(tenant, session=session)
+    return tuple(sorted(get_available_guardrail_model_ids(policy)))
+
+
+def _guardrail_setting_with_model_options(
+    payload: dict[str, object], available_models: tuple[str, ...]
+) -> dict[str, object]:
+    model_choices = list(available_models) if payload["evaluator_type"] == "llm" else []
+    return {**payload, "available_models": model_choices, "allowed_models": model_choices}
 
 
 def _validate_guardrail_replacement_message(value: object) -> str:
@@ -124,9 +196,6 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
     definition = _guardrail_definitions_by_slug().get(slug)
     if definition is None:
         raise ValueError(f"Unknown guardrail catalog row: {slug!r}")
-    allowed_models = row["allowed_models"]
-    if not isinstance(allowed_models, list) or not all(isinstance(model, str) for model in allowed_models):
-        raise ValueError(f"Guardrail {slug!r} allowed_models must be a string array")
     config = validate_guardrail_config(definition, row["config"])
     default_config = validate_guardrail_config(definition, row["default_config"])
     return {
@@ -147,9 +216,9 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
         "config_schema": definition.config_schema,
         "cadence": _validate_guardrail_cadence(row["cadence"]),
         "enabled": bool(row["enabled"]),
+        "mandatory": definition.mandatory,
         "default_enabled": bool(row["default_enabled"]),
-        "available_in_catalog": bool(row["available_in_catalog"]),
-        "allowed_models": sorted(allowed_models),
+        "available_in_catalog": bool(row["available_in_catalog"]) and bool(row["enabled"]),
         "is_custom": bool(row["is_custom"]),
     }
 
@@ -158,6 +227,7 @@ def _agent_guardrail_setting_payload(
     row: dict[str, object],
     *,
     available_in_catalog: bool,
+    default_model: object | None = None,
 ) -> dict[str, object]:
     """Build the agent-facing payload from an owned guardrail instance row."""
     slug = row.get("guardrail_slug")
@@ -166,10 +236,8 @@ def _agent_guardrail_setting_payload(
     definition = _guardrail_definitions_by_slug().get(slug)
     if definition is None:
         raise ValueError(f"Unknown guardrail instance: {slug!r}")
-    allowed_models = row.get("allowed_models")
-    if not isinstance(allowed_models, list) or not all(isinstance(model, str) for model in allowed_models):
-        raise ValueError(f"Guardrail instance {slug!r} allowed_models must be a string array")
     config = validate_guardrail_config(definition, row.get("config"))
+    effective_default_model = definition.default_model if default_model is None else default_model
     return {
         "id": slug,
         "instance_id": str(row["instance_id"]),
@@ -185,11 +253,11 @@ def _agent_guardrail_setting_payload(
         "config_schema": definition.config_schema,
         "cadence": _validate_guardrail_cadence(row["cadence"]),
         "available_in_catalog": available_in_catalog,
-        "allowed_models": sorted(allowed_models),
         "assigned": True,
+        "mandatory": definition.mandatory,
         "is_custom": (
             row["policy"] != definition.default_policy
-            or row["model"] != definition.default_model
+            or row["model"] != effective_default_model
             or row["replacement_message"] != definition.default_replacement_message
             or config != definition.default_config
             or row["cadence"] != definition.cadence
@@ -238,37 +306,6 @@ def _cache_key() -> str:
     return tenant
 
 
-def _cache_get(tenant: str) -> tuple[bool, float | None]:
-    """Return ``(hit, value)``. ``hit=False`` when missing or expired."""
-    entry = _cache.get(tenant)
-    if entry is None:
-        return False, None
-    value, expires_at = entry
-    if time.monotonic() >= expires_at:
-        _cache.pop(tenant, None)
-        return False, None
-    return True, value
-
-
-def _cache_put(tenant: str, value: float | None) -> None:
-    _cache[tenant] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
-
-
-def _service_tier_cache_get(tenant: str) -> tuple[bool, ServiceTier | None]:
-    entry = _service_tier_cache.get(tenant)
-    if entry is None:
-        return False, None
-    value, expires_at = entry
-    if time.monotonic() >= expires_at:
-        _service_tier_cache.pop(tenant, None)
-        return False, None
-    return True, value
-
-
-def _service_tier_cache_put(tenant: str, value: ServiceTier | None) -> None:
-    _service_tier_cache[tenant] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
-
-
 def invalidate_tenant_cache(tenant: str | None = None) -> None:
     """Drop the cached entry for ``tenant`` (or the current-context tenant).
 
@@ -278,24 +315,18 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
     if tenant is None:
         tenant = get_current_tenant()
     if tenant:
-        _cache.pop(tenant, None)
-        _service_tier_cache.pop(tenant, None)
+        _cache.delete(tenant)
+        _service_tier_cache.delete(tenant)
 
 
 async def get_tenant_monthly_cap() -> float:
-    """Return the resolved monthly cap shared by the tenant.
+    """Read the same saved policy cap used by admission and budget settings."""
+    from framework.budget.policy_store import get_active_budget_policy_in_session
 
-    Single source of truth for the tenant cap so the admin dashboard and the
-    enforcement path cannot drift apart.
-    Equal to the per-tenant override when set, else
-    :data:`config.settings.LLM_BUDGET_PER_TENANT` when no override is set.
-    """
-    # Local import to keep this module decoupled from config at module-load
-    # time (config.settings is initialised before the framework package).
-    from config.settings import LLM_BUDGET_PER_TENANT
-
-    override = await get_tenant_monthly_budget()
-    return override if override is not None else LLM_BUDGET_PER_TENANT
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        policy = await get_active_budget_policy_in_session(session, policy_id="default")
+    return float(policy.document.monthly_cap_usd)
 
 
 async def get_tenant_monthly_budget() -> float | None:
@@ -309,8 +340,8 @@ async def get_tenant_monthly_budget() -> float | None:
     Reads the short-TTL cache first; falls through to the DB on miss.
     """
     tenant = _cache_key()
-    hit, cached = _cache_get(tenant)
-    if hit:
+    cached = _cache.get(tenant)
+    if cached is not MISSING:
         return cached
 
     db = await get_database()
@@ -321,15 +352,15 @@ async def get_tenant_monthly_budget() -> float | None:
         )
         result = row.first()
     value = float(result[0]) if result is not None and result[0] is not None else None
-    _cache_put(tenant, value)
+    _cache.set(tenant, value)
     return value
 
 
 async def get_tenant_service_tier() -> ServiceTier | None:
     """Return the tenant service-tier override, or ``None`` when unset."""
     tenant = _cache_key()
-    hit, cached = _service_tier_cache_get(tenant)
-    if hit:
+    cached = _service_tier_cache.get(tenant)
+    if cached is not MISSING:
         return cached
 
     db = await get_database()
@@ -340,20 +371,37 @@ async def get_tenant_service_tier() -> ServiceTier | None:
         )
         result = row.first()
     value = validate_service_tier(result[0]) if result is not None else None
-    _service_tier_cache_put(tenant, value)
+    _service_tier_cache.set(tenant, value)
     return value
 
 
 _BRAND_ASSET_FIELDS = ("website_url", "favicon_url", "logo_url", "icon_url")
 
 
-async def get_brand_assets() -> dict[str, str | None]:
-    """Return the four brand-asset URLs for the current tenant.
+def apply_runtime_brand_assets(assets: dict[str, Any], principal: Any) -> dict[str, Any]:
+    """Overlay public brand asset URLs from the authenticated scope snapshot."""
+    if not has_runtime_scope_context(principal):
+        return assets
+    effective_config = getattr(principal, "runtime_effective_config", None)
+    if not isinstance(effective_config, dict):
+        return assets
+    branding = effective_config.get("branding") or effective_config.get("brandProfile")
+    decision_document = runtime_configuration_document(principal, resource_type="branding")
+    has_branding_decision = decision_document is not None
+    if decision_document is not None:
+        branding = decision_document
+    scoped_assets = branding.get("assets") if isinstance(branding, dict) else None
+    if not isinstance(scoped_assets, dict) and not has_branding_decision:
+        scoped_assets = effective_config.get("brandAssets")
+    if not isinstance(scoped_assets, dict):
+        return assets
+    allowed = set(_BRAND_ASSET_FIELDS)
+    overlay = {key: value for key, value in scoped_assets.items() if key in allowed}
+    return {**assets, **json.loads(json.dumps(overlay))}
 
-    Always returns a dict with every field present (NULL → ``None``). The
-    singleton row is seeded by migration 0030, so no fallback path is
-    required.
-    """
+
+async def get_persisted_brand_assets() -> dict[str, str | None]:
+    """Return the tenant-owned brand assets without a runtime scope overlay."""
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -363,14 +411,28 @@ async def get_brand_assets() -> dict[str, str | None]:
             {"id": _SINGLETON_ID},
         )
         row = result.first()
-    if row is None:
-        return dict.fromkeys(_BRAND_ASSET_FIELDS)
-    return {
-        "website_url": row.website_url,
-        "favicon_url": row.favicon_url,
-        "logo_url": row.logo_url,
-        "icon_url": row.icon_url,
-    }
+    assets: dict[str, str | None] = (
+        dict.fromkeys(_BRAND_ASSET_FIELDS)
+        if row is None
+        else {
+            "website_url": row.website_url,
+            "favicon_url": row.favicon_url,
+            "logo_url": row.logo_url,
+            "icon_url": row.icon_url,
+        }
+    )
+    return assets
+
+
+async def get_brand_assets() -> dict[str, str | None]:
+    """Return brand assets effective for the current authenticated session.
+
+    Tenant defaults are overlaid by the signed runtime scope snapshot when a
+    Bridge session supplies one. Persistence and autofill paths deliberately
+    use :func:`get_persisted_brand_assets` so session policy can never leak
+    back into tenant-owned state.
+    """
+    return apply_runtime_brand_assets(await get_persisted_brand_assets(), get_auth_principal())
 
 
 async def update_brand_assets(
@@ -402,7 +464,7 @@ async def update_brand_assets(
         raise ValueError(f"Unknown tenant_config asset fields: {sorted(unknown)}")
 
     if not fields:
-        return await get_brand_assets()
+        return await get_persisted_brand_assets()
 
     # Lazy import to avoid a module-load cycle: url_safety pulls in aiohttp,
     # which cascades into a heavyweight subgraph that doesn't belong on the
@@ -416,7 +478,7 @@ async def update_brand_assets(
         else:
             validated[column] = await assert_url_fetch_allowed(value)
 
-    previous = await get_brand_assets()
+    previous = await get_persisted_brand_assets()
 
     set_clauses = [f"{column} = :{column}" for column in validated]
     set_clauses.append("updated_by_user_id = :updated_by")
@@ -425,7 +487,8 @@ async def update_brand_assets(
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),
+            # Columns are restricted to _BRAND_ASSET_FIELDS above; values stay bound.
+            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # nosec B608
             {**validated, "id": _SINGLETON_ID, "updated_by": updated_by},
         )
         await session.commit()
@@ -437,7 +500,7 @@ async def update_brand_assets(
     # asset-keyed cache entry doesn't silently go stale.
     invalidate_tenant_cache()
 
-    new_assets = await get_brand_assets()
+    new_assets = await get_persisted_brand_assets()
 
     if _render:
         from framework.services.brand_profile_service import render_and_persist_brand_skill
@@ -551,7 +614,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
                 data={"url": website_url, "error": error_message, "fields": sorted(profile_fields)},
             )
 
-    current_assets = await get_brand_assets()
+    current_assets = await get_persisted_brand_assets()
     asset_fields = {
         col: getattr(suggestion.assets, col)
         for col in ("favicon_url", "logo_url", "icon_url")
@@ -596,7 +659,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     )
 
 
-async def get_agent_display_name_overrides() -> dict[str, str]:
+async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
     """Return the full ``{agent_name: display_name}`` override map for this tenant.
 
     Reads ``tenant_config.agent_display_names`` (JSONB, never NULL — the
@@ -609,8 +672,10 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     affects many agent displays).
     """
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    from framework.services.agent_tool_assignment_service import session_scope
+
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
             sa_text("SELECT agent_display_names FROM tenant_config WHERE id = CAST(:id AS UUID)"),
             {"id": _SINGLETON_ID},
         )
@@ -623,10 +688,10 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
-async def get_guardrail_settings() -> list[dict[str, object]]:
+async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list[dict[str, object]]:
     """Return complete tenant guardrail settings in code-declared order."""
     db = await get_database()
-    rows_by_slug = _guardrail_rows_by_slug(await db.list_active_db_guardrails())
+    rows_by_slug = _guardrail_rows_by_slug(await db.list_active_db_guardrails(session=session))
     definitions_by_slug = _guardrail_definitions_by_slug()
     missing = definitions_by_slug.keys() - rows_by_slug.keys()
     unknown = rows_by_slug.keys() - definitions_by_slug.keys()
@@ -634,7 +699,19 @@ async def get_guardrail_settings() -> list[dict[str, object]]:
         raise RuntimeError(f"Missing guardrail catalog rows: {sorted(missing)}")
     if unknown:
         raise RuntimeError(f"Unknown guardrail catalog rows: {sorted(unknown)}")
-    return [_guardrail_setting_payload(rows_by_slug[slug]) for slug in definitions_by_slug]
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant ContextVar is not set — cannot resolve available guardrail models")
+    available_models = await _get_available_guardrail_models(tenant, session=session)
+    payloads = []
+    for slug in definitions_by_slug:
+        payloads.append(
+            _guardrail_setting_with_model_options(
+                _guardrail_setting_payload(rows_by_slug[slug]),
+                available_models,
+            )
+        )
+    return payloads
 
 
 async def set_guardrail_setting(
@@ -655,26 +732,30 @@ async def set_guardrail_setting(
     """
     key = _validate_guardrail_id(guardrail_id)
     definition = _guardrail_definitions_by_slug()[key]
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
+    available_models = await _get_available_guardrail_models(tenant) if definition.evaluator_type == "llm" else ()
     if definition.evaluator_type == "llm":
         cleaned_policy = _validate_guardrail_policy(policy)
-        cleaned_model = _validate_guardrail_model(model, definition.allowed_models)
+        cleaned_model = _validate_guardrail_model(model, available_models)
     else:
         if policy is not None or model is not None:
             raise ValueError("Deterministic guardrails do not accept policy or model")
         cleaned_policy = None
         cleaned_model = None
-    # Rollout compatibility only: the retired global control is accepted from
-    # older SPA builds but no longer owns runtime participation.
-    del enabled
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("enabled must be a boolean or null")
+    if enabled is False and definition.mandatory:
+        raise ValueError(f"Guardrail '{key}' is mandatory and cannot be disabled")
     cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = _validate_guardrail_cadence(cadence)
-    tenant = get_current_tenant()
-    if not tenant:
-        raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
     db = await get_database()
     if definition.evaluator_type == "llm":
         assert cleaned_model is not None and cleaned_policy is not None
+        available_models = await _get_available_guardrail_models(tenant)
+        cleaned_model = _validate_guardrail_model(cleaned_model, available_models)
         current = await db.get_db_guardrail(slug=key)
         if current is None:
             raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
@@ -697,6 +778,7 @@ async def set_guardrail_setting(
                     replacement_message = CAST(:replacement_message AS text),
                     config = CAST(:config AS jsonb),
                     cadence = CAST(:cadence AS text),
+                    enabled = COALESCE(CAST(:enabled AS boolean), enabled),
                     is_custom = (
                         CAST(:policy AS text) IS DISTINCT FROM default_policy
                         OR CAST(:model AS text) IS DISTINCT FROM default_model
@@ -719,6 +801,7 @@ async def set_guardrail_setting(
                 "replacement_message": cleaned_replacement_message,
                 "config": json.dumps(cleaned_config),
                 "cadence": cleaned_cadence,
+                "enabled": enabled,
                 "updated_by": updated_by,
                 "slug": key,
             },
@@ -731,12 +814,13 @@ async def set_guardrail_setting(
 
     is_custom = bool(payload_row["is_custom"])
     invalidate_tenant_cache()
+    invalidate_agent_guardrail_cache(tenant)
     logger.info(
         f"Tenant guardrail setting updated: guardrail_id={key} custom={is_custom} by={updated_by}",
         event="tenant_config.guardrails.updated",
         data={"guardrail_id": key, "is_custom": is_custom, "updated_by": updated_by},
     )
-    return _guardrail_setting_payload(payload_row)
+    return _guardrail_setting_with_model_options(_guardrail_setting_payload(payload_row), available_models)
 
 
 async def set_agent_guardrail_setting(
@@ -753,20 +837,21 @@ async def set_agent_guardrail_setting(
     """Edit one agent-owned guardrail instance without touching its catalog row."""
     key = _validate_guardrail_id(guardrail_id)
     definition = _guardrail_definitions_by_slug()[key]
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
+    available_models = await _get_available_guardrail_models(tenant) if definition.evaluator_type == "llm" else ()
     db = await get_database()
     current = await db.get_agent_guardrail_instance(agent_id, key)
     if current is None:
         raise LookupError(f"Guardrail '{key}' is not assigned to agent '{agent_id}'")
 
-    allowed_models = current.get("allowed_models")
-    if not isinstance(allowed_models, list) or not all(isinstance(item, str) for item in allowed_models):
-        raise ValueError(f"Guardrail instance {key!r} allowed_models must be a string array")
     evaluator_type = current.get("evaluator_type")
     if evaluator_type not in ("llm", "deterministic"):
         raise ValueError(f"Guardrail instance {key!r} has invalid evaluator_type")
     if evaluator_type == "llm":
         cleaned_policy = _validate_guardrail_policy(policy)
-        cleaned_model = _validate_guardrail_model(model, tuple(allowed_models))
+        cleaned_model = _validate_guardrail_model(model, available_models)
     else:
         if policy is not None or model is not None:
             raise ValueError("Deterministic guardrails do not accept policy or model")
@@ -776,9 +861,11 @@ async def set_agent_guardrail_setting(
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = _validate_guardrail_cadence(cadence)
 
-    tenant = get_current_tenant()
-    if not tenant:
-        raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
+    if evaluator_type == "llm":
+        assert cleaned_model is not None
+        available_models = await _get_available_guardrail_models(tenant)
+        cleaned_model = _validate_guardrail_model(cleaned_model, available_models)
+
     if evaluator_type == "llm" and (current["model"] != cleaned_model or current["policy"] != cleaned_policy):
         assert cleaned_model is not None and cleaned_policy is not None
         await probe_guardrail_model(
@@ -808,9 +895,13 @@ async def set_agent_guardrail_setting(
     catalog = await db.get_db_guardrail(slug=key)
     if catalog is None:
         raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
-    payload = _agent_guardrail_setting_payload(
-        updated,
-        available_in_catalog=bool(catalog["available_in_catalog"]),
+    payload = _guardrail_setting_with_model_options(
+        _agent_guardrail_setting_payload(
+            updated,
+            available_in_catalog=bool(catalog["available_in_catalog"]) and bool(catalog["enabled"]),
+            default_model=catalog["default_model"],
+        ),
+        available_models,
     )
     payload["enabled"] = bool(catalog["enabled"])
     return payload
@@ -831,9 +922,30 @@ async def set_guardrail_available_in_catalog(
     key = _validate_guardrail_id(guardrail_id)
     if not isinstance(available, bool):
         raise ValueError("available must be a boolean")
+    definition = _guardrail_definitions_by_slug()[key]
+    available_models: tuple[str, ...] = ()
+    if definition.evaluator_type == "llm":
+        tenant = get_current_tenant()
+        if not tenant:
+            raise RuntimeError("Tenant ContextVar is not set — cannot resolve available guardrail models")
+        available_models = await _get_available_guardrail_models(tenant)
     db = await get_database()
-    row = await db.set_db_guardrail_available_in_catalog(key, available, updated_by=updated_by)
+    current = await db.get_db_guardrail(slug=key)
+    if current is None:
+        raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+    response = _guardrail_setting_with_model_options(
+        _guardrail_setting_payload({**current, "available_in_catalog": available}),
+        available_models,
+    )
+    row = await db.set_db_guardrail_available_in_catalog(
+        key,
+        available,
+        updated_by=updated_by,
+        expected_updated_at=current.get("updated_at"),
+    )
     if row is None:
+        if current.get("updated_at") is not None:
+            raise RuntimeError(f"Guardrail catalog row for {key!r} changed while updating; retry the request")
         raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
     invalidate_tenant_cache()
     logger.info(
@@ -841,7 +953,7 @@ async def set_guardrail_available_in_catalog(
         event="tenant_config.guardrails.availability.updated",
         data={"guardrail_id": key, "available_in_catalog": available, "updated_by": updated_by},
     )
-    return _guardrail_setting_payload(row)
+    return response
 
 
 async def get_agent_display_name_override(agent_name: str) -> str | None:
@@ -939,6 +1051,13 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
     Returns the value that was stored. Busts the cache entry for the
     current tenant so the next read reflects the change.
     """
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_store import (
+        ensure_budget_policy_in_session,
+        merge_budget_policy_in_session,
+        registered_budget_policy_default,
+    )
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -956,6 +1075,16 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
             {"id": _SINGLETON_ID, "value": value, "updated_by": updated_by},
         )
         stored_value = result.scalar_one()
+        default = registered_budget_policy_default("default")
+        await ensure_budget_policy_in_session(session, policy_id="default", default_document=default)
+        await merge_budget_policy_in_session(
+            session,
+            policy_id="default",
+            update=lambda document: BudgetPolicyDocument.model_validate(
+                {**document.model_dump(), "monthly_cap_usd": value if value is not None else default.monthly_cap_usd}
+            ),
+            updated_by_user_id=updated_by,
+        )
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
     invalidate_tenant_cache()

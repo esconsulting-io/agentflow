@@ -221,6 +221,9 @@ async def _close_loop_bound_test_clients() -> None:
     """Close async clients on the event loop that used them."""
     await _redis_pool.close_shared_redis()
     await _shared_cache.close_shared_cache_clients()
+    vector_module = sys.modules.get("framework.knowledge.vectordb.pgvector_db")
+    if vector_module is not None:
+        await vector_module.close_shared_pools()
     litellm_service = sys.modules.get("framework.llm.litellm_service")
     if litellm_service is not None:
         close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
@@ -228,7 +231,7 @@ async def _close_loop_bound_test_clients() -> None:
             await close_llm_counter_redis()
 
 
-if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
+if os.getenv("DATABASE_URL"):
 
     @pytest.fixture(scope="function", autouse=True)
     async def clean_test_environment(monkeypatch):
@@ -363,6 +366,49 @@ def _clear_tenant_litellm_credential_cache():
     _credential_cache.clear()
     yield
     _credential_cache.clear()
+
+
+@pytest.fixture(scope="function", autouse=True)
+def _model_catalog_gate_open_for_tests():
+    """Open the catalog readiness gate around every test, explicitly.
+
+    ``framework.llm.model_registry._CATALOG_READY`` fails closed in production:
+    a process that never ran the ASGI lifespan serves no catalog list. Tests
+    exercise the code registry directly, so they opt in here rather than the
+    production module carrying a permissive default. A test that means to
+    exercise the closed gate calls ``set_model_catalog_ready(False)`` itself,
+    and this restores the shared state afterwards so the choice cannot leak
+    into whichever test runs next in the same worker.
+    """
+    from framework.llm.model_registry import set_model_catalog_ready
+
+    set_model_catalog_ready(True)
+    yield
+    set_model_catalog_ready(True)
+
+
+@pytest.fixture(scope="function", autouse=True)
+def _clear_model_catalog_spec_overrides():
+    """Remove catalog specs and the shared catalog snapshot around every test.
+
+    ``set_spec_overrides`` / ``set_catalog_model_specs`` write process-global
+    state (``_SPEC_OVERRIDES``, ``_CATALOG_REGISTRY``, ``_OVERRIDE_SNAPSHOT_ID``,
+    ``_CATALOG_READY``), so a test that overlays a rate or a context window would
+    otherwise serve it to the next test that reads the code registry — and rate
+    overlays in particular make a *billing* assertion fail only for some
+    collection orders. Fifteen test files were each clearing this by hand;
+    clearing it here is what makes those hand-rolled teardowns unnecessary.
+    Lifespan tests also populate the catalog singleton's credential inventory;
+    retaining it would apply stale entitlements to later tests' model specs.
+    """
+    from framework.llm.model_catalog import get_model_catalog_service
+    from framework.llm.model_registry import clear_spec_overrides
+
+    get_model_catalog_service.cache_clear()
+    clear_spec_overrides()
+    yield
+    clear_spec_overrides()
+    get_model_catalog_service.cache_clear()
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -612,3 +658,43 @@ except ImportError:
     aiohttp_stub.ClientSession = _StubClientSession
 
 # ChromaDB removed - using pgvector exclusively
+
+
+@pytest.fixture(scope="function")
+def admitted_budget_context(monkeypatch):
+    """Admit provider attempts for tests exercising something other than budget.
+
+    Every outbound provider attempt - chat, embedding, rerank - now passes
+    through budget admission, which reserves against Postgres and Redis. A unit
+    test covering embedder error typing or cache keys has no such backing
+    services, so it fails on infrastructure rather than on what it asserts.
+
+    This grants admission without a reservation, which is the same shape
+    admission returns when a model carries no priced reservation. Tests that
+    assert on budget behaviour itself must not use this - they need the real
+    path.
+
+    Deliberately opt-in rather than autouse: a code path that reaches a
+    provider without a trusted context is a real defect, and admitting
+    everywhere would hide exactly the class of bug this gate exists to catch.
+    """
+    from framework.budget.context import budget_context_scope
+    from framework.budget.providers import tenant_budget_context
+
+    async def _admit_without_reservation(**_kwargs):
+        return None
+
+    for module in (
+        "framework.llm.litellm_service",
+        "framework.knowledge.embedders.litellm_embedder",
+    ):
+        monkeypatch.setattr(
+            f"{module}.prepare_provider_budget_attempt_with_reservation",
+            _admit_without_reservation,
+            raising=False,
+        )
+        monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
+        monkeypatch.setattr(f"{module}.require_provider_execution_accounting", lambda **_kwargs: None)
+
+    with budget_context_scope(tenant_budget_context("test-tenant")):
+        yield

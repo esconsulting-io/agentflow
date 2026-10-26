@@ -13,7 +13,7 @@ low-level ``framework.registry`` can import it without a cycle.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 import uuid
@@ -22,7 +22,7 @@ GuardrailCadence = Literal["every_turn", "first_message"]
 GuardrailStage = Literal["prompt", "response"]
 GuardrailExecutionMode = Literal["blocking", "background"]
 GuardrailEvaluatorType = Literal["llm", "deterministic"]
-DeterministicGuardrailEvaluator = Callable[[str, dict[str, object]], tuple[str, ...]]
+DeterministicGuardrailEvaluator = Callable[[str, Mapping[str, object]], tuple[str, ...]]
 GUARDRAIL_CADENCES: frozenset[str] = frozenset({"every_turn", "first_message"})
 _GUARDRAIL_STAGES: frozenset[str] = frozenset({"prompt", "response"})
 _GUARDRAIL_EXECUTION_MODES: frozenset[str] = frozenset({"blocking", "background"})
@@ -109,9 +109,9 @@ class GuardrailDefinition:
     default_replacement_message: str
     cadence: GuardrailCadence
     assigned_by_default: bool
+    mandatory: bool = False
     default_policy: str | None = None
     default_model: str | None = None
-    allowed_models: tuple[str, ...] = ()
     default_config: dict[str, object] = field(default_factory=dict)
     config_schema: dict[str, object] = field(default_factory=_empty_config_schema)
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
@@ -136,14 +136,8 @@ class GuardrailDefinition:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} requires a default policy")
             if not self.default_model:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} requires a default model")
-            if not self.allowed_models:
-                raise ValueError(f"GuardrailDefinition {self.slug!r} requires at least one allowed model")
-            if self.default_model not in self.allowed_models:
-                raise ValueError(
-                    f"GuardrailDefinition {self.slug!r} default_model {self.default_model!r} must be in allowed_models"
-                )
         else:
-            if self.default_policy is not None or self.default_model is not None or self.allowed_models:
+            if self.default_policy is not None or self.default_model is not None:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} cannot declare LLM configuration")
             if self.deterministic_evaluator is None:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} requires a deterministic evaluator")

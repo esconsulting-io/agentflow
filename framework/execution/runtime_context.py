@@ -8,7 +8,9 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
+from framework.budget.context import BudgetContext
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
+from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 
 
 class AgentInvocationMode(StrEnum):
@@ -32,10 +34,10 @@ class RuntimeContext:
     personalization: dict[str, str] | None = None
     system_prompt_override: str | None = None
     agent_invocation_mode: AgentInvocationMode | None = None
-    include_datetime: bool | None = None
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
+    retrieval_mode: RetrievalMode | None = None
     memory_enabled: bool = True
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     browser_location: dict[str, Any] | None = None
@@ -56,10 +58,18 @@ class RuntimeContext:
     user_prompt_reminder_blocks: list[str] = field(default_factory=list)
     preparation_timings_ms: dict[str, float] = field(default_factory=dict)
     latency_timings_ms: dict[str, float] = field(default_factory=dict)
+    # Set by chat preparation when a memory checkpoint made it send a *window*
+    # of the conversation (``min_seq=covered_until_seq`` plus a synthesized
+    # summary) instead of the full history. Request-scoped telemetry for the
+    # LLM request snapshot, which cannot make a root-rebuild fidelity claim
+    # about a windowed array; deliberately not part of the async-job payload,
+    # because a re-prepared job resolves its own window.
+    history_windowed: bool = False
     goal_mode_active: bool = False
     goal_unattended: bool = False
     goal_autonomy: GoalAutonomy | None = None
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
+    budget_context: BudgetContext | None = None
 
     def __post_init__(self) -> None:
         self.user_company = _optional_string(self.user_company, "user_company")
@@ -72,10 +82,11 @@ class RuntimeContext:
         self.personalization = _string_dict(self.personalization, "personalization")
         self.system_prompt_override = _optional_string(self.system_prompt_override, "system_prompt_override")
         self.agent_invocation_mode = _optional_agent_invocation_mode(self.agent_invocation_mode)
-        self.include_datetime = _optional_bool(self.include_datetime, "include_datetime")
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
+        if self.retrieval_mode is not None:
+            self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
         self.memory_enabled = _bool_or_default(self.memory_enabled, "memory_enabled", default=True)
         self.set_archival_recall_items(self.archival_recall_items)
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
@@ -108,10 +119,12 @@ class RuntimeContext:
             self.latency_timings_ms,
             "latency_timings_ms",
         )
+        self.history_windowed = _bool_or_default(self.history_windowed, "history_windowed", default=False)
         self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
         self.goal_unattended = _bool_or_default(self.goal_unattended, "goal_unattended", default=False)
         self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)
         self.set_agent_response_preferences(self.agent_response_preferences)
+        self.budget_context = _optional_budget_context(self.budget_context)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> RuntimeContext:
@@ -156,12 +169,11 @@ class RuntimeContext:
             _set_optional(payload, key, getattr(context, key))
         if context.agent_invocation_mode is not None:
             payload["agent_invocation_mode"] = context.agent_invocation_mode.value
-        if context.include_datetime is not None:
-            payload["include_datetime"] = context.include_datetime
         for key in (
             "runtime_prompt_blocks",
             "prompt_configs",
             "memory_policy",
+            "retrieval_mode",
             "archival_recall_items",
             "browser_location",
             "prompt_block_overrides",
@@ -182,6 +194,12 @@ class RuntimeContext:
             payload["goal_unattended"] = True
         if context.goal_autonomy is not None:
             payload["goal_autonomy"] = context.goal_autonomy
+        if context.budget_context is not None:
+            payload["budget_context"] = context.budget_context.model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_none=True,
+            )
         if not context.memory_enabled:
             payload["memory_enabled"] = False
         if context.automated:
@@ -286,6 +304,10 @@ class RuntimeContext:
         """Copy context while removing state that belongs only to the parent agent."""
         child = self.copy()
         child.agent_invocation_mode = AgentInvocationMode.DELEGATED
+        child.retrieval_mode = None
+        child.user_prompt_prefix_blocks = _exclude_prompt_blocks_by_opening_tag(
+            child.user_prompt_prefix_blocks, {"<delegated_knowledge>"}
+        )
         # User profile context belongs to the directly invoked agent. A parent
         # must explicitly include any relevant user facts in its delegation
         # payload; delegated children must not inherit ambient personalization.
@@ -340,6 +362,17 @@ def _optional_bool(value: Any, field_name: str) -> bool | None:
     if not isinstance(value, bool):
         raise ValueError(f"Runtime context field '{field_name}' must be a boolean")
     return value
+
+
+def _optional_budget_context(value: Any) -> BudgetContext | None:
+    if value is None:
+        return None
+    if isinstance(value, BudgetContext):
+        return value
+    try:
+        return BudgetContext.model_validate(value)
+    except ValueError as exc:
+        raise ValueError("Runtime context field 'budget_context' is invalid") from exc
 
 
 def _archival_recall_items(value: Any) -> list[dict[str, Any]]:

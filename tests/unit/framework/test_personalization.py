@@ -20,14 +20,6 @@ def test_personalization_normalizer_strips_about_user():
     assert normalized == {"aboutUser": "CSM leader"}
 
 
-def test_personalization_update_rejects_agent_owned_response_shaping_keys():
-    """Voice / style / verbosity / custom instructions are agent-owned; the
-    user-settings PATCH rejects them loudly instead of silently dropping."""
-    for removed_key in ("voice", "style", "verbosity", "customInstructions"):
-        with pytest.raises(ValueError, match="configured per agent"):
-            validate_personalization_update({removed_key: "anything"})
-
-
 def test_extract_personalization_returns_identity_context_only():
     personalization = extract_personalization({"personalization": {"aboutUser": "CSM leader"}})
 

@@ -6,7 +6,7 @@ Intentionally NOT exposed to MainAgent as a callable tool (``parents=[]``). It's
 a private building block invoked directly from ``tools/internal/model_council.py``.
 Each council member turn is one invocation of this sub-agent with a per-turn model
 override and the council member's specific persona + debate transcript embedded in the
-message. Read-only tools (search_web, retrieval, list_knowledge_bases,
+message. Read-only tools (search_web, retrieval,
 url_context) are assigned to this agent by ``agents/tool_defaults.py``.
 """
 

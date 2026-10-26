@@ -17,14 +17,16 @@ seeded system catalog or on sibling test ordering.
 
 from __future__ import annotations
 
-import asyncio
+from datetime import datetime, timedelta
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
+from sqlalchemy import text
 
 from app.endpoints import conversations, execution, internal_evals
 from app.endpoints.principal_guards import (
@@ -34,20 +36,43 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.internal_evals import EvalGoalTurnResponse
+from config import settings as config_settings
+from framework.batch import job_store
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
+from framework.goals import feature_policy
 from framework.identity.principal import PrincipalRef
 from framework.services import ServiceRegistry, goal_turn_review
 from framework.services.artifact_service import ArtifactService
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_turn_contract import goal_turn_is_declared
+from framework.utils import redis_pool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
+
+
+@pytest.fixture(autouse=True)
+async def _use_real_redis(clean_test_environment: None, monkeypatch: pytest.MonkeyPatch):
+    """Restore the Redis dependency that detached continuation callbacks require.
+
+    The global test fixture deliberately disables Redis for ordinary tests to
+    prevent process-external state from leaking between cases. This endpoint
+    test owns the real cross-request callback contract, so it must opt back in
+    explicitly rather than silently exercising the no-delivery path.
+    """
+    if not _CONFIGURED_REDIS_URL:
+        pytest.fail("REDIS_URL is required for durable goal continuation integration tests")
+    monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
+    monkeypatch.setattr(config_settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    await redis_pool.close_shared_redis()
+    yield
+    await redis_pool.close_shared_redis()
 
 
 async def _machine_principal() -> AuthenticatedPrincipal:
@@ -81,6 +106,11 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        feature_policy,
+        "GOAL_FEATURE_TENANT_ALLOWLIST",
+        frozenset({"syncly", os.environ["TENANT"]}),
+    )
     register_runtime_catalog_modules()
     monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     db = await get_database()
@@ -202,6 +232,21 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     assert declaration.declared is True
     assert declaration.reason == "active_continuation"
 
+    async with db.async_session_factory() as session:
+        due_at = (
+            await session.execute(text("SELECT run_after FROM batch_jobs WHERE id = :id"), {"id": timer_job_id})
+        ).scalar_one()
+
+    class ClaimClock(datetime):
+        current = due_at - timedelta(seconds=1)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz is not None else cls.current.replace(tzinfo=None)
+
+    # Keep the real queued-to-processing SQL and durable wake path. Only time
+    # is controlled: request/DB latency must not turn the early claim into a due one.
+    monkeypatch.setattr(job_store, "datetime", ClaimClock)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         early_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
@@ -211,7 +256,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
         assert early_response.status_code == 409
         assert early_response.json()["detail"] == "Goal timer is not due or was claimed concurrently."
 
-        await asyncio.sleep(1.1)
+        ClaimClock.current = due_at
         resumed_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
             headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
@@ -249,12 +294,9 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
 
     draft_content = {
-        "name": "renewal-follow-up",
-        "description": "Guide an agent through preparing a supervised renewal follow-up.",
-        "body": "Confirm the recipient, summarize the renewal context, and prepare the next useful step.",
-        "tags": ["renewal"],
-        "required_tools": [],
-        "files": {},
+        "to": "renewal@example.test",
+        "subject": "Renewal follow-up",
+        "body": "Please review the renewal follow-up before sending it.",
     }
 
     class ScriptedReviewLLM(MockLLMService):
@@ -285,7 +327,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
                             name="create_artifact_for_review",
                             arguments=json.dumps(
                                 {
-                                    "artifact_type": "draft_skill",
+                                    "artifact_type": "draft_email",
                                     "content": draft_content,
                                 }
                             ),
@@ -303,14 +345,14 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
                             arguments=json.dumps(
                                 {
                                     "artifact_id": self.created_artifact_id,
-                                    "summary": "Review the renewal follow-up skill draft and approve or request edits.",
+                                    "summary": "Review the renewal follow-up email draft and send or request edits.",
                                 }
                             ),
                         ),
                     )
                 ]
             assert self.created_artifact_id is not None
-            return f'Skill draft ready: <artifact ref="{self.created_artifact_id}" />', None
+            return f'Email draft ready: <artifact ref="{self.created_artifact_id}" />', None
 
     scripted_llm = ScriptedReviewLLM()
     ServiceRegistry.register("llm_service", scripted_llm)
@@ -334,8 +376,8 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
             f"/api/v1/conversations/{conversation_id}/goal",
             headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
             json={
-                "objective": "Prepare one renewal follow-up skill draft for review.",
-                "criteria": [{"title": "The user reviewed the skill draft."}],
+                "objective": "Prepare one renewal follow-up email draft for review.",
+                "criteria": [{"title": "The user reviewed the email draft."}],
             },
         )
         assert goal_response.status_code == 201, goal_response.text
@@ -358,14 +400,14 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     artifact = await ArtifactService.get_artifact(scripted_llm.created_artifact_id)
     assert artifact is not None
     assert artifact.conversation_id == conversation_id
-    assert artifact.artifact_type == "draft_skill"
+    assert artifact.artifact_type == "draft_email"
     assert {field: artifact.content[field] for field in draft_content} == draft_content
     assert start.goal.goal.status == "waiting"
     assert start.goal.goal.extra_metadata["waiting_on_artifact"] == {
         "artifact_id": artifact.id,
-        "artifact_type": "draft_skill",
+        "artifact_type": "draft_email",
         "goal_version": start.goal.goal.version,
-        "summary": "Review the renewal follow-up skill draft and approve or request edits.",
+        "summary": "Review the renewal follow-up email draft and send or request edits.",
     }
     assert any(part.part_type == "agent_text" and f'id="{artifact.id}"' in part.content for part in start.transcript)
     assert overview["goal"]["status"] == "waiting"
@@ -382,4 +424,4 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     assert len(review_markers) == 1
     assert review_markers[0]["kind"] == "needs_review"
     assert review_markers[0]["state"] == "active"
-    assert review_markers[0]["value"]["artifact_type"] == "draft_skill"
+    assert review_markers[0]["value"]["artifact_type"] == "draft_email"

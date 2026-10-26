@@ -132,6 +132,7 @@ FTS_QUERY_TSQUERY_SQL = "NULLIF(replace(plainto_tsquery('english', :query)::text
 # f-string-embed this so their scope semantics stay character-identical.
 _ARCHIVAL_SCOPE_FILTER = """\
 owner_user_id = :user_id
+  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
   AND kind = 'archival'
   AND deleted_at IS NULL
   AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
@@ -164,6 +165,7 @@ SELECT
     kind,
     content,
     source_conversation_id,
+    scope_partition_key,
     valid_until,
     updated_at,
     CASE
@@ -204,6 +206,7 @@ SELECT
 FROM memories
 WHERE {_ARCHIVAL_SCOPE_FILTER}
   AND content_embedding IS NOT NULL
+  AND content_embedding_model = :embedding_model
   AND (1 - (content_embedding <=> CAST(:query_embedding AS vector))) >= CAST(:min_score AS double precision)
 ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
 LIMIT :limit
@@ -216,9 +219,11 @@ LIMIT :limit
 # it. ``agent_id`` is NULL for user scope and matched exactly for agent scope.
 _ARCHIVAL_SINGLE_SCOPE_FILTER = """\
     owner_user_id = :user_id
+  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
   AND kind = 'archival'
   AND deleted_at IS NULL
   AND content_embedding IS NOT NULL
+  AND content_embedding_model = :embedding_model
   AND scope = :scope
   AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)"""
 
@@ -235,7 +240,9 @@ SELECT
     kind,
     content,
     source_conversation_id,
+    scope_partition_key,
     valid_until,
+    content_embedding_model,
     created_at,
     updated_at,
     deleted_at
@@ -257,12 +264,14 @@ WITH probes AS (
         operation_index,
         scope,
         agent_id,
-        CAST(query_embedding AS vector) AS query_embedding
+        CAST(query_embedding AS vector) AS query_embedding,
+        query_embedding_model
     FROM jsonb_to_recordset(CAST(:probes AS jsonb)) AS probe(
         operation_index integer,
         scope text,
         agent_id text,
-        query_embedding text
+        query_embedding text,
+        query_embedding_model text
     )
 )
 SELECT
@@ -276,9 +285,11 @@ CROSS JOIN LATERAL (
         (1 - (memories.content_embedding <=> probes.query_embedding)) AS similarity
     FROM memories
     WHERE memories.owner_user_id = :user_id
+      AND memories.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
       AND memories.kind = 'archival'
       AND memories.deleted_at IS NULL
       AND memories.content_embedding IS NOT NULL
+      AND memories.content_embedding_model = probes.query_embedding_model
       AND memories.scope = probes.scope
       AND memories.agent_id IS NOT DISTINCT FROM probes.agent_id
     ORDER BY memories.content_embedding <=> probes.query_embedding, memories.id

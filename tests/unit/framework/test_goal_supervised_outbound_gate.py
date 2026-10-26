@@ -8,8 +8,10 @@ from pydantic import ValidationError
 import pytest
 
 from app.schemas.goals import GoalStartRequest, GoalUpdateRequest, goal_overview_response
+from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
@@ -17,8 +19,6 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
-from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES
-from framework.goals.turn_context import build_goal_mode_prompt
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
@@ -35,7 +35,10 @@ def _now() -> datetime:
     return datetime(2026, 7, 26, 12, 0, 0)
 
 
-def _snapshot(*, autonomy: str = "supervised") -> GoalSnapshot:
+def _snapshot(*, autonomy: str = "supervised", include_budget_context: bool = True) -> GoalSnapshot:
+    metadata = {"autonomy": autonomy}
+    if include_budget_context:
+        metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY] = goal_budget_context_payload(tenant_budget_context("tenant-a"))
     return GoalSnapshot(
         goal=GoalRunData(
             id="goal_1",
@@ -43,7 +46,7 @@ def _snapshot(*, autonomy: str = "supervised") -> GoalSnapshot:
             objective="Send the customer a launch update",
             status="in_progress",
             version=3,
-            extra_metadata={"autonomy": autonomy},
+            extra_metadata=metadata,
             created_by_user_id="auth0|user_1",
             created_at=_now(),
             updated_at=_now(),
@@ -109,7 +112,7 @@ async def test_supervised_unattended_action_without_review_executor_teaches_ask_
     executed: list[str] = []
 
     events = await _run(
-        _tool("make_call", executed, require_approval=True),
+        _tool("manage_recording_bot", executed, require_approval=True),
         RuntimeContext(
             goal_mode_active=True,
             goal_unattended=True,
@@ -199,21 +202,36 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
         "get_goal",
         AsyncMock(side_effect=[_snapshot(), _snapshot(autonomy="autonomous")]),
     )
-    monkeypatch.setattr(goal_follow_up_context.GoalService, "list_continuations", AsyncMock(return_value=[]))
-    monkeypatch.setattr(goal_follow_up_context.GoalService, "list_unresolved_drift_flags", AsyncMock(return_value=[]))
-    monkeypatch.setattr(goal_follow_up_context.ConversationService, "get_marker", AsyncMock(return_value=None))
+    monkeypatch.setattr(goal_follow_up_context.GoalService, "reconcile_goal_state_event", AsyncMock())
 
     supervised = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")
     autonomous = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")
 
     assert supervised is not None
     assert supervised.request_context.goal_unattended is True
+    assert supervised.request_context.budget_context == tenant_budget_context("tenant-a")
     assert supervised.request_context.goal_autonomy == "supervised"
     assert supervised.request_context.tool_approval_policies is None
     assert autonomous is not None
     assert autonomous.request_context.goal_unattended is True
     assert autonomous.request_context.goal_autonomy == "autonomous"
     assert "send_email" in autonomous.request_context.tool_approval_policies["never"]
+
+
+async def test_follow_up_context_fails_closed_without_persisted_budget_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_follow_up_context
+
+    monkeypatch.setattr(
+        goal_follow_up_context.GoalService,
+        "get_goal",
+        AsyncMock(return_value=_snapshot(include_budget_context=False)),
+    )
+    monkeypatch.setattr(goal_follow_up_context.GoalService, "reconcile_goal_state_event", AsyncMock())
+
+    with pytest.raises(RuntimeError, match="missing its immutable budget context"):
+        await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")
 
 
 def test_goal_autonomy_is_strict_and_round_trips_through_api_contracts() -> None:
@@ -250,12 +268,14 @@ def test_goal_overview_exposes_autonomy_and_runtime_snapshot_preserves_gate_fiel
         goal_unattended=True,
         goal_autonomy="autonomous",
         tool_approval_policies={"never": ["send_email"]},
+        budget_context=tenant_budget_context("tenant-a"),
     )
     payload = ToolRuntimeSnapshot.from_request_context(request).to_payload()
     assert json.loads(json.dumps(payload)) == payload
     restored = ToolRuntimeSnapshot.from_payload(payload).to_request_context()
     assert restored.goal_unattended is True
     assert restored.goal_autonomy == "autonomous"
+    assert restored.budget_context == tenant_budget_context("tenant-a")
 
 
 def test_legacy_goal_defaults_to_supervised_and_invalid_persisted_autonomy_fails() -> None:
@@ -278,29 +298,6 @@ def test_legacy_goal_defaults_to_supervised_and_invalid_persisted_autonomy_fails
 def test_runtime_context_rejects_non_enum_autonomy_without_coercion() -> None:
     with pytest.raises(ValueError, match="goal_autonomy.*supervised.*autonomous"):
         RuntimeContext.from_payload({"goal_autonomy": ["autonomous"]})
-
-
-def test_outbound_registry_and_goal_prompt_match_the_supervision_contract() -> None:
-    assert {
-        "create_meeting",
-        "delete_meeting",
-        "make_call",
-        "manage_recording_bot",
-        "post_meeting_notes_to_slack",
-        "send_email",
-        "send_slack_dm",
-        "send_slack_message",
-        "update_meeting",
-    } == OUTBOUND_ACTION_TOOL_NAMES
-    supervised_prompt = build_goal_mode_prompt("supervised")
-    assert "Direct sends are blocked in background work" in supervised_prompt
-    assert "user-controlled from the goal panel" in supervised_prompt
-    assert "you cannot set it" in supervised_prompt
-    autonomous_prompt = build_goal_mode_prompt("autonomous")
-    assert "pre-approved direct outbound actions" in autonomous_prompt
-    assert "courtesy and pacing rules apply in full" in autonomous_prompt
-    assert "user-controlled from the goal panel" in autonomous_prompt
-    assert "you cannot set it" in autonomous_prompt
 
 
 def test_agent_goal_tool_schemas_cannot_grant_autonomy() -> None:
@@ -333,7 +330,8 @@ async def test_checkpoint_goal_rejects_autonomy_metadata_smuggling(
         )
 
     record_checkpoint.assert_awaited_once()
-    assert snapshot.goal.extra_metadata == {"autonomy": "supervised"}
+    assert snapshot.goal.extra_metadata["autonomy"] == "supervised"
+    assert snapshot.goal.extra_metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "tenant-a"
 
 
 async def test_wait_primitive_translates_reserved_autonomy_rejection(

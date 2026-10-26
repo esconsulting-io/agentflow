@@ -13,6 +13,7 @@ from framework.database.connection import get_database
 EXPECTED_CORE_AGENTS = {
     "ArtifactAuthorAgent": "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20",
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
+    "ResourceAuthorAgent": "3795144a-9d91-47b2-a5f0-928f82a9fd21",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
     "ModelCouncilAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
     "SlackAgent": "67029aec-da5c-4895-8855-0bb6a725c503",

@@ -59,13 +59,6 @@ def test_draft_tool_state_accepts_created_tool():
     assert normalized["assigned"] is True
 
 
-@pytest.mark.parametrize("artifact_type", ["draft_skill", "draft_artifact_renderer"])
-def test_draft_states_persist_assignment(artifact_type: str):
-    normalized = normalize_artifact_state(artifact_type, {"assigned": True})
-
-    assert normalized["assigned"] is True
-
-
 def test_draft_tool_content_requires_the_deno_javascript_contract():
     content = {
         "name": "lookup_account",

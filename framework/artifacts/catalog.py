@@ -9,15 +9,16 @@ runtime instances live in ``artifact_instances``. Each artifact carries a
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
-import time
 from typing import Any
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_tool_assignment_service import session_scope
+from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
 
@@ -112,8 +113,13 @@ async def list_artifacts(
     scope: list[str] | None = None,
     include_unavailable: bool = False,
     include_archived: bool = False,
+    include_body: bool = True,
+    session: AsyncSession | None = None,
 ) -> list[Artifact]:
     """Artifacts visible to an agent, sorted by name.
+
+    ``include_body=False`` omits the teaching prompt for metadata-only callers.
+    Other render fields remain available. Full bodies are loaded by default.
 
     Use this full-record API when callers need artifact content or metadata.
     Callers that only need available artifact identifiers and names should use
@@ -127,12 +133,13 @@ async def list_artifacts(
     """
     if agent_id is not None and include_archived:
         raise ValueError("archived artifacts are only valid without agent_id")
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped_session:
         if agent_id:
             availability_filter = "" if include_unavailable else "AND a.available = true"
             sql = (
-                "SELECT a.id, a.name, a.description, a.label, a.icon, a.body, "
-                "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
+                "SELECT a.id, a.name, a.description, a.label, a.icon, "
+                + ("a.body, " if include_body else "'' AS body, ")
+                + "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
                 "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name, "
                 "a.render_spec, a.example_content, a.mdx_source, a.example_data, "
                 "a.available, a.is_active, "
@@ -143,12 +150,13 @@ async def list_artifacts(
                 f"{availability_filter} "
                 "ORDER BY a.name"
             )
-            result = await session.execute(sa_text(sql), {"agent_id": agent_id})
+            result = await scoped_session.execute(sa_text(sql), {"agent_id": agent_id})
         else:
             availability_filter = "" if include_unavailable else "AND available = true"
             active_filter = "true" if include_archived else "is_active = true"
-            result = await session.execute(
-                sa_text(f"{_SELECT} WHERE {active_filter} {availability_filter} ORDER BY name")
+            projection = _SELECT if include_body else _SELECT.replace("icon, body,", "icon, '' AS body,")
+            result = await scoped_session.execute(
+                sa_text(f"{projection} WHERE {active_filter} {availability_filter} ORDER BY name")
             )
         rows = result.all()
 
@@ -162,11 +170,13 @@ async def list_artifacts(
 # Per-``(tenant_id, agent_id)`` cache of one agent's artifact catalog.
 #
 # ``Agent._resolve_allowed_artifact_types`` reads this during prompt assembly on
-# every agent turn. Each tenant owns an independent SQLAlchemy engine sized
-# ``pool_size=5, max_overflow=0`` (see the connection-math comment in
-# ``framework/database/connection.py``), so a per-turn read queues on five slots
-# shared with everything else the request does. Selecting fewer columns shrank
-# the payload; caching removes the round trip.
+# every agent turn. Each tenant owns an independent SQLAlchemy engine whose held
+# floor is ``pool_size`` (default 5) with burst capacity in ``max_overflow``
+# (default 10) — see the connection-math comment in
+# ``framework/database/connection.py`` — so a per-turn read competes for those
+# slots with everything else the request does, and opening overflow to win one
+# still costs a fresh connection. Selecting fewer columns shrank the payload;
+# caching removes the round trip.
 #
 # The key carries the tenant because the tenant IS the database: two tenants can
 # hold the same ``agent_id`` and mean different agents. It carries the agent
@@ -205,11 +215,12 @@ _DISTRIBUTED_INVALIDATION_PREFIX = "agentflow:agent_artifact_names:tenant:"
 # every replica reads generation "0" and re-reads once, which is self-healing.
 _DISTRIBUTED_INVALIDATION_TTL_SECONDS = 3600
 
-# ``(artifacts, stored_at, generation)``. ``generation`` is the Redis marker
+# Value is ``(artifacts, generation)``. ``generation`` is the Redis marker
 # observed when the entry was written, or ``None`` when the marker could not be
-# read at that moment.
-_agent_artifact_names_cache: OrderedDict[tuple[str, str], tuple[frozenset[tuple[str, str]], float, str | None]] = (
-    OrderedDict()
+# read at that moment; TTL and LRU bookkeeping belong to the cache itself.
+_agent_artifact_names_cache: TtlLruCache[tuple[str, str], tuple[frozenset[tuple[str, str]], str | None]] = TtlLruCache(
+    max_entries=MAX_AGENT_ARTIFACT_NAME_CACHE_ENTRIES,
+    ttl_seconds=AGENT_ARTIFACT_NAMES_TTL_SECONDS,
 )
 
 
@@ -270,17 +281,16 @@ def _bump_tenant_generation(tenant_id: str) -> None:
 
 
 def _drop_tenant_entries(tenant_id: str) -> None:
-    for key in [key for key in _agent_artifact_names_cache if key[0] == tenant_id]:
-        del _agent_artifact_names_cache[key]
+    _agent_artifact_names_cache.delete_where(lambda key: key[0] == tenant_id)
 
 
 def _read_cached_agent_artifacts(key: tuple[str, str], generation: str | None) -> frozenset[tuple[str, str]] | None:
     """Return a live entry, or ``None`` when absent, expired, or superseded.
 
     An agent with no assigned artifacts caches as an empty ``frozenset``, which
-    is a real answer — hence the ``is None`` miss test rather than a truthiness
-    one. ``frozenset`` is immutable, so handing the stored object back cannot
-    let one caller mutate another's entry.
+    is a real answer — hence the ``MISSING`` sentinel test rather than a
+    truthiness one. ``frozenset`` is immutable, so handing the stored object
+    back cannot let one caller mutate another's entry.
 
     A ``generation`` that no longer matches means another replica committed a
     write. The marker is tenant-wide, so the whole tenant is dropped rather than
@@ -288,30 +298,13 @@ def _read_cached_agent_artifacts(key: tuple[str, str], generation: str | None) -
     the comparison is skipped.
     """
     entry = _agent_artifact_names_cache.get(key)
-    if entry is None:
+    if entry is MISSING:
         return None
-    artifacts, stored_at, stored_generation = entry
-    if time.monotonic() - stored_at > AGENT_ARTIFACT_NAMES_TTL_SECONDS:
-        del _agent_artifact_names_cache[key]
-        return None
+    artifacts, stored_generation = entry
     if generation is not None and stored_generation != generation:
         _drop_tenant_entries(key[0])
         return None
-    _agent_artifact_names_cache.move_to_end(key)
     return artifacts
-
-
-def _store_agent_artifacts(
-    key: tuple[str, str],
-    artifacts: frozenset[tuple[str, str]],
-    generation: str | None,
-) -> None:
-    """Insert/refresh an LRU entry, evicting the oldest past capacity."""
-    if key in _agent_artifact_names_cache:
-        _agent_artifact_names_cache.move_to_end(key)
-    _agent_artifact_names_cache[key] = (artifacts, time.monotonic(), generation)
-    while len(_agent_artifact_names_cache) > MAX_AGENT_ARTIFACT_NAME_CACHE_ENTRIES:
-        _agent_artifact_names_cache.popitem(last=False)
 
 
 def invalidate_agent_artifact_names(tenant_id: str | None) -> None:
@@ -412,7 +405,7 @@ async def list_artifact_names(
     artifacts = _read_cached_agent_artifacts(key, generation)
     if artifacts is None:
         artifacts = await _read_agent_artifacts(db, agent_id)
-        _store_agent_artifacts(key, artifacts, generation)
+        _agent_artifact_names_cache.set(key, (artifacts, generation))
     return _scoped_names(artifacts, scope)
 
 

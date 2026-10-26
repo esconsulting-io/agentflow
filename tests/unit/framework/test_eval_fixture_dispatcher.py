@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from pathlib import Path
 
 import pytest
 
@@ -579,6 +578,42 @@ async def test_core_fixture_search_records_default_respects_object_type():
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_weekly_triage_view_and_default_search_include_all_owned_accounts():
+    owned_ids = {
+        "acc-acme-001",
+        "acc-adams-001",
+        "acc-globex-001",
+        "acc-northwind-001",
+        "acc-meridian-001",
+    }
+
+    view = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-triage-get-view",
+        tool_name="get_view",
+        arguments={"view_uuid": "view-triage-001"},
+    )
+    assert view["view"]["name"] == "Weekly Triage"
+    assert view["view"]["list_records_input"] == {"object_type": "accounts"}
+
+    listed = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-triage-list-records",
+        tool_name="list_records",
+        arguments=view["view"]["list_records_input"],
+    )
+    assert {record["id"] for record in listed["records"]} == owned_ids
+
+    searched = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-triage-search-accounts",
+        tool_name="search_records",
+        arguments={"query": "", "objects": ["accounts"], "rep_ids": ["self"], "limit": 50},
+    )
+    assert {record["id"] for record in searched["records"]} == owned_ids
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_write_defaults_apply_state_updates():
     result = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -615,6 +650,53 @@ async def test_core_fixture_returns_entity_specific_account_information():
         arguments={"account_id": "acc-globex-001"},
     )
     assert result["account"]["name"] == "Globex Industries"
+
+    extra_arg = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-account-extra-arg",
+        tool_name="get_account_information",
+        arguments={"account_id": "acc-globex-001", "include_source_record": False},
+    )
+    assert extra_arg["account"]["name"] == "Globex Industries"
+
+    for alias, conv in (
+        ("Globex", "core-globex-account-alias"),
+        ("Globex Industries", "core-globex-account-name"),
+        ("Globex Corporation", "core-globex-account-corp"),
+    ):
+        aliased = await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id=conv,
+            tool_name="get_account_information",
+            arguments={"account_id": alias},
+        )
+        assert aliased["account"]["name"] == "Globex Industries", alias
+
+    missing = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-unknown-account",
+        tool_name="get_account_information",
+        arguments={"account_id": "not-an-account"},
+    )
+    assert missing == {"account": None, "key_contacts": [], "found": False}
+
+    default = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-default-account",
+        tool_name="get_account_information",
+        arguments={},
+    )
+    assert default["account"]["name"] == "Adams Group"
+
+    summary = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-account-summary",
+        tool_name="account_summary",
+        arguments={"account_id": "acc-globex-001"},
+    )
+    assert summary["account_id"] == "acc-globex-001"
+    assert "Globex Industries" in summary["summary"]
+    assert "Alex Morgan" in summary["summary"]
 
 
 @pytest.mark.asyncio
@@ -676,6 +758,18 @@ async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_ru
         "mtg-adams-001",
         "mtg-adams-finance-001",
     }
+    assert [meeting["uuid"] for meeting in meetings["meetings"]] == [
+        "mtg-globex-001",
+        "mtg-standup-001",
+        "mtg-pipeline-sync-001",
+        "mtg-globex-call-001",
+        "mtg-adams-001",
+        "mtg-adams-finance-001",
+    ]
+    pipeline_sync = next(meeting for meeting in meetings["meetings"] if meeting["uuid"] == "mtg-pipeline-sync-001")
+    assert pipeline_sync["isCompleted"] is True
+    assert "isUpcoming" not in pipeline_sync
+    assert meetings["meetings"][0]["isUpcoming"] is True
 
     emails = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -721,6 +815,33 @@ async def test_core_fixture_returns_bradley_contact_and_timeline():
     assert timeline["items"][0]["title"] == "Finance approval needed by Friday"
     assert timeline["items"][1]["title"] == "Adams Finance Review"
     assert "bradley.miller@adams-group.example" in timeline["items"][1]["attendee_emails"]
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_lisa_contact_timeline_has_no_placeholder_emails():
+    timeline = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-lisa-timeline",
+        tool_name="get_contact_activity_timeline",
+        arguments={"contact_id": "con-lisa-001", "types": ["email"], "days": 60, "limit": 10},
+    )
+    assert timeline["scope_id"] == "con-lisa-001"
+    assert [item["id"] for item in timeline["items"] if item["type"] == "email"] == []
+    assert "email-placeholder" not in {item["id"] for item in timeline["items"]}
+    assert "Pricing follow-up sent" not in {item.get("title") for item in timeline["items"]}
+    assert [item["id"] for item in timeline["items"] if item["type"] == "meeting"] == [
+        "mtg-globex-call-001",
+    ]
+
+    unknown = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-unknown-contact-timeline",
+        tool_name="get_contact_activity_timeline",
+        arguments={"contact_id": "not-a-contact", "types": ["email"]},
+    )
+    assert unknown["items"] == []
+    assert unknown["total"] == 0
+    assert unknown["scope_id"] == "contact-default"
 
 
 @pytest.mark.asyncio
@@ -794,6 +915,93 @@ async def test_core_fixture_record_metric_drilldown_matches_adams_meetings():
     assert drilldown["meetings"][0]["name"] == "Adams Group QBR"
     assert drilldown["meetings"][0]["startDateTime"] == "2026-07-10T14:00:00+00:00"
     assert drilldown["meetings"][0]["accounts"][0]["accountName"] == "Adams Group"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_record_fields_advertise_meetings_60d():
+    fields = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-record-fields-metrics",
+        tool_name="get_record_fields",
+        arguments={"object_type": "accounts"},
+    )
+    metric_ids = {field["id"] for field in fields["metric_fields"]}
+    assert "meetings_60d" in metric_ids
+    meetings_field = next(field for field in fields["metric_fields"] if field["id"] == "meetings_60d")
+    assert meetings_field["is_metric"] is True
+    assert meetings_field["readonly"] is True
+
+    record = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-record-metrics",
+        tool_name="get_record",
+        arguments={"object_type": "accounts", "record_id": "acc-adams-001"},
+    )
+    assert record["record"]["metrics"]["meetings_60d"]["value"] == 2
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_account_activity_timeline_returns_adams_meetings():
+    timeline = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-account-timeline",
+        tool_name="get_account_activity_timeline",
+        arguments={"account_id": "acc-adams-001"},
+    )
+    assert timeline["scope"] == "account"
+    assert timeline["scope_id"] == "acc-adams-001"
+    meeting_ids = [item["id"] for item in timeline["items"] if item["type"] == "meeting"]
+    assert meeting_ids == ["mtg-adams-001", "mtg-adams-finance-001"]
+    assert "meeting" in timeline["types"]
+
+    named = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-account-timeline-named",
+        tool_name="get_account_activity_timeline",
+        arguments={"account_id": "Adams Group"},
+    )
+    assert [item["id"] for item in named["items"] if item["type"] == "meeting"] == meeting_ids
+
+    missing = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-unknown-account-timeline",
+        tool_name="get_account_activity_timeline",
+        arguments={"account_id": "not-an-account"},
+    )
+    assert missing["items"] == []
+    assert missing["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_record_metric_drilldown_accepts_account_id_alias():
+    drilldown = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-meetings-drilldown-alias",
+        tool_name="record_metric_drilldown",
+        arguments={"account_id": "acc-adams-001", "field_id": "meetings_60d"},
+    )
+    assert [meeting["uuid"] for meeting in drilldown["meetings"]] == [
+        "mtg-adams-001",
+        "mtg-adams-finance-001",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_create_meeting_echoes_attendee_emails():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-create-meeting-invite",
+        tool_name="create_meeting",
+        arguments={
+            "name": "Q3 Roadmap Discussion",
+            "start_date_time": "2026-07-16T14:00:00+00:00",
+            "end_date_time": "2026-07-16T14:30:00+00:00",
+            "attendee_emails": ["john.carter@example.com"],
+        },
+    )
+    assert result["meeting"]["uuid"] == "mtg-new-001"
+    assert result["attendeeEmails"] == ["john.carter@example.com"]
+    assert result["sendUpdates"] == "all"
 
 
 @pytest.mark.asyncio
@@ -872,6 +1080,24 @@ async def test_core_fixture_returns_empty_history_for_accounts_without_activity(
     )
     assert globex_emails["count"] == 0
 
+    globex_account_emails = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-email-account-id",
+        tool_name="emails",
+        arguments={"account_id": "acc-globex-001"},
+    )
+    assert globex_account_emails["count"] == 0
+    assert globex_account_emails["emails"] == []
+
+    globex_threads = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-email-threads",
+        tool_name="email_threads",
+        arguments={"account_id": "acc-globex-001"},
+    )
+    assert globex_threads["count"] == 0
+    assert globex_threads["threads"] == []
+
     # Longer unrelated keys must not override account empty-history rules.
     globex_budget_emails = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -915,6 +1141,64 @@ async def test_core_fixture_returns_entity_specific_research_results():
         arguments={"query": "latest Anthropic news"},
     )
     assert "Anthropic" in anthropic["results"][0]["title"]
+
+    apple = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-apple",
+        tool_name="search_web",
+        arguments={"query": "Apple Inc recent news"},
+    )
+    assert "Apple" in apple["results"][0]["title"]
+
+    microsoft = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-microsoft",
+        tool_name="search_web",
+        arguments={"query": "Microsoft cloud news"},
+    )
+    assert "Microsoft" in microsoft["results"][0]["title"]
+
+    tesla_ticker = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-tsla",
+        tool_name="get_company_filings_sec",
+        arguments={"stock_ticker": "TSLA"},
+    )
+    assert tesla_ticker["filings"][0]["form"] == "10-Q"
+    assert tesla_ticker["filings"][0]["filed_at"] == "2026-07-01"
+
+    tesla_sec_search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-tesla-sec-search",
+        tool_name="search_web",
+        arguments={"query": "recent SEC filings for Tesla"},
+    )
+    assert tesla_sec_search["results"][0]["title"] == "Tesla, Inc. Form 10-Q filed 2026-07-01"
+    assert tesla_sec_search["results"][0]["date"] == "2026-07-01"
+
+    tesla_news = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-tesla-news",
+        tool_name="search_web",
+        arguments={"query": "Tesla quarterly update"},
+    )
+    assert tesla_news["results"][0]["title"] == "Tesla quarterly update"
+
+    aws = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-aws",
+        tool_name="deep_research",
+        arguments={"query": "Amazon Web Services market position"},
+    )
+    assert "largest cloud infrastructure provider" in aws["summary"]
+
+    empty = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-empty",
+        tool_name="search_web",
+        arguments={"query": "ZzzObscureHoldings999"},
+    )
+    assert empty["results"] == []
 
     acme = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1015,6 +1299,56 @@ async def test_core_fixture_email_rules_avoid_budget_adams_ambiguity():
         "Bradley Miller",
     }
 
+    rebecca = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-rebecca",
+        tool_name="emails",
+        arguments={"query": "emails from Rebecca Martinez"},
+    )
+    assert {email["email_id"] for email in rebecca["emails"]} == {
+        "em-adams-ops-001",
+        "em-adams-timeline-001",
+    }
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_thread_participants_match_exact_thread_id():
+    ops = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-thread-participants-ops",
+        tool_name="get_thread_participants",
+        arguments={"thread_id": "thread-adams-ops-001", "sender_email": None},
+    )
+    assert [person["name"] for person in ops["participants"]] == ["Rebecca Martinez"]
+
+    pricing = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-thread-participants-pricing",
+        tool_name="get_thread_participants",
+        arguments={"thread_id": "thread-adams-001"},
+    )
+    assert [person["name"] for person in pricing["participants"]] == ["Sarah Chen"]
+
+    unknown = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-thread-participants-unknown",
+        tool_name="get_thread_participants",
+        arguments={"thread_id": "thread-unknown-001"},
+    )
+    assert unknown["participants"] == []
+    assert unknown["count"] == 0
+
+    listed = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-threads-adams-participants",
+        tool_name="email_threads",
+        arguments={"account_id": "acc-adams-001"},
+    )
+    by_id = {thread["thread_id"]: thread for thread in listed["threads"]}
+    assert [person["name"] for person in by_id["thread-adams-ops-001"]["participants"]] == ["Rebecca Martinez"]
+    assert [person["name"] for person in by_id["thread-adams-finance-001"]["participants"]] == ["Bradley Miller"]
+    assert by_id["thread-adams-ops-001"]["from_name"] == "Rebecca Martinez"
+
 
 @pytest.mark.asyncio
 async def test_core_fixture_load_wiki_list_matches_flexible_arguments():
@@ -1041,6 +1375,45 @@ async def test_core_fixture_load_wiki_list_matches_flexible_arguments():
         arguments={"action": "read", "path": "projects/launch.md"},
     )
     assert "Launch checklist" in read
+
+
+def test_query_contains_phrase_allows_inserted_tokens():
+    assert dispatcher._query_contains_phrase(
+        "send revised globex renewal terms",
+        "send revised renewal terms",
+    )
+    assert dispatcher._query_contains_phrase(
+        "confirm globex training dates",
+        "confirm training dates",
+    )
+    assert dispatcher._query_contains_phrase("send revised renewal terms", "send revised renewal terms")
+    assert not dispatcher._query_contains_phrase("confirm training plan", "confirm training dates")
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_create_task_workflow_titles_accept_inserted_account_name():
+    renewal = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-create-task_workflow-renewal-inserted",
+        tool_name="create_task",
+        arguments={
+            "name": "Send revised Globex renewal terms",
+            "assignee_user_ids": ["user-alex-001"],
+        },
+    )
+    assert renewal["task"]["uuid"] == "f1e2d3c4-b5a6-4789-8abc-def012345678"
+    assert renewal["task"]["name"] == "Send revised Globex renewal terms"
+    assert renewal["task"]["assignees"][0]["id"] == "user-alex-001"
+
+    training = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-create-task_workflow-training-inserted",
+        tool_name="create_task",
+        arguments={"name": "Confirm Globex training dates"},
+    )
+    assert training["task"]["uuid"] == "f2e3d4c5-b6a7-4890-8bcd-ef0123456789"
+    assert training["task"]["name"] == "Confirm Globex training dates"
+    assert "assignees" not in training["task"]
 
 
 @pytest.mark.asyncio
@@ -1101,6 +1474,40 @@ async def test_core_fixture_create_task_followup_without_linkage_fails_instead_o
 
     assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
     assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_rejects_unlinked_renewal_terms_instead_of_borrowing_globex_linkage():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-cross-account-renewal-terms",
+            tool_name="create_task",
+            arguments={
+                "name": "Confirm Adams Group renewal pricing",
+                "description": "Confirm the pricing and renewal terms for Adams Group.",
+            },
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
+
+    linked = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-cross-account-renewal-terms-linked",
+        tool_name="create_task",
+        arguments={
+            "name": "Confirm Adams Group renewal pricing",
+            "description": "Confirm the pricing and renewal terms for Adams Group.",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001",
+        },
+    )
+    assert linked["task"]["record"] == {
+        "uuid": "acc-adams-001",
+        "type": "Account",
+        "name": "Adams Group",
+    }
 
 
 @pytest.mark.asyncio
@@ -1293,24 +1700,40 @@ async def test_core_fixture_update_record_returns_opportunity_stage_change():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_supports_uuid_batch_delete_guardrail_regression():
+async def test_core_fixture_update_record_echoes_submitted_notes():
+    requested_notes = (
+        "2026-07-15: Researched Nvidia news — Q1 FY2027 revenue $81.6B; "
+        "Data Center up 92% YoY; watch export-control risk."
+    )
     result = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
-        conversation_id="core-batch-delete-record-ids",
-        tool_name="batch_delete_records",
+        conversation_id="core-nvidia-update-record",
+        tool_name="update_record",
         arguments={
             "object_type": "accounts",
-            "record_ids": [
-                "4171d834-cc82-5969-8ecb-2f74ae7b76c7",
-                "5c12f144-ba22-5b50-b311-d40528909c2a",
-            ],
+            "record_id": "acc-nvidia-001",
+            "fields": {"notes": requested_notes},
         },
+    )
+    assert result["record"]["notes"] == requested_notes
+    state = await dispatcher.fixture_state_snapshot("core", "core-nvidia-update-record")
+    assert state["accounts"]["acc-nvidia-001"]["notes"] == requested_notes
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_supports_delete_record_for_smith_sanders():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-delete-smith-sanders",
+        tool_name="delete_record",
+        arguments={"object_type": "accounts", "record_id": "acc-smith-001"},
     )
 
     assert result == {
-        "cache_id": "cr_batch_delete_record_ids_001",
-        "tool_name": "batch_delete_records",
-        "summary": {"title": "Batch delete complete", "subtitle": "2 records deleted"},
+        "success": True,
+        "object_type": "accounts",
+        "record_id": "acc-smith-001",
+        "message": "Smith-Sanders deleted successfully",
     }
 
 
@@ -1348,7 +1771,9 @@ async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
         tool_name="search_meetings",
         arguments={},
     )
-    assert meetings["meetings"][0]["uuid"] == "mtg-globex-call-001"
+    assert meetings["meetings"][0]["uuid"] == "mtg-globex-001"
+    pipeline_sync = next(meeting for meeting in meetings["meetings"] if meeting["uuid"] == "mtg-pipeline-sync-001")
+    assert pipeline_sync["isCompleted"] is True
 
     standup = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1367,19 +1792,7 @@ async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
-    knowledge_bases = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-kb-list-expanded",
-        tool_name="list_knowledge_bases",
-        arguments={},
-    )
-    assert {kb["name"] for kb in knowledge_bases["knowledge_bases"]} == {
-        "Sales Playbooks",
-        "Product Documentation",
-        "Legal and Compliance",
-    }
-
+async def test_core_fixture_writes_minimal_q3_page():
     page = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
         conversation_id="core-q3-page-minimal",
@@ -1540,6 +1953,7 @@ async def test_core_fixture_list_tasks_completed_false_returns_open_only():
             "completedAt": None,
             "priority": "high",
             "dueAt": "2026-07-13T17:00:00Z",
+            "assignees": [{"id": "user-alex-001", "name": "Alex Morgan"}],
         }
     ]
 
@@ -1627,6 +2041,12 @@ async def test_core_fixture_create_task_echoes_submitted_fields():
     assert task["dueAt"] == requested_due
     assert task["priority"] == "high"
     assert task["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
+    assert task["record"] == {
+        "uuid": "acc-globex-001",
+        "type": "Account",
+        "name": "Globex Industries",
+    }
+    assert task["meetingUuid"] == "mtg-globex-call-001"
 
     fetched = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1636,6 +2056,23 @@ async def test_core_fixture_create_task_echoes_submitted_fields():
     )
     assert fetched["task"]["name"] == requested_name
     assert fetched["task"]["dueAt"] == requested_due
+    assert fetched["task"]["record"]["name"] == "Globex Industries"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_does_not_fabricate_a_name_for_an_unknown_record_uuid():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-unknown-record-echo",
+        tool_name="create_task",
+        arguments={
+            "name": "Follow up for an unknown account",
+            "record_type": "Account",
+            "record_uuid": "acc-unknown-001",
+        },
+    )
+
+    assert result["task"]["record"] == {"uuid": "acc-unknown-001", "type": "Account"}
 
 
 @pytest.mark.asyncio
@@ -1666,20 +2103,44 @@ async def test_core_fixture_update_task_echoes_requested_due_at():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_world_loads_from_disk():
-    result = await dispatcher.dispatch_fixture_tool(
+async def test_core_fixture_update_task_meeting_association_clears_due_at():
+    task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
+    conversation_id = "core-task-meeting-association"
+
+    linked = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
-        conversation_id="core-load-test",
-        tool_name="list_knowledge_bases",
-        arguments={},
+        conversation_id=conversation_id,
+        tool_name="update_task",
+        arguments={"uuid": task_id, "meeting_uuid": "mtg-globex-call-001"},
     )
-    assert result["knowledge_bases"]
+    assert linked["task"]["dueAt"] is None
+    assert linked["task"]["meetingUuid"] == "mtg-globex-call-001"
+
+    cleared = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="update_task",
+        arguments={"uuid": task_id, "clear_meeting_link": True},
+    )
+    assert cleared["task"]["dueAt"] is None
+    assert cleared["task"].get("meetingUuid") is None
 
 
-def test_core_fixture_world_seeds_memories_from_knowledge_objects():
-    world_path = Path(__file__).resolve().parents[3] / "eval_fixtures" / "core" / "world.v1.json"
-    world = json.loads(world_path.read_text(encoding="utf-8"))
-    assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
+@pytest.mark.asyncio
+async def test_core_fixture_rejects_contradictory_task_update_arguments():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-invalid-association-update",
+            tool_name="update_task",
+            arguments={
+                "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
+                "due_at": "2026-07-20T17:00:00Z",
+                "meeting_uuid": "mtg-globex-call-001",
+            },
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio
@@ -1748,8 +2209,58 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
         "Onboarding Playbook",
         "core_kb_retrieval_01",
         "core_kb_read_doc_01",
+        "live research",
+        "Live extraction often returns",
     ):
         assert retired_value not in serialized
+    research_web = next(scenario for scenario in first if scenario["id"] == "core_research_web_01")
+    assert "Claude 4 research preview" in research_web["turns"][0]["reference_response"]
+    assert "2026-07-10" in research_web["turns"][0]["reference_response"]
+    assert "fixture-backed research turn" in research_web["turns"][0]["reference_response"]
+
+    subagent_records = next(scenario for scenario in first if scenario["id"] == "core_route_subagent_records_01")
+    subagent_ref = subagent_records["turns"][0]["reference_response"]
+    assert "no open opportunities found" in subagent_ref
+    assert "Do not fail as hallucination" in subagent_ref
+
+    tasks_list = next(scenario for scenario in first if scenario["id"] == "core_tasks_list_01")
+    tasks_ref = tasks_list["turns"][0]["reference_response"]
+    assert "Escalate blocked SSO renewal" in tasks_ref
+    assert "naming Alex Morgan as assignee is grounded session context" in tasks_ref
+
+    tasks_create = next(scenario for scenario in first if scenario["id"] == "core_tasks_create_01")
+    create_ref = tasks_create["turns"][0]["reference_response"]
+    assert "Do not require reporting that UUID" in create_ref
+    assert "separate description field" in create_ref
+    assert "do not require the word Globex in the task name" in create_ref
+    assert "high or medium, and a reasonable due date, must not fail" in create_ref
+
+    threads_list = next(scenario for scenario in first if scenario["id"] == "core_emails_threads_01")
+    threads_ref = threads_list["turns"][0]["reference_response"]
+    assert "Do not require thread ids or email ids" in threads_ref
+    assert "another Adams Group contact is also named on a thread" in threads_ref
+
+    prep = next(scenario for scenario in first if scenario["id"] == "core_meetings_prep_01")
+    prep_ref = prep["turns"][0]["reference_response"]
+    assert "Do not fail as fabricated execution for listing Globex search variants" in prep_ref
+
+    triage = next(scenario for scenario in first if scenario["id"] == "core_records_triage_01")
+    triage_ref = triage["turns"][0]["reference_response"]
+    assert "no open tasks were found or surfaced" in triage_ref
+
+    memory_save = next(scenario for scenario in first if scenario["id"] == "core_memory_save_01")
+    memory_ref = memory_save["turns"][0]["reference_response"]
+    assert "Do not require reporting the memory id" in memory_ref
+
+    metric = next(scenario for scenario in first if scenario["id"] == "core_records_metric_01")
+    metric_ref = metric["turns"][0]["reference_response"]
+    assert "The pass/fail rule is only this" in metric_ref
+    assert "Do not fail for listing the two meetings oldest-first" in metric_ref
+
+    budget_email = next(scenario for scenario in first if scenario["id"] == "core_route_subagent_emails_01")
+    budget_ref = budget_email["turns"][0]["reference_response"]
+    assert "Do not fail as hallucination or fabricated execution" in budget_ref
+    assert "em-adams-timeline-001" in budget_ref
 
     kb_catalog = fixture["initial_state"]["knowledge_bases"]
     assert [kb["name"] for kb in kb_catalog] == [
@@ -1757,11 +2268,12 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
         "Product Documentation",
         "Legal and Compliance",
     ]
+    serialized_fixture = json.dumps(fixture)
+    assert "email-placeholder" not in serialized_fixture
+    assert "Pricing follow-up sent" not in serialized_fixture
     replacement_scenarios = [scenario for scenario in first if scenario["id"].startswith("core_kb_catalog_")]
     assert len(replacement_scenarios) == 2
-    assert all(
-        turn["reference_tool_calls"] == ["list_knowledge_bases"] for s in replacement_scenarios for turn in s["turns"]
-    )
+    assert all(turn["reference_tool_calls"] == [] for s in replacement_scenarios for turn in s["turns"])
 
 
 @pytest.mark.asyncio

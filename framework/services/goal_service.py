@@ -65,7 +65,9 @@ from framework.goals.models import (
     validate_goal_transition,
 )
 from framework.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
+from framework.goals.transition_events import GoalTransitionState, render_goal_transition
 from framework.logging.enhanced_logger import get_logger
+from framework.services.conversation_service import ConversationService
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.system_events import OpenConversationGoalSystemEventAction, SystemEventKind, write_system_event
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
@@ -89,11 +91,37 @@ _ACTIVE_CONTINUATION_STATUS_SQL = (
     "(" + ", ".join(f"'{status}'" for status in GOAL_ACTIVE_CONTINUATION_STATUS_VALUES) + ")"
 )
 GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY = "goal_reminder_last_message_count"
+_GOAL_STATE_DIGEST_METADATA_KEY = "goal_state_digest"
 _USER_GOAL_ACTION_ACTOR_TYPE = "user"
 
 
 def _goal_completed_part_id(goal_id: str) -> str:
     return f"goal_completed_{goal_id}"
+
+
+def _goal_transition_part_id_prefix(goal_id: str) -> str:
+    return f"goal_transition_{goal_id}_"
+
+
+def _goal_transition_part_id(goal_id: str, event_sequence: int) -> str:
+    """Derive one durable part id per appended goal event.
+
+    ``goal_events.sequence`` is unique and monotonic per goal, so a replayed
+    transition rewrites its own row with identical bytes instead of appending a
+    duplicate. That is what keeps a rebuilt history byte-stable.
+    """
+    return f"{_goal_transition_part_id_prefix(goal_id)}{event_sequence}"
+
+
+def _goal_state_reanchor_part_id(goal_id: str, visible_message_count: int) -> str:
+    """Derive one durable part id per periodic re-anchor.
+
+    Shares the transition prefix so a re-anchor counts as the goal's newest
+    transition event for digest purposes, and is keyed by the visible message
+    count that made it due, which is monotonic and already computed -- so a
+    retried turn rewrites the same row instead of appending a second copy.
+    """
+    return f"{_goal_transition_part_id_prefix(goal_id)}reanchor_{visible_message_count}"
 
 
 def _goal_duration_seconds(started_at: datetime, ended_at: datetime) -> int:
@@ -122,6 +150,10 @@ def _goal_duration_label(duration_seconds: int) -> str:
     if remaining_hours:
         return f"{_pluralize_count(days, 'day')} {_pluralize_count(remaining_hours, 'hour')}"
     return _pluralize_count(days, "day")
+
+
+def _drift_finding_lines(findings: Sequence[GoalTurnReviewFinding]) -> list[str]:
+    return [f"- {finding.inconsistency} → {finding.recommendation}" for finding in findings]
 
 
 def _log_goal_state_change(
@@ -206,6 +238,8 @@ class _GoalContinuationRequestMutation:
     record: GoalContinuationRequestRecord
     event_sequence: int | None = None
     closed_continuation: GoalContinuationData | None = None
+    transition_event_type: GoalEventType | None = None
+    after_state: GoalTransitionState | None = None
 
 
 def _new_id(prefix: str) -> str:
@@ -214,6 +248,19 @@ def _new_id(prefix: str) -> str:
 
 def _event_id_for_idempotency(goal_id: str, idempotency_key: str) -> str:
     return f"{_EVENT_ID_PREFIX}_{uuid.uuid5(uuid.NAMESPACE_URL, f'{goal_id}:{idempotency_key}').hex[:16]}"
+
+
+def _continuation_request_transition_event_type(
+    closed_continuation: GoalContinuationData | None,
+    event_type: GoalEventType | None,
+) -> GoalEventType | None:
+    """Which transition a continuation-request mutation renders.
+
+    Closing the continuation is the model-visible change when one was closed;
+    otherwise the request's own event type is, and on the idempotent-replay path
+    there is nothing new to render at all (``event_type`` is ``None`` there).
+    """
+    return "continuation_closed" if closed_continuation is not None else event_type
 
 
 def _validate_continuation_actor(actor_type: GoalActorType, actor_id: str | None) -> str:
@@ -362,6 +409,7 @@ class GoalService:
                     now=now,
                 )
                 snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                after_state = await GoalService._capture_transition_state(session, goal_id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Created conversation goal",
@@ -372,6 +420,11 @@ class GoalService:
                     version=snapshot.goal.version,
                     event_sequence=event_sequence,
                     data={"criteria_count": len(snapshot.criteria)},
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type="created",
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(payload.conversation_id)
                 return snapshot
@@ -557,6 +610,7 @@ class GoalService:
                 )
                 await GoalService._project_goal_attention_marker(session, goal=archived_goal, now=now)
                 snapshot = await GoalService._fetch_snapshot(session, goal.id)
+                after_state = await GoalService._capture_transition_state(session, goal.id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Archived conversation goal",
@@ -567,6 +621,11 @@ class GoalService:
                     version=snapshot.goal.version,
                     event_sequence=event_sequence,
                     data={"actor_type": _USER_GOAL_ACTION_ACTOR_TYPE, "actor_id": user_id},
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type="archived",
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 await GoalService._cancel_transports_for_closed_continuations(
@@ -639,6 +698,7 @@ class GoalService:
                     now=now,
                 )
                 snapshot = await GoalService._fetch_snapshot(session, goal.id)
+                after_state = await GoalService._capture_transition_state(session, goal.id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Reopened conversation goal",
@@ -653,6 +713,11 @@ class GoalService:
                         "triggered_by_type": triggered_by_type,
                         "triggered_by_id": triggered_by_id,
                     },
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type="reopened",
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 await enqueue_goal_progress_follow_up(
@@ -781,6 +846,7 @@ class GoalService:
                     resolve_when_absent=False,
                 )
                 snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                after_state = await GoalService._capture_transition_state(session, goal_id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Updated goal criteria",
@@ -795,6 +861,11 @@ class GoalService:
                         "criteria_update_count": len(criterion_updates),
                         "triggered_by_id": triggered_by_id,
                     },
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type="criteria_updated",
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 return snapshot
@@ -904,6 +975,7 @@ class GoalService:
                     resolve_when_absent=False,
                 )
                 snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                after_state = await GoalService._capture_transition_state(session, goal_id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Updated goal details",
@@ -918,6 +990,11 @@ class GoalService:
                         "actor_id": payload.actor_id,
                         "updated_fields": sorted(updates.keys()),
                     },
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type="details_updated",
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 return snapshot
@@ -1018,6 +1095,7 @@ class GoalService:
                     resolve_when_absent=False,
                 )
                 snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                after_state = await GoalService._capture_transition_state(session, goal_id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Updated goal journal",
@@ -1028,6 +1106,11 @@ class GoalService:
                     version=snapshot.goal.version,
                     event_sequence=event_sequence,
                     data={"triggered_by_id": triggered_by_id, "journal_length": len(journal)},
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type="journal_updated",
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 return snapshot
@@ -1104,6 +1187,7 @@ class GoalService:
                 )
                 await GoalService._project_goal_attention_marker(session, goal=updated_goal, now=now)
                 snapshot = await GoalService._fetch_snapshot(session, goal.id)
+                after_state = await GoalService._capture_transition_state(session, goal.id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Updated conversation goal lifecycle",
@@ -1119,6 +1203,11 @@ class GoalService:
                         "actor_type": _USER_GOAL_ACTION_ACTOR_TYPE,
                         "actor_id": user_id,
                     },
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type=event_type,
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 await GoalService._cancel_transports_for_closed_continuations(
@@ -1328,6 +1417,7 @@ class GoalService:
                     event_sequence=event_sequence,
                     now=now,
                 )
+                after_state = await GoalService._capture_transition_state(session, goal.id)
                 await session.commit()
                 _log_goal_state_change(
                     "Started goal continuation",
@@ -1342,6 +1432,11 @@ class GoalService:
                         "workflow_id": continuation.workflow_id,
                         "workflow_run_id": continuation.workflow_run_id,
                     },
+                )
+                await GoalService._write_goal_transition_event(
+                    event_type="continuation_started",
+                    after=after_state,
+                    event_sequence=event_sequence,
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 return continuation
@@ -1410,6 +1505,7 @@ class GoalService:
         try:
             async with db.async_session_factory() as session:
                 existing = await GoalService._fetch_continuation_for_update(session, continuation_id)
+                after_state: GoalTransitionState | None = None
                 continuation = await GoalService._close_continuation(
                     session,
                     continuation_id=continuation_id,
@@ -1436,6 +1532,7 @@ class GoalService:
                         event_sequence=event_sequence,
                         now=now,
                     )
+                    after_state = await GoalService._capture_transition_state(session, continuation.goal_id)
                 await session.commit()
                 if continuation is not None:
                     _log_goal_state_change(
@@ -1451,6 +1548,11 @@ class GoalService:
                             "previous_status": existing.status,
                             "continuation_status": continuation.status,
                         },
+                    )
+                    await GoalService._write_goal_transition_event(
+                        event_type="continuation_closed",
+                        after=after_state,
+                        event_sequence=event_sequence,
                     )
                     await notify_conversation_stream_changed(continuation.conversation_id)
                     await GoalService._cancel_transports_for_closed_continuations(
@@ -1684,6 +1786,7 @@ class GoalService:
                         now=now,
                     )
             snapshot = await GoalService._fetch_snapshot(session, goal.id)
+            after_state = await GoalService._capture_transition_state(session, goal.id, snapshot=snapshot)
             existing_payload = existing_event.payload
             existing_summary = existing_payload.get("summary")
             existing_metadata = existing_payload.get("metadata")
@@ -1703,6 +1806,8 @@ class GoalService:
                 ),
                 event_sequence=event_sequence,
                 closed_continuation=closed_continuation,
+                transition_event_type=_continuation_request_transition_event_type(closed_continuation, None),
+                after_state=after_state,
             )
 
         from framework.services.goal_wake import continuation_wake_event_type
@@ -1774,6 +1879,7 @@ class GoalService:
                 now=now,
             )
         snapshot = await GoalService._fetch_snapshot(session, goal.id)
+        after_state = await GoalService._capture_transition_state(session, goal.id, snapshot=snapshot)
         return _GoalContinuationRequestMutation(
             record=GoalContinuationRequestRecord(
                 snapshot=snapshot,
@@ -1789,6 +1895,8 @@ class GoalService:
             ),
             event_sequence=event_sequence,
             closed_continuation=closed_continuation,
+            transition_event_type=_continuation_request_transition_event_type(closed_continuation, event_type),
+            after_state=after_state,
         )
 
     @staticmethod
@@ -1811,6 +1919,12 @@ class GoalService:
                 "continuation_status": record.continuation_status,
             },
         )
+        if mutation.transition_event_type is not None:
+            await GoalService._write_goal_transition_event(
+                event_type=mutation.transition_event_type,
+                after=mutation.after_state,
+                event_sequence=mutation.event_sequence,
+            )
         await notify_conversation_stream_changed(snapshot.goal.conversation_id)
 
     @staticmethod
@@ -1877,6 +1991,7 @@ class GoalService:
         try:
             async with db.async_session_factory() as session:
                 existing = await GoalService._fetch_continuation_for_update(session, continuation_id)
+                after_state: GoalTransitionState | None = None
                 continuation = await GoalService._mark_continuation_completed(
                     session,
                     continuation_id=continuation_id,
@@ -1902,6 +2017,7 @@ class GoalService:
                         event_sequence=event_sequence,
                         now=now,
                     )
+                    after_state = await GoalService._capture_transition_state(session, continuation.goal_id)
                 await session.commit()
                 if continuation is not None:
                     _log_goal_state_change(
@@ -1917,6 +2033,11 @@ class GoalService:
                             "previous_status": existing.status,
                             "continuation_status": continuation.status,
                         },
+                    )
+                    await GoalService._write_goal_transition_event(
+                        event_type="continuation_closed",
+                        after=after_state,
+                        event_sequence=event_sequence,
                     )
                     await notify_conversation_stream_changed(continuation.conversation_id)
                 return continuation
@@ -1983,6 +2104,7 @@ class GoalService:
                 )
                 conversation_id = goal.conversation_id
                 goal_version = goal.version
+                after_state = await GoalService._capture_transition_state(session, goal_id)
                 await session.commit()
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
@@ -2004,6 +2126,16 @@ class GoalService:
                 "goal_version": goal_version,
                 "event_sequence": event_sequence,
             },
+        )
+        # A drift flag changes no durable goal field, so the state rendering is
+        # identical either side of it. The findings are the whole point of the
+        # event, so it renders unconditionally.
+        await GoalService._write_goal_transition_event(
+            event_type="drift_flagged",
+            after=after_state,
+            event_sequence=event_sequence,
+            detail_lines=[summary, *_drift_finding_lines(findings)],
+            force=True,
         )
         await notify_conversation_stream_changed(conversation_id)
 
@@ -2121,6 +2253,7 @@ class GoalService:
                     now=now,
                 )
                 snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                after_state = await GoalService._capture_transition_state(session, goal_id, snapshot=snapshot)
                 await session.commit()
                 _log_goal_state_change(
                     "Checkpointed conversation goal",
@@ -2140,6 +2273,11 @@ class GoalService:
                         "criteria_update_count": len(payload.criterion_updates),
                     },
                 )
+                await GoalService._write_goal_transition_event(
+                    event_type="checkpointed",
+                    after=after_state,
+                    event_sequence=event_sequence,
+                )
                 if snapshot.goal.status == "completed":
                     await GoalService._add_goal_completed_system_event_best_effort(snapshot.goal)
                 await notify_conversation_stream_changed(goal.conversation_id)
@@ -2153,6 +2291,219 @@ class GoalService:
         except SQLAlchemyError as exc:
             logger.error(f"Failed to checkpoint goal {goal_id}: {exc}", exc_info=True)
             raise
+
+    @staticmethod
+    async def _fetch_active_continuations(session: Any, goal_id: str) -> tuple[GoalContinuationData, ...]:
+        result = await session.execute(
+            sa.text(
+                f"""
+                SELECT *
+                FROM goal_continuations
+                WHERE goal_id = :goal_id
+                  AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL}
+                ORDER BY created_at ASC, id ASC
+                """
+            ),
+            {"goal_id": goal_id},
+        )
+        return tuple(GoalService._continuation_from_row(row) for row in result.mappings().all())
+
+    @staticmethod
+    async def _fetch_active_attention_marker_kind(session: Any, goal: GoalRunData) -> str | None:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT kind
+                FROM conversation_markers
+                WHERE id = :marker_id
+                  AND conversation_id = :conversation_id
+                  AND source_type = :source_type
+                  AND source_id = :goal_id
+                  AND state = 'active'
+                """
+            ),
+            {
+                "marker_id": goal_attention_marker_id(goal.id),
+                "conversation_id": goal.conversation_id,
+                "source_type": GOAL_MARKER_SOURCE_TYPE,
+                "goal_id": goal.id,
+            },
+        )
+        kind = result.scalar_one_or_none()
+        return kind if isinstance(kind, str) and kind else None
+
+    @staticmethod
+    async def _capture_transition_state(
+        session: Any,
+        goal_id: str,
+        *,
+        snapshot: GoalSnapshot | None = None,
+    ) -> GoalTransitionState | None:
+        """Read everything a transition event renders, inside the mutation's own transaction.
+
+        Called once, after the mutation. Whether the result is worth persisting
+        is decided against the digest on the newest persisted transition event,
+        not against a second capture taken before the mutation. ``None`` means
+        the goal did not exist yet, which only happens on creation.
+
+        Every caller runs this after ``_project_goal_attention_marker`` has
+        already written the marker for the new state, so the marker read here
+        is the goal's real current attention, not a re-derivation.
+        """
+        resolved = snapshot if snapshot is not None else await GoalService._fetch_optional_snapshot(session, goal_id)
+        if resolved is None:
+            return None
+        return GoalTransitionState(
+            snapshot=resolved,
+            continuations=await GoalService._fetch_active_continuations(session, goal_id),
+            attention_kind=await GoalService._fetch_active_attention_marker_kind(session, resolved.goal),
+        )
+
+    @staticmethod
+    async def reconcile_goal_state_event(
+        snapshot: GoalSnapshot,
+        *,
+        reanchor_at_message_count: int | None = None,
+    ) -> None:
+        """Make the conversation's newest goal event describe the current state.
+
+        Two jobs, one comparison.
+
+        **Reconcile.** Writing a transition event is best-effort after the goal
+        transaction commits, so it can fail -- and the part id it would have
+        used is derived from that event's sequence, so no later transition ever
+        rewrites it. Before this, a lost write meant the model never learned
+        about that state change at all. Reading the goal at turn prep and
+        comparing the current rendering against the digest on the newest
+        persisted event catches exactly that, and costs one indexed read on a
+        turn that is already loading the goal.
+
+        **Re-anchor.** ``reanchor_at_message_count`` additionally forces a write
+        when the goal has been quiet: a long conversation pushes the newest
+        transition event far back in the window, and the re-anchor repeats the
+        current state at the tail. It is persisted rather than injected as a
+        live-turn reminder, because a reminder is not written into the turn's
+        replay input -- the next rebuild of that same turn would drop it, so the
+        live request and its replay would render different bytes and break the
+        prompt-cache prefix on the very next request.
+        """
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            state = await GoalService._capture_transition_state(session, snapshot.goal.id, snapshot=snapshot)
+        if state is None:
+            return
+        if reanchor_at_message_count is not None:
+            await GoalService._write_goal_transition_event(
+                event_type="checkpointed",
+                after=state,
+                event_sequence=None,
+                part_id=_goal_state_reanchor_part_id(snapshot.goal.id, reanchor_at_message_count),
+                force=True,
+                trigger_display="Goal status",
+            )
+            return
+        latest = await GoalService.list_recent_events(snapshot.goal.id, limit=1)
+        if not latest:
+            return
+        await GoalService._write_goal_transition_event(
+            event_type=latest[0].event_type,
+            after=state,
+            event_sequence=latest[0].sequence,
+        )
+
+    @staticmethod
+    async def _last_persisted_transition_state_digest(goal: GoalRunData) -> str | None:
+        """Digest of the goal state the newest persisted transition event carries.
+
+        This -- not a snapshot taken before the mutation -- is what the
+        edge-trigger compares against. A pre-mutation snapshot answers "did the
+        goal change", which is the wrong question: it says nothing about whether
+        the event describing the *previous* change ever reached history. Writing
+        the event is best-effort after the goal transaction commits, so it can
+        fail, and with a before/after comparison that state was then invisible
+        to the model forever. Comparing against what is actually in the
+        conversation makes the next transition carry the missed state, and makes
+        a read-path reconcile the same one-line comparison.
+        """
+        part = await ConversationService.get_latest_conversation_part_by_id_prefix(
+            goal.conversation_id,
+            _goal_transition_part_id_prefix(goal.id),
+        )
+        if part is None or not isinstance(part.extra_metadata, dict):
+            return None
+        digest = part.extra_metadata.get(_GOAL_STATE_DIGEST_METADATA_KEY)
+        return digest if isinstance(digest, str) and digest else None
+
+    @staticmethod
+    async def _write_goal_transition_event(
+        *,
+        event_type: GoalEventType,
+        after: GoalTransitionState | None,
+        event_sequence: int | None,
+        part_id: str | None = None,
+        detail_lines: Sequence[str] = (),
+        force: bool = False,
+        trigger_display: str | None = None,
+    ) -> None:
+        """Persist one goal state transition into conversation history.
+
+        This is the only way durable goal state reaches the model. The previous
+        design rebuilt the whole state as an ``<active_goal_context>`` block on
+        every request and placed it ahead of the history, which changed the
+        cached prefix every turn; a persisted event never changes after it is
+        written.
+
+        Best effort, exactly like the completion card: the goal transaction has
+        already committed, so a history-rendering failure must not fail the
+        caller or leave durable goal state rolled back. A failure here is
+        self-healing: the digest it would have written is not there, so the next
+        transition (or the next goal-mode turn's reconcile) sees a difference
+        and writes the current state.
+        """
+        if after is None or (event_sequence is None and part_id is None):
+            return
+        goal = after.snapshot.goal
+        resolved_part_id = part_id if part_id is not None else _goal_transition_part_id(goal.id, event_sequence)
+        try:
+            previous_state_digest = await GoalService._last_persisted_transition_state_digest(goal)
+            rendered = render_goal_transition(
+                event_type=event_type,
+                previous_state_digest=previous_state_digest,
+                after=after,
+                detail_lines=detail_lines,
+                force=force,
+                trigger_display=trigger_display,
+            )
+            if rendered is None:
+                return
+            await write_system_event(
+                conversation_id=goal.conversation_id,
+                part_id=resolved_part_id,
+                kind=SystemEventKind.GOAL_TRANSITION,
+                trigger_display=rendered.trigger_display,
+                body=rendered.body,
+                attrs={"goal_id": goal.id, "transition": event_type},
+                metadata={
+                    "goal_id": goal.id,
+                    "goal_status": goal.status,
+                    "goal_version": goal.version,
+                    "goal_event_type": event_type,
+                    "goal_event_sequence": event_sequence,
+                    _GOAL_STATE_DIGEST_METADATA_KEY: rendered.state_digest,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - goal state is committed; history rendering is compensating
+            logger.error(
+                f"Failed to persist goal transition event for goal {goal.id}: {exc}",
+                exc_info=True,
+                event="goal_transition_event_failed",
+                data={
+                    "goal_id": goal.id,
+                    "conversation_id": goal.conversation_id,
+                    "goal_event_type": event_type,
+                    "goal_event_sequence": event_sequence,
+                },
+            )
 
     @staticmethod
     async def _add_goal_completed_system_event(goal: GoalRunData) -> None:
@@ -2282,35 +2633,6 @@ class GoalService:
             )
             row = result.mappings().one_or_none()
             return GoalService._event_from_row(row) if row is not None else None
-
-    @staticmethod
-    async def list_unresolved_drift_flags(goal_id: str) -> list[GoalEventData]:
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text(
-                    """
-                    SELECT *
-                    FROM goal_events
-                    WHERE goal_id = :goal_id
-                      AND event_type = 'drift_flagged'
-                      AND sequence > COALESCE(
-                          (
-                              SELECT MAX(sequence)
-                              FROM goal_events
-                              WHERE goal_id = :goal_id
-                                AND event_type = 'checkpointed'
-                                AND actor_type = 'agent'
-                          ),
-                          0
-                      )
-                    ORDER BY sequence DESC
-                    LIMIT 2
-                    """
-                ),
-                {"goal_id": goal_id},
-            )
-            return [GoalService._event_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
     async def list_events_after_version(goal_id: str, *, after_version: int) -> list[GoalEventData]:

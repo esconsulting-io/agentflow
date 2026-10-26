@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.observability._noop import NOOP_SPAN
+from framework.security.redaction import redact_text
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
@@ -361,6 +362,37 @@ def annotate_llmobs_span(
     if metrics and hasattr(span, "set_metric"):
         for key, value in metrics.items():
             span.set_metric(key, float(value))
+
+
+def mark_llmobs_span_error(
+    *,
+    span: Any | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """Mark a native Datadog LLMObs span as an application failure.
+
+    LLMObs derives its serialized ``status`` from the underlying ddtrace
+    span's ``error`` flag. Application failures are often represented by an
+    emitted terminal event or a result object, so there is no exception for
+    the context manager to observe at close time. Set the flag explicitly and
+    attach bounded, redacted diagnostics without manufacturing an exception
+    (and therefore without recording a raw traceback).
+    """
+    if span is None or span is _NOOP_SPAN:
+        return
+
+    try:
+        span.error = 1
+        error_tags: dict[str, str] = {}
+        if error_type:
+            error_tags["error.type"] = redact_text(str(error_type), max_chars=256)
+        if error_message:
+            error_tags["error.message"] = redact_text(str(error_message))
+        if error_tags:
+            span.set_tags(error_tags)
+    except Exception:  # noqa: BLE001 — observability must never affect execution
+        pass
 
 
 def _stringify_llmobs_tag(value: Any) -> str:

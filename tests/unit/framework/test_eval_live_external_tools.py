@@ -11,7 +11,11 @@ from framework.evals import dispatcher
 from framework.evals.context import fixture_scope, live_external_tool_scope
 from framework.evals.fixture_accounts import fixture_account_key_to_uuid, normalize_eval_tool_args
 from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
-from framework.evals.live_tools import EVAL_LIVE_EXTERNAL_TOOLS, is_live_external_tool
+from framework.evals.live_tools import (
+    EVAL_LIVE_EXTERNAL_TOOLS,
+    is_live_external_tool,
+    should_execute_real_tool,
+)
 from framework.execution.runtime_context import RuntimeContext
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.tools.streaming import AwaitableToolStream
@@ -46,14 +50,24 @@ def test_live_external_tool_allowlist_covers_research_tools():
     assert len(EVAL_LIVE_EXTERNAL_TOOLS) == 11
 
 
+def test_should_execute_real_tool_stubs_when_world_defines_the_tool():
+    assert should_execute_real_tool("search_web", fixture_set="core") is False
+    assert should_execute_real_tool("company_news", fixture_set="core") is False
+    assert should_execute_real_tool("search_company_x_mentions", fixture_set="core") is False
+    assert should_execute_real_tool("search_web", fixture_set="misdirection") is False
+    assert should_execute_real_tool("search_web", fixture_set="demo") is True
+    assert should_execute_real_tool("search_records", fixture_set="core") is False
+    assert should_execute_real_tool("get_cached_result", fixture_set="core") is True
+
+
 @pytest.mark.asyncio
-async def test_core_fixture_set_still_uses_live_external_research_tools():
+async def test_core_fixture_set_stubs_live_external_research_tools():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
         nonlocal called
         called = True
-        return {"results": [{"title": "Live result", "url": "https://example.com", "snippet": query}]}
+        raise AssertionError("live tool must not run")
 
     tool = Tool(
         name="search_web",
@@ -64,12 +78,12 @@ async def test_core_fixture_set_still_uses_live_external_research_tools():
     events = await _events(
         tool,
         context=RuntimeContext(eval_fixture_set="core"),
-        conversation_id="core-live-search",
+        conversation_id="core-stubbed-search",
         input={"query": "anthropic news"},
     )
 
-    assert called is True
-    assert events[1].content["results"][0]["title"] == "Live result"
+    assert called is False
+    assert events[1].content["results"][0]["title"] == "Anthropic announces Claude 4 research preview"
 
 
 @pytest.mark.asyncio
@@ -360,6 +374,7 @@ async def test_get_fixture_account_snapshot_resolves_canonical_uuid():
         "name": "Nvidia",
         "health_flag": "Green",
         "owner": "Alex Morgan",
+        "search_queries": ["nvidia"],
         "_fixture_account_key": "acc-nvidia-001",
     }
 
@@ -422,7 +437,7 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
     runtime = build_tool_runtime_context(
         call_id="call-anext-poll",
         conversation_id="anext-poll-conv",
-        request_context=RuntimeContext(eval_fixture_set="core"),
+        request_context=RuntimeContext(eval_fixture_set="demo"),
     )
     context = ExecutionContext(
         call_id=runtime.execution.call_id,
@@ -431,7 +446,7 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
         metadata=EventMetadata(),
         cancellation_token=runtime.cancellation_token,
     )
-    validated_args = tool._parse_and_validate_input({"query": "nvidia"}, eval_fixture_set="core")
+    validated_args = tool._parse_and_validate_input({"query": "nvidia"}, eval_fixture_set="demo")
     collected = []
     work_iter = tool._drive_with_progress_emission(validated_args, context, runtime)
     next_work_task: asyncio.Task | None = asyncio.create_task(_next_event(work_iter))
@@ -581,6 +596,7 @@ async def test_get_fixture_account_snapshot_returns_deep_copy():
         "name": "Nvidia",
         "health_flag": "Green",
         "owner": "Alex Morgan",
+        "search_queries": ["nvidia"],
         "_fixture_account_key": "acc-nvidia-001",
     }
 

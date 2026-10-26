@@ -1,10 +1,12 @@
 import asyncio
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import knowledge_base_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.knowledge_bases import KnowledgeBase
+from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -26,8 +28,10 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
         _kb_id: str,
         _current_user: AuthenticatedPrincipal,
         *,
+        request,
         require_available: bool,
     ):
+        assert request is None
         assert require_available is True
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 
@@ -51,8 +55,10 @@ async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
         _kb_id: str,
         _current_user: AuthenticatedPrincipal,
         *,
+        request,
         require_available: bool,
     ):
+        assert request is None
         assert require_available is True
         return None
 
@@ -89,6 +95,55 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
         pytest.fail,
     )
 
+
+@pytest.mark.asyncio
+async def test_implicit_scoped_agent_kbs_filter_sibling_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
+    class AssignedDb:
+        pass
+
+    principal = _user().model_copy(
+        update={
+            "runtime_provider": "xplor",
+            "runtime_scope_path": ({"provider": "xplor", "scopeType": "hq", "scopeId": "hq-1"},),
+        }
+    )
+
+    async def list_assigned(**kwargs):
+        assert kwargs["agent_id"] == "agent-db-id"
+        return [
+            KnowledgeBase(
+                id="kb-hq-1",
+                name="HQ 1",
+                description=None,
+                owner_scope=ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),
+            ),
+            KnowledgeBase(
+                id="kb-hq-2",
+                name="HQ 2",
+                description=None,
+                owner_scope=ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-2"),
+            ),
+        ]
+
+    async def allows(_request, _current_user, _kb_id, *, owner_scope, selected_scope_path):
+        assert selected_scope_path == (ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),)
+        return owner_scope in selected_scope_path
+
+    async def prepare(request, _current_user):
+        assert isinstance(request, Request)
+
+    monkeypatch.setattr(knowledge_base_scope, "list_knowledge_bases", list_assigned)
+    monkeypatch.setattr(knowledge_base_scope, "selected_scope_allows_knowledge_base", allows)
+    monkeypatch.setattr(knowledge_base_scope, "prepare_knowledge_base_scope_access", prepare)
+
+    assert await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+        db=AssignedDb(),
+        agent_db_id="agent-db-id",
+        agent_name="MainAgent",
+        requested_kb_ids=None,
+        current_user=principal,
+    ) == ["kb-hq-1"]
+
     assert (
         await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
             agent_db_id="agent-db-id",
@@ -114,8 +169,10 @@ async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch)
         kb_id: str,
         _current_user: AuthenticatedPrincipal,
         *,
+        request,
         require_available: bool,
     ):
+        assert request is None
         assert require_available is True
         started.append(kb_id)
         if len(started) == 3:

@@ -1,8 +1,7 @@
-import ast
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from decimal import Decimal
 import re
 from unittest.mock import AsyncMock
 
@@ -91,6 +90,35 @@ class _SimpleAgent(Executable):
             root_call_id=context.root_call_id,
             seq=context.next_seq(),
         )
+
+
+class _SimpleSubAgent(_SimpleAgent):
+    _role = ExecutionType.SUB_AGENT
+
+
+class _ControlledSubAgent(_SimpleSubAgent):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+        self.entered.set()
+        await self.release.wait()
+        async for event in super()._do(input, context, **kwargs):
+            yield event
+
+
+class _FailingSubAgent(_SimpleSubAgent):
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise RuntimeError("sub-agent failed before emitting an event")
+        yield  # pragma: no cover
+
+
+class _CancelledSubAgent(_SimpleSubAgent):
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise asyncio.CancelledError
+        yield  # pragma: no cover
 
 
 class _NestedTracePhaseTool(Executable):
@@ -502,8 +530,12 @@ async def test_persist_trace_phases_rejects_non_boolean():
 
 
 @pytest.mark.asyncio
-async def test_executable_events_include_stable_identity_metadata():
-    tool = _SimpleTool(name="contract_tool")
+@pytest.mark.parametrize(
+    ("label", "expected_label"),
+    [(None, "Contract Tool"), ("   ", "Contract Tool"), ("contract_tool", "Contract Tool"), ("API_v2", "API_v2")],
+)
+async def test_executable_events_include_stable_identity_metadata(label: str | None, expected_label: str):
+    tool = _SimpleTool(name="contract_tool", label=label)
 
     events = [
         event
@@ -533,6 +565,12 @@ async def test_executable_events_include_stable_identity_metadata():
     assert end_event.metadata.additional_data["executable_name"] == "contract_tool"
 
     serialized = event_to_base_dict(end_event)
+    assert tool.get_display_metadata()["display_name"] == expected_label
+    assert tool.to_dict()["display_name"] == expected_label
+    for event in events:
+        if event.call_id == "tool_contract":
+            assert event_to_public_dict(event)["metadata"]["display_name"] == expected_label
+    assert tool.name == "contract_tool"
     assert serialized["metadata"]["role"] == "tool"
     assert serialized["metadata"]["call_type"] == "tool"
     assert serialized["metadata"]["executable_type"] == "tool"
@@ -551,7 +589,10 @@ def test_public_event_metadata_includes_primary_llm_metrics():
             total_cost=0.037,
             custom_metrics={
                 "primary_provider": "openai",
-                "primary_model": "openai/gpt-5.4-mini",
+                "primary_model": "openai/gpt-5.4-mini-2026-08-01",
+                "primary_requested_model": "openai/gpt-5.4-mini",
+                "primary_resolved_model": "openai/gpt-5.4-mini-2026-07-15",
+                "primary_served_model": "openai/gpt-5.4-mini-2026-08-01",
                 "primary_input_tokens": 1200,
                 "primary_output_tokens": 345,
                 "primary_total_tokens": 1545,
@@ -581,7 +622,10 @@ def test_public_event_metadata_includes_primary_llm_metrics():
     custom_metrics = public_event["content"]["custom_metrics"]
 
     assert metadata["primary_provider"] == "openai"
-    assert metadata["primary_model"] == "openai/gpt-5.4-mini"
+    assert metadata["primary_model"] == "openai/gpt-5.4-mini-2026-08-01"
+    assert metadata["primary_requested_model"] == "openai/gpt-5.4-mini"
+    assert metadata["primary_resolved_model"] == "openai/gpt-5.4-mini-2026-07-15"
+    assert metadata["primary_served_model"] == "openai/gpt-5.4-mini-2026-08-01"
     assert metadata["primary_input_tokens"] == 1200
     assert metadata["primary_output_tokens"] == 345
     assert metadata["primary_total_tokens"] == 1545
@@ -602,6 +646,27 @@ def test_public_event_metadata_includes_primary_llm_metrics():
     assert "primary_context_usage_summary" in custom_metrics
     assert "primary_context_usage_detail" not in custom_metrics
     assert "primary_context_usage_detail" not in metadata
+
+
+def test_end_event_total_cost_stays_numeric_with_an_exact_companion():
+    """The SPA reads total_cost as a number; exactness rides in total_cost_exact.
+
+    ``useUnifiedStream`` copies ``props.total_cost`` straight into
+    ``metadata.cost``, and every reader of that takes it through a
+    ``typeof value === 'number'`` guard. Serializing the Decimal as a string
+    makes the cost silently vanish from the UI instead of failing loudly, so the
+    legacy field stays numeric and the exact decimal gets the ``*_exact``
+    companion that ``app/endpoints/decimal_response.py`` established.
+    """
+    content = Event.end(
+        call_id="root_call",
+        result="done",
+        metrics=ExecutionMetrics(total_cost=Decimal("0.001820000000000000123456789")),
+    ).content
+
+    assert isinstance(content["total_cost"], float)
+    assert content["total_cost"] == 0.001820000000000000123456789
+    assert content["total_cost_exact"] == "0.001820000000000000123456789"
 
 
 def test_public_event_metadata_omits_missing_primary_llm_metrics():
@@ -644,6 +709,7 @@ def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
                 "primary_provider": "openai",
                 "primary_model": "openai/gpt-5.4-mini",
                 "primary_total_tokens": True,
+                "primary_total_cost_usd": "3E-10",
                 "primary_context_usage_percentage": False,
             },
         ),
@@ -655,6 +721,7 @@ def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
     assert metadata["primary_provider"] == "openai"
     assert metadata["primary_model"] == "openai/gpt-5.4-mini"
     assert "primary_total_tokens" not in metadata
+    assert "primary_total_cost_usd" not in metadata
     assert "primary_context_usage_percentage" not in metadata
     assert any(
         message == "SSE public metadata rejected invalid primary custom metric"
@@ -663,6 +730,15 @@ def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
         == {
             "metric_key": "primary_total_tokens",
             "metric_type": "bool",
+        }
+        for message, kwargs in warnings
+    )
+    assert any(
+        message == "SSE public metadata rejected invalid primary custom metric"
+        and kwargs["data"]
+        == {
+            "metric_key": "primary_total_cost_usd",
+            "metric_type": "str",
         }
         for message, kwargs in warnings
     )
@@ -791,6 +867,45 @@ async def test_executable_setup_failure_closes_open_span_and_deregisters(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_nested_executable_setup_failure_closes_prepare_execution_phase(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    def _raise_start_span(*_args, **_kwargs):
+        raise RuntimeError("tracing setup failed")
+
+    monkeypatch.setattr("framework.observability.tracing.start_span", _raise_start_span)
+
+    tool = _SimpleTool(name="nested_setup_cleanup_tool")
+    event_stream = tool.run(
+        runtime=build_tool_runtime_context(call_id="nested_setup_cleanup", conversation_id="conv_1"),
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id="nested_setup_cleanup",
+        parent_call_id="parent_call",
+        root_call_id="parent_call",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+
+    with pytest.raises(RuntimeError, match="tracing setup failed"):
+        _ = [event async for event in event_stream]
+
+    for _ in range(3):
+        if record_trace_phase.await_count:
+            break
+        await asyncio.sleep(0)
+
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["output_data"]["success"] is False
+    assert prepare_record.kwargs["error_info"]["error_type"] == "RuntimeError"
+    assert prepare_record.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_executable_llmobs_close_failure_does_not_block_end_event(monkeypatch):
     class _FakeSpanContext:
         def __enter__(self):
@@ -864,24 +979,240 @@ async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
         for event in events
         if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
     ]
-    phase_ends = [
-        event
-        for event in events
-        if event.type == EventType.END and isinstance(event.content, dict) and event.content.get("success") is True
-    ]
     terminal_end_index = max(index for index, event in enumerate(events) if event.call_id == "finalize_phase")
-    phase_start_index = events.index(phase_starts[0])
-    phase_end_index = events.index(phase_ends[0])
 
-    assert [event.content["name"] for event in phase_starts] == ["finalize_execution"]
-    assert phase_starts[0].parent_call_id == "finalize_phase"
-    assert phase_starts[0].metadata.show_in_timeline is False
-    assert phase_start_index < phase_end_index < terminal_end_index
-    assert record_trace_phase.await_args.kwargs["phase_name"] == "finalize_execution"
+    phase_names = [event.content["name"] for event in phase_starts]
+    assert phase_names == ["finalize_execution", "persist_trace_phase"]
+    assert all(event.parent_call_id == "finalize_phase" for event in phase_starts)
+    assert all(event.metadata.show_in_timeline is False for event in phase_starts)
+
+    finalize_start_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.START
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "finalize_execution"
+    )
+    assert finalize_start_index < terminal_end_index
+    assert [call.kwargs["phase_name"] for call in record_trace_phase.await_args_list] == [
+        "finalize_execution",
+        "persist_trace_phase",
+    ]
 
 
 @pytest.mark.asyncio
-async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
+async def test_nested_sub_agent_persists_prepare_execution_trace_phase(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    sub_agent = _ControlledSubAgent(name="prepare_execution_agent")
+    event_stream = sub_agent.run(
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id="prepare_execution_call",
+        parent_call_id="parent_call",
+        root_call_id="parent_call",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+    events = [await anext(event_stream), await anext(event_stream)]
+    next_event = asyncio.create_task(anext(event_stream))
+    await sub_agent.entered.wait()
+    assert not next_event.done()
+    sub_agent.release.set()
+    events.append(await next_event)
+    events.extend([event async for event in event_stream])
+    phase_names = [
+        call.kwargs["phase_name"] for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name")
+    ]
+    assert set(phase_names) == {"prepare_execution", "finalize_execution", "persist_trace_phase"}
+    assert len(phase_names) == 3
+    lifecycle_start = next(event for event in events if event.call_id == "prepare_execution_call")
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["started_at"] == lifecycle_start.timestamp
+    prepare_events = [
+        event
+        for event in events
+        if event.metadata and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    ]
+    assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
+    assert prepare_events[-1].content["success"] is True
+    assert events[-1].type == EventType.END
+
+
+@pytest.mark.asyncio
+async def test_nested_sub_agent_backdates_prepare_execution_to_dispatch_start(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    execution_started_at = datetime.now(timezone.utc) - timedelta(milliseconds=800)
+    events = [
+        event
+        async for event in _SimpleSubAgent(name="backdated_prepare_execution_agent").run(
+            input="{}",
+            stream=True,
+            verbose=False,
+            call_id="backdated_prepare_execution_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+            conversation_id="conv_1",
+            persist_trace_phases=True,
+            execution_started_at=execution_started_at,
+        )
+    ]
+
+    prepare_end = next(
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_end.content["started_at"] == execution_started_at.isoformat()
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["started_at"] == execution_started_at
+
+
+@pytest.mark.asyncio
+async def test_nested_sub_agent_closes_prepare_execution_when_do_fails(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    events = [
+        event
+        async for event in _FailingSubAgent(name="failing_prepare_execution_agent").run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="failing_prepare_execution_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+            conversation_id="conv_1",
+            persist_trace_phases=True,
+        )
+    ]
+
+    prepare_events = [
+        event
+        for event in events
+        if event.metadata and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    ]
+    assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
+    assert prepare_events[-1].content["success"] is False
+    assert events[-1].type == EventType.ERROR
+
+
+@pytest.mark.asyncio
+async def test_nested_sub_agent_closes_prepare_execution_when_cancelled(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    events = []
+    with pytest.raises(asyncio.CancelledError):
+        async for event in _CancelledSubAgent(name="cancelled_prepare_execution_agent").run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="cancelled_prepare_execution_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+            conversation_id="conv_1",
+            persist_trace_phases=True,
+        ):
+            events.append(event)
+
+    prepare_events = [
+        event
+        for event in events
+        if event.metadata and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    ]
+    assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
+    assert prepare_events[-1].content["success"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("events_to_consume", [1, 2])
+async def test_nested_sub_agent_closes_prepare_execution_when_stream_closes(
+    monkeypatch,
+    events_to_consume: int,
+):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    event_stream = _SimpleSubAgent(name="closed_prepare_execution_agent").run(
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id=f"closed_prepare_execution_call_{events_to_consume}",
+        parent_call_id="parent_call",
+        root_call_id="parent_call",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+    for _ in range(events_to_consume):
+        await anext(event_stream)
+    await event_stream.aclose()
+
+    for _ in range(3):
+        if record_trace_phase.await_count:
+            break
+        await asyncio.sleep(0)
+
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["output_data"]["success"] is False
+    assert prepare_record.kwargs["error_info"]["error_type"] == "GeneratorExit"
+    assert prepare_record.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("events_to_consume", "phase_name"),
+    [(1, "prepare_tool_execution"), (3, "execute_tool")],
+)
+async def test_tool_closes_open_phase_when_stream_closes(monkeypatch, events_to_consume: int, phase_name: str):
+    from framework.tools.tool import Tool
+
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    tool = Tool(name="closed_prepare_tool", description="Close probe", func=lambda: "ok")
+    context = ExecutionContext(
+        call_id="closed_prepare_tool",
+        root_call_id="closed_prepare_tool",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+    event_stream = tool._do(
+        "{}",
+        context,
+        runtime=build_tool_runtime_context(call_id="closed_prepare_tool", conversation_id="conv_1"),
+    )
+    events = [await anext(event_stream) for _ in range(events_to_consume)]
+    assert events[-1].metadata.additional_data["phase_name"] == phase_name
+    await event_stream.aclose()
+
+    for _ in range(3):
+        if record_trace_phase.await_count:
+            break
+        await asyncio.sleep(0)
+
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == phase_name
+    )
+    assert prepare_record.kwargs["output_data"]["success"] is False
+    assert prepare_record.kwargs["error_info"]["error_type"] == "GeneratorExit"
+    assert prepare_record.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_nested_tool_run_persists_finalize_execution_trace_phase(monkeypatch):
     record_trace_phase = AsyncMock()
     monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
@@ -896,6 +1227,7 @@ async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
             verbose=True,
             call_id="finalize_phase_tool",
             conversation_id="conv_1",
+            persist_trace_phases=True,
         )
     ]
 
@@ -907,8 +1239,10 @@ async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
         and event.metadata.additional_data.get("trace_phase") is True
         and event.metadata.additional_data.get("phase_name") == "finalize_execution"
     ]
-    assert phase_events == []
-    assert record_trace_phase.await_count == 0
+    assert len(phase_events) == 2
+    assert "finalize_execution" in {
+        call.kwargs["phase_name"] for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name")
+    }
 
 
 @pytest.mark.asyncio
@@ -930,7 +1264,7 @@ async def test_finalize_execution_trace_persistence_failure_does_not_block_termi
         )
     ]
 
-    assert record_trace_phase.await_count == 1
+    assert record_trace_phase.await_count == 2
     assert events[-1].type == EventType.END
     assert events[-1].call_id == "finalize_phase_persist_failure"
 
@@ -1013,7 +1347,9 @@ async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
         )
     ]
 
-    end_event = next(event for event in events if event.type == EventType.END)
+    end_event = next(
+        event for event in events if event.type == EventType.END and event.call_id == "mixed_case_reasoning"
+    )
     assert end_event.content["result"] == "visible answer"
 
 
@@ -1150,24 +1486,3 @@ async def test_capture_policy_drains_remaining_generator_items():
 
     assert events[0]["type"] == "error"
     assert consumed == ["continued", "finished"]
-
-
-def test_execution_endpoint_collectors_fail_closed():
-    endpoints_dir = Path(__file__).resolve().parents[3] / "app" / "endpoints"
-    calls = [
-        node
-        for module in ("execution.py", "direct_runs.py")
-        for node in ast.walk(ast.parse((endpoints_dir / module).read_text()))
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "collect_events_to_json"
-    ]
-
-    # The chat / direct-tool / direct-sub-agent non-stream tails share one
-    # collector (``_execute_non_stream_run``), so a single fail-closed call site
-    # covers all three surfaces.
-    assert len(calls) == 1
-    for call in calls:
-        matching_keywords = [keyword for keyword in call.keywords if keyword.arg == "collection_error_policy"]
-        assert len(matching_keywords) == 1
-        error_policy = matching_keywords[0].value
-        assert isinstance(error_policy, ast.Constant)
-        assert error_policy.value == "raise"

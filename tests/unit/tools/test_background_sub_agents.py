@@ -43,19 +43,6 @@ def _part(part_type: str, content: str | None = None, **kwargs):
     return SimpleNamespace(part_type=part_type, content=content, **kwargs)
 
 
-def test_terminal_result_poll_tool_is_removed():
-    """Completion is delivered by a pushed follow-up turn, so the terminal-result
-    poll tool must not exist, be importable, or be registered."""
-    from framework.registry import tool_registry
-
-    assert not hasattr(background_sub_agents, "get_background_sub_agent_result")
-    assert tool_registry.get_tool("get_background_sub_agent_result") is None
-    with pytest.raises(ImportError):
-        from tools.internal.background_sub_agents import (  # noqa: F401
-            get_background_sub_agent_result,
-        )
-
-
 def test_build_progress_context_uses_agent_text_and_skips_reasoning_parts():
     messages = _build_progress_context(
         [
@@ -797,7 +784,10 @@ class _InMemoryPartStore:
         part_type=None,
         part_types=None,
         root_call_id=None,
+        extra_metadata_contains=None,
         include_replaced=False,
+        *,
+        hydrate_trace_payloads=True,
     ):
         rows = [p for p in self._parts if p.conversation_id == conversation_id]
         if parent_call_id != "__unset__":
@@ -808,6 +798,12 @@ class _InMemoryPartStore:
             rows = [p for p in rows if p.part_type == part_type]
         if part_types is not None:
             rows = [p for p in rows if p.part_type in part_types]
+        if extra_metadata_contains is not None:
+            rows = [
+                p
+                for p in rows
+                if all((p.extra_metadata or {}).get(key) == value for key, value in extra_metadata_contains.items())
+            ]
         return sorted(rows, key=lambda p: p.seq)
 
     async def get_agent(self, _agent_id):

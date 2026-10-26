@@ -39,10 +39,11 @@ auth-layer vocabulary. We translate to billing-layer vocabulary here:
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterator, Literal
 
 from config.settings import MAIN_AGENT_NAME
+from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
@@ -59,6 +60,25 @@ PrincipalType = Literal["human", "service", "system"]
 # ``agents`` row is named "System", so the by-agent usage rollup groups these
 # rows into their own "System" bar instead of "Unattributed".
 SYSTEM_USAGE_AGENT_NAME = "System"
+# Historical rows emitted by the reverted maintenance workload still use this
+# name. Keep it reserved until those rows can no longer appear in reporting.
+LEGACY_MAINTENANCE_USAGE_AGENT_NAME = "Maintenance"
+RESERVED_USAGE_AGENT_NAMES = frozenset({SYSTEM_USAGE_AGENT_NAME, LEGACY_MAINTENANCE_USAGE_AGENT_NAME})
+
+
+def is_reserved_usage_agent_name(name: str) -> bool:
+    """Return whether ``name`` collides with a current or historical platform bar."""
+    lookup = name.lower()
+    return any(lookup == reserved.lower() for reserved in RESERVED_USAGE_AGENT_NAMES)
+
+
+def _trusted_runtime_budget_context() -> BudgetContext | None:
+    ambient = get_current_budget_context()
+    if ambient is not None:
+        return ambient
+    principal = get_auth_principal()
+    candidate = getattr(principal, "runtime_budget_context", None)
+    return candidate if isinstance(candidate, BudgetContext) else None
 
 
 @dataclass(frozen=True)
@@ -80,6 +100,7 @@ class LLMUsageContext:
     call_id: str | None = None
     parent_call_id: str | None = None
     root_call_id: str | None = None
+    budget_context: BudgetContext | None = field(default_factory=_trusted_runtime_budget_context)
 
 
 def get_usage_principal_id() -> str | None:
@@ -121,18 +142,26 @@ def _agent_attribution(*, agent_name: str) -> Iterator[None]:
 def main_agent_usage_attribution() -> Iterator[None]:
     """Attribute LLM usage in the block to ``MainAgent``.
 
-    For off-turn entry points that do a specific agent's work (scheduled
-    account-research/recommendation refreshes, the on-demand recommendation
-    endpoint, Wiki curation) so their rows merge into the MainAgent bar.
-
-    The name binding only takes effect when the inner LLM call carries no
-    ``conversation_id`` whose conversation has an agent: the by-agent rollup
-    resolves ``conversation.agent_id`` first and only falls back to this
-    contextvar-bound name otherwise. That holds in practice for these off-turn
-    sites, which run without a turn-bound conversation.
+    Used by Wiki curation and user-scope sleep-time memory so their rows merge
+    into the MainAgent bar. An explicit ``context.agent_id`` takes precedence;
+    otherwise usage recording falls back to this contextvar-bound name.
     """
     with _agent_attribution(agent_name=MAIN_AGENT_NAME):
         yield
+
+
+@contextmanager
+def agent_usage_attribution(*, agent_id: str) -> Iterator[None]:
+    """Bind off-turn work to the agent whose resources it is maintaining."""
+    prev_agent_id = get_agent_id()
+    prev_agent_name = get_agent_name()
+    set_agent_id(agent_id)
+    set_agent_name(None)
+    try:
+        yield
+    finally:
+        set_agent_id(prev_agent_id)
+        set_agent_name(prev_agent_name)
 
 
 @contextmanager
@@ -149,9 +178,8 @@ def system_usage_attribution() -> Iterator[None]:
     ``context=`` (e.g. the contextual-processor per-chunk gather), where the
     contextvar binding is the only attribution channel. Do not add a third path.
 
-    The name binding only takes effect when the inner LLM call carries no
-    ``conversation_id`` whose conversation has an agent (the rollup resolves
-    ``conversation.agent_id`` first) — true for these off-turn platform sites.
+    An explicit ``context.agent_id`` takes precedence; otherwise usage
+    recording falls back to this contextvar-bound name.
     """
     with _agent_attribution(agent_name=SYSTEM_USAGE_AGENT_NAME):
         yield
@@ -159,10 +187,14 @@ def system_usage_attribution() -> Iterator[None]:
 
 __all__ = [
     "LLMUsageContext",
+    "LEGACY_MAINTENANCE_USAGE_AGENT_NAME",
     "PrincipalType",
+    "RESERVED_USAGE_AGENT_NAMES",
     "SYSTEM_USAGE_AGENT_NAME",
+    "agent_usage_attribution",
     "main_agent_usage_attribution",
     "get_usage_principal_id",
     "get_usage_principal_type",
+    "is_reserved_usage_agent_name",
     "system_usage_attribution",
 ]

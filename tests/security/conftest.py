@@ -184,6 +184,15 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
     if not _pg_available():
         pytest.skip("DATABASE_URL not configured")
 
+    # This fixture is session-scoped, so it runs before the function-scoped
+    # conftest fixture that opens the fail-closed model catalog gate — and
+    # provisioning seeds tenants through bootstrap_tenant, whose guardrail
+    # sync validates models against the registry. Opt in here the same way
+    # the lifespan (and scripts/sync_system_catalog.py) do.
+    from framework.llm.model_registry import set_model_catalog_ready
+
+    set_model_catalog_ready(True)
+
     from framework.database.tenant_provisioning import TenantProvisioner
 
     tenant_a = _unique_tenant_name("a")

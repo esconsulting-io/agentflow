@@ -1,3 +1,6 @@
+import asyncio
+from unittest.mock import AsyncMock
+
 from fastapi.testclient import TestClient
 import pytest
 
@@ -75,8 +78,8 @@ def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
     assert "REDIS_URL" in body["message"]
 
 
-def test_tenant_storage_not_provisioned_maps_to_actionable_503(monkeypatch):
-    """A missing tenant bucket is an operator problem: 503 naming the bucket, not a 500."""
+def test_tenant_storage_not_provisioned_maps_to_safe_actionable_503(monkeypatch):
+    """A missing tenant bucket is an operator problem without leaking its identifier."""
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     from framework.services.s3_service import TenantStorageNotProvisioned
 
@@ -94,5 +97,103 @@ def test_tenant_storage_not_provisioned_maps_to_actionable_503(monkeypatch):
     assert response.status_code == 503
     body = response.json()
     assert body["code"] == "tenant_storage_not_provisioned"
-    assert "agentflow-dev-tenant-a-pipeline" in body["message"]
-    assert "provisioning" in body["message"]
+    assert "agentflow-dev-tenant-a-pipeline" not in body["message"]
+    assert "administrator" in body["message"]
+
+
+def test_tenant_storage_policy_failure_maps_to_actionable_503(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    from framework.services.s3_service import TenantStorageUnavailable
+
+    route_path = "/_test/storage-unavailable"
+
+    @app.get(route_path)
+    async def _raise_storage_unavailable():
+        raise TenantStorageUnavailable(
+            "tenant-a",
+            "agentflow-prod-tenant-a-pipeline",
+            "retention policy could not be verified.",
+            retryable=True,
+        )
+
+    try:
+        response = TestClient(app, raise_server_exceptions=False).get(route_path)
+    finally:
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != route_path]
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "30"
+    body = response.json()
+    assert body["code"] == "tenant_storage_unavailable"
+    assert body["retryable"] is True
+    assert "agentflow-prod-tenant-a-pipeline" not in body["message"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("failure", ["deferred", "unavailable", "unexpected"])
+def test_chat_registry_failures_release_admission_and_preserve_error_contract(monkeypatch, stream, failure):
+    """Cold lookup errors cross the real registry/chat/HTTP boundary, freeing retries."""
+    from app.endpoints import execution, shared
+    from app.middleware.auth0_middleware import get_current_principal, get_current_user
+    from framework.agents import database_registry
+    from framework.bootstrap import tenant_bootstrap
+    from framework.utils import request_dedup, sse
+    from tests.fixtures.principals import authenticated_principal_fixture
+    from tests.fixtures.settings import user_settings_fixture
+
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+    principal = authenticated_principal_fixture(user_id="auth0|retry-test", tenant_name="tenant-a")
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: principal)
+    monkeypatch.setitem(app.dependency_overrides, get_current_principal, lambda: principal)
+    registry = database_registry.DatabaseBackedRegistry()
+    monkeypatch.setattr(shared, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(database_registry, "get_current_tenant", lambda: "tenant-a")
+    db = AsyncMock()
+    database = AsyncMock(return_value=db)
+    if failure == "unavailable":
+        database.side_effect = ConnectionError("database offline")
+    monkeypatch.setattr(database_registry, "get_database", database)
+    bootstrap = AsyncMock(return_value=tenant_bootstrap.BootstrapResult(deferred=True))
+    if failure == "unexpected":
+        bootstrap.side_effect = TypeError("unexpected bootstrap defect")
+    monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)
+    factory = AsyncMock()
+    monkeypatch.setattr(database_registry.AgentFactory, "create_from_db", factory)
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    # Own local admission state; Redis is an external boundary, not the failure under test.
+    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "")
+    monkeypatch.setattr(request_dedup, "_get_redis", AsyncMock(return_value=None))
+    monkeypatch.setattr(request_dedup, "_local_locks", {})
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(sse, "_shutting_down", False)
+    monkeypatch.setattr(sse, "_try_acquire_distributed_sse_slot", AsyncMock(return_value=(True, ())))
+
+    client = TestClient(app, raise_server_exceptions=False)
+    for _ in range(2):
+        response = client.post(
+            "/api/v1/agent/agent-retry/chat",
+            json={"message": "hello", "message_id": "retry-message", "stream": stream},
+        )
+        # Repeating the exact message also proves the request lock was released.
+        if failure == "unexpected":
+            assert response.status_code == 500
+            assert response.json()["detail"] == "Internal error"
+        else:
+            assert response.status_code == 503, response.text
+            body = response.json()
+            if failure == "deferred":
+                assert response.headers["retry-after"] == "5"
+                assert body["code"] == "tenant_bootstrap_deferred"
+                assert body["retryable"] is True
+                assert "tenant-a" not in body["message"]
+            else:
+                assert body["code"] == "agent_registry_unavailable"
+        assert semaphore._value == 1
+
+    if failure == "deferred":
+        assert bootstrap.await_count == 1  # The second request honors the existing cooldown.
+    factory.assert_not_awaited()
+    db.list_agents.assert_not_awaited()

@@ -15,6 +15,7 @@ from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.models.prompt_chips import effective_prompt_chips, prompt_chip_source
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import (
     SETTINGS_SECTION_MODELS,
@@ -100,7 +101,6 @@ _AGENT_SETTING_PATHS_BY_SECTION: dict[AgentSettingsSectionName, tuple[str, ...]]
         "model.llmConfig",
         "model.memoryPolicy",
         "model.maxTurns",
-        "model.maxConversationMessages",
         "model.keepMessages",
         "model.enableReflection",
         "model.maxReflectionAttempts",
@@ -373,7 +373,6 @@ def _agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:
         "model.llmConfig": agent.llm_config,
         "model.memoryPolicy": agent.memory_policy.model_dump(mode="json", by_alias=True),
         "model.maxTurns": agent.max_turns,
-        "model.maxConversationMessages": agent.max_conversation_messages,
         "model.keepMessages": agent.keep_messages,
         "model.enableReflection": agent.enable_reflection,
         "model.maxReflectionAttempts": agent.max_reflection_attempts,
@@ -404,6 +403,9 @@ async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[st
         if assignments is None:
             raise RuntimeError("active agent tool assignments are unavailable")
         loaded["resources.toolIds"] = list(assignments.tool_ids)
+    knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
+    if knowledge_base_ids is not None:
+        loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
     return loaded
 
 

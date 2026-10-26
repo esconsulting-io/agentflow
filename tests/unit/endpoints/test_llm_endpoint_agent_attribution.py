@@ -184,7 +184,7 @@ async def test_agent_id_accepts_any_canonical_uuid_version(
 @pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
 @pytest.mark.parametrize(
     "agent_id",
-    ["", f" {AGENT_ID}", f"{AGENT_ID} ", "MainAgent", AGENT_ID.upper(), AGENT_ID.replace("-", ""), 123],
+    [f" {AGENT_ID}", f"{AGENT_ID} ", "MainAgent", AGENT_ID.upper(), AGENT_ID.replace("-", ""), 123],
 )
 async def test_malformed_agent_id_shape_is_rejected_with_422(
     path: str,
@@ -215,27 +215,11 @@ async def test_empty_or_whitespace_agent_id_returns_422(
     assert llm_service.calls == []
 
 
-async def test_uppercase_agent_id_is_rejected_without_normalization(llm_service: _RecordingLLMService):
-    async with _client() as client:
-        response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "agent_id": AGENT_ID.upper()})
-
-    assert response.status_code == 422
-    assert llm_service.calls == []
-
-
 async def test_mixed_case_agent_id_is_rejected_without_normalization(llm_service: _RecordingLLMService):
     mixed_case_agent_id = AGENT_ID.replace("2b3a", "2B3a")
 
     async with _client() as client:
         response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "agent_id": mixed_case_agent_id})
-
-    assert response.status_code == 422
-    assert llm_service.calls == []
-
-
-async def test_hyphenless_agent_id_is_rejected_without_normalization(llm_service: _RecordingLLMService):
-    async with _client() as client:
-        response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "agent_id": AGENT_ID.replace("-", "")})
 
     assert response.status_code == 422
     assert llm_service.calls == []

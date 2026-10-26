@@ -13,15 +13,21 @@ from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import logging
+from time import monotonic
 from typing import Any
 
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import text
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.agents.identity import is_main_agent
-from framework.agents.registry_errors import AgentRegistryUnavailable, TenantRegistryUnavailable
+from framework.agents.registry_errors import (
+    DATABASE_UNAVAILABLE_ERRORS,
+    AgentRegistryUnavailable,
+    TenantRegistryUnavailable,
+)
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
@@ -39,7 +45,14 @@ from framework.services.agent_tool_assignment_service import (
 
 logger = logging.getLogger(__name__)
 
-_DATABASE_UNAVAILABLE_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
+_DATABASE_UNAVAILABLE_ERRORS = DATABASE_UNAVAILABLE_ERRORS
+
+
+@dataclass(frozen=True)
+class AgentDisplayNameRecord:
+    id: str
+    name: str
+    label: str | None
 
 
 @dataclass(frozen=True)
@@ -121,11 +134,17 @@ async def _cached_agent_integration_availability_is_current(
     if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED or live_assignment is None:
         return True
 
-    dependent_tool_names = getattr(agent, "_integration_dependent_tool_names", frozenset())
+    from framework.integrations.availability import filter_required_integration_tools
+
+    dependent_tools = getattr(agent, "_integration_dependent_tools", ())
+    dependent_tool_names = frozenset(tool.name for tool in dependent_tools)
     cached_available_tool_names = getattr(agent, "_active_available_tool_names", frozenset())
     if dependent_tool_names:
-        names, _fingerprints = active_tool_authority(live_assignment)
-        available_tools = await AgentFactory._resolve_assignment_tools(agent, sorted(names))
+        # The caller already compared live assignment/catalog fingerprints.
+        # Reuse those validated definitions and check only mutable integration
+        # state. Reconstructing tools here reopens a catalog session per tool
+        # and mutates the shared cached agent even when validation fails.
+        available_tools = await filter_required_integration_tools(list(dependent_tools), tenant_id=get_current_tenant())
         current_available = frozenset(tool.name for tool in available_tools)
         if current_available & dependent_tool_names != (cached_available_tool_names & dependent_tool_names):
             return False
@@ -181,6 +200,8 @@ class DatabaseBackedRegistry:
         self._db = None
         self._llm_service = llm_service
         self._bootstrapped_tenants: set[str] = set()
+        self._bootstrap_deferred_tenants: set[str] = set()
+        self._bootstrap_retry_after: dict[str, float] = {}
         # Per-tenant locks so concurrent first-requests don't race the
         # bootstrap_tenant() upserts. Lazy-created on first access.
         self._tenant_init_locks: dict[str, asyncio.Lock] = {}
@@ -189,6 +210,11 @@ class DatabaseBackedRegistry:
         """Get the current tenant key for cache scoping."""
         return get_current_tenant() or "_default"
 
+    def cached_performance_stats(self, agent_id: str) -> dict[str, Any] | None:
+        """Inspect process-local statistics without loading or validating a runtime."""
+        agent = self._cache.get(self._tenant_key(), {}).get(agent_id)
+        return agent.get_performance_stats() if agent is not None else None
+
     def _cache_agent_name(self, tenant_key: str, agent: Any) -> None:
         name = getattr(agent, "name", None)
         agent_id = getattr(agent, "id", None)
@@ -196,6 +222,20 @@ class DatabaseBackedRegistry:
             logger.warning(f"Skipping invalid agent row while building registry cache for tenant '{tenant_key}'")
             return
         self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
+
+    def _enforce_bootstrap_retry_backoff(self, tenant_key: str) -> None:
+        """Fail fast while a deferred tenant bootstrap is cooling down."""
+        if tenant_key not in self._bootstrap_deferred_tenants:
+            return
+        if monotonic() >= self._bootstrap_retry_after.get(tenant_key, 0.0):
+            return
+
+        raise TenantBootstrapDeferred(tenant_key)
+
+    def _defer_tenant_bootstrap(self, tenant_key: str) -> None:
+        """Record one tenant's catalog contention and start its retry cooldown."""
+        self._bootstrap_deferred_tenants.add(tenant_key)
+        self._bootstrap_retry_after[tenant_key] = monotonic() + TenantBootstrapDeferred.retry_after_seconds
 
     async def _require_database(
         self,
@@ -238,13 +278,15 @@ class DatabaseBackedRegistry:
         per-tenant lock so bootstrap_tenant() runs exactly once.
         """
         tenant_key = self._tenant_key()
-        if tenant_key in self._name_to_id_cache:
+        self._enforce_bootstrap_retry_backoff(tenant_key)
+        if tenant_key in self._name_to_id_cache and tenant_key not in self._bootstrap_deferred_tenants:
             return
 
         lock = self._tenant_init_locks.setdefault(tenant_key, asyncio.Lock())
         async with lock:
+            self._enforce_bootstrap_retry_backoff(tenant_key)
             # Re-check after acquiring — a sibling task may have completed init.
-            if tenant_key in self._name_to_id_cache:
+            if tenant_key in self._name_to_id_cache and tenant_key not in self._bootstrap_deferred_tenants:
                 return
 
             db = await self._require_database(
@@ -254,11 +296,22 @@ class DatabaseBackedRegistry:
             )
 
             if tenant_key not in self._bootstrapped_tenants:
-                from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+                from framework.bootstrap.tenant_bootstrap import (
+                    TenantBootstrapError,
+                    bootstrap_tenant,
+                )
 
                 try:
-                    await bootstrap_tenant(db)
-                    self._bootstrapped_tenants.add(tenant_key)
+                    bootstrap_result = await bootstrap_tenant(db)
+                    if bootstrap_result.deferred:
+                        self._defer_tenant_bootstrap(tenant_key)
+                        raise TenantBootstrapDeferred(tenant_key)
+                    else:
+                        self._bootstrap_deferred_tenants.discard(tenant_key)
+                        self._bootstrap_retry_after.pop(tenant_key, None)
+                        self._bootstrapped_tenants.add(tenant_key)
+                except TenantBootstrapDeferred:
+                    raise
                 except TenantBootstrapError as exc:
                     logger.error(f"Tenant bootstrap failed fatally for '{tenant_key}'")
                     raise TenantRegistryUnavailable(
@@ -289,6 +342,14 @@ class DatabaseBackedRegistry:
                     tenant_key=tenant_key,
                     operation="load_agent_names",
                 ) from exc
+
+    async def ensure_tenant_ready(self) -> None:
+        """Run first-request tenant bootstrap and honor its deferred-retry backoff.
+
+        Metadata reads that bypass the registry call this before opening their
+        own lease. Once the tenant is initialized it is an in-memory check.
+        """
+        await self._ensure_tenant_initialized()
 
     async def initialize(self) -> None:
         """
@@ -548,7 +609,9 @@ class DatabaseBackedRegistry:
                     )
                     tenant_cache.pop(agent_id, None)
 
-            await self._ensure_tenant_initialized()
+            # Bootstrap and load names once per tenant before building runtimes.
+            if tenant_key not in self._name_to_id_cache:
+                await self._ensure_tenant_initialized()
             await self._require_database(
                 operation="get_agent_by_id",
                 message="Agent registry could not load the requested agent.",
@@ -584,6 +647,8 @@ class DatabaseBackedRegistry:
                 operation="get_agent_by_id",
                 agent_id=agent_id,
             ) from exc
+        except TenantBootstrapDeferred:
+            raise
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             logger.error(f"Error loading agent {agent_id}: {exc}")
             raise AgentRegistryUnavailable(
@@ -709,6 +774,53 @@ class DatabaseBackedRegistry:
 
         return [agent for agent in all_agents if not agent.is_system_agent]
 
+    async def list_active_agent_display_names(
+        self, *, agent_id: str | None = None, session=None
+    ) -> list[AgentDisplayNameRecord]:
+        """Read labels without hydrating runtime configuration or unrelated agents."""
+        await self._ensure_tenant_initialized()
+        db = await self._require_database(
+            operation="list_active_agents", message="Agent registry could not list active agents."
+        )
+        try:
+            async with session_scope(db, session) as scoped:
+                agent_filter = "AND a.id = :agent_id " if agent_id is not None else ""
+                if agent_id is not None and "\x00" in agent_id:
+                    # PostgreSQL text cannot hold NUL: no agent matches, and binding it fails the read.
+                    agent_filter = "AND false "
+                result = await scoped.execute(
+                    text(
+                        "WITH readiness AS (SELECT EXISTS (SELECT 1 FROM agents "
+                        "WHERE name = :main_name AND is_active = true) AS main_active) "
+                        "SELECT readiness.main_active, a.id, a.name, a.extra_metadata->'label' AS label "
+                        "FROM readiness LEFT JOIN agents a ON a.is_active = true "
+                        f"{agent_filter}ORDER BY a.updated_at DESC"
+                    ),
+                    {"main_name": MAIN_AGENT_NAME, "agent_id": agent_id},
+                )
+                rows = result.mappings().all()
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            raise AgentRegistryUnavailable(
+                "Agent registry could not list active agents.",
+                tenant_key=self._tenant_key(),
+                operation="list_active_agents",
+            ) from exc
+        if not rows[0]["main_active"]:
+            raise AgentRegistryUnavailable(
+                f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive."
+                f" Tenant '{self._tenant_key()}' is not ready.",
+                tenant_key=self._tenant_key(),
+                operation="list_active_agents",
+            )
+        records = []
+        for row in rows:
+            if row["id"] is None:
+                continue
+            if row["label"] is not None and not isinstance(row["label"], str):
+                raise ValueError(f"Agent '{row['id']}' label must be a string or null")
+            records.append(AgentDisplayNameRecord(row["id"], row["name"], row["label"]))
+        return records
+
     async def invalidate_cache(self, agent_id: str | None = None, global_invalidation: bool = False) -> None:
         """
         Invalidate cache for specific agent or all agents.
@@ -724,6 +836,8 @@ class DatabaseBackedRegistry:
             self._cache.clear()
             self._name_to_id_cache.clear()
             self._bootstrapped_tenants.clear()
+            self._bootstrap_deferred_tenants.clear()
+            self._bootstrap_retry_after.clear()
             self._tenant_init_locks.clear()
             logger.info("Invalidated entire agent cache (all tenants)")
             return

@@ -259,6 +259,16 @@ def get_all_buffered_tags() -> set[str]:
     )
 
 
+def get_all_unbuffered_tags() -> set[str]:
+    """Return core and extension UI tags that stream through unbuffered."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    unbuffered = set(UNBUFFERED_UI_COMPONENT_TAGS)
+    for contribution in extension_contribution_registry.streaming_tags():
+        unbuffered.update(contribution.unbuffered_tags)
+    return unbuffered
+
+
 def _extract_inner_content_from_artifact_xml(
     artifact_type: str,
     xml_content: str,
@@ -454,6 +464,18 @@ def _parse_json_payload(raw_payload: str, *, partial: bool = False) -> dict[str,
 
 
 _XML_FIELD_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)(?:\s[^>]*)?>([\s\S]*?)</\1>")
+_INLINE_MARKUP_TAGS = frozenset({"cite", "mention", "badge"})
+
+
+def _looks_like_email_body(text: str) -> bool:
+    """Return True when text looks like a sendable email, not internal notes."""
+    stripped = text.lstrip()
+    if stripped.startswith(("- ", "* ", "• ")):
+        return False
+    lower = stripped.lower()
+    return lower.startswith(("hi ", "hello ", "hey ", "dear ", "hi,", "hello,", "hey,", "dear,")) or (
+        "\nbest" in lower or "\nthanks" in lower
+    )
 
 
 def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
@@ -462,6 +484,10 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
     Unlike xmltodict, this does not recursively parse inner XML — values
     are kept as plain strings so numeric-looking fields (e.g. thread_ts)
     and boolean-looking fields retain their original string type.
+
+    Inline UI markup (``cite``, ``mention``, ``badge``) is not a field.
+    Duplicate keys are last-wins, except ``body`` keeps a sendable email
+    over a later notes stub.
     """
     matches = list(_XML_FIELD_RE.finditer(inner_content))
     if not matches:
@@ -469,8 +495,18 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
     fields: dict[str, Any] = {}
     for m in matches:
         key = m.group(1)
+        if key in _INLINE_MARKUP_TAGS:
+            continue
         raw = m.group(2).strip()
         if not raw:
+            continue
+        existing = fields.get(key)
+        if (
+            key == "body"
+            and isinstance(existing, str)
+            and _looks_like_email_body(existing)
+            and not _looks_like_email_body(raw)
+        ):
             continue
         fields[key] = raw
     return fields or None
@@ -495,6 +531,86 @@ def _parse_magazine_content(xml_content: str) -> dict[str, Any]:
             content["title"] = title
 
     return content
+
+
+def _extract_opening_tag_attrs(artifact_type: str, xml_content: str) -> dict[str, str]:
+    """Return double-quoted attributes from an artifact opening tag."""
+    opening_tag_match = re.search(rf"<{re.escape(artifact_type)}\s+([^>]*)>", xml_content, re.IGNORECASE)
+    if not opening_tag_match:
+        return {}
+    return dict(re.findall(r'([A-Za-z_][\w.-]*)\s*=\s*"([^"]*)"', opening_tag_match.group(1)))
+
+
+_DRAFT_EMAIL_FIELD_KEYS = (
+    "to",
+    "subject",
+    "body",
+    "cc",
+    "bcc",
+    "attachments",
+    "reply_to_email_id",
+    "thread_id",
+    "in_reply_to",
+    "references",
+)
+
+_DRAFT_EMAIL_ATTR_ALIASES = {
+    "@to": "to",
+    "@subject": "subject",
+    "@cc": "cc",
+    "@bcc": "bcc",
+    "@reply_to_email_id": "reply_to_email_id",
+    "@thread_id": "thread_id",
+    "@in_reply_to": "in_reply_to",
+    "@references": "references",
+}
+
+
+def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any]:
+    """Map xmltodict shapes (``@attr``, ``#text``, bare string bodies) to draft fields."""
+    if isinstance(data, str):
+        stripped = data.strip()
+        result: dict[str, Any] = {"body": stripped} if stripped else {}
+    elif isinstance(data, dict):
+        result = {}
+        for src, dst in _DRAFT_EMAIL_ATTR_ALIASES.items():
+            value = data.get(src)
+            if value not in (None, ""):
+                result[dst] = value
+        for key in _DRAFT_EMAIL_FIELD_KEYS:
+            value = data.get(key)
+            if value in (None, ""):
+                continue
+            if isinstance(value, dict):
+                text = value.get("#text")
+                if isinstance(text, list):
+                    text = "".join(part for part in text if isinstance(part, str))
+                if isinstance(text, str) and text.strip():
+                    result[key] = text.strip()
+                continue
+            result[key] = value
+        text = data.get("#text")
+        if isinstance(text, str) and text.strip() and not result.get("body"):
+            result["body"] = text.strip()
+    else:
+        result = {}
+
+    opening_attrs = _extract_opening_tag_attrs("draft_email", xml_content)
+    for key in _DRAFT_EMAIL_FIELD_KEYS:
+        if key in result:
+            continue
+        value = opening_attrs.get(key)
+        if value not in (None, ""):
+            result[key] = value
+    return result
+
+
+def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
+    """Fill draft_email fields that may be omitted while the agent is composing."""
+    coalesced = dict(content)
+    if coalesced.get("to") in (None, ""):
+        coalesced["to"] = ""
+    return coalesced
 
 
 def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = False) -> dict[str, Any]:
@@ -538,9 +654,18 @@ def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = 
             # with tables or inline HTML) into nested dicts.
             parsed_fields = _parse_xml_text_fields(inner_content)
             if parsed_fields is not None:
+                if artifact_type == "draft_email":
+                    return _normalize_draft_email_content(parsed_fields, xml_content)
                 return parsed_fields
 
+            if artifact_type == "draft_email":
+                stripped_inner = inner_content.strip()
+                if stripped_inner:
+                    return _normalize_draft_email_content({"#text": stripped_inner}, xml_content)
+
         if partial:
+            if artifact_type == "draft_email":
+                return _normalize_draft_email_content({}, xml_content)
             return {}
 
         # Parse XML to dict
@@ -548,6 +673,9 @@ def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = 
 
         # Extract the artifact content (removes the outer tag)
         data = parsed.get(artifact_type, {})
+
+        if artifact_type == "draft_email":
+            return _normalize_draft_email_content(data, xml_content)
 
         # Remove any XML attributes (prefixed with @)
         if isinstance(data, dict):

@@ -1,0 +1,22 @@
+{
+  "schema_version": "provider-pricing-capture/v1",
+  "captured_at": "2026-08-21T12:00:00Z",
+  "provider": "google",
+  "model": "google/example-model",
+  "route": {
+    "provider": "google",
+    "url": "https://generativelanguage.googleapis.com/v1beta/models/example-model:generateContent"
+  },
+  "response_headers": {
+    "x-goog-request-id": "req-google-fixture"
+  },
+  "response": {
+    "id": "resp-google-fixture",
+    "model": "example-model",
+    "usageMetadata": {
+      "promptTokenCount": 1000,
+      "candidatesTokenCount": 500,
+      "cachedContentTokenCount": 200
+    }
+  }
+}

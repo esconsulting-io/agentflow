@@ -12,10 +12,12 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
+from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, get_agent_id
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -197,6 +199,7 @@ class _ControlCollisionHandoffInput(BaseModel):
     account_id: int
     model: str
     temperature: float
+    reasoning: str
     reasoning_effort: str
     blocking: bool
     verbosity: str
@@ -461,7 +464,7 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
 
 
 @pytest.mark.asyncio
-async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
+async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
     master = Agent(name="ReasoningOverrideMaster", description="t")
     sub = _CaptureRunKwargsSubAgent(name="ReasoningOverrideSub")
     master.register_sub_agent(sub)
@@ -475,7 +478,8 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
                 "arguments": json.dumps(
                     {
                         "message": "go",
-                        "reasoning_effort": "high",
+                        "reasoning": {"mode": "effort", "effort": "high"},
+                        "include_reasoning": False,
                         "voice": "friendly",
                         "style": "balanced",
                         "verbosity": "low",
@@ -503,12 +507,14 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             tool_calls=tool_calls,
             context=context,
             content="",
-            params=LLMCallOverrides(reasoning_effort="low"),
+            params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="low")),
         )
     ]
 
     assert any(event.type == EventType.END and event.call_id == "tc_reasoning_override_1" for event in events)
-    assert sub.run_kwargs["reasoning_effort"] == "high"
+    assert sub.run_kwargs["reasoning"] == ReasoningConfig(mode="effort", effort="high")
+    assert sub.run_kwargs["include_reasoning"] is False
+    assert "reasoning_effort" not in sub.run_kwargs
     assert sub.run_kwargs["verbosity"] == "low"
     request_context = sub.run_kwargs.get("request_context")
     assert isinstance(request_context, RuntimeContext)
@@ -520,7 +526,7 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_does_not_inherit_parent_reasoning_effort_by_default():
+async def test_dispatch_does_not_inherit_parent_reasoning_by_default():
     master = Agent(name="ParentReasoningMaster", description="t")
     sub = _CaptureRunKwargsSubAgent(name="DefaultReasoningSub")
     master.register_sub_agent(sub)
@@ -554,12 +560,13 @@ async def test_dispatch_does_not_inherit_parent_reasoning_effort_by_default():
             tool_calls=tool_calls,
             context=context,
             content="",
-            params=LLMCallOverrides(reasoning_effort="low"),
+            params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="low")),
         )
     ]
 
     assert any(event.type == EventType.END and event.call_id == "tc_default_reasoning_1" for event in events)
-    assert sub.run_kwargs["reasoning_effort"] is None
+    assert sub.run_kwargs["reasoning"] is None
+    assert "reasoning_effort" not in sub.run_kwargs
 
 
 @pytest.mark.asyncio
@@ -801,15 +808,15 @@ async def _execute_model_override_capture(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("llm_supplied_model", ["gpt-4.1", "openai/gpt-5.5"])
-async def test_dispatch_ignores_llm_supplied_sub_agent_model_override(llm_supplied_model: str):
+@pytest.mark.parametrize("llm_supplied_model", ["openai/gpt-5.5"])
+async def test_dispatch_honors_explicit_sub_agent_model_override(llm_supplied_model: str):
     events, sub = await _execute_model_override_capture(
         tool_args={"model": llm_supplied_model},
         model="openai/gpt-5.4",
     )
 
     assert any(event.type == EventType.END and event.call_id == "tc_model_override_1" for event in events)
-    assert sub.run_kwargs["model"] == "openai/gpt-5.4"
+    assert sub.run_kwargs["model"] == llm_supplied_model
 
 
 @pytest.mark.asyncio
@@ -922,6 +929,7 @@ async def test_direct_execute_as_tool_preserves_custom_control_collision_payload
             account_id=123,
             model="business-model",
             temperature=0.7,
+            reasoning="business-reasoning",
             reasoning_effort="business-effort",
             blocking=True,
             verbosity="business-detail",
@@ -938,13 +946,14 @@ async def test_direct_execute_as_tool_preserves_custom_control_collision_payload
         "account_id": 123,
         "model": "business-model",
         "temperature": 0.7,
+        "reasoning": "business-reasoning",
         "reasoning_effort": "business-effort",
         "blocking": True,
         "verbosity": "business-detail",
     }
     assert sub.run_kwargs["model"] is None
     assert sub.run_kwargs["temperature"] is None
-    assert sub.run_kwargs["reasoning_effort"] is None
+    assert "reasoning_effort" not in sub.run_kwargs
     assert sub.run_kwargs["blocking"] is True
     assert sub.run_kwargs["verbosity"] is None
 
@@ -1248,3 +1257,60 @@ async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypa
         assert not any(event.type == EventType.END and event.call_id == "tc_approval_race" for event in events)
     finally:
         get_approval_manager.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_delegation_call_replays_with_the_arguments_it_was_sent_with():
+    """The next turn's rebuild of a delegation call must render the live bytes.
+
+    The executor appends the assistant's delegation call to the live history and
+    persists the call's schema-validated arguments (defaults included) as the
+    ``tool_request`` row. The following turn replays that row through the
+    rebuilder. If the two renderings differ, every turn after a delegation
+    re-writes the delegation turn into the provider prompt cache instead of
+    reading it back.
+    """
+    master = Agent(name="ReplayDispatchMaster", description="t")
+    master.register_sub_agent(_EchoSubAgent(name="ReplayDispatchSub"))
+    tool_calls = [
+        {
+            "id": "tc_replay_1",
+            "type": "function",
+            "function": {"name": "ReplayDispatchSub", "arguments": '{"message":"Find the café invoices"}'},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        conversation_id="conv_replay_dispatch",
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    with patch(
+        "framework.services.execution_service.ExecutionService.start_execution_part",
+        new=AsyncMock(),
+    ) as start_part:
+        _events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+    persisted_arguments = next(
+        call.kwargs["input_data"] for call in start_part.await_args_list if call.kwargs["call_id"] == "tc_replay_1"
+    )
+    # JSONB returns object keys shortest-first, not in insertion order.
+    replayed_part = SimpleNamespace(
+        id="tc_replay_1",
+        call_id="tc_replay_1",
+        tool_name="ReplayDispatchSub",
+        input_data=dict(sorted(persisted_arguments.items(), key=lambda item: (len(item[0]), item[0]))),
+        extra_metadata={},
+    )
+    replayed_call = tool_call_from_request_part(replayed_part)
+    live_call = context.conversation_history[0]["tool_calls"][0]
+
+    assert persisted_arguments["blocking"] is True
+    assert live_call["function"]["arguments"] == replayed_call["function"]["arguments"]

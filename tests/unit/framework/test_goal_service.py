@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -28,6 +29,12 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
+from framework.goals.transition_events import (
+    GoalTransitionState,
+    goal_state_digest,
+    render_goal_state,
+    render_goal_transition,
+)
 from framework.services import conversation_service as conversation_service_module, goal_service as goal_service_module
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
@@ -46,6 +53,57 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
+
+
+@pytest.fixture(autouse=True)
+def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record durable conversation events and stub the state capture they need.
+
+    ``_capture_transition_state`` issues real SQL, which the stub sessions in
+    this module do not implement; it is replaced with the post-mutation
+    snapshot each path already produces. The real transition renderer and the
+    real emission decision still run, and every ``write_system_event`` call is
+    recorded here so tests can assert exactly what was persisted.
+
+    The recorded list also stands in for the conversation itself: the emission
+    decision reads the state digest off the newest persisted transition part, so
+    the reader below serves it back out of what was actually recorded. An
+    in-memory list is the honest model here -- the whole point of the digest
+    living on the persisted event is that a write nobody made leaves no digest.
+    """
+    recorded: list[dict[str, Any]] = []
+
+    async def _capture_transition_state(
+        _session: Any,
+        goal_id: str,
+        *,
+        snapshot: GoalSnapshot | None = None,
+    ) -> GoalTransitionState:
+        return GoalTransitionState(snapshot=snapshot if snapshot is not None else _snapshot())
+
+    async def _write_system_event(**kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    async def _latest_transition_part(conversation_id: str, id_prefix: str) -> Any:
+        for event in reversed(recorded):
+            if event["kind"] is goal_service_module.SystemEventKind.GOAL_TRANSITION and str(
+                event["part_id"]
+            ).startswith(id_prefix):
+                return SimpleNamespace(extra_metadata=dict(event["metadata"]))
+        return None
+
+    monkeypatch.setattr(GoalService, "_capture_transition_state", staticmethod(_capture_transition_state))
+    monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
+    monkeypatch.setattr(
+        goal_service_module.ConversationService,
+        "get_latest_conversation_part_by_id_prefix",
+        staticmethod(_latest_transition_part),
+    )
+    return recorded
+
+
+def _goal_transitions(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [event for event in events if event["kind"] == goal_service_module.SystemEventKind.GOAL_TRANSITION]
 
 
 class _Session:
@@ -1317,6 +1375,7 @@ async def test_record_checkpoint_ask_user_persists_review_contract_and_projects_
 
 async def test_record_checkpoint_adds_goal_completed_event_before_stream_notification(
     monkeypatch: pytest.MonkeyPatch,
+    persisted_system_events: list[dict[str, Any]],
 ) -> None:
     session = _Session()
     completed_goal = _goal(version=4).model_copy(
@@ -1420,6 +1479,151 @@ async def test_record_checkpoint_adds_goal_completed_event_before_stream_notific
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
     assert session.committed is True
     assert side_effects == [("event:goal_1", True), ("notify:conv_1", True)]
+    # The model-facing transition rides the same appended goal event sequence
+    # and is written before the customer-facing completion card.
+    transitions = _goal_transitions(persisted_system_events)
+    assert len(transitions) == 1
+    assert transitions[0]["part_id"] == "goal_transition_goal_1_42"
+    assert transitions[0]["trigger_display"] == "Goal completed"
+    assert "Status: completed" in transitions[0]["body"]
+
+
+async def test_write_goal_transition_event_persists_one_history_part_per_goal_event(
+    persisted_system_events: list[dict[str, Any]],
+) -> None:
+    after = GoalTransitionState(snapshot=_snapshot(status="blocked"))
+
+    await GoalService._write_goal_transition_event(
+        event_type="checkpointed",
+        after=after,
+        event_sequence=7,
+    )
+
+    (captured,) = persisted_system_events
+    assert captured["conversation_id"] == "conv_1"
+    assert captured["part_id"] == "goal_transition_goal_1_7"
+    assert captured["kind"] == goal_service_module.SystemEventKind.GOAL_TRANSITION
+    # What the body *says* is `test_goal_transition_events`' contract; what this
+    # path owns is that it persists exactly what the renderer produced.
+    rendered = render_goal_transition(event_type="checkpointed", previous_state_digest=None, after=after)
+    assert rendered is not None
+    assert captured["trigger_display"] == rendered.trigger_display
+    assert captured["body"] == rendered.body
+    assert captured["attrs"] == {"goal_id": "goal_1", "transition": "checkpointed"}
+    assert captured["metadata"] == {
+        "goal_id": "goal_1",
+        "goal_status": "blocked",
+        "goal_version": 3,
+        "goal_event_type": "checkpointed",
+        "goal_event_sequence": 7,
+        # The digest the next transition compares against, so a lost write is
+        # visible as a missing digest rather than as silence.
+        "goal_state_digest": goal_state_digest(render_goal_state(after)),
+    }
+
+
+async def test_write_goal_transition_event_persists_nothing_when_the_state_is_unchanged(
+    persisted_system_events: list[dict[str, Any]],
+) -> None:
+    state = GoalTransitionState(snapshot=_snapshot())
+
+    await GoalService._write_goal_transition_event(event_type="checkpointed", after=state, event_sequence=8)
+    assert len(persisted_system_events) == 1
+
+    for event_type in ("checkpointed", "journal_updated", "criteria_updated", "continuation_closed"):
+        await GoalService._write_goal_transition_event(
+            event_type=event_type,
+            after=state,
+            event_sequence=9,
+        )
+
+    assert len(persisted_system_events) == 1
+
+
+async def test_write_goal_transition_event_never_fails_the_committed_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _write_system_event(**_kwargs: Any) -> None:
+        raise RuntimeError("history unavailable")
+
+    monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
+
+    await GoalService._write_goal_transition_event(
+        event_type="created",
+        after=GoalTransitionState(snapshot=_snapshot()),
+        event_sequence=1,
+    )
+
+
+async def test_a_lost_transition_write_is_repaired_by_the_next_goal_mode_read(
+    monkeypatch: pytest.MonkeyPatch,
+    persisted_system_events: list[dict[str, Any]],
+) -> None:
+    """A failed event write must not leave the model permanently behind.
+
+    Writing the transition is best-effort after the goal transaction commits,
+    and its part id is derived from that event's sequence, so no later
+    transition ever rewrites it. Before the reconcile, a single failed write
+    meant the state change reached durable goal storage and never reached the
+    model at all.
+
+    Reconciling on read closes it: the goal state is still committed, and the
+    next goal-mode turn compares the current rendering against the digest on
+    the newest persisted transition -- which is missing -- and writes it.
+    """
+    snapshot = _snapshot(status="blocked")
+    state = GoalTransitionState(snapshot=snapshot)
+
+    async def _failing_write(**_kwargs: Any) -> None:
+        raise RuntimeError("history unavailable")
+
+    monkeypatch.setattr(goal_service_module, "write_system_event", _failing_write)
+    await GoalService._write_goal_transition_event(event_type="checkpointed", after=state, event_sequence=11)
+
+    # Nothing reached history, and nothing raised: the goal transaction is
+    # already committed and must not be failed by a rendering problem.
+    assert persisted_system_events == []
+
+    # Now the next goal-mode turn reads the goal.
+    monkeypatch.undo()
+    recorded: list[dict[str, Any]] = []
+
+    async def _write_system_event(**kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    async def _latest_transition_part(_conversation_id: str, id_prefix: str) -> Any:
+        for event in reversed(recorded):
+            if str(event["part_id"]).startswith(id_prefix):
+                return SimpleNamespace(extra_metadata=dict(event["metadata"]))
+        return None
+
+    monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
+    monkeypatch.setattr(
+        goal_service_module.ConversationService,
+        "get_latest_conversation_part_by_id_prefix",
+        staticmethod(_latest_transition_part),
+    )
+    monkeypatch.setattr(
+        GoalService,
+        "_capture_transition_state",
+        staticmethod(AsyncMock(return_value=state)),
+    )
+    monkeypatch.setattr(
+        GoalService,
+        "list_recent_events",
+        staticmethod(AsyncMock(return_value=[SimpleNamespace(sequence=11, event_type="checkpointed")])),
+    )
+    monkeypatch.setattr(goal_service_module, "get_database", AsyncMock(return_value=_Db(_Session())))
+
+    await GoalService.reconcile_goal_state_event(snapshot)
+
+    (repaired,) = recorded
+    assert repaired["part_id"] == "goal_transition_goal_1_11"
+    assert "Status: blocked" in repaired["body"]
+
+    # And it is not written twice: the digest is now there.
+    await GoalService.reconcile_goal_state_event(snapshot)
+    assert len(recorded) == 1
 
 
 async def test_add_goal_completed_system_event_includes_duration_and_summary(

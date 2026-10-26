@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from openai.types.batch_request_counts import BatchRequestCounts
+import pytest
+
+from framework.batch import provider_batch_recovery
+from framework.batch.models import CompletionRequest
+from framework.batch.provider_batch_recovery import (
+    ProviderBatchRecoveryConflictError,
+    verify_provider_batch_attachment,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_provider_item_count_prefers_provider_total_over_status_breakdown() -> None:
+    assert provider_batch_recovery._provider_item_count({"num_requests": 3, "num_pending": 1, "num_completed": 2}) == 3
+
+
+def _request(model: str) -> CompletionRequest:
+    return CompletionRequest(
+        operation="sentiment",
+        execution_mode="provider_batch",
+        model=model,
+        items=[{"id": "item-1", "content": "hello"}],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "correlation"),
+    [("openai", "job-1"), ("xai", "agentflow_job-1"), ("google", "agentflow_job-1")],
+)
+async def test_recovery_verifies_provider_correlation_and_item_count(
+    provider: str,
+    correlation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_batch_recovery,
+        "poll_provider_batch",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                status="pending",
+                provider_metadata={
+                    "provider_status": "in_progress",
+                    "provider_correlation_id": correlation,
+                    "request_counts": {"total": 1},
+                },
+            )
+        ),
+    )
+
+    verified = await verify_provider_batch_attachment(
+        tenant_id="tenant-a",
+        job_id="job-1",
+        request=_request(f"{provider}/model-1"),
+        submission={"provider": provider, "model": f"{provider}/model-1", "item_count": 1},
+        provider_batch_id="batch-1",
+    )
+
+    assert verified == {
+        "provider_status": "in_progress",
+        "provider_correlation_id": correlation,
+        "verified_item_count": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_recovery_rejects_wrong_provider_correlation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        provider_batch_recovery,
+        "poll_provider_batch",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                status="pending",
+                provider_metadata={
+                    "provider_status": "in_progress",
+                    "provider_correlation_id": "another-job",
+                    "request_counts": {"total": 1},
+                },
+            )
+        ),
+    )
+
+    with pytest.raises(ProviderBatchRecoveryConflictError, match="correlation"):
+        await verify_provider_batch_attachment(
+            tenant_id="tenant-a",
+            job_id="job-1",
+            request=_request("openai/model-1"),
+            submission={"provider": "openai", "model": "openai/model-1", "item_count": 1},
+            provider_batch_id="batch-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_recovery_rejects_wrong_provider_item_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        provider_batch_recovery,
+        "poll_provider_batch",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                status="pending",
+                provider_metadata={
+                    "provider_status": "in_progress",
+                    "provider_correlation_id": "job-1",
+                    "request_counts": {"total": 2},
+                },
+            )
+        ),
+    )
+
+    with pytest.raises(ProviderBatchRecoveryConflictError, match="item count"):
+        await verify_provider_batch_attachment(
+            tenant_id="tenant-a",
+            job_id="job-1",
+            request=_request("openai/model-1"),
+            submission={"provider": "openai", "model": "openai/model-1", "item_count": 1},
+            provider_batch_id="batch-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_recovery_accepts_openai_batch_request_counts_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        provider_batch_recovery,
+        "poll_provider_batch",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                status="pending",
+                provider_metadata={
+                    "provider_status": "in_progress",
+                    "provider_correlation_id": "job-1",
+                    "request_counts": BatchRequestCounts(completed=0, failed=0, total=1),
+                },
+            )
+        ),
+    )
+
+    verified = await verify_provider_batch_attachment(
+        tenant_id="tenant-a",
+        job_id="job-1",
+        request=_request("openai/model-1"),
+        submission={"provider": "openai", "model": "openai/model-1", "item_count": 1},
+        provider_batch_id="batch-1",
+    )
+
+    assert verified["verified_item_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_recovery_rejects_anthropic_until_results_prove_job_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_batch_recovery,
+        "poll_provider_batch",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                status="pending",
+                provider_metadata={
+                    "provider_status": "in_progress",
+                    "provider_correlation_id": None,
+                    "request_counts": {"processing": 1, "succeeded": 0, "errored": 0},
+                },
+            )
+        ),
+    )
+
+    with pytest.raises(ProviderBatchRecoveryConflictError, match="correlation"):
+        await verify_provider_batch_attachment(
+            tenant_id="tenant-a",
+            job_id="job-1",
+            request=_request("anthropic/claude-sonnet-4-20250514"),
+            submission={
+                "provider": "anthropic",
+                "model": "anthropic/claude-sonnet-4-20250514",
+                "item_count": 1,
+            },
+            provider_batch_id="msgbatch_1",
+        )

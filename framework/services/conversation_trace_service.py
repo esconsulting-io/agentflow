@@ -73,6 +73,16 @@ _USAGE_COLUMNS = (
     "success",
     "error_type",
     "metadata",
+    "accounting_contract_version",
+    "price_snapshot",
+    "price_snapshot_digest",
+)
+_USAGE_COST_COLUMNS = (
+    "input_cost_usd",
+    "output_cost_usd",
+    "cached_cost_usd",
+    "cache_write_cost_usd",
+    "total_cost_usd",
 )
 
 
@@ -80,7 +90,7 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, Decimal):
-        return float(value)
+        return format(value, "f")
     if isinstance(value, dict):
         return {key: _json_value(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -88,14 +98,43 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+def _public_usage_event(usage_event: dict[str, Any]) -> dict[str, Any]:
+    """Project exact spend while retaining non-monetary legacy trace diagnostics."""
+
+    payload = {key: _json_value(value) for key, value in usage_event.items()}
+    if usage_event.get("accounting_contract_version") == 1:
+        return payload
+
+    for field_name in _USAGE_COST_COLUMNS:
+        payload[field_name] = None
+    payload["adjustments"] = []
+    payload["pricing_version"] = None
+    payload["pricing_basis"] = {}
+    metadata = payload.get("metadata")
+    if isinstance(metadata, dict):
+        metadata.pop("provider_usage", None)
+    return payload
+
+
+def _phase_payload_without_legacy_cost(value: Any) -> Any:
+    if isinstance(value, dict):
+        payload = dict(value)
+        result = payload.get("result")
+        if isinstance(result, dict) and "total_cost" in result:
+            payload["result"] = {key: item for key, item in result.items() if key != "total_cost"}
+        return payload
+    return value
+
+
 def _part_payload(part: ConversationPartData) -> dict[str, Any]:
+    is_phase = part.part_type in TRACE_PHASE_PART_TYPES
     return {
         "id": part.id,
         "part_type": part.part_type,
         "seq": part.seq,
-        "content": part.content,
+        "content": _phase_payload_without_legacy_cost(part.content) if is_phase else part.content,
         "input_data": part.input_data,
-        "output_data": part.output_data,
+        "output_data": _phase_payload_without_legacy_cost(part.output_data) if is_phase else part.output_data,
         "error_info": part.error_info,
         "call_id": part.call_id,
         "parent_call_id": part.parent_call_id,
@@ -160,10 +199,41 @@ async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
                 await session.execute(
                     sa.text(
                         f"""
-                        SELECT {", ".join(_USAGE_COLUMNS)}
-                        FROM llm_usage_events
-                        WHERE conversation_id = :conversation_id
-                        ORDER BY created_at ASC, id ASC
+                        WITH conversation_events AS MATERIALIZED (
+                            SELECT {", ".join(_USAGE_COLUMNS)}
+                            FROM llm_usage_events
+                            WHERE conversation_id = :conversation_id
+                        ),
+                        event_adjustments AS (
+                            SELECT adjustment.usage_event_id,
+                                   jsonb_agg(
+                                       jsonb_build_object(
+                                           'schema', 'agentflow.llm_usage_adjustment.v1',
+                                           'adjustment_key', adjustment.adjustment_key,
+                                           'usage_event_id', adjustment.usage_event_id::text,
+                                           'amount_usd', trim_scale(adjustment.amount_usd)::text,
+                                           'currency', adjustment.currency,
+                                           'actor_id', adjustment.actor_id,
+                                           'reason', adjustment.reason,
+                                           'metadata', adjustment.metadata,
+                                           'digest', adjustment.adjustment_digest,
+                                           'created_at', to_char(
+                                               adjustment.created_at AT TIME ZONE 'UTC',
+                                               'YYYY-MM-DD"T"HH24:MI:SS.US'
+                                           ) || '+00:00'
+                                       ) ORDER BY adjustment.created_at, adjustment.id
+                                   ) AS adjustments
+                            FROM llm_usage_adjustments adjustment
+                            JOIN conversation_events event
+                              ON event.id = adjustment.usage_event_id
+                             AND event.accounting_contract_version = 1
+                            GROUP BY adjustment.usage_event_id
+                        )
+                        SELECT {", ".join(f"event.{column}" for column in _USAGE_COLUMNS)},
+                               COALESCE(adjustments.adjustments, '[]'::jsonb) AS adjustments
+                        FROM conversation_events event
+                        LEFT JOIN event_adjustments adjustments ON adjustments.usage_event_id = event.id
+                        ORDER BY event.created_at ASC, event.id ASC
                         """
                     ),
                     {"conversation_id": conversation_id},
@@ -172,7 +242,10 @@ async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
             .mappings()
             .all()
         )
-    return [{key: _json_value(row[key]) for key in _USAGE_COLUMNS} for row in rows]
+    return [
+        {**{key: _json_value(row[key]) for key in _USAGE_COLUMNS}, "adjustments": _json_value(row["adjustments"])}
+        for row in rows
+    ]
 
 
 async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
@@ -226,7 +299,7 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
                 "call_id": call_id,
                 "usage_event_key": usage_event["usage_event_key"],
                 "request_snapshot": snapshot_payload,
-                "usage": usage_event,
+                "usage": _public_usage_event(usage_event),
                 "phase_timings": phases_by_call_id.get(call_id, []),
                 "child_parts": child_parts_by_call_id.get(call_id, []),
             }

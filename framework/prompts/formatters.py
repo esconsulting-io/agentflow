@@ -7,6 +7,9 @@ for inclusion in prompts.
 
 from typing import Any
 
+from framework.prompts.system_context import escape_context_body
+from framework.prompts.utils import xml_attr
+
 
 def format_file_documents(file_contents: list[dict[str, Any]], max_preview: int = 200) -> str:
     """
@@ -29,14 +32,21 @@ def format_file_documents(file_contents: list[dict[str, Any]], max_preview: int 
 
         filename = metadata.get("original_name", "unknown")
         file_id = metadata.get("file_id", "unknown")
-        processing = metadata.get("processing", False)
+        processing_status = metadata.get("processing_status") or (
+            "processing" if metadata.get("processing", False) else "ready"
+        )
 
-        text = metadata.get("summary", "Processing...") if processing else content.get("text", "")
+        if processing_status != "ready":
+            text = metadata.get("processing_error") or metadata.get("summary") or "Content is unavailable."
+        else:
+            text = content.get("text", "")
 
         preview = text[:max_preview] + ("..." if len(text) > max_preview else "")
+        status_attr = f' status="{xml_attr(processing_status)}"' if processing_status != "ready" else ""
 
         formatted.append(
-            f'<file_document index="{i}" id="{file_id}" file="{filename}" type="file">{preview}</file_document>'
+            f'<file_document index="{i}" id="{xml_attr(file_id)}" file="{xml_attr(filename)}" type="file"'
+            f"{status_attr}>{escape_context_body(preview)}</file_document>"
         )
 
     return "\n".join(formatted)

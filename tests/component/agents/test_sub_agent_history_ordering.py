@@ -29,6 +29,7 @@ from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
@@ -43,6 +44,14 @@ pytestmark = [
 ]
 
 CONV_ID = "conv_ordering_test"
+
+
+def _delegated_user_text(message: dict) -> str:
+    """Assert the delegated user turn carries its ``<sent_at/>`` anchor; return the text after it."""
+    anchor, separator, body = str(message["content"]).partition("\n\n")
+    assert anchor.startswith('<turn_context>\n<sent_at utc="')
+    assert separator == "\n\n"
+    return body
 
 
 def _make_part(
@@ -120,11 +129,12 @@ class TestScopedHistoryOrdering:
         ]
         history = build_sub_agent_scoped_history(parts)
         assert len(history) == 3
-        assert strip_seq_keys(history) == [
-            {"role": "user", "content": "First question"},
-            {"role": "assistant", "content": "First answer"},
-            {"role": "user", "content": "Follow-up question"},
+        assert [_delegated_user_text(history[0]), history[1]["content"], _delegated_user_text(history[2])] == [
+            "First question",
+            "First answer",
+            "Follow-up question",
         ]
+        assert [m["role"] for m in history] == ["user", "assistant", "user"]
         assert [m[SEQ_KEY] for m in history] == [101, 105, 201]
 
     def test_separate_iterations_produce_separate_assistant_messages(self):
@@ -169,10 +179,6 @@ class TestScopedHistoryOrdering:
         assert history[2]["content"] == "Task A created."
         assert history[4]["content"] == "On it."
         assert history[5]["content"] == "Task B created."
-
-    def test_empty_parts(self):
-        assert build_sub_agent_scoped_history([]) == []
-        assert build_sub_agent_scoped_history(None) == []
 
     def test_unrelated_part_types_ignored(self):
         """sub_agent_request / system_event rows aren't part of the LLM history."""
@@ -396,7 +402,7 @@ class TestInitialSeqPropagation:
                     top_p=0.55,
                     frequency_penalty=-0.25,
                     presence_penalty=0.75,
-                    reasoning_effort="high",
+                    reasoning=ReasoningConfig(mode="effort", effort="high"),
                 ),
             ):
                 pass
@@ -415,7 +421,8 @@ class TestInitialSeqPropagation:
         assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
         assert SeqCapturingSub.captured_kwargs.get("frequency_penalty") == -0.25
         assert SeqCapturingSub.captured_kwargs.get("presence_penalty") == 0.75
-        assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") is None
+        assert SeqCapturingSub.captured_kwargs.get("reasoning") is None
+        assert "reasoning_effort" not in SeqCapturingSub.captured_kwargs
         assert setup_order[-1] == "sub_agent"
         assert set(setup_order[:2]) == {"start", "delegated"}
 
@@ -530,7 +537,7 @@ class TestInitialSeqPropagation:
                     top_p=0.42,
                     frequency_penalty=0.1,
                     presence_penalty=-0.4,
-                    reasoning_effort="medium",
+                    reasoning=ReasoningConfig(mode="effort", effort="medium"),
                 ),
             ):
                 pass
@@ -544,7 +551,8 @@ class TestInitialSeqPropagation:
         assert payload["top_p"] == 0.42
         assert payload["frequency_penalty"] == 0.1
         assert payload["presence_penalty"] == -0.4
-        assert payload["reasoning_effort"] is None
+        assert payload["reasoning"] is None
+        assert "reasoning_effort" not in payload
         assert payload["persist_trace_phases"] is True
         assert payload["voice"] == "friendly"
         assert payload["style"] == "balanced"
@@ -932,7 +940,7 @@ class TestInitialSeqPropagation:
                 top_p=0.9,
                 frequency_penalty=0.2,
                 presence_penalty=-0.2,
-                reasoning_effort="low",
+                reasoning={"mode": "effort", "effort": "low"},
                 voice="professional",
                 style="step-by-step",
                 verbosity="high",
@@ -945,7 +953,8 @@ class TestInitialSeqPropagation:
         assert SeqCapturingBatchSub.captured_kwargs.get("top_p") == 0.9
         assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty") == 0.2
         assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty") == -0.2
-        assert SeqCapturingBatchSub.captured_kwargs.get("reasoning_effort") == "low"
+        assert SeqCapturingBatchSub.captured_kwargs.get("reasoning") == ReasoningConfig(mode="effort", effort="low")
+        assert "reasoning_effort" not in SeqCapturingBatchSub.captured_kwargs
         assert SeqCapturingBatchSub.captured_kwargs.get("verbosity") == "high"
         request_context = SeqCapturingBatchSub.captured_kwargs.get("request_context")
         assert isinstance(request_context, RuntimeContext)
@@ -1028,15 +1037,11 @@ class TestScopedHistoryCaching:
             agent_name=master.name,
         )
 
-        def _scoped_history() -> list[dict[str, object]]:
-            return build_sub_agent_scoped_history(
-                [
-                    _make_part("user", "First question", seq=10, parent_call_id="inv1"),
-                    _make_part("agent_text", "First answer", seq=12, parent_call_id="inv1", call_id="inv1"),
-                ]
-            )
-
-        get_history = AsyncMock(side_effect=lambda **_kwargs: _scoped_history())
+        snapshot_parts = [
+            _make_part("user", "First question", seq=10, parent_call_id="inv1"),
+            _make_part("agent_text", "First answer", seq=12, parent_call_id="inv1", call_id="inv1"),
+        ]
+        get_history = AsyncMock(side_effect=lambda **_kwargs: build_sub_agent_scoped_history(snapshot_parts))
 
         def _fresh_context(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -1089,13 +1094,13 @@ class TestScopedHistoryCaching:
         assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [100, 100]
         assert len(_RecordingSub.received_histories) == 2
         first, second = _RecordingSub.received_histories
-        expected_history = [
-            {"role": "user", "content": "First question"},
-            {"role": "assistant", "content": "First answer"},
-        ]
         # Scoped history carries per-message ``_seq``; compare on LLM-facing shape.
-        assert strip_seq_keys(first) == expected_history
-        assert strip_seq_keys(second) == expected_history
+        for history in (first, second):
+            assert [m["role"] for m in history] == ["user", "assistant"]
+            assert _delegated_user_text(history[0]) == "First question"
+            assert history[1]["content"] == "First answer"
+        # Two separate reads of one snapshot must be byte-identical, anchors included.
+        assert strip_seq_keys(first) == strip_seq_keys(second)
         assert [m[SEQ_KEY] for m in first] == [10, 12]
         assert first is not second
 

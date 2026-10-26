@@ -12,11 +12,33 @@ valid equal subjects from colliding across trusted issuers or principal kinds.
 from __future__ import annotations
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections.abc import Mapping
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
+from framework.budget.context import BudgetContext
+
 PrincipalKind = Literal["human", "service", "system"]
+
+
+def _optional_profile_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def extract_standard_profile_name(claims: Mapping[str, Any]) -> str | None:
+    """Extract canonical OIDC profile claims without provider-specific aliases."""
+    first_name = _optional_profile_text(claims.get("given_name"))
+    last_name = _optional_profile_text(claims.get("family_name"))
+    name = (
+        _optional_profile_text(claims.get("name"))
+        or " ".join(part for part in (first_name, last_name) if part).strip()
+        or None
+    )
+    return name
 
 
 def _required_text(value: str, field_name: str) -> str:
@@ -133,6 +155,7 @@ class AuthenticatedPrincipal(BaseModel):
     runtime_provider: str | None = None
     runtime_scope_path: tuple[dict[str, Any], ...] = ()
     runtime_effective_config: dict[str, Any] = Field(default_factory=dict)
+    runtime_budget_context: BudgetContext | None = None
     runtime_context: dict[str, Any] = Field(default_factory=dict)
     token_claims: dict[str, Any] = Field(default_factory=dict)
     raw_token: str | None = Field(default=None, repr=False)

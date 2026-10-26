@@ -230,6 +230,76 @@ def test_partial_magazine_yields_empty_until_complete() -> None:
     assert parse_artifact_xml("magazine", complete)["html"].startswith("<!DOCTYPE html>")
 
 
+def test_parse_draft_email_promotes_opening_tag_attrs_and_plain_text_body() -> None:
+    xml_content = (
+        '<draft_email to="john.carter@example.com" subject="Q2 review meeting next week">'
+        "Hi John,\n\nLooking forward to our Q2 review next week.\n\nBest,\nAlex"
+        "</draft_email>"
+    )
+
+    parsed = parse_artifact_xml("draft_email", xml_content)
+
+    assert parsed["to"] == "john.carter@example.com"
+    assert parsed["subject"] == "Q2 review meeting next week"
+    assert "Hi John" in parsed["body"]
+    assert "#text" not in parsed
+
+
+def test_coalesce_draft_email_content_allows_blank_recipient() -> None:
+    from framework.artifacts.specs import normalize_artifact_content
+    from framework.streaming.artifact_parsers import coalesce_draft_email_content
+
+    content = coalesce_draft_email_content(
+        {
+            "subject": "Tesla update for the team",
+            "body": "Hi team,\n\nRecord Q2 deliveries.\n",
+        }
+    )
+    normalized = normalize_artifact_content("draft_email", content)
+    assert normalized["to"] == ""
+    assert normalized["subject"] == "Tesla update for the team"
+
+
+def test_parse_draft_email_keeps_cite_inside_body_and_longest_body() -> None:
+    xml_content = (
+        "<draft_email>"
+        "<to>rebecca.martinez@adams-group.example</to>"
+        "<subject>Re: Urgent: Please send the SSO configuration guide today</subject>"
+        "<body>Hi Rebecca,\n\nConfirmed — I will send the latest SSO guide this afternoon.\n\nBest,\nAlex</body>"
+        "<body>- Latest email context: Rebecca asked us to confirm. "
+        '<cite type="email" id="em-adams-ops-001" subject="Urgent" from="rebecca.martinez@adams-group.example">'
+        "</cite>\n- I left CC blank.</body>"
+        "</draft_email>"
+    )
+
+    parsed = parse_artifact_xml("draft_email", xml_content)
+
+    assert "parse_error" not in parsed
+    assert "cite" not in parsed
+    assert parsed["to"] == "rebecca.martinez@adams-group.example"
+    assert "Hi Rebecca" in parsed["body"]
+    assert "Confirmed" in parsed["body"]
+    assert parsed["body"].count("Latest email context") == 0
+
+
+def test_parse_draft_email_plain_text_body_without_child_fields() -> None:
+    xml_content = "<draft_email>Hi John,\n\nThanks for your time.\n\nBest,\nAlex</draft_email>"
+
+    parsed = parse_artifact_xml("draft_email", xml_content)
+
+    assert parsed["body"] == "Hi John,\n\nThanks for your time.\n\nBest,\nAlex"
+
+
+def test_partial_draft_email_plain_text_body_includes_opening_tag_attrs() -> None:
+    xml_content = '<draft_email to="john.carter@example.com" subject="Q2 review">Hi John,\n\nPartial body'
+
+    parsed = parse_artifact_xml("draft_email", xml_content, partial=True)
+
+    assert parsed["to"] == "john.carter@example.com"
+    assert parsed["subject"] == "Q2 review"
+    assert parsed["body"] == "Hi John,\n\nPartial body"
+
+
 def test_malformed_xml_raising_expat_error_is_caught_not_propagated() -> None:
     """Regression: a payload xmltodict can't tokenize must not crash the stream.
 

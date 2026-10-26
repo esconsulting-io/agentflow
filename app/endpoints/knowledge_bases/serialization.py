@@ -58,6 +58,10 @@ def document_to_chunk(
     metadata = dict(metadata)
     # Strip internal-only fields (embedding is large and only used for MMR)
     metadata.pop("embedding", None)
+    metadata.pop("managed_by", None)
+    for key in tuple(metadata):
+        if key.startswith("ownership_"):
+            metadata.pop(key, None)
     adapter_fts_rank = metadata.get("fts_rank")
     if adapter_fts_rank is None:
         adapter_fts_rank = chunk_data.get("fts_rank")
@@ -75,9 +79,10 @@ def document_to_chunk(
         stored_chunk_index = metadata.get("kb_chunk_index")
     if stored_chunk_index is None:
         stored_chunk_index = chunk_data.get("chunk_index")
-    # Keep the display shape stable for legacy callers, but never use this
-    # fallback as citation identity.  A locator requires the actual persisted
-    # chunk index above.
+    if stored_chunk_index is None:
+        stored_chunk_index = metadata.get("chunk_number")
+    # Legacy rows store the persisted index as chunk_number; keep that value
+    # usable for the public chunk and citation contracts.
     canonical_chunk_index = explicit_chunk_index(stored_chunk_index)
     chunk_index = canonical_chunk_index if canonical_chunk_index is not None else 0
 

@@ -19,6 +19,7 @@ import yaml
 from framework.mcp.models import (
     AuthType,
     CredentialScope,
+    credential_scope_for_auth_type,
     validate_allowed_credential_scopes,
     validate_https_url,
     validate_mcp_display_name,
@@ -122,6 +123,11 @@ class McpCatalogManifest:
         if status in ("supported", "beta") and self.auth_type is None:
             raise ValueError("Installable MCP catalog entries require auth_type")
         scopes = validate_allowed_credential_scopes(self.allowed_credential_scopes)
+        required_scope = credential_scope_for_auth_type(self.auth_type) if self.auth_type is not None else None
+        if self.auth_type is not None:
+            resolved_scope = required_scope or "tenant"
+            scopes = (resolved_scope,)
+            object.__setattr__(self, "default_credential_scope", resolved_scope)
         object.__setattr__(self, "allowed_credential_scopes", scopes)
         if self.default_credential_scope not in scopes:
             raise ValueError("default_credential_scope must be allowed by the catalog entry")

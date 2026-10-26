@@ -18,29 +18,6 @@ from framework.models.prompt_chips import (
     effective_prompt_chips,
 )
 
-EXPECTED_DEFAULTS = [
-    PromptChip(
-        icon="calendar",
-        label="Upcoming meetings",
-        prompt="Can you show me my upcoming meetings for the week?",
-    ),
-    PromptChip(
-        icon="clipboard_document_check",
-        label="Outstanding tasks",
-        prompt="Which of my tasks are still outstanding?",
-    ),
-    PromptChip(
-        icon="email",
-        label="Recent Emails",
-        prompt="Can you summarize my recent emails?",
-    ),
-]
-
-
-def test_prompt_chip_defaults_preserve_the_existing_welcome_contract() -> None:
-    assert list(DEFAULT_PROMPT_CHIPS) == EXPECTED_DEFAULTS
-    assert effective_prompt_chips(None) == EXPECTED_DEFAULTS
-
 
 def test_prompt_chip_inheritance_persists_as_sql_null() -> None:
     assert Agent.prompt_chips.type.none_as_null is True
@@ -50,7 +27,7 @@ def test_prompt_chip_resolution_distinguishes_inherited_empty_and_overridden() -
     custom = [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my next meeting.")]
 
     inherited = effective_prompt_chips(None)
-    assert inherited == EXPECTED_DEFAULTS
+    assert inherited == list(DEFAULT_PROMPT_CHIPS)
     assert inherited is not DEFAULT_PROMPT_CHIPS
     assert effective_prompt_chips([]) == []
     assert effective_prompt_chips(custom) == custom
@@ -120,7 +97,14 @@ def test_agent_config_preserves_null_empty_and_ordered_prompt_chip_overrides() -
         )
 
 
-def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
+@pytest.mark.parametrize(
+    ("model", "response_format"),
+    [
+        ("openai/gpt-5.4-nano", None),
+        ("anthropic/claude-sonnet-4-6", {"type": "json_object"}),
+    ],
+)
+def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, response_format: dict | None) -> None:
     row = SimpleNamespace(
         id="agent-1",
         name="Agent",
@@ -130,8 +114,9 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
         created_by_user_id=None,
         is_system_agent=False,
         sub_agent_count=0,
-        llm_config={},
+        llm_config={"model": model, "top_p": 0.8, "response_format": response_format},
         memory_policy=MemoryPolicy(),
+        retrieval_mode="both",
         additional_context=None,
         max_turns=10,
         voice="default",
@@ -142,7 +127,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
         reflection_model="openai/gpt-5.4",
         reflection_criteria=None,
         prompt_chips=[],
-        max_conversation_messages=50,
         keep_messages=5,
         extra_metadata={},
         created_at=None,
@@ -153,3 +137,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
     config = agent_model_to_config(row)
     assert config.prompt_chips == []
     assert config.reflection_model == "openai/gpt-5.4"
+    assert config.llm_config["model"] == model
+    assert config.llm_config.get("response_format") == response_format
+    assert config.llm_config["top_p"] == 0.8

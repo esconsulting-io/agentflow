@@ -42,6 +42,7 @@ def isolated_registries():
     The @artifact decorator mutates global state; each test needs a clean slate
     so stray registrations don't leak between cases.
     """
+    from framework.artifacts import defaults
     from framework.artifacts.defaults import _DEFAULTS
     from framework.artifacts.specs import (
         _CONTENT_SCHEMAS,
@@ -55,6 +56,7 @@ def isolated_registries():
     saved_summarizers = dict(_SUMMARIZERS)
     saved_strict = set(_STRICT_TYPES)
     saved_defaults = dict(_DEFAULTS)
+    saved_discovered_roots = defaults._DISCOVERED_ROOTS
     saved_event_actions = dict(_EVENT_ACTIONS)
     saved_event_follow_up_actions = dict(_EVENT_FOLLOW_UP_ACTIONS)
     saved_event_schemas = {k: dict(v) for k, v in _EVENT_SCHEMAS.items()}
@@ -72,6 +74,7 @@ def isolated_registries():
     _STRICT_TYPES.update(saved_strict)
     _DEFAULTS.clear()
     _DEFAULTS.update(saved_defaults)
+    defaults._DISCOVERED_ROOTS = saved_discovered_roots
     _EVENT_ACTIONS.clear()
     _EVENT_ACTIONS.update(saved_event_actions)
     _EVENT_FOLLOW_UP_ACTIONS.clear()
@@ -643,8 +646,9 @@ def summarize(content):
 
         # Point at a dir that doesn't exist — walker should just skip and
         # return whatever's already in _DEFAULTS without raising.
+        before = load_artifact_defaults(root=tmp_path)
         defaults = load_artifact_defaults(root=tmp_path / "does_not_exist")
-        assert isinstance(defaults, list)
+        assert defaults == before
 
 
 # ---------------------------------------------------------------------------
@@ -885,6 +889,128 @@ def summarize(content):
         assert framework_only == default_call
 
 
+def test_core_draft_email_artifact_is_owned_by_main_agent(isolated_registries):
+    from framework.artifacts.defaults import _DEFAULTS, _default_artifacts_root, load_artifact_defaults
+
+    load_artifact_defaults(root=_default_artifacts_root(), strict=True)
+
+    assert _DEFAULTS["draft_email"].default_agents == ["MainAgent"]
+
+
 # Bound at test-collection time so the monkeypatched lambda can still reach the
 # real scanner without recursing into itself.
 from framework.artifacts.defaults import _scan_artifact_root as _real_scan  # noqa: E402
+
+
+def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_registries, monkeypatch, tmp_path):
+    """Tenant types avoid repeated filesystem scans without hiding new extensions or strict errors."""
+    from framework.artifacts import defaults
+    from framework.artifacts.action_metadata import resolve_artifact_action_surface
+
+    framework_root = tmp_path / "framework"
+    framework_root.mkdir()
+    extension_root = tmp_path / "extension"
+    monkeypatch.setattr(defaults, "_DISCOVERED_ROOTS", None)
+    monkeypatch.setattr(defaults, "base_artifact_roots", lambda: [])
+    monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: framework_root)
+    monkeypatch.setattr(defaults, "extension_artifact_roots", lambda: [])
+    scanned = []
+    original = defaults._scan_artifact_root
+
+    def scan(root, **kwargs):
+        scanned.append(root)
+        return original(root, **kwargs)
+
+    monkeypatch.setattr(defaults, "_scan_artifact_root", scan)
+    for size in (1, 50):
+        for index in range(size):
+            name = f"tenant_custom_{index}"
+            assert defaults.get_artifact_runtime_config(name) == {
+                "auto_open": "on_complete",
+                "stream_progress": False,
+                "stream_result": True,
+            }
+            surface = resolve_artifact_action_surface(name, {"published": "published_at"})
+            assert surface.state_actions == {"published": "published_at"}
+            assert surface.action_names == ("published",)
+        assert scanned == [framework_root]
+    _write_artifact_py(
+        extension_root / "late_discovery_fixture",
+        """
+from framework.artifacts import artifact
+
+@artifact(description="Late extension", type="late_discovery_fixture", label="Late", stream_result=False)
+def summarize(content, _type):
+    return {}
+""",
+    )
+    monkeypatch.setattr(defaults, "extension_artifact_roots", lambda: [extension_root])
+    discovered = defaults.get_artifact_default("late_discovery_fixture")
+    assert discovered is not None and discovered.stream_result is False
+    assert scanned == [framework_root, framework_root, extension_root]
+    assert defaults.get_artifact_runtime_config("late_discovery_fixture")["stream_result"] is False
+    assert defaults.get_artifact_default("still_a_tenant_custom_type") is None
+    assert len(scanned) == 3
+
+    # Explicit startup/author discovery must still validate files added to an existing root.
+    _write_artifact_py(extension_root / "invalid_discovery_fixture", "raise ValueError('invalid artifact definition')")
+    with pytest.raises(ValueError, match="invalid artifact definition"):
+        defaults.load_artifact_defaults(strict=True)
+
+
+def test_lazy_lookup_retries_an_artifact_whose_import_was_skipped(isolated_registries, monkeypatch, tmp_path):
+    """A non-strict scan that skipped a failing import is not remembered as complete (finding 1721-1)."""
+    from framework.artifacts import defaults
+
+    framework_root = tmp_path / "framework"
+    framework_root.mkdir()
+    extension_root = tmp_path / "extension"
+    broken = tmp_path / "broken"
+    broken.write_text("1")
+    _write_artifact_py(
+        extension_root / "flaky_locked_fixture",
+        f"""
+from pathlib import Path
+
+if Path({str(broken)!r}).exists():
+    raise ImportError("cannot import name X from partially initialized module")
+
+from framework.artifacts import artifact
+
+@artifact(
+    description="Server-owned type",
+    type="flaky_locked_fixture",
+    label="Flaky",
+    llm_authored=False,
+    server_managed_state_keys=frozenset({{"locked"}}),
+)
+def summarize(content, _type):
+    return {{}}
+""",
+    )
+    monkeypatch.setattr(defaults, "_DISCOVERED_ROOTS", None)
+    monkeypatch.setattr(defaults, "base_artifact_roots", lambda: [])
+    monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: framework_root)
+    monkeypatch.setattr(defaults, "extension_artifact_roots", lambda: [extension_root])
+    scanned = []
+    original = defaults._scan_artifact_root
+
+    def scan(root, **kwargs):
+        scanned.append(root)
+        return original(root, **kwargs)
+
+    monkeypatch.setattr(defaults, "_scan_artifact_root", scan)
+
+    assert defaults.get_artifact_default("flaky_locked_fixture") is None
+    assert defaults.is_llm_authored_artifact_type("flaky_locked_fixture") is True
+    assert len(scanned) == 4
+
+    broken.unlink()
+    assert defaults.is_llm_authored_artifact_type("flaky_locked_fixture") is False
+    assert defaults.artifact_server_managed_state_keys("flaky_locked_fixture") == frozenset({"locked"})
+    assert len(scanned) == 6
+
+    # Once the scan completes cleanly, unknown tenant types stop rescanning again.
+    assert defaults.get_artifact_default("tenant_custom_type") is None
+    assert defaults.get_artifact_default("another_tenant_custom_type") is None
+    assert len(scanned) == 6

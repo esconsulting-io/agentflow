@@ -7,6 +7,130 @@ import sys
 
 import pytest
 
+_SLEEP_TIME_SETTINGS = (
+    "AGENTFLOW_SLEEP_TIME_ENABLED",
+    "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED",
+)
+
+
+@pytest.mark.parametrize("value, expected", [(None, "False"), ("false", "False"), ("true", "True"), ("invalid", None)])
+def test_chat_budget_enforcement_requires_explicit_opt_in(value, expected):
+    environment = os.environ.copy()
+    name = "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert f"{name} must be true or false" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "None"), ("", "None"), ("0", "None"), ("15", "15.0"), ("-1", None), ("nan", None), ("soon", None)],
+)
+def test_usage_metrics_deadline_is_opt_in(value, expected):
+    environment = os.environ.copy()
+    name = "USAGE_METRICS_DEADLINE_SECONDS"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert "ValueError" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "False"), ("", "False"), ("false", "False"), ("0", "False"), ("true", "True"), (" On ", "True")],
+)
+def test_usage_metrics_shared_gate_is_opt_in(value, expected):
+    environment = os.environ.copy()
+    name = "USAGE_METRICS_SHARED_GATE"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == expected
+
+
+def _read_sleep_time_settings(**overrides: str) -> subprocess.CompletedProcess[str]:
+    environment = os.environ.copy()
+    for setting_name in _SLEEP_TIME_SETTINGS:
+        environment.pop(setting_name, None)
+    environment.update(overrides)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from config import settings; "
+                "print(settings.AGENTFLOW_SLEEP_TIME_ENABLED, "
+                "settings.AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED)"
+            ),
+        ],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_sleep_time_maintenance_defaults_to_disabled():
+    result = _read_sleep_time_settings()
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False False"
+
+
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False)])
+@pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
+def test_sleep_time_maintenance_accepts_exact_boolean_values(monkeypatch, setting_name, value, expected):
+    from config import settings as config_settings
+
+    monkeypatch.setenv(setting_name, value)
+    assert config_settings._sleep_time_switch(setting_name) is expected
+
+
+@pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
+def test_sleep_time_maintenance_rejects_ambiguous_values(monkeypatch, setting_name):
+    from config import settings as config_settings
+
+    monkeypatch.setenv(setting_name, "TRUE")
+    with pytest.raises(ValueError, match=f"{setting_name} must be exactly true or false"):
+        config_settings._sleep_time_switch(setting_name)
+
 
 def test_env_bool_uses_default_for_unset_or_blank_values(monkeypatch):
     from config import settings as config_settings
@@ -24,6 +148,45 @@ def test_env_bool_rejects_ambiguous_values(monkeypatch):
     monkeypatch.setenv("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", "maybe")
     with pytest.raises(ValueError, match="AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED"):
         config_settings._env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
+
+
+def test_runtime_scope_partitioning_activation_requires_confirmed_drain(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_ENABLED", "true")
+    monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", "false")
+    with pytest.raises(ValueError, match="requires.*DRAIN_CONFIRMED=true"):
+        config_settings._runtime_scope_partitioning_activation()
+
+    monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", "true")
+    assert config_settings._runtime_scope_partitioning_activation() == (True, True)
+
+
+def test_platform_catalog_credential_providers_require_explicit_exact_provider_ids(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.delenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", raising=False)
+    assert config_settings._platform_catalog_credential_providers() == frozenset()
+
+    monkeypatch.setenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", "anthropic,openai,openrouter,xai")
+    assert config_settings._platform_catalog_credential_providers() == frozenset(
+        {"anthropic", "openai", "openrouter", "xai"}
+    )
+
+    for invalid in ("openai, openrouter", "OpenAI", "bedrock", "openai,openai", ",openai"):
+        monkeypatch.setenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", invalid)
+        with pytest.raises(ValueError, match="AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"):
+            config_settings._platform_catalog_credential_providers()
+
+
+def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setenv("RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", "5001")
+    with pytest.raises(ValueError, match="at most 5000"):
+        config_settings._bounded_positive_int_env(
+            "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", "1000", maximum=5000
+        )
 
 
 def test_goal_judge_model_defaults_to_tool_model():
@@ -60,6 +223,32 @@ def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
     monkeypatch.setenv("GOAL_JUDGE_SAMPLE_RATE", "1.1")
     with pytest.raises(ValueError, match=r"GOAL_JUDGE_SAMPLE_RATE must be a float in \[0.0, 1.0\]"):
         config_settings._unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
+
+
+@pytest.mark.parametrize("invalid_value", ["nan", "inf", "-1"])
+def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, invalid_value):
+    """``float()`` happily returns inf/nan, and either one silently disables enforcement."""
+    from config import settings as config_settings
+
+    setting_name = "LLM_BUDGET_PER_TENANT"
+    monkeypatch.setenv(setting_name, invalid_value)
+    with pytest.raises(ValueError, match=f"{setting_name} must be a finite float greater than 0"):
+        config_settings._positive_finite_float_env(setting_name, "100.0")
+
+
+@pytest.mark.parametrize("setting_name", ["LLM_BUDGET_PER_TENANT", "LLM_BUDGET_PER_USER"])
+def test_llm_budget_cap_of_infinity_fails_startup(setting_name):
+    """The rejection must land at import, not at the first budget preflight of the day."""
+    result = subprocess.run(
+        [sys.executable, "-c", "import config.settings"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, setting_name: "inf"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"{setting_name} must be a finite float greater than 0" in result.stderr
 
 
 @pytest.mark.parametrize(

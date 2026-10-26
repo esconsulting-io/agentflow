@@ -1,8 +1,9 @@
 """Local eval runner daemon for the AgentFlow Evals dashboard.
 
-Polls the eval dashboard for pending jobs, executes run -> judge -> upload,
-and reports progress back. Also ticks due schedules so recurring evals enqueue
-automatically.
+Polls the eval dashboard for pending jobs, executes run once, then judge +
+upload per selected judge (each upload is its own dashboard run sharing
+replay_id). Reports progress back. Also ticks due schedules so recurring
+evals enqueue automatically.
 
 Usage:
     # Terminal 1: dashboard + D1
@@ -16,11 +17,17 @@ Usage:
     EVALS_DASHBOARD_URL=http://localhost:8787/api \\
     EVALS_API_TOKEN=local-dev-token \\
     uv run python -m scripts.eval.local_runner
+
+GitHub Actions (hosted dashboard) drains the queue against a live tenant:
+
+    EVAL_RUNNER_FORCE_BASE_URL=$EVAL_BASE_URL \\
+    uv run python -m scripts.eval.local_runner --until-idle
 """
 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import contextlib
 from dataclasses import dataclass
 from functools import lru_cache
@@ -51,7 +58,9 @@ from scripts.eval.utils import (  # noqa: E402
 )
 
 DEFAULT_POLL_SECONDS = 5.0
+DEFAULT_JOB_CONCURRENCY = 2
 UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
+DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 # Matches dashboard ids (foo__root_mainagent_t0) and bundled local paths
 # (local/core_100/foo__root_mainagent_t0).
 _RESULTS_EVAL_ID_RE = re.compile(r"^.+__root_[a-zA-Z0-9-]+_t\d+$")
@@ -206,6 +215,45 @@ def _repeat_count(config: dict[str, Any]) -> int:
         value = int(raw.strip())
         return value if value >= 1 else 1
     return 1
+
+
+def _slug_for_tag(value: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", value).strip("_")[:40]
+    return slug or "default"
+
+
+def _judge_run_tag(job_tag: str, judge_model: str, *, judge_count: int) -> str:
+    """Give each judge its own dashboard run tag when a job scores more than one."""
+    if judge_count <= 1:
+        return job_tag
+    return f"{job_tag}_{_slug_for_tag(judge_model)}"
+
+
+def _judge_models(config: dict[str, Any]) -> list[str]:
+    raw = config.get("judge_models")
+    models: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                models.append(item.strip())
+    if not models:
+        single = config.get("judge_model")
+        if isinstance(single, str) and single.strip():
+            models.append(single.strip())
+    if not models:
+        models.append(DEFAULT_JUDGE_MODEL)
+    unique: list[str] = []
+    seen: set[str] = set()
+    for model in models:
+        if model not in seen:
+            seen.add(model)
+            unique.append(model)
+    return unique
+
+
+def _job_replay_id(job: EvalJob) -> str:
+    """Dashboard replay_id is the job that produced the agent transcript."""
+    return job.id
 
 
 def _local_dataset_path(dataset_id: str) -> Path | None:
@@ -385,7 +433,25 @@ def _extract_error_message(output: str, fallback: str) -> str:
     return fallback
 
 
+def _forced_runner_base_url() -> str | None:
+    """Hosted CI override so queued localhost job configs cannot leak into GHA."""
+    forced = os.environ.get("EVAL_RUNNER_FORCE_BASE_URL", "").strip()
+    return forced.rstrip("/") if forced else None
+
+
+def _effective_job_config(config: dict[str, Any]) -> dict[str, Any]:
+    effective = dict(config)
+    forced = _forced_runner_base_url()
+    if forced:
+        effective["base_url"] = forced
+        effective["auth_mode"] = "m2m"
+    return effective
+
+
 def _resolve_base_url(config: dict[str, Any]) -> str:
+    forced = _forced_runner_base_url()
+    if forced:
+        return forced
     raw = config.get("base_url")
     if isinstance(raw, str) and raw.strip():
         return raw.strip().rstrip("/")
@@ -491,6 +557,8 @@ def _m2m_configured() -> bool:
 
 
 def _resolve_auth_mode(config: dict[str, Any]) -> str:
+    if _forced_runner_base_url():
+        return "m2m"
     raw = config.get("auth_mode")
     mode = raw.strip().lower() if isinstance(raw, str) and raw.strip() else "auto"
     if mode == "m2m" and not _m2m_configured():
@@ -583,6 +651,7 @@ def _build_judge_cmd(
     results_path: Path,
     scored_path: Path,
     config: dict[str, Any],
+    judge_model: str | None = None,
 ) -> list[str]:
     dataset_file = _resolve_dataset_file(job, config)
     if dataset_file:
@@ -610,9 +679,13 @@ def _build_judge_cmd(
             str(scored_path),
         ]
 
-    judge_model = config.get("judge_model")
-    if isinstance(judge_model, str) and judge_model.strip():
-        cmd.extend(["--judge-model", judge_model.strip()])
+    resolved_judge = judge_model.strip() if isinstance(judge_model, str) and judge_model.strip() else None
+    if resolved_judge is None:
+        config_judge = config.get("judge_model")
+        if isinstance(config_judge, str) and config_judge.strip():
+            resolved_judge = config_judge.strip()
+    if resolved_judge:
+        cmd.extend(["--judge-model", resolved_judge])
 
     judge_concurrency = config.get("judge_concurrency")
     if isinstance(judge_concurrency, int) and judge_concurrency > 1:
@@ -627,6 +700,11 @@ def _build_upload_cmd(
     _config: dict[str, Any],
     commit: str,
     api_base: str,
+    *,
+    tag: str | None = None,
+    judge_model: str | None = None,
+    replay_id: str | None = None,
+    include_traces: bool = True,
 ) -> list[str]:
     output_dir = scored_path.parent
     run_log = output_dir / "results.log"
@@ -640,15 +718,24 @@ def _build_upload_cmd(
         "--dataset-id",
         job.dataset_id,
         "--tag",
-        job.tag,
+        tag or job.tag,
         "--commit",
         commit,
         "--api-base",
         api_base,
     ]
+    if isinstance(judge_model, str) and judge_model.strip():
+        resolved_judge = judge_model.strip()
+    else:
+        config_judge = _config.get("judge_model")
+        resolved_judge = config_judge.strip() if isinstance(config_judge, str) and config_judge.strip() else None
+    if resolved_judge:
+        cmd.extend(["--judge-model", resolved_judge])
+    if isinstance(replay_id, str) and replay_id.strip():
+        cmd.extend(["--replay-id", replay_id.strip()])
     if run_log.is_file():
         cmd.extend(["--run-log", str(run_log)])
-    if trace_jsonl.is_file():
+    if include_traces and trace_jsonl.is_file():
         cmd.extend(["--trace-jsonl", str(trace_jsonl)])
     return cmd
 
@@ -671,7 +758,7 @@ def _run_subprocess(cmd: list[str], *, config: dict[str, Any]) -> tuple[int, str
 
 
 def execute_job(client: DashboardClient, job: EvalJob) -> None:
-    config = job.config
+    config = _effective_job_config(job.config)
     base_url = _resolve_base_url(config)
     health_error = _check_agentflow_health(base_url)
     if health_error:
@@ -688,7 +775,6 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
     output_dir = Path(default_eval_artifact_dir()) / "runner" / job.id
     output_dir.mkdir(parents=True, exist_ok=True)
     results_path = output_dir / "results.tsv"
-    scored_path = output_dir / "scored.tsv"
     total = _estimate_total_scenarios(job.dataset_id, config)
 
     client.patch_job(
@@ -732,26 +818,100 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
         )
         return
 
-    client.patch_job(
-        job.id,
-        status="running",
-        phase="judge",
-        progress={"phase": "judge", "message": "Scoring with LLM judge"},
+    judges = _judge_models(config)
+    print(
+        f"Scoring {len(judges)} judge(s) on the same replay for job {job.id}: {', '.join(judges)}",
+        flush=True,
     )
+    upload_enabled = config.get("upload", True)
+    uploaded_runs: list[dict[str, str]] = []
+    commit = _resolve_git_commit()
+    api_base = resolve_dashboard_url(config.get("dashboard_url"))
 
-    judge_cmd = _build_judge_cmd(job, results_path, scored_path, config)
-    judge_code, _judge_output = _run_subprocess(judge_cmd, config=config)
-    if judge_code != 0:
+    for index, judge_model in enumerate(judges):
+        scored_name = "scored.tsv" if len(judges) == 1 else f"scored_{_slug_for_tag(judge_model)}.tsv"
+        scored_path = output_dir / scored_name
+        judge_label = f"{judge_model} ({index + 1}/{len(judges)})"
         client.patch_job(
             job.id,
-            status="failed",
-            phase="done",
-            error_message=f"Judge failed with exit code {judge_code}",
-            progress={"phase": "judge", "message": "Judge failed"},
+            status="running",
+            phase="judge",
+            progress={
+                "phase": "judge",
+                "message": f"Scoring with LLM judge {judge_label}",
+            },
         )
-        return
 
-    upload_enabled = config.get("upload", True)
+        judge_cmd = _build_judge_cmd(job, results_path, scored_path, config, judge_model=judge_model)
+        judge_code, _judge_output = _run_subprocess(judge_cmd, config=config)
+        if judge_code != 0:
+            client.patch_job(
+                job.id,
+                status="failed",
+                phase="done",
+                error_message=f"Judge {judge_model} failed with exit code {judge_code}",
+                progress={"phase": "judge", "message": f"Judge failed ({judge_model})"},
+            )
+            return
+
+        if upload_enabled is False:
+            continue
+
+        upload_tag = _judge_run_tag(job.tag, judge_model, judge_count=len(judges))
+        client.patch_job(
+            job.id,
+            status="running",
+            phase="upload",
+            progress={
+                "phase": "upload",
+                "message": f"Uploading {judge_label} to dashboard",
+            },
+        )
+        upload_cmd = _build_upload_cmd(
+            job,
+            scored_path,
+            config,
+            commit,
+            api_base,
+            tag=upload_tag,
+            judge_model=judge_model,
+            replay_id=_job_replay_id(job),
+            include_traces=True,
+        )
+        upload_code, upload_output = _run_subprocess(upload_cmd, config=config)
+        if upload_code != 0:
+            client.patch_job(
+                job.id,
+                status="failed",
+                phase="done",
+                error_message=_extract_error_message(
+                    upload_output,
+                    f"Upload failed with exit code {upload_code} ({judge_model})",
+                ),
+                progress={"phase": "upload", "message": f"Upload failed ({judge_model})"},
+            )
+            return
+
+        match = UPLOAD_RUN_ID_RE.search(upload_output)
+        if match:
+            uploaded_runs.append({"judge_model": judge_model, "run_id": match.group(1)})
+            remaining = len(judges) - (index + 1)
+            client.patch_job(
+                job.id,
+                status="running",
+                phase="upload",
+                run_id=uploaded_runs[0]["run_id"],
+                progress={
+                    "phase": "upload",
+                    "message": (
+                        f"Uploaded {judge_label}"
+                        if remaining == 0
+                        else f"Uploaded {judge_label}; {remaining} judge run{'s' if remaining != 1 else ''} remaining"
+                    ),
+                    "run_ids": list(uploaded_runs),
+                },
+            )
+
     if upload_enabled is False:
         client.patch_job(
             job.id,
@@ -761,42 +921,66 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
         )
         return
 
-    client.patch_job(
-        job.id,
-        status="running",
-        phase="upload",
-        progress={"phase": "upload", "message": "Uploading results to dashboard"},
-    )
-
-    commit = _resolve_git_commit()
-    api_base = resolve_dashboard_url(config.get("dashboard_url"))
-    upload_cmd = _build_upload_cmd(job, scored_path, config, commit, api_base)
-    upload_code, upload_output = _run_subprocess(upload_cmd, config=config)
-    if upload_code != 0:
+    run_id = uploaded_runs[0]["run_id"] if uploaded_runs else None
+    if len(uploaded_runs) != len(judges):
         client.patch_job(
             job.id,
             status="failed",
             phase="done",
-            error_message=_extract_error_message(
-                upload_output,
-                f"Upload failed with exit code {upload_code}",
-            ),
-            progress={"phase": "upload", "message": "Upload failed"},
+            run_id=run_id,
+            error_message=(f"Expected {len(judges)} judge uploads, got {len(uploaded_runs)}"),
+            progress={
+                "phase": "upload",
+                "message": f"Missing judge uploads ({len(uploaded_runs)}/{len(judges)})",
+                "run_ids": uploaded_runs,
+            },
         )
         return
-
-    run_id: str | None = None
-    match = UPLOAD_RUN_ID_RE.search(upload_output)
-    if match:
-        run_id = match.group(1)
 
     client.patch_job(
         job.id,
         status="completed",
         phase="done",
         run_id=run_id,
-        progress={"phase": "done", "message": "Completed"},
+        progress={
+            "phase": "done",
+            "message": f"Completed ({len(uploaded_runs)} judge run{'s' if len(uploaded_runs) != 1 else ''})",
+            "run_ids": uploaded_runs,
+        },
     )
+
+
+def _run_claimed_job(client: DashboardClient, job: EvalJob) -> None:
+    repeat = _repeat_count(job.config)
+    repeat_label = f" repeat={repeat}" if repeat > 1 else ""
+    judges = _judge_models(job.config)
+    judge_label = f" judges={','.join(judges)}" if judges else ""
+    print(
+        f"Running job {job.id}: dataset={job.dataset_id} model={job.model or 'default'}"
+        f"{repeat_label}{judge_label} tag={job.tag}"
+    )
+    try:
+        execute_job(client, job)
+        print(f"Job {job.id} finished")
+    except httpx.HTTPError as exc:
+        print(f"Failed to update job status: {exc}", file=sys.stderr)
+    except OSError as exc:
+        with contextlib.suppress(httpx.HTTPError):
+            client.patch_job(
+                job.id,
+                status="failed",
+                phase="done",
+                error_message=str(exc),
+            )
+        print(f"Job {job.id} failed: {exc}", file=sys.stderr)
+
+
+def _claim_next_job(client: DashboardClient) -> EvalJob | None:
+    try:
+        return client.claim_job()
+    except httpx.HTTPError as exc:
+        print(f"Claim failed: {exc}", file=sys.stderr)
+        return None
 
 
 def run_daemon(
@@ -805,63 +989,76 @@ def run_daemon(
     api_base: str | None,
     runner_id: str,
     once: bool,
+    until_idle: bool = False,
+    job_concurrency: int = DEFAULT_JOB_CONCURRENCY,
 ) -> int:
     client = DashboardClient(api_base=api_base, runner_id=runner_id)
-    print(f"Eval runner started (poll={poll_seconds}s, dashboard={client.base}, id={runner_id})")
+    workers = 1 if once else max(1, job_concurrency)
+    mode = "once" if once else "until-idle" if until_idle else "daemon"
     print(
-        "Tip: start AgentFlow with `make dev-db-eval` (no hot reload) before long CORE-100 batches.",
-        file=sys.stderr,
+        f"Eval runner started (mode={mode}, poll={poll_seconds}s, jobs={workers}, "
+        f"dashboard={client.base}, id={runner_id})"
     )
-    if "syncly-prod.workers.dev" in client.base:
+    forced = _forced_runner_base_url()
+    if forced:
+        print(f"Forcing AgentFlow base URL to {forced} (EVAL_RUNNER_FORCE_BASE_URL)", file=sys.stderr)
+    else:
         print(
-            "WARNING: Using production dashboard. Eval-runner APIs may 404 until deployed. "
-            "For local dev: EVALS_DASHBOARD_URL=http://localhost:8787/api",
+            "Tip: start AgentFlow with `make dev-db-eval` (no hot reload) before long CORE-100 batches.",
             file=sys.stderr,
         )
-
-    while True:
-        try:
-            enqueued = client.tick_schedules()
-            if enqueued:
-                print(f"Enqueued {enqueued} scheduled batch(es)")
-        except httpx.HTTPError as exc:
-            print(f"Schedule tick failed: {exc}", file=sys.stderr)
-
-        try:
-            job = client.claim_job()
-        except httpx.HTTPError as exc:
-            print(f"Claim failed: {exc}", file=sys.stderr)
-            job = None
-
-        if job:
-            repeat = _repeat_count(job.config)
-            repeat_label = f" repeat={repeat}" if repeat > 1 else ""
+        if "syncly-prod.workers.dev" in client.base:
             print(
-                f"Running job {job.id}: dataset={job.dataset_id} model={job.model or 'default'}"
-                f"{repeat_label} tag={job.tag}"
+                "WARNING: Using production dashboard from a local runner. "
+                "For local dashboard: EVALS_DASHBOARD_URL=http://localhost:8787/api",
+                file=sys.stderr,
             )
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        in_flight: set[Future[None]] = set()
+        while True:
             try:
-                execute_job(client, job)
-                print(f"Job {job.id} finished")
+                enqueued = client.tick_schedules()
+                if enqueued:
+                    print(f"Enqueued {enqueued} scheduled batch(es)")
             except httpx.HTTPError as exc:
-                print(f"Failed to update job status: {exc}", file=sys.stderr)
-            except OSError as exc:
-                with contextlib.suppress(httpx.HTTPError):
-                    client.patch_job(
-                        job.id,
-                        status="failed",
-                        phase="done",
-                        error_message=str(exc),
-                    )
-                print(f"Job {job.id} failed: {exc}", file=sys.stderr)
+                print(f"Schedule tick failed: {exc}", file=sys.stderr)
+
+            still_running: set[Future[None]] = set()
+            for future in in_flight:
+                if future.done():
+                    future.result()
+                else:
+                    still_running.add(future)
+            in_flight = still_running
+
+            claimed = 0
+            while len(in_flight) < workers:
+                job = _claim_next_job(client)
+                if not job:
+                    break
+                in_flight.add(pool.submit(_run_claimed_job, client, job))
+                claimed += 1
+                if once:
+                    break
+
             if once:
+                for future in in_flight:
+                    future.result()
+                if claimed == 0:
+                    print("No pending jobs")
                 return 0
 
-        if once and not job:
-            print("No pending jobs")
-            return 0
+            if until_idle and not in_flight and claimed == 0:
+                print("Queue idle")
+                return 0
 
-        time.sleep(poll_seconds)
+            if in_flight:
+                done, in_flight = wait(in_flight, timeout=poll_seconds, return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+            else:
+                time.sleep(poll_seconds)
 
 
 def main() -> int:
@@ -883,14 +1080,31 @@ def main() -> int:
         help="Runner identity recorded on claimed jobs",
     )
     parser.add_argument(
+        "--job-concurrency",
+        type=int,
+        default=int(os.environ.get("EVAL_RUNNER_JOB_CONCURRENCY", DEFAULT_JOB_CONCURRENCY)),
+        help="How many eval jobs to run at once (agent replays can overlap)",
+    )
+    parser.add_argument(
         "--once",
         action="store_true",
         help="Process at most one job (or tick schedules) then exit",
     )
+    parser.add_argument(
+        "--until-idle",
+        action="store_true",
+        help="Tick schedules, drain pending jobs, then exit when the queue is idle",
+    )
     args = parser.parse_args()
 
+    if args.once and args.until_idle:
+        print("ERROR: --once and --until-idle cannot be combined", file=sys.stderr)
+        return 2
     if args.poll_seconds <= 0:
         print("ERROR: --poll-seconds must be > 0", file=sys.stderr)
+        return 2
+    if args.job_concurrency < 1:
+        print("ERROR: --job-concurrency must be >= 1", file=sys.stderr)
         return 2
 
     return run_daemon(
@@ -898,6 +1112,8 @@ def main() -> int:
         api_base=args.api_base,
         runner_id=args.runner_id,
         once=args.once,
+        until_idle=args.until_idle,
+        job_concurrency=args.job_concurrency,
     )
 
 

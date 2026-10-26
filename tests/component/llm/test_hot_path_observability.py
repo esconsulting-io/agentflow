@@ -155,12 +155,14 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
 
     main_thread = threading.current_thread()
     observed_threads: list[threading.Thread] = []
+    response_metadata: dict = {}
 
     def fake_counter(*, model: str, messages: list[dict] | None = None, text: str | None = None) -> int:  # noqa: ARG001
         observed_threads.append(threading.current_thread())
         return 123
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
 
     async def empty_stream():
         if False:
@@ -184,6 +186,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
             model="openai/gpt-5.4",
             context=ctx,
             stream=True,
+            response_metadata=response_metadata,
         )
 
         # Drain the (empty) stream to trigger the finally block.
@@ -195,6 +198,128 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     assert all(t is not main_thread for t in observed_threads), (
         "fallback token counter ran on main thread — expected asyncio.to_thread"
     )
+    spans = response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]
+    stream_processing = next(span for span in spans if span["name"] == "stream_processing")
+    assert stream_processing["parent_span_id"] is None
+    assert all(span["success"] is True for span in spans)
+
+
+@pytest.mark.asyncio
+async def test_stream_observability_failure_does_not_mask_completed_stream():
+    async def text_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="ok", reasoning_content=None, tool_calls=None),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            model="openai/gpt-5.4",
+        )
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(service, "_finalize_stream_llmobs", side_effect=RuntimeError("llmobs unavailable")),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=text_stream(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=response_metadata,
+        )
+        chunks = [chunk async for chunk in wrapped]
+
+    assert len(chunks) == 1
+    spans = response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]
+    stream_processing = next(span for span in spans if span["name"] == "stream_processing")
+    assert stream_processing["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_stream_accounting_cancellation_wins_over_stream_failure():
+    async def failed_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="partial", reasoning_content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        raise RuntimeError("provider failed")
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(service, "_record_stream_usage_accounting", side_effect=asyncio.CancelledError()),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=failed_stream(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=response_metadata,
+        )
+        with pytest.raises(asyncio.CancelledError):
+            async for _ in wrapped:
+                pass
+
+    spans = response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]
+    stream_processing = next(span for span in spans if span["name"] == "stream_processing")
+    assert stream_processing["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_stream_processing_closes_when_observability_is_cancelled():
+    async def text_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="ok", reasoning_content=None, tool_calls=None),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+            model="openai/gpt-5.4",
+        )
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(service, "_finalize_stream_llmobs", side_effect=asyncio.CancelledError()),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=text_stream(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=response_metadata,
+        )
+        with pytest.raises(asyncio.CancelledError):
+            async for _ in wrapped:
+                pass
+
+    spans = response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]
+    stream_processing = next(span for span in spans if span["name"] == "stream_processing")
+    assert stream_processing["success"] is False
 
 
 def test_diagnostic_span_preserves_result_set_inside_context():
@@ -285,6 +410,7 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
         "stream_drain",
         "provider_stream_duration",
         "usage_cost_accounting",
+        "stream_processing",
     ]
     assert all(span["success"] is True for span in stream_diagnostics["spans"])
 
@@ -298,13 +424,15 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
     spans_by_name = {span["name"]: span for span in stream_diagnostics["spans"]}
     assert spans_by_name["first_chunk_wait"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
     assert spans_by_name["provider_stream_duration"]["parent_span_id"] is None
-    # The drain is part of the stream, so it nests under it rather than
-    # appearing beside it as unrelated time.
+    # Stream processing continues through accounting after the provider envelope
+    # closes, so it is a sibling.
+    assert spans_by_name["stream_processing"]["parent_span_id"] is None
     assert spans_by_name["stream_drain"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
     assert (
         spans_by_name["post_answer_generation"]["parent_span_id"]
         == spans_by_name["provider_stream_duration"]["span_id"]
     )
+    assert spans_by_name["usage_cost_accounting"]["parent_span_id"] == spans_by_name["stream_processing"]["span_id"]
     # It starts at the last content chunk and runs to the end of the stream, so
     # it can never begin before the first chunk arrived.
     assert spans_by_name["stream_drain"]["started_at"] >= spans_by_name["first_chunk_wait"]["started_at"]
@@ -383,6 +511,7 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
         captured_output.append(output_data)
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -473,6 +602,7 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
         captured_output.append(output_data)
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -532,6 +662,7 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
         captured_output.append(output_data)
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -629,6 +760,65 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
     # is whatever is left after the provider went quiet.
     assert 200 <= tail_ms < 340, f"post-answer tail was {tail_ms}ms"
     assert tail_ms < stream_ms
+
+
+@pytest.mark.asyncio
+async def test_post_answer_generation_starts_at_visible_text_before_tool_arguments():
+    """Tool-call deltas after visible text must remain in post-answer generation."""
+
+    async def paced_tool_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Answer", reasoning_content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        await asyncio.sleep(0.1)
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        reasoning_content="thinking",
+                        tool_calls=[SimpleNamespace(function=SimpleNamespace(arguments='{"query":"x"}'))],
+                    ),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        await asyncio.sleep(0.1)
+        yield SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+            model="openai/gpt-5.4",
+        )
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=paced_tool_stream(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=response_metadata,
+            tenant_id="tenant-a",
+            service_tier="default",
+        )
+        [_ async for _ in wrapped]
+
+    spans = {s["name"]: s for s in response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]}
+    assert spans["post_answer_generation"]["duration_ms"] >= 180
 
 
 @pytest.mark.asyncio

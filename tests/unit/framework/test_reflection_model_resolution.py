@@ -20,7 +20,6 @@ import pytest
 from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.llm.model_registry import (
     ModelSpec,
-    clear_spec_overrides,
     set_catalog_model_specs,
 )
 from framework.services import tenant_llm_service as tenant_llm_service_module
@@ -48,6 +47,7 @@ def _spec(*, input_cost: float, json_schema: bool) -> ModelSpec:
         cost_per_1k_tokens={"input": input_cost, "output": input_cost * 2, "cached": 0.0, "cache_write": 0.0},
         supports_tools=True,
         supports_json_schema_response_format=json_schema,
+        supported_sampling_params=frozenset(),
         released_at="2026-07-05",
         catalog_source="openai",
     )
@@ -65,10 +65,7 @@ def controlled_models():
         },
         snapshot_id="test:reflection-resolution",
     )
-    try:
-        yield
-    finally:
-        clear_spec_overrides()
+    yield
 
 
 def _policy(*, enabled: set[str], default_reflection_model: str | None = None) -> TenantModelPolicy:
@@ -83,10 +80,14 @@ def _policy(*, enabled: set[str], default_reflection_model: str | None = None) -
 
 def _patch_policy(monkeypatch: pytest.MonkeyPatch, policy: TenantModelPolicy) -> AsyncMock:
     get_policy = AsyncMock(return_value=policy)
+    require_entitlement = AsyncMock(return_value=None)
     monkeypatch.setattr(
         tenant_llm_service_module,
         "get_tenant_llm_service",
-        lambda: SimpleNamespace(get_model_policy=get_policy),
+        lambda: SimpleNamespace(
+            get_model_policy=get_policy,
+            _require_provider_model_entitlement=require_entitlement,
+        ),
     )
     return get_policy
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 
@@ -14,15 +14,21 @@ from app.endpoints.shared import (
     logger,
 )
 from framework.agents.display_name import resolve_agent_display_name
+from framework.database.base import ConversationPartData
 from framework.llm.model_registry import (
+    ReasoningConfig,
     get_model_spec,
+    reasoning_config_label,
+    resolve_reasoning,
 )
 from framework.llm.utils import extract_provider
 from framework.security.redaction import redact_value
 from framework.services.chat_configuration_events import (
+    chat_configuration_event_part_id,
     write_model_chat_configuration_change_event,
     write_root_agent_chat_configuration_change_event,
 )
+from framework.services.conversation_service import ConversationService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 
 
@@ -54,6 +60,22 @@ def _agent_display_name(agent: Any, overrides: dict[str, str]) -> str:
         decorator_label=agent.config.label,
         tenant_override=overrides.get(agent.name),
     )
+
+
+def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig:
+    """The reasoning intent this turn actually applies, in either contract.
+
+    A request that carries neither field is not a request without an intent:
+    it applies the omitted intent, which is the only intent a model with no
+    reasoning controls can be given. Reading that absence as "no target" made
+    every selector change between two such models unrepresentable — the client
+    has no effort to send, so it could never satisfy a check that demanded one.
+    """
+    if request.reasoning is not None:
+        return request.reasoning
+    if request.reasoning_effort is not None:
+        return ReasoningConfig.from_legacy(request.reasoning_effort)
+    return ReasoningConfig()
 
 
 def _invalid_chat_configuration_change(message: str) -> HTTPException:
@@ -101,39 +123,71 @@ def validate_applied_chat_configuration_changes(
     model_change = _model_change(request)
     if model_change is None:
         return
-    if request.model is None or request.reasoning_effort is None:
-        raise _invalid_chat_configuration_change(
-            "A model configuration change requires explicit model and reasoning-effort targets."
-        )
+    # The turn's own reasoning intent, whichever contract the client speaks.
+    # Requiring the legacy ``reasoning_effort`` here made this surface
+    # unreachable for a new-contract client: the runtime rejects sending
+    # ``reasoning_effort`` alongside ``reasoning``, so such a client could never
+    # satisfy both at once.
+    applied_reasoning = _applied_reasoning(request)
+    if request.model is None:
+        raise _invalid_chat_configuration_change("A model configuration change requires the model this turn applies.")
     if model_change.to_id != request.model:
         raise _invalid_chat_configuration_change(
             "The requested model change does not match the model applied by this turn."
         )
-    if model_change.to_reasoning_effort != request.reasoning_effort:
+    if model_change.resolved_to_reasoning != applied_reasoning:
         raise _invalid_chat_configuration_change(
-            "The requested reasoning-effort change does not match the effort applied by this turn."
+            "The requested reasoning change does not match the reasoning applied by this turn."
         )
     from_spec = get_model_spec(model_change.from_id)
-    if (
-        from_spec is not None
-        and from_spec.supported_reasoning_efforts is not None
-        and model_change.from_reasoning_effort not in from_spec.supported_reasoning_efforts
-    ):
-        raise _invalid_chat_configuration_change("The source reasoning effort is not supported by the source model.")
+    try:
+        resolve_reasoning(model_change.resolved_from_reasoning, from_spec)
+    except ValueError as exc:
+        raise _invalid_chat_configuration_change(
+            "The source reasoning configuration is not supported by the source model."
+        ) from exc
 
     to_spec = get_model_spec(request.model)
     if to_spec is None:
         raise _invalid_chat_configuration_change("The selected model is missing from the model catalog.")
-    if to_spec.supported_reasoning_efforts is None:
-        if model_change.from_reasoning_effort != model_change.to_reasoning_effort:
-            raise _invalid_chat_configuration_change(
-                "A model without reasoning controls cannot apply a reasoning-effort change."
-            )
-    elif request.reasoning_effort not in to_spec.supported_reasoning_efforts:
+    try:
+        resolve_reasoning(applied_reasoning, to_spec)
+    except ValueError as exc:
         raise _invalid_chat_configuration_change(
-            f"reasoning_effort='{request.reasoning_effort}' is not supported by model "
-            f"'{request.model}'. Supported values: {to_spec.supported_reasoning_efforts}"
+            f"reasoning {reasoning_config_label(applied_reasoning)!r} is not supported by model '{request.model}'."
+        ) from exc
+
+
+async def load_regenerated_root_agent_event_best_effort(
+    *, source_user: ConversationPartData, target_agent_id: str
+) -> ConversationPartData | None:
+    """Capture the source turn's notice before regeneration replaces its rows."""
+    try:
+        event = await ConversationService.get_conversation_part(
+            chat_configuration_event_part_id(source_user.id, "root_agent"),
+            conversation_id=source_user.conversation_id,
         )
+        if (
+            event is not None
+            and event.conversation_id == source_user.conversation_id
+            and event.part_type == "system_event"
+            and event.replaced_at is None
+            and event.content is not None
+            and event.seq >= source_user.seq
+            and event.parent_call_id is None
+            and event.extra_metadata.get("trigger_type") == "chat_configuration_changed"
+            and event.extra_metadata.get("chat_change_kind") == "root_agent"
+            and event.extra_metadata.get("chat_change_to_id") == target_agent_id
+        ):
+            return event
+    except Exception as exc:  # noqa: BLE001 - notice recovery must not fail regeneration
+        logger.warning(
+            "Failed to load regenerated root-agent timeline event",
+            event="chat.configuration_event_read_failed",
+            data={"conversation_id": source_user.conversation_id, "error": redact_value(str(exc))},
+            exc_info=True,
+        )
+    return None
 
 
 async def persist_applied_chat_configuration_changes_best_effort(
@@ -144,6 +198,7 @@ async def persist_applied_chat_configuration_changes_best_effort(
     target_agent: Any,
     persist_root_agent: bool,
     persist_model: bool,
+    regenerated_root_agent_event: ConversationPartData | None = None,
 ) -> None:
     """Persist timeline-only selector events without failing the chat turn."""
     try:
@@ -161,7 +216,19 @@ async def persist_applied_chat_configuration_changes_best_effort(
                 icon=target_agent.icon,
                 icon_color=target_agent.config.icon_color,
             )
+        elif regenerated_root_agent_event is not None and regenerated_root_agent_event.content is not None:
+            # Keep the accepted historical wording/identity, but bind it to the
+            # replacement user. A newly requested switch above supersedes it.
+            await ConversationService.add_system_event_part(
+                conversation_id=conversation_id,
+                part_id=chat_configuration_event_part_id(message_id, "root_agent"),
+                content=regenerated_root_agent_event.content,
+                extra_metadata=dict(regenerated_root_agent_event.extra_metadata),
+            )
+    except Exception as exc:  # noqa: BLE001 - each notice is independently best effort
+        _log_configuration_event_write_failure(conversation_id, message_id, "root_agent", exc)
 
+    try:
         if not persist_model:
             return
         model_change = _model_change(request)
@@ -170,9 +237,7 @@ async def persist_applied_chat_configuration_changes_best_effort(
         to_model = request.model
         if to_model is None:
             return
-        to_reasoning_effort = request.reasoning_effort
-        if to_reasoning_effort is None:
-            raise ValueError("validated model configuration changes require a reasoning-effort target")
+        applied_reasoning = _applied_reasoning(request)
         to_spec = get_model_spec(to_model)
         model_provider = extract_provider(to_model, default=None)
         from_model = model_change.from_id
@@ -185,17 +250,24 @@ async def persist_applied_chat_configuration_changes_best_effort(
             from_model_display=from_spec.name if from_spec else from_model,
             to_model_display=to_spec.name if to_spec else to_model,
             model_provider=model_provider,
-            from_reasoning_effort=model_change.from_reasoning_effort,
-            to_reasoning_effort=to_reasoning_effort,
+            from_reasoning_effort=reasoning_config_label(model_change.resolved_from_reasoning),
+            to_reasoning_effort=reasoning_config_label(applied_reasoning),
         )
     except Exception as exc:  # noqa: BLE001 - timeline provenance must not break the chat turn
-        logger.warning(
-            "Failed to persist chat configuration timeline event",
-            event="chat.configuration_event_write_failed",
-            data={
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "error": redact_value(str(exc)),
-            },
-            exc_info=True,
-        )
+        _log_configuration_event_write_failure(conversation_id, message_id, "model", exc)
+
+
+def _log_configuration_event_write_failure(
+    conversation_id: str, message_id: str, change_kind: Literal["root_agent", "model"], exc: Exception
+) -> None:
+    logger.warning(
+        "Failed to persist chat configuration timeline event",
+        event="chat.configuration_event_write_failed",
+        data={
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "change_kind": change_kind,
+            "error": redact_value(str(exc)),
+        },
+        exc_info=True,
+    )

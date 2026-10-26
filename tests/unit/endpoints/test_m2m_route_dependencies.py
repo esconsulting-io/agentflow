@@ -3,9 +3,9 @@ from __future__ import annotations
 from fastapi.routing import APIRoute
 import pytest
 
-from app.endpoints import direct_runs as direct_run_mod
+from app.endpoints import direct_runs as direct_run_mod, internal_evals as _internal_evals
 from app.endpoints.conversations import router as conversations_router
-from app.endpoints.execution import router as execution_router
+from app.endpoints.execution import internal_router as evals_internal_router, router as execution_router
 from app.endpoints.llm import router as llm_router
 from app.endpoints.management import router as management_router
 from app.endpoints.meta import router as meta_router
@@ -105,6 +105,17 @@ def test_agents_route_uses_current_user_dependency() -> None:
     dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
 
     assert get_current_user in dependency_calls
+
+
+def test_internal_eval_models_route_uses_current_principal_dependency() -> None:
+    # /api/v1/models is user-auth. Eval dashboards load the catalog through
+    # /internal/evals/models with the same machine scope as /internal/evals/agents.
+    route = _get_route(evals_internal_router, "/internal/evals/models", "GET")
+    dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+
+    assert route.endpoint is _internal_evals.list_eval_models_internal
+    assert get_current_principal in dependency_calls
+    assert get_current_user not in dependency_calls
 
 
 def test_subagent_management_routes_use_current_principal_dependency() -> None:

@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 import pytest
@@ -13,6 +13,16 @@ from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+@pytest.fixture(autouse=True)
+def _ordinary_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep compression endpoint tests independent of the Agent Lab lookup."""
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_type="user_chat")),
+    )
 
 
 def test_conversation_compression_result_fails_when_summary_is_not_persisted():
@@ -136,11 +146,15 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     async def _get_agent_by_id(agent_id: str):
         assert agent_id == "MainAgent"
         config = SimpleNamespace(
-            max_conversation_messages=50,
             keep_messages=30,
             enable_summarization=True,
+            llm_config={"model": "openai/gpt-5.4"},
         )
-        return SimpleNamespace(config=config, llm_service=object())
+        return SimpleNamespace(
+            config=config,
+            llm_service=object(),
+            memory_manager=SimpleNamespace(manage_conversation_history=_slow_manage),
+        )
 
     async def _rebuild_history(
         conversation_id: str,
@@ -155,10 +169,16 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
             {"role": "user", "content": "u2", SEQ_KEY: 3},
         ]
 
+    async def _resolve_tenant_model(tenant_id, model, **kwargs):  # noqa: ANN001
+        assert tenant_id == "test-tenant"
+        assert model == "openai/gpt-5.4"
+        assert kwargs == {"allow_fallback": True}
+        return SimpleNamespace(model="openai/gpt-5.4-mini")
+
     release_summary = asyncio.Event()
     captured_kwargs: dict = {}
 
-    async def _slow_manage(self, history, **kwargs):  # noqa: ANN001
+    async def _slow_manage(history, **kwargs):  # noqa: ANN001
         captured_kwargs.update(kwargs)
         await release_summary.wait()
         return [
@@ -208,6 +228,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(exec_mod, "resolve_tenant_model", _resolve_tenant_model)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
@@ -217,7 +238,6 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     monkeypatch.setattr(jobs_mod, "mark_batch_job_failed", _mark_failed)
     monkeypatch.setattr(exec_mod, "create_sse_response", lambda event_generator, **_kwargs: event_generator)
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_rebuild_history))
-    monkeypatch.setattr(exec_mod.ConversationMemoryManager, "manage_conversation_history", _slow_manage)
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(exec_mod, "MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(exec_mod, "MANUAL_COMPRESSION_MAX_WAIT_SECONDS", 0.02)
@@ -241,6 +261,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     assert captured_kwargs["summarize_even_if_under_limit"] is True
     assert captured_kwargs["allow_background_checkpoint_refresh"] is False
     assert captured_kwargs["force_refresh_summary"] is False
+    assert captured_kwargs["active_model"] == "openai/gpt-5.4-mini"
     assert any(
         event.type == EventType.DELTA and isinstance(event.content, dict) and event.content.get("status") == "running"
         for event in events
@@ -307,6 +328,47 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
     assert exc_info.value.status_code == 409
     assert "already running" in exc_info.value.detail["message"]
     assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:existing-job"
+
+
+@pytest.mark.asyncio
+async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_creation(monkeypatch):
+    async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
+        return None
+
+    lane = SimpleNamespace(
+        id="lane-history",
+        origin_type="agent_lab",
+        metadata={"agent_lab": {"record_type": "lane", "session_id": "lab-history"}},
+    )
+    guard = AsyncMock(
+        side_effect=HTTPException(
+            status_code=409,
+            detail="Agent Lab session is read-only because these targets are no longer available: Removed target",
+        )
+    )
+    prepare_job = AsyncMock()
+
+    monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation", AsyncMock(return_value=lane))
+    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_conversation", guard)
+    monkeypatch.setattr(exec_mod, "prepare_manual_compression_job", prepare_job)
+
+    current_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"),
+        email="test@example.com",
+        tenant_name="test-tenant",
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.compress_conversation_history(
+            id="MainAgent",
+            conversation_id="lane-history",
+            current_user=current_user,
+        )
+
+    assert exc_info.value.status_code == 409
+    guard.assert_awaited_once_with(lane)
+    prepare_job.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -384,11 +446,15 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
 
     async def _get_agent_by_id(_agent_id: str):
         config = SimpleNamespace(
-            max_conversation_messages=50,
             keep_messages=30,
             enable_summarization=True,
+            llm_config={"model": "openai/gpt-5.4"},
         )
-        return SimpleNamespace(config=config, llm_service=object())
+        return SimpleNamespace(
+            config=config,
+            llm_service=object(),
+            memory_manager=SimpleNamespace(manage_conversation_history=_raise_manage),
+        )
 
     async def _rebuild_history(
         _conversation_id: str,
@@ -397,8 +463,14 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
         assert parent_call_id is None
         return [{"role": "user", "content": "hello", SEQ_KEY: 1}]
 
-    async def _raise_manage(self, _history, **_kwargs):  # noqa: ANN001
+    async def _raise_manage(_history, **_kwargs):  # noqa: ANN001
         raise RuntimeError("summary failed")
+
+    async def _resolve_tenant_model(tenant_id, model, **kwargs):  # noqa: ANN001
+        assert tenant_id == "test-tenant"
+        assert model == "openai/gpt-5.4"
+        assert kwargs == {"allow_fallback": True}
+        return SimpleNamespace(model=model)
 
     async def _get_checkpoint(_conversation_id: str):
         return None
@@ -420,13 +492,13 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(exec_mod, "resolve_tenant_model", _resolve_tenant_model)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "fail_manual_compression_job", _fail_manual_compression_job)
     monkeypatch.setattr(exec_mod, "create_sse_response", lambda event_generator, **_kwargs: event_generator)
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_rebuild_history))
-    monkeypatch.setattr(exec_mod.ConversationMemoryManager, "manage_conversation_history", _raise_manage)
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
 
     current_user = authenticated_principal_fixture(

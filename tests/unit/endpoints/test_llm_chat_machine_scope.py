@@ -22,8 +22,8 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
 
 
-def _request() -> llm.LLMChatRequest:
-    return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=False)
+def _request(*, top_p: float | None = None) -> llm.LLMChatRequest:
+    return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=False, top_p=top_p)
 
 
 def _user() -> AuthenticatedPrincipal:
@@ -74,6 +74,21 @@ async def test_llm_chat_allows_machine_with_agent_chat_scope():
 
     assert response.status_code == 200
     service.create_chat_completion.assert_awaited_once()
+
+
+async def test_llm_chat_rejects_top_p_after_effective_model_resolution():
+    principal = _user()
+    service = SimpleNamespace(create_chat_completion=AsyncMock())
+    with (
+        patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await llm.llm_chat(_request(top_p=0.8), current_user=principal)
+
+    assert exc_info.value.status_code == 422
+    assert "gpt-5.4-mini" in exc_info.value.detail
+    service.create_chat_completion.assert_not_awaited()
 
 
 async def test_llm_chat_rejects_machine_with_unrelated_scope():

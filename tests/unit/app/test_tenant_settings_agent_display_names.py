@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
@@ -23,6 +24,18 @@ EMPTY_CONFIG_SCHEMA = {
 }
 
 
+@pytest.fixture(autouse=True)
+def display_name_database(monkeypatch):
+    @asynccontextmanager
+    async def session_factory():
+        yield object()
+
+    async def database():
+        return SimpleNamespace(async_session_factory=session_factory)
+
+    monkeypatch.setattr(tenant_settings, "get_database", database)
+
+
 class _FakeRegistry:
     def __init__(self) -> None:
         self.configs = [
@@ -30,9 +43,8 @@ class _FakeRegistry:
             SimpleNamespace(id=RESEARCH_AGENT_ID, name="ResearchAgent", label="Research"),
         ]
 
-    async def list_active_agents(self, include_system_agents: bool = True):  # noqa: FBT001, FBT002
-        assert include_system_agents is True
-        return self.configs
+    async def list_active_agent_display_names(self, *, agent_id=None, session=None):
+        return [config for config in self.configs if agent_id is None or config.id == agent_id]
 
 
 @pytest.mark.asyncio
@@ -172,6 +184,7 @@ async def test_get_tenant_guardrails_returns_catalog_settings(monkeypatch) -> No
                     "config_schema": EMPTY_CONFIG_SCHEMA,
                     "enabled": True,
                     "default_enabled": True,
+                    "available_models": allowed_models,
                     "allowed_models": allowed_models,
                     "cadence": "every_turn",
                     "available_in_catalog": True,
@@ -195,6 +208,7 @@ async def test_get_tenant_guardrails_returns_catalog_settings(monkeypatch) -> No
                     "config_schema": EMPTY_CONFIG_SCHEMA,
                     "enabled": False,
                     "default_enabled": True,
+                    "available_models": allowed_models,
                     "allowed_models": allowed_models,
                     "cadence": "first_message",
                     "available_in_catalog": True,
@@ -218,6 +232,7 @@ async def test_get_tenant_guardrails_returns_catalog_settings(monkeypatch) -> No
                     "config_schema": EMPTY_CONFIG_SCHEMA,
                     "enabled": True,
                     "default_enabled": True,
+                    "available_models": allowed_models,
                     "allowed_models": allowed_models,
                     "cadence": "first_message",
                     "available_in_catalog": True,
@@ -256,6 +271,7 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
             "config_schema": EMPTY_CONFIG_SCHEMA,
             "enabled": False,
             "default_enabled": True,
+            "available_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
             "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
             "cadence": "first_message",
             "available_in_catalog": True,
@@ -349,6 +365,7 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
             "config_schema": EMPTY_CONFIG_SCHEMA,
             "enabled": True,
             "default_enabled": True,
+            "available_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
             "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
             "cadence": "first_message",
             "available_in_catalog": True,
@@ -423,6 +440,7 @@ def _guardrail_payload(*, available_in_catalog: bool) -> dict:
         "enabled": True,
         "default_enabled": True,
         "available_in_catalog": available_in_catalog,
+        "available_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
         "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
         "is_custom": False,
     }

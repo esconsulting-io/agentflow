@@ -26,29 +26,40 @@ from __future__ import annotations
 import contextlib
 import csv
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import io
 import json
 import os
 import uuid
 
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 
 from app.asgi import app
+from app.endpoints import usage as usage_endpoints
 from app.middleware.auth0_middleware import get_current_user
 from config.settings import LLM_BUDGET_PER_TENANT
 from framework.billing.pricing import compute_cost
+from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
 from framework.llm.litellm_service import (
     _budget_key,
     _user_budget_key,
 )
-from framework.llm.model_registry import clear_spec_overrides
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE, _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+    canonical_usage_payload_fields,
+    truncate_exact_usage_events,
+)
 from tests.utils.known_usage_costs import (
     KNOWN_EXPECTED_QUERY_COSTS,
     KNOWN_PRICE_MODEL,
@@ -109,6 +120,7 @@ SUMMARY_USER_INTERNAL_FIELDS = (
     "live_monthly_spend_usd",
     "monthly_spend_source",
 )
+_EXECUTION_CHARGE_CONSTRAINT = "llm_usage_events_execution_charge_envelope_check"
 
 
 @pytest.fixture(autouse=True)
@@ -122,6 +134,475 @@ def _use_real_budget_redis(clean_test_environment, monkeypatch):
 def _assert_absent(payload: dict[str, object], fields: tuple[str, ...]) -> None:
     for field in fields:
         assert field not in payload
+
+
+def _json_with_exact_money(response):
+    payload = response.json()
+
+    def _decode(value: object) -> None:
+        if isinstance(value, dict):
+            for key, child in list(value.items()):
+                if key.endswith("_usd_exact") and child is not None:
+                    legacy_key = key.removesuffix("_exact")
+                    assert isinstance(value[legacy_key], (int, float)), f"{legacy_key} must remain a JSON number"
+                    assert isinstance(child, str), f"{key} must be an exact decimal string"
+                    value[legacy_key] = Decimal(child)
+                _decode(child)
+        elif isinstance(value, list):
+            for child in value:
+                _decode(child)
+
+    _decode(payload)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_usage_summary_preserves_exact_cost_alongside_legacy_number(authed_client):
+    exact_cost = Decimal("0.1234567891234567890123456789")
+    await _insert_event(total_cost_usd=exact_cost)
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert response.status_code == 200, response.text
+    totals = response.json()["totals"]
+    assert isinstance(totals["cost_usd"], float)
+    assert totals["cost_usd_exact"] == str(exact_cost)
+    assert f'"cost_usd_exact":"{exact_cost}"' in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_count", [1, 200])
+async def test_summary_uses_one_read_snapshot_at_any_event_count(authed_client, event_count):
+    for _ in range(event_count):
+        await _insert_event(total_cost_usd=Decimal("0.000000001"))
+    statements = []
+
+    def capture(_conn, _cursor, statement, _params, _context, _many):
+        if "usage_rows" in statement:
+            statements.append(statement)
+
+    sa.event.listen(sa.engine.Engine, "before_cursor_execute", capture)
+    try:
+        async with authed_client as client:
+            response = await client.get("/api/v1/admin/usage/summary?range=7d")
+    finally:
+        sa.event.remove(sa.engine.Engine, "before_cursor_execute", capture)
+    assert response.status_code == 200, response.text
+    assert response.json()["totals"]["requests"] == event_count
+    assert Decimal(response.json()["totals"]["cost_usd_exact"]) == event_count * Decimal("0.000000001")
+    assert len(statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_scoped_breakdown_limit_keeps_total_and_most_expensive_groups(authed_client):
+    from framework.billing.scoped_usage_summary import load_scoped_usage_summary
+    from framework.budget.context import BudgetContext, BudgetSubject
+    from framework.extensions.budget_context import BudgetReportingEntitlement
+
+    now = datetime.now(timezone.utc)
+    subject = BudgetSubject(provider="test-extension", subject_type="account", subject_id="a")
+    context = BudgetContext(provider="test-extension", funder_subject=subject, attribution_subject=subject)
+    for index in range(501):
+        await _insert_event(
+            created_at=now,
+            user_id=f"user-{index:04d}",
+            total_cost_usd=Decimal("1000") if index == 500 else Decimal("1"),
+            budget_context=context,
+        )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rollups, _, funded = await load_scoped_usage_summary(
+            session,
+            tenant=TENANT,
+            since=now.date(),
+            now=now,
+            entitlement=BudgetReportingEntitlement.for_attribution_subjects((subject,)),
+            context=context,
+        )
+    assert len(rollups) == 500
+    assert rollups[0].rollup_schema == "total"
+    assert rollups[0].total_cost_usd == funded == Decimal("1500")
+    users = {dict(row.dimensions)["user_id"]: row for row in rollups if row.rollup_schema == "user"}
+    assert users["user-0500"].total_cost_usd == Decimal("1000")
+    costs = [row.total_cost_usd for row in rollups[1:]]
+    assert costs == sorted(costs, reverse=True)
+
+
+@pytest.mark.asyncio
+async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attribution(authed_client, monkeypatch):
+    from framework.billing.scoped_usage_summary import load_scoped_usage_summary
+    from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
+    from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
+    import framework.extensions.budget_context as extension_reporting
+    from framework.extensions.budget_context import BudgetReportingEntitlement
+
+    now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
+    _freeze_usage_summary_clock(monkeypatch, now)
+    hq = BudgetSubject(provider="test-extension", subject_type="hq", subject_id="hq-1")
+    account = BudgetSubject(provider="test-extension", subject_type="account", subject_id="a")
+    sibling = BudgetSubject(provider="test-extension", subject_type="account", subject_id="b")
+    pooled = BudgetContext(
+        provider="test-extension",
+        funder_subject=hq,
+        attribution_subject=account,
+        reporting_lineage=(BudgetLineageRef(**hq.model_dump()), BudgetLineageRef(**account.model_dump())),
+    )
+    independent = BudgetContext(
+        provider="test-extension",
+        funder_subject=sibling,
+        attribution_subject=sibling,
+        reporting_lineage=(BudgetLineageRef(**hq.model_dump()), BudgetLineageRef(**sibling.model_dump())),
+    )
+    for instant, amount in ((now - timedelta(days=1), "2"), (now.replace(hour=11), "3"), (now, "5")):
+        await _insert_event(created_at=instant, total_cost_usd=Decimal(amount), budget_context=pooled)
+        await _insert_event(created_at=instant, total_cost_usd=Decimal("7"), budget_context=independent)
+        await _insert_event(created_at=instant, total_cost_usd=Decimal("11"))  # genuinely unattributed
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await refresh_usage_summary_day(session, tenant=TENANT, now=now)
+    async with db.async_session_factory() as session, session.begin():
+        await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+    selected = BudgetReportingEntitlement.for_attribution_subjects((account,), required_lineage_subject=hq)
+    async with db.async_session_factory() as session:
+        rollups, lineage, funded = await load_scoped_usage_summary(
+            session,
+            tenant=TENANT,
+            since=(now - timedelta(days=7)).date(),
+            now=now + timedelta(microseconds=1),
+            entitlement=selected,
+            context=pooled,
+        )
+        assert next(r.total_cost_usd for r in rollups if r.rollup_schema == "total") == Decimal("10")
+        assert funded == Decimal("10")  # independent sibling never consumes this HQ funder
+        assert next(r.direct_cost_usd for r in lineage if r.subject_id == "a") == Decimal("10")
+        assert next(r.descendant_cost_usd for r in lineage if r.subject_id == "hq-1") == Decimal("10")
+        # A later mode switch changes the current funder, never old evidence.
+        switched = pooled.model_copy(update={"funder_subject": account})
+        _, _, switched_funded = await load_scoped_usage_summary(
+            session,
+            tenant=TENANT,
+            since=(now - timedelta(days=7)).date(),
+            now=now + timedelta(microseconds=1),
+            entitlement=selected,
+            context=switched,
+        )
+        assert switched_funded == 0
+
+    async def entitlement_provider(**_kwargs):
+        return selected
+
+    monkeypatch.setattr(extension_reporting, "resolve_budget_reporting_entitlement", entitlement_provider)
+    import app.endpoints.budget as budget_endpoints
+
+    monkeypatch.setattr(budget_endpoints, "resolve_budget_reporting_entitlement", entitlement_provider)
+    monkeypatch.setattr(budget_endpoints, "datetime", usage_endpoints.datetime)
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
+        email="admin@example.com",
+        tenant_name=TENANT,
+        token_scopes=[],
+        raw_token=None,
+        runtime_budget_context=pooled,
+    )
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert response.status_code == 200, response.text
+        assert Decimal(response.json()["totals"]["cost_usd_exact"]) == Decimal("10")
+        assert response.json()["totals"]["requests"] == 3
+        budget_response = await client.get("/api/v1/admin/budget/usage?days=7")
+        assert budget_response.status_code == 200, budget_response.text
+        budget_body = budget_response.json()
+        assert budget_body["primary_budget"]["recorded_monthly_cost_usd_exact"] == "10"
+        assert next(r["cost_usd_exact"] for r in budget_body["rollups"] if r["rollup_schema"] == "total") == "10"
+
+
+@pytest.mark.asyncio
+async def test_hourly_worker_lag_race_and_rolling_version_fail_closed(authed_client, monkeypatch):
+    from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
+
+    now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
+    _freeze_usage_summary_clock(monkeypatch, now)
+    await _insert_event(created_at=now.replace(hour=9), total_cost_usd=Decimal("1"))
+    db = await get_database()
+    async with authed_client as client:
+        assert (await client.get("/api/v1/admin/usage/summary")).status_code == 503
+        async with db.async_session_factory() as session:
+            await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+            await session.rollback()
+        assert (await client.get("/api/v1/admin/usage/summary")).status_code == 503
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+            await _insert_event(created_at=now.replace(hour=9), total_cost_usd=Decimal("0.5"))
+        # New marker survives the worker snapshot and cannot disappear on commit.
+        assert (await client.get("/api/v1/admin/usage/summary")).status_code == 503
+        for _ in range(4):
+            async with db.async_session_factory() as session, session.begin():
+                await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+        assert (await client.get("/api/v1/admin/usage/summary")).status_code == 200
+        tomorrow = now + timedelta(days=1)
+        _freeze_usage_summary_clock(monkeypatch, tomorrow)
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_day(session, tenant=TENANT, now=tomorrow)
+        async with db.async_session_factory() as session, session.begin():
+            assert await session.scalar(sa.text("SELECT count(*) FROM usage_summary_hourly")) == 0
+            # A still-running old worker may publish old-grain buckets during a rollout.
+            await session.execute(sa.text("UPDATE usage_summary_daily SET projection_version = 1"))
+        assert (await client.get("/api/v1/admin/usage/summary")).status_code == 503
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_day(session, tenant=TENANT, now=tomorrow)
+        result = await client.get("/api/v1/admin/usage/summary")
+        assert result.status_code == 200, result.text
+        assert result.json()["totals"]["cost_usd_exact"] == "1.5"
+
+
+@pytest.mark.asyncio
+async def test_hourly_rollup_boundary_retry_and_late_adjustment(authed_client, monkeypatch):
+    from framework.billing.usage_summary import refresh_usage_summary_hour
+
+    now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
+    _freeze_usage_summary_clock(monkeypatch, now)
+    event_id = await _insert_event(created_at=now.replace(hour=11, minute=59), total_cost_usd=Decimal("2"))
+    await _insert_event(created_at=now.replace(minute=0), total_cost_usd=Decimal("0.125"))
+    db = await get_database()
+    for _ in range(2):
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert response.status_code == 200, response.text
+        assert Decimal(response.json()["totals"]["cost_usd_exact"]) == Decimal("2.125")
+        assert response.json()["totals"]["requests"] == 2
+        await _insert_adjustment(usage_event_id=event_id, amount_usd=Decimal("-0.25"))
+        assert (await client.get("/api/v1/admin/usage/summary?range=7d")).status_code == 503
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+        repaired = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert repaired.status_code == 200, repaired.text
+        assert Decimal(repaired.json()["totals"]["cost_usd_exact"]) == Decimal("1.875")
+
+
+@pytest.mark.asyncio
+async def test_closed_day_rollup_matches_live_and_refreshes_late_usage(authed_client):
+    from framework.billing.usage_summary import refresh_usage_summary_day
+
+    yesterday = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    await _insert_event(created_at=yesterday, total_cost_usd=Decimal("1.25"))
+    await _insert_event(total_cost_usd=Decimal("0.125"))
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await refresh_usage_summary_day(session, tenant=TENANT, day=yesterday.date())
+    async with authed_client as client:
+        first = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert first.status_code == 200, first.text
+        assert Decimal(first.json()["totals"]["cost_usd_exact"]) == Decimal("1.375")
+        await _insert_event(created_at=yesterday, total_cost_usd=Decimal("0.375"))
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_day(session, tenant=TENANT, day=yesterday.date())
+        second = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert second.status_code == 200, second.text
+        assert Decimal(second.json()["totals"]["cost_usd_exact"]) == Decimal("1.750")
+        assert second.json()["totals"]["requests"] == 3
+
+
+@pytest.mark.asyncio
+async def test_daily_rollup_retries_and_racing_commit_preserve_exact_coverage(authed_client):
+    from framework.billing.usage_summary import refresh_usage_summary_day
+
+    yesterday = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    event_id = await _insert_event(created_at=yesterday, total_cost_usd=Decimal("2"))
+    db = await get_database()
+    async with authed_client as client:
+        missing = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert missing.status_code == 503
+        assert missing.headers["retry-after"] == "30"
+        # A rollback publishes neither buckets nor coverage.
+        async with db.async_session_factory() as session:
+            await refresh_usage_summary_day(session, tenant=TENANT)
+            await session.rollback()
+        assert (await client.get("/api/v1/admin/usage/summary?range=7d")).status_code == 503
+        # Commit a source write after the worker snapshot, before its commit.
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_day(session, tenant=TENANT)
+            await _insert_event(created_at=yesterday, total_cost_usd=Decimal("0.5"))
+        assert (await client.get("/api/v1/admin/usage/summary?range=7d")).status_code == 503
+        await _prepare_closed_days()
+        await _insert_adjustment(usage_event_id=event_id, amount_usd=Decimal("-0.25"))
+        assert (await client.get("/api/v1/admin/usage/summary?range=7d")).status_code == 503
+        # Two complete replacements are idempotent, including corrections.
+        for _ in range(2):
+            async with db.async_session_factory() as session, session.begin():
+                await refresh_usage_summary_day(session, tenant=TENANT, day=yesterday.date())
+        final = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert final.status_code == 200, final.text
+        assert Decimal(final.json()["totals"]["cost_usd_exact"]) == Decimal("2.25")
+        assert final.json()["totals"]["requests"] == 2
+
+
+@pytest.mark.asyncio
+async def test_daily_rollup_utc_month_cutover_and_duplicate_worker(authed_client, monkeypatch):
+    from framework.billing.usage_summary import refresh_usage_summary_day
+
+    midnight = datetime(2026, 9, 1, tzinfo=timezone.utc)
+    previous = midnight - timedelta(microseconds=1)
+    await _insert_event(created_at=previous, total_cost_usd=Decimal("2.25"))
+    await _insert_event(created_at=midnight, total_cost_usd=Decimal("0.125"))
+    db = await get_database()
+    # A still-open day is never materialized, even if a future event exists.
+    async with db.async_session_factory() as session, session.begin():
+        assert await refresh_usage_summary_day(session, tenant=TENANT, now=previous) is None
+    _freeze_usage_summary_clock(monkeypatch, midnight)
+    async with authed_client as client:
+        assert (await client.get("/api/v1/admin/usage/summary?range=7d")).status_code == 503
+        async with db.async_session_factory() as first, first.begin():
+            assert await refresh_usage_summary_day(first, tenant=TENANT, now=midnight) == previous.date()
+            async with db.async_session_factory() as duplicate, duplicate.begin():
+                assert await refresh_usage_summary_day(duplicate, tenant=TENANT, now=midnight) is None
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert Decimal(body["totals"]["cost_usd_exact"]) == Decimal("2.375")
+        assert body["totals"]["requests"] == 2
+        assert Decimal(body["budget"]["recorded_monthly_cost_usd_exact"]) == Decimal("0.125")
+
+
+@pytest.mark.asyncio
+async def test_reporting_deadline_cancels_postgres_and_leaves_pool_usable(authed_client, monkeypatch):
+    db = await get_database()
+    monkeypatch.setattr(usage_endpoints, "_REPORTING_DEADLINE_SECONDS", 0.2)
+    backend_pid = None
+
+    @usage_endpoints._bounded_reporting_read
+    async def slow_read():
+        nonlocal backend_pid
+        async with db.async_session_factory() as session:
+            backend_pid = await session.scalar(sa.text("SELECT pg_backend_pid()"))
+            await session.execute(sa.text("SELECT pg_sleep(10)"))
+
+    with pytest.raises(HTTPException) as failure:
+        await slow_read()
+    assert failure.value.status_code == 504
+    assert backend_pid is not None
+    async with db.async_session_factory() as session:
+        assert await session.scalar(sa.text("SELECT 1")) == 1
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM pg_stat_activity WHERE pid = :pid AND state = 'active'"),
+                {"pid": backend_pid},
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_summary_rejected_legacy_update_preserves_totals_and_delete_removes_them(authed_client):
+    await _insert_event(accounting_contract_version=None)
+    db = await get_database()
+    # The active exact-charge envelope forbids rewriting a legacy row. Capture
+    # must not bypass that guard or leave a delta from a rejected statement.
+    with pytest.raises(IntegrityError):
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(sa.text("UPDATE llm_usage_events SET input_tokens = 321"))
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=all")
+        assert response.status_code == 200, response.text
+        assert response.json()["totals"]["input_tokens"] == 100
+        assert response.json()["totals"]["embedding_requests"] == 0
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        response = await client.get("/api/v1/admin/usage/summary?range=all")
+    assert response.status_code == 200, response.text
+    assert response.json()["totals"]["requests"] == 0
+    assert response.json()["by_model"] == []
+
+
+@pytest.mark.asyncio
+async def test_customer_spend_ignores_legacy_money_but_preserves_operational_usage(authed_client):
+    user_id = canonical_test_user_id("auth0|alice")
+    await _insert_event(
+        user_id=user_id,
+        provider="openai",
+        model_name="gpt-exact",
+        input_tokens=10,
+        output_tokens=5,
+        total_cost_usd=Decimal("1.25"),
+    )
+    await _insert_event(
+        user_id=user_id,
+        provider="legacy",
+        model_name="legacy-embedding",
+        input_tokens=30,
+        output_tokens=7,
+        total_cost_usd=Decimal("99.99"),
+        metadata={"operation": "embedding"},
+        accounting_contract_version=None,
+    )
+    await _insert_pending_usage_outbox(
+        user_id=user_id,
+        total_cost_usd=Decimal("77.77"),
+        accounting_contract_version=0,
+    )
+
+    async with authed_client as client:
+        summary_response = await client.get("/api/v1/admin/usage/summary?range=7d")
+        user_response = await client.get(
+            "/api/v1/admin/usage/user-breakdown",
+            params={"range": "7d", "user_id": user_id},
+        )
+        events_response = await client.get("/api/v1/admin/usage/events?range=7d&limit=10")
+        metrics_response = await client.get("/api/v1/admin/usage/metrics?range=7d")
+        enforcement_response = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
+
+    assert summary_response.status_code == 200, summary_response.text
+    summary = _json_with_exact_money(summary_response)
+    assert summary["totals"]["cost_usd"] == Decimal("1.25")
+    assert summary["totals"]["requests"] == 2
+    assert summary["totals"]["input_tokens"] == 40
+    assert summary["totals"]["output_tokens"] == 12
+    assert summary["totals"]["embedding_requests"] == 1
+    assert summary["totals"]["embedding_cost_usd"] == Decimal("0")
+    assert summary["budget"]["recorded_monthly_cost_usd"] == Decimal("1.25")
+    assert summary["by_user"][0]["cost_usd"] == Decimal("1.25")
+    assert summary["by_user"][0]["recorded_monthly_cost_usd"] == Decimal("1.25")
+    by_model = {row["model"]: row for row in summary["by_model"]}
+    assert by_model["gpt-exact"]["cost_usd"] == Decimal("1.25")
+    assert by_model["legacy-embedding"]["cost_usd"] == Decimal("0")
+    assert by_model["legacy-embedding"]["requests"] == 1
+
+    assert user_response.status_code == 200, user_response.text
+    user = _json_with_exact_money(user_response)
+    assert user["totals"]["cost_usd"] == Decimal("1.25")
+    assert user["totals"]["requests"] == 2
+    assert user["totals"]["input_tokens"] == 40
+
+    assert events_response.status_code == 200, events_response.text
+    legacy_event = next(
+        event
+        for event in _json_with_exact_money(events_response)["events"]
+        if event["model_name"] == "legacy-embedding"
+    )
+    assert legacy_event["input_cost_usd"] is None
+    assert legacy_event["output_cost_usd"] is None
+    assert legacy_event["total_cost_usd"] is None
+    assert legacy_event["input_tokens"] == 30
+
+    assert metrics_response.status_code == 200, metrics_response.text
+    metrics = _json_with_exact_money(metrics_response)
+    assert metrics["totals"]["requests"] == 2
+    assert metrics["totals"]["embedding_requests"] == 1
+    assert metrics["totals"]["embedding_cost_usd"] == Decimal("0")
+
+    # Enforcement is the one surface that must NOT drop legacy money. The
+    # customer-facing reads above refuse to bill a cost no exact charge backs;
+    # the budget cap has to assume every one of those dollars was really spent,
+    # because reading a pre-cutover row as zero would release the cap for a
+    # whole month after the contract version is raised. So the same two rows
+    # that show as 1.25 to the customer count for 1.25 + 99.99 here, and the
+    # queued legacy write counts as pending rather than as nothing.
+    assert enforcement_response.status_code == 200, enforcement_response.text
+    enforcement = _json_with_exact_money(enforcement_response)
+    assert enforcement["tenant"]["recorded_spend_usd"] == Decimal("101.24")
+    assert enforcement["tenant"]["pending_spend_usd"] == Decimal("77.77")
 
 
 def _freeze_usage_summary_clock(monkeypatch: pytest.MonkeyPatch, frozen_now: datetime) -> datetime:
@@ -157,7 +638,7 @@ async def _cleanup_usage_sources():
     """
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
@@ -166,7 +647,7 @@ async def _cleanup_usage_sources():
         await session.commit()
     yield
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
@@ -201,12 +682,8 @@ async def _clear_budget_state() -> None:
 @pytest.fixture
 def known_price_model():
     """Install a deterministic test-only price sheet for summary math tests."""
-    clear_spec_overrides()
     install_known_price_model()
-    try:
-        yield KNOWN_PRICE_MODEL
-    finally:
-        clear_spec_overrides()
+    yield KNOWN_PRICE_MODEL
 
 
 @pytest.fixture
@@ -250,6 +727,20 @@ async def test_usage_summary_rejects_non_admin_users(non_admin_client):
     assert resp.status_code == 403, resp.text
 
 
+async def _prepare_closed_days():
+    from framework.billing.usage_summary import refresh_usage_summary_day
+
+    db = await get_database()
+    for _ in range(366):
+        async with db.async_session_factory() as session, session.begin():
+            day = await refresh_usage_summary_day(
+                session, tenant=TENANT, now=usage_endpoints.datetime.now(timezone.utc)
+            )
+        if day is None:
+            return
+    raise AssertionError("Fixture backfill did not converge")
+
+
 async def _insert_event(
     *,
     tenant: str = TENANT,
@@ -264,20 +755,28 @@ async def _insert_event(
     cached_tokens: int = 0,
     cache_write_tokens: int = 0,
     reasoning_tokens: int = 0,
-    total_cost_usd: float = 0.5,
-    input_cost_usd: float = 0.1,
-    output_cost_usd: float = 0.4,
+    total_cost_usd: Decimal | int | float = Decimal("0.5"),
+    input_cost_usd: Decimal | int | float | None = None,
+    output_cost_usd: Decimal | int | float | None = None,
     success: bool = True,
     created_at: datetime | None = None,
     conversation_id: str | None = None,
     metadata: dict[str, object] | None = None,
-) -> None:
+    accounting_contract_version: int | None = 1,
+    budget_context=None,
+) -> str:
     """Insert a single row into ``llm_usage_events`` with sensible defaults.
 
     Uses an explicit ``created_at`` when provided so range-filter tests
     can backdate rows. Writes through the current tenant DB session so
     the insert lands in the same database the endpoint will query.
     """
+    exact_total = Decimal(str(total_cost_usd))
+    exact_input = exact_total if input_cost_usd is None else Decimal(str(input_cost_usd))
+    exact_output = Decimal("0") if output_cost_usd is None else Decimal(str(output_cost_usd))
+    if exact_input + exact_output != exact_total:
+        raise ValueError("rate-card fixture component costs must sum to total_cost_usd")
+
     db = await get_database()
     sql = sa.text(
         """
@@ -286,18 +785,93 @@ async def _insert_event(
             agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
             input_cost_usd, output_cost_usd, total_cost_usd,
-            pricing_version, success, metadata
+            pricing_version, success, metadata,
+            budget_reporting_lineage,
+            """
+        + CANONICAL_USAGE_COLUMNS_SQL
+        + """
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
             :agent_id, :agent_name, :conversation_id, :provider, :model_name,
             :input_tokens, :output_tokens, :cached_tokens, :cache_write_tokens, :reasoning_tokens,
             :input_cost_usd, :output_cost_usd, :total_cost_usd,
-            :pricing_version, :success, CAST(:metadata AS JSONB)
+            :pricing_version, :success, CAST(:metadata AS JSONB),
+            CAST(:budget_reporting_lineage AS JSONB),
+            """
+        + CANONICAL_USAGE_VALUES_SQL
+        + """
         )
+        RETURNING id
         """
     )
+    charge_params = canonical_usage_params(
+        tenant_name=tenant,
+        created_at=created_at,
+        total_cost_usd=exact_total,
+    )
+    constraint_definition: str | None = None
+    from framework.budget.identity import canonical_budget_subject_key, canonical_budget_subject_key_for
+
+    attribution = budget_context.attribution_subject if budget_context is not None else None
+    scope_params = {
+        "budget_subject_key": canonical_budget_subject_key(budget_context) if budget_context is not None else None,
+        "attribution_subject_key": canonical_budget_subject_key_for(
+            attribution, context_provider=budget_context.provider
+        )
+        if attribution is not None
+        else None,
+        "attribution_provider": attribution.provider if attribution is not None else None,
+        "attribution_subject_type": attribution.subject_type if attribution is not None else None,
+        "attribution_subject_id": attribution.subject_id if attribution is not None else None,
+        "budget_reporting_lineage": json.dumps([s.model_dump(by_alias=True) for s in budget_context.reporting_lineage])
+        if budget_context is not None
+        else None,
+    }
+    if budget_context is None:
+        scope_params = {"budget_reporting_lineage": None}
+    else:
+        scope_params.update(
+            {
+                "budget_provider": budget_context.provider,
+                "budget_subject_type": budget_context.funder_subject.subject_type,
+                "budget_subject_id": budget_context.funder_subject.subject_id,
+            }
+        )
+    if accounting_contract_version != 1:
+        charge_params.update(
+            {
+                "accounting_contract_version": accounting_contract_version,
+                "usage_event_digest": None,
+                "billable_line_items": None,
+                "charge_source": None,
+                "charge_currency": None,
+                "charge_digest": None,
+                "charge_source_reference": None,
+                "installation_id": None,
+                "billing_scope_id": None,
+                "credential_version_id": None,
+                "rate_card_id": None,
+            }
+        )
+
     async with db.async_session_factory() as session:
-        await session.execute(
+        if accounting_contract_version != 1:
+            constraint_definition = await session.scalar(
+                sa.text(
+                    """
+                    SELECT pg_get_constraintdef(oid)
+                    FROM pg_constraint
+                    WHERE conrelid = 'llm_usage_events'::regclass
+                      AND conname = :constraint_name
+                    """
+                ),
+                {"constraint_name": _EXECUTION_CHARGE_CONSTRAINT},
+            )
+            assert constraint_definition is not None
+            await session.execute(
+                sa.text(f"ALTER TABLE llm_usage_events DROP CONSTRAINT {_EXECUTION_CHARGE_CONSTRAINT}")
+            )
+        event_id = await session.scalar(
             sql,
             {
                 "created_at": created_at,
@@ -314,15 +888,60 @@ async def _insert_event(
                 "cached_tokens": cached_tokens,
                 "cache_write_tokens": cache_write_tokens,
                 "reasoning_tokens": reasoning_tokens,
-                "input_cost_usd": input_cost_usd,
-                "output_cost_usd": output_cost_usd,
-                "total_cost_usd": total_cost_usd,
+                "input_cost_usd": exact_input,
+                "output_cost_usd": exact_output,
+                "total_cost_usd": exact_total,
                 "pricing_version": "2026-04-23",
                 "success": success,
                 "metadata": json.dumps(metadata or {}),
+                **charge_params,
+                **scope_params,
             },
         )
+        if constraint_definition is not None:
+            await session.execute(
+                sa.text(
+                    f"ALTER TABLE llm_usage_events ADD CONSTRAINT "
+                    f"{_EXECUTION_CHARGE_CONSTRAINT} {constraint_definition}"
+                )
+            )
         await session.commit()
+    assert event_id is not None
+    return str(event_id)
+
+
+async def _insert_adjustment(*, usage_event_id: str, amount_usd: Decimal) -> None:
+    adjustment = LlmUsageAdjustment(
+        adjustment_key=f"usage-summary-adjustment-{uuid.uuid4()}",
+        usage_event_id=usage_event_id,
+        amount_usd=amount_usd,
+        actor_id="usage-summary-test",
+        reason="Verify effective usage-event totals",
+        created_at=datetime.now(timezone.utc),
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        assert await insert_llm_usage_adjustment_in_session(session, adjustment) is True
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_usage_summary_aggregates_effective_adjusted_cost(authed_client) -> None:
+    event_id = await _insert_event(
+        agent_id="adjusted-agent",
+        agent_name="AdjustedAgent",
+        total_cost_usd=2,
+    )
+    await _insert_adjustment(usage_event_id=event_id, amount_usd=Decimal("-0.5"))
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert response.status_code == 200, response.text
+    body = _json_with_exact_money(response)
+    assert body["totals"]["cost_usd"] == Decimal("1.5")
+    assert body["by_model"][0]["cost_usd"] == Decimal("1.5")
+    assert body["by_agent"][0]["cost_usd"] == Decimal("1.5")
 
 
 async def _record_known_priced_query(
@@ -362,6 +981,13 @@ async def _record_known_priced_query(
             "pricing_basis": breakdown["pricing_basis"],
             "success": True,
             "metadata": {"query_id": query_id},
+            # A usage row without a budget subject is rejected once the canonical
+            # schema is active, which a migrated database is from the start.
+            **canonical_usage_payload_fields(
+                tenant_name=TENANT,
+                created_at=created_at,
+                total_cost_usd=breakdown["total_cost_usd"],
+            ),
         }
     )
     return breakdown
@@ -463,10 +1089,12 @@ async def _insert_execution_metric(
 async def _insert_pending_usage_outbox(
     *,
     user_id: str | None = "auth0|alice",
-    total_cost_usd: float = 0.75,
+    total_cost_usd: Decimal | int | float = Decimal("0.75"),
     usage_event_key: str | None = None,
+    accounting_contract_version: int = 1,
 ) -> None:
     db = await get_database()
+    exact_total_cost_usd = Decimal(str(total_cost_usd))
     payload = {
         "usage_event_key": usage_event_key or f"usage_pending_{uuid.uuid4().hex[:12]}",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -482,13 +1110,14 @@ async def _insert_pending_usage_outbox(
         "cached_tokens": 0,
         "cache_write_tokens": 0,
         "reasoning_tokens": 0,
-        "input_cost_usd": 0.1,
-        "output_cost_usd": total_cost_usd - 0.1,
-        "total_cost_usd": total_cost_usd,
+        "input_cost_usd": "0.1",
+        "output_cost_usd": str(exact_total_cost_usd - Decimal("0.1")),
+        "total_cost_usd": str(exact_total_cost_usd),
         "pricing_version": "2026-04-23",
         "pricing_basis": {},
         "success": True,
         "metadata": {},
+        "accounting_contract_version": accounting_contract_version,
     }
     async with db.async_session_factory() as session:
         await session.execute(
@@ -502,7 +1131,10 @@ async def _insert_pending_usage_outbox(
                     usage_user_id,
                     usage_principal_type,
                     usage_created_at,
-                    usage_total_cost_usd
+                    usage_total_cost_usd,
+                    usage_budget_subject_key,
+                    usage_attribution_subject_key,
+                    usage_budget_period_start
                 )
                 VALUES (
                     :handler,
@@ -512,7 +1144,10 @@ async def _insert_pending_usage_outbox(
                     :user_id,
                     :principal_type,
                     :created_at,
-                    :total_cost_usd
+                    :total_cost_usd,
+                    :budget_subject_key,
+                    :attribution_subject_key,
+                    :budget_period_start
                 )
                 """
             ),
@@ -524,7 +1159,22 @@ async def _insert_pending_usage_outbox(
                 "user_id": payload["user_id"],
                 "principal_type": payload["principal_type"],
                 "created_at": datetime.fromisoformat(payload["created_at"]),
-                "total_cost_usd": payload["total_cost_usd"],
+                "total_cost_usd": exact_total_cost_usd,
+                # A queued usage write carries the same subject the row will,
+                # otherwise the outbox is fenced the same way the table is.
+                **{
+                    key: value
+                    for key, value in canonical_usage_params(
+                        tenant_name=payload["tenant_name"],
+                        created_at=datetime.fromisoformat(payload["created_at"]),
+                    ).items()
+                    if key
+                    in {
+                        "budget_subject_key",
+                        "attribution_subject_key",
+                        "budget_period_start",
+                    }
+                },
             },
         )
         await session.commit()
@@ -537,7 +1187,7 @@ async def test_empty_state_returns_zero_totals_and_full_day_range(authed_client)
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert body["range"] == "7d"
 
     totals = body["totals"]
@@ -573,7 +1223,7 @@ async def test_all_range_has_empty_by_day_when_no_events(authed_client):
         r = await client.get("/api/v1/admin/usage/summary?range=all")
 
     assert r.status_code == 200
-    assert r.json()["by_day"] == []
+    assert _json_with_exact_money(r)["by_day"] == []
 
 
 @pytest.mark.asyncio
@@ -585,7 +1235,7 @@ async def test_usage_user_breakdown_returns_empty_state_for_user_without_events(
         )
 
     assert r.status_code == 200
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert body["range"] == "7d"
     assert body["user_id"] == canonical_test_user_id("auth0|missing")
     assert body["totals"]["cost_usd"] == pytest.approx(0.0)
@@ -651,10 +1301,11 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
             output_tokens=100,
         )
 
+    await _prepare_closed_days()
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     totals = body["totals"]
     # 6 Opus events × $1 + 4 Sonnet events × $0.5 = $8.
@@ -715,17 +1366,18 @@ async def test_known_priced_queries_flow_to_usage_summary(authed_client, known_p
 
     # Test rates are $0.01/1K input tokens and $0.02/1K output tokens:
     # q1 = $0.010 + $0.010, q2 = $0.020 + $0.020, q3 = $0.005 + $0.060.
-    assert expected_costs == pytest.approx(KNOWN_EXPECTED_QUERY_COSTS, abs=1e-12)
+    assert expected_costs == [Decimal(str(value)) for value in KNOWN_EXPECTED_QUERY_COSTS]
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert body["range"] == "7d"
 
     totals = body["totals"]
-    assert totals["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    expected_total_cost = Decimal(str(KNOWN_TOTAL_COST_USD))
+    assert totals["cost_usd"] == expected_total_cost
     assert totals["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert totals["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
     assert totals["total_tokens"] == KNOWN_TOTAL_TOKENS
@@ -735,43 +1387,40 @@ async def test_known_priced_queries_flow_to_usage_summary(authed_client, known_p
     model_row = body["by_model"][0]
     assert model_row["provider"] == "openai"
     assert model_row["model"] == known_price_model
-    assert model_row["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    assert model_row["cost_usd"] == expected_total_cost
     assert model_row["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert model_row["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
     assert model_row["requests"] == 3
 
     today = occurred_at.strftime("%Y-%m-%d")
     by_day = {row["date"]: row for row in body["by_day"]}
-    assert by_day[today]["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    assert by_day[today]["cost_usd"] == expected_total_cost
     assert by_day[today]["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert by_day[today]["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
     assert by_day[today]["requests"] == 3
 
     by_day_model = {(row["date"], row["model"]): row for row in body["by_day_model"]}
-    assert by_day_model[(today, known_price_model)]["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    assert by_day_model[(today, known_price_model)]["cost_usd"] == expected_total_cost
     assert by_day_model[(today, known_price_model)]["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert by_day_model[(today, known_price_model)]["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
 
     by_user = {row["user_id"]: row for row in body["by_user"]}
-    assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(0.06, abs=1e-12)
+    assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == Decimal("0.06")
     assert by_user[canonical_test_user_id("auth0|alice")]["requests"] == 2
-    assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == pytest.approx(0.065, abs=1e-12)
+    assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == Decimal("0.065")
     assert by_user[canonical_test_user_id("auth0|bob")]["requests"] == 1
 
     by_agent = {row["agent_name"]: row for row in body["by_agent"]}
-    assert by_agent["MainAgent"]["cost_usd"] == pytest.approx(0.085, abs=1e-12)
+    assert by_agent["MainAgent"]["cost_usd"] == Decimal("0.085")
     assert by_agent["MainAgent"]["requests"] == 2
-    assert by_agent["ResearchAgent"]["cost_usd"] == pytest.approx(0.04, abs=1e-12)
+    assert by_agent["ResearchAgent"]["cost_usd"] == Decimal("0.04")
     assert by_agent["ResearchAgent"]["requests"] == 1
 
     budget = body["budget"]
-    assert budget["recorded_monthly_cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
-    assert budget["remaining_usd"] == pytest.approx(
-        max(budget["tenant_cap_usd"] - KNOWN_TOTAL_COST_USD, 0.0),
-        abs=1e-12,
-    )
+    assert budget["recorded_monthly_cost_usd"] == expected_total_cost
+    assert budget["remaining_usd"] == max(budget["tenant_cap_usd"] - expected_total_cost, Decimal(0))
     assert budget["percent_used"] == pytest.approx(
-        (KNOWN_TOTAL_COST_USD / budget["tenant_cap_usd"] * 100.0) if budget["tenant_cap_usd"] > 0 else 0.0,
+        float(expected_total_cost / budget["tenant_cap_usd"] * Decimal(100)) if budget["tenant_cap_usd"] > 0 else 0.0,
         abs=1e-12,
     )
 
@@ -789,12 +1438,12 @@ async def test_summary_by_day_model_excludes_embedding_rows(authed_client):
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
-    assert body["totals"]["cost_usd"] == pytest.approx(1.2)
+    assert body["totals"]["cost_usd"] == Decimal("1.2")
     assert body["totals"]["embedding_requests"] == 1
-    assert body["totals"]["embedding_cost_usd"] == pytest.approx(0.2)
-    assert [(row["model"], row["cost_usd"]) for row in body["by_day_model"]] == [("gpt-5.5", pytest.approx(1.0))]
+    assert body["totals"]["embedding_cost_usd"] == Decimal("0.2")
+    assert [(row["model"], row["cost_usd"]) for row in body["by_day_model"]] == [("gpt-5.5", Decimal("1"))]
 
 
 @pytest.mark.asyncio
@@ -819,7 +1468,7 @@ async def test_usage_summary_by_agent_prefers_explicit_usage_row_agent(authed_cl
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
+    by_agent = {row["agent_id"]: row for row in _json_with_exact_money(r)["by_agent"]}
     assert main_agent_id in by_agent
     assert snowflake_agent_id not in by_agent
     assert by_agent[main_agent_id]["agent_name"] == "MainAgent"
@@ -828,7 +1477,7 @@ async def test_usage_summary_by_agent_prefers_explicit_usage_row_agent(authed_cl
 
 
 @pytest.mark.asyncio
-async def test_usage_summary_by_agent_uses_conversation_agent_only_without_row_attribution(authed_client):
+async def test_usage_summary_keeps_missing_recorded_agent_unattributed(authed_client):
     conversation_agent_id = "usage_agent_snowflake"
     conversation_id = "usage_conv_snowflake"
 
@@ -848,11 +1497,48 @@ async def test_usage_summary_by_agent_uses_conversation_agent_only_without_row_a
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
-    assert list(by_agent) == [conversation_agent_id]
-    assert by_agent[conversation_agent_id]["agent_name"] == "Usage Summary SnowflakeAgent"
-    assert by_agent[conversation_agent_id]["requests"] == 1
-    assert by_agent[conversation_agent_id]["cost_usd"] == pytest.approx(1.5)
+    by_agent = {row["agent_id"]: row for row in _json_with_exact_money(r)["by_agent"]}
+    assert list(by_agent) == [None]
+    assert by_agent[None]["requests"] == 1
+    assert by_agent[None]["cost_usd"] == pytest.approx(1.5)
+
+
+@pytest.mark.asyncio
+async def test_reporting_bucket_cardinality_does_not_grow_with_conversations(authed_client):
+    from framework.billing.usage_summary import DAILY_COLUMNS, refresh_usage_summary_day, reporting_windows_cte
+
+    now = datetime.now(timezone.utc)
+    yesterday = now.replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    for index in range(40):
+        await _insert_event(
+            created_at=yesterday,
+            agent_id=None,
+            agent_name=None,
+            conversation_id=f"detail-only-{index}",
+            total_cost_usd=Decimal("0.01"),
+        )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await refresh_usage_summary_day(session, tenant=TENANT, now=now)
+        await session.commit()
+    async with db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT dimension, count(*) AS buckets, sum(requests) AS requests "
+                        "FROM usage_summary_daily WHERE tenant_name=:tenant GROUP BY dimension"
+                    ),
+                    {"tenant": TENANT},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    assert len(rows) == 4
+    assert all(row["buckets"] == 1 and row["requests"] == 40 for row in rows)
+    assert "conversation_id" not in DAILY_COLUMNS
+    assert "conversations" not in reporting_windows_cte()
 
 
 @pytest.mark.asyncio
@@ -887,7 +1573,7 @@ async def test_by_agent_merges_name_only_rows_with_matching_agent_case_insensiti
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = r.json()["by_agent"]
+    by_agent = _json_with_exact_money(r)["by_agent"]
     assert [(a["agent_id"], a["agent_name"], a["requests"]) for a in by_agent] == [
         ("usage_agent_main", "Usage Test MainAgent", 3),
         (None, "Usage Test OrphanAgent", 1),
@@ -928,7 +1614,7 @@ async def test_by_agent_name_only_row_inside_parent_conversation_keeps_named_age
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
+    by_agent = {row["agent_id"]: row for row in _json_with_exact_money(r)["by_agent"]}
     assert "usage_agent_sub" in by_agent
     assert "usage_agent_main" not in by_agent
     assert by_agent["usage_agent_sub"]["agent_name"] == "Usage Test SubAgent"
@@ -956,7 +1642,7 @@ async def test_embedding_rows_excluded_from_by_agent_but_counted_in_totals(authe
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["totals"]["cost_usd"] == pytest.approx(1.5)
     assert body["totals"]["requests"] == 2
@@ -978,15 +1664,16 @@ async def test_range_filter_excludes_events_older_than_window(authed_client):
     await _insert_event(created_at=now - timedelta(days=40), total_cost_usd=99.0)
     await _insert_event(created_at=now - timedelta(days=3), total_cost_usd=1.0)
 
+    await _prepare_closed_days()
     async with authed_client as client:
         r_7d = await client.get("/api/v1/admin/usage/summary?range=7d")
         r_all = await client.get("/api/v1/admin/usage/summary?range=all")
 
     assert r_7d.status_code == 200 and r_all.status_code == 200
-    assert r_7d.json()["totals"]["requests"] == 1
-    assert r_7d.json()["totals"]["cost_usd"] == pytest.approx(1.0)
-    assert r_all.json()["totals"]["requests"] == 2
-    assert r_all.json()["totals"]["cost_usd"] == pytest.approx(100.0)
+    assert _json_with_exact_money(r_7d)["totals"]["requests"] == 1
+    assert _json_with_exact_money(r_7d)["totals"]["cost_usd"] == pytest.approx(1.0)
+    assert _json_with_exact_money(r_all)["totals"]["requests"] == 2
+    assert _json_with_exact_money(r_all)["totals"]["cost_usd"] == pytest.approx(100.0)
 
 
 @pytest.mark.asyncio
@@ -1003,7 +1690,7 @@ async def test_tenant_isolation_excludes_other_tenants_events(authed_client):
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["totals"]["requests"] == 1
     assert body["totals"]["cost_usd"] == pytest.approx(1.0)
@@ -1018,8 +1705,8 @@ async def test_budget_summary_ignores_live_counter_diagnostics(authed_client):
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
-    budget = r.json()["budget"]
+    body = _json_with_exact_money(r)
+    budget = _json_with_exact_money(r)["budget"]
     assert r.status_code == 200
     assert budget["tenant_cap_usd"] == 100.0
     assert budget["recorded_monthly_cost_usd"] == pytest.approx(0.0)
@@ -1052,36 +1739,36 @@ async def test_enforcement_reconciliation_explains_pending_outbox_and_reservatio
             diagnostics = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
 
         assert summary.status_code == 200, summary.text
-        assert summary.json()["budget"]["recorded_monthly_cost_usd"] == pytest.approx(1.25)
+        assert _json_with_exact_money(summary)["budget"]["recorded_monthly_cost_usd"] == pytest.approx(1.25)
         tenant_enforcement_spend, alice_enforcement_spend = await litellm_service._recorded_monthly_usage_spends(
             TENANT,
             "auth0|alice",
         )
-        assert tenant_enforcement_spend == pytest.approx(2.6)
-        assert alice_enforcement_spend == pytest.approx(2.0)
+        assert tenant_enforcement_spend == Decimal("2.6")
+        assert alice_enforcement_spend == Decimal("2")
         assert diagnostics.status_code == 200, diagnostics.text
-        body = diagnostics.json()
+        body = _json_with_exact_money(diagnostics)
         assert body["tenant_name"] == TENANT
-        assert body["tenant"]["recorded_spend_usd"] == pytest.approx(1.25)
-        assert body["tenant"]["pending_spend_usd"] == pytest.approx(1.35)
-        assert body["tenant"]["reserved_spend_usd"] == pytest.approx(0.5)
-        assert body["tenant"]["enforcement_spend_usd"] == pytest.approx(3.1)
+        assert body["tenant"]["recorded_spend_usd"] == Decimal("1.25")
+        assert body["tenant"]["pending_spend_usd"] == Decimal("1.35")
+        assert body["tenant"]["reserved_spend_usd"] == Decimal("0.5")
+        assert body["tenant"]["enforcement_spend_usd"] == Decimal("3.1")
         user_rows = body["principals"]
         alice = {row["principal_id"]: row for row in user_rows if row["principal_id"]}["auth0|alice"]
-        assert alice["recorded_spend_usd"] == pytest.approx(1.25)
-        assert alice["pending_spend_usd"] == pytest.approx(0.75)
-        assert alice["reserved_spend_usd"] == pytest.approx(0.25)
-        assert alice["enforcement_spend_usd"] == pytest.approx(2.25)
+        assert alice["recorded_spend_usd"] == Decimal("1.25")
+        assert alice["pending_spend_usd"] == Decimal("0.75")
+        assert alice["reserved_spend_usd"] == Decimal("0.25")
+        assert alice["enforcement_spend_usd"] == Decimal("2.25")
         malformed = sorted(
             (row for row in user_rows if row["principal_id"] is None),
             key=lambda row: row["pending_spend_usd"],
             reverse=True,
         )
         assert len(malformed) == 2
-        assert [row["pending_spend_usd"] for row in malformed] == pytest.approx([0.4, 0.2])
-        assert all(row["recorded_spend_usd"] == pytest.approx(0.0) for row in malformed)
-        assert all(row["reserved_spend_usd"] == pytest.approx(0.0) for row in malformed)
-        assert [row["enforcement_spend_usd"] for row in malformed] == pytest.approx([0.4, 0.2])
+        assert [row["pending_spend_usd"] for row in malformed] == [Decimal("0.4"), Decimal("0.2")]
+        assert all(row["recorded_spend_usd"] == Decimal(0) for row in malformed)
+        assert all(row["reserved_spend_usd"] == Decimal(0) for row in malformed)
+        assert [row["enforcement_spend_usd"] for row in malformed] == [Decimal("0.4"), Decimal("0.2")]
         assert all(row["can_update"] is False for row in malformed)
         assert all("update_denial_reason" not in row for row in malformed)
     finally:
@@ -1106,7 +1793,7 @@ async def test_enforcement_reconciliation_counts_mixed_principal_reservation_onc
             response = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
 
         assert response.status_code == 200, response.text
-        body = response.json()
+        body = _json_with_exact_money(response)
         mixed_rows = [row for row in body["principals"] if row["principal_id"] == user_id]
         assert len(mixed_rows) == 1
         mixed = mixed_rows[0]
@@ -1132,20 +1819,20 @@ async def test_budget_and_user_cap_math_use_recorded_spend_not_live_counter(auth
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=30d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     budget = body["budget"]
     assert body["totals"]["cost_usd"] >= budget["recorded_monthly_cost_usd"]
     _assert_absent(body["totals"], SUMMARY_TOTALS_INTERNAL_FIELDS)
-    assert budget["recorded_monthly_cost_usd"] == pytest.approx(36.45)
-    assert budget["remaining_usd"] == pytest.approx(63.55)
+    assert budget["recorded_monthly_cost_usd"] == Decimal("36.45")
+    assert budget["remaining_usd"] == Decimal("63.55")
     assert budget["percent_used"] == pytest.approx(36.45)
     _assert_absent(budget, SUMMARY_BUDGET_INTERNAL_FIELDS)
 
     alice = next(row for row in body["by_user"] if row["user_id"] == canonical_test_user_id("auth0|alice"))
     assert alice["cost_usd"] >= alice["recorded_monthly_cost_usd"]
-    assert alice["recorded_monthly_cost_usd"] == pytest.approx(36.45)
-    assert alice["user_cap_remaining_usd"] == pytest.approx(63.55)
+    assert alice["recorded_monthly_cost_usd"] == Decimal("36.45")
+    assert alice["user_cap_remaining_usd"] == Decimal("63.55")
     assert alice["user_cap_percent_used"] == pytest.approx(36.45)
     _assert_absent(alice, SUMMARY_USER_INTERNAL_FIELDS)
 
@@ -1159,7 +1846,7 @@ async def test_budget_scoped_to_caller_tenant_not_cross_tenant(authed_client):
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    assert r.json()["budget"]["recorded_monthly_cost_usd"] == 0.0
+    assert _json_with_exact_money(r)["budget"]["recorded_monthly_cost_usd"] == 0.0
 
 
 @pytest.mark.asyncio
@@ -1178,7 +1865,7 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
         async with authed_client as client:
             r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-        budget = r.json()["budget"]
+        budget = _json_with_exact_money(r)["budget"]
         assert r.status_code == 200
         assert budget["tenant_cap_usd"] == 250.0  # per-tenant override, not env default 100.0
         assert budget["recorded_monthly_cost_usd"] == pytest.approx(50.0)
@@ -1206,7 +1893,7 @@ async def test_by_user_uses_recorded_monthly_spend_not_reservation_state(authed_
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    alice = r.json()["by_user"][0]
+    alice = _json_with_exact_money(r)["by_user"][0]
     assert alice["user_id"] == canonical_test_user_id("auth0|alice")
     assert alice["user_cap_usd"] == pytest.approx(12.5)
     assert alice["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
@@ -1232,17 +1919,18 @@ async def test_by_user_includes_current_month_spend_for_users_outside_selected_r
         total_cost_usd=1.0,
     )
 
+    await _prepare_closed_days()
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    by_user = {row["user_id"]: row for row in r.json()["by_user"]}
+    by_user = {row["user_id"]: row for row in _json_with_exact_money(r)["by_user"]}
     assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|bob")]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(0.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["requests"] == 0
     assert by_user[canonical_test_user_id("auth0|alice")]["recorded_monthly_cost_usd"] == pytest.approx(4.0)
-    assert r.json()["budget"]["recorded_monthly_cost_usd"] == pytest.approx(5.0)
+    assert _json_with_exact_money(r)["budget"]["recorded_monthly_cost_usd"] == pytest.approx(5.0)
 
 
 @pytest.mark.asyncio
@@ -1255,7 +1943,7 @@ async def test_by_user_preserves_exact_recorded_user_ids(authed_client):
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    by_user = {row["user_id"]: row for row in r.json()["by_user"]}
+    by_user = {row["user_id"]: row for row in _json_with_exact_money(r)["by_user"]}
     assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["budget_editable"] is True
@@ -1281,7 +1969,7 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
             r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
         assert r.status_code == 200
-        alice = r.json()["by_user"][0]
+        alice = _json_with_exact_money(r)["by_user"][0]
         assert alice["user_cap_usd"] == pytest.approx(12.5)
         assert alice["tenant_cap_usd"] == pytest.approx(10.0)
         assert alice["user_cap_remaining_usd"] == pytest.approx(11.25)
@@ -1302,7 +1990,7 @@ async def test_by_user_zero_default_budget_returns_zero_remaining_and_percent(au
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    alice = r.json()["by_user"][0]
+    alice = _json_with_exact_money(r)["by_user"][0]
     assert alice["user_cap_usd"] == pytest.approx(0.0)
     assert alice["user_cap_remaining_usd"] == pytest.approx(0.0)
     assert alice["user_cap_percent_used"] == pytest.approx(0.0)
@@ -1317,7 +2005,7 @@ async def test_by_user_blank_user_id_does_not_load_budget_override(authed_client
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    row = r.json()["by_user"][0]
+    row = _json_with_exact_money(r)["by_user"][0]
     assert row["user_id"] is None
     assert row["user_cap_usd"] is None
     assert row["user_cap_remaining_usd"] is None
@@ -1335,7 +2023,7 @@ async def test_failed_requests_counted_but_cost_still_rolls_into_total(authed_cl
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    totals = r.json()["totals"]
+    totals = _json_with_exact_money(r)["totals"]
     assert r.status_code == 200
     assert totals["requests"] == 3
     assert totals["failed_requests"] == 2
@@ -1357,7 +2045,7 @@ async def test_total_tokens_does_not_double_count_cached_or_reasoning(authed_cli
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    totals = r.json()["totals"]
+    totals = _json_with_exact_money(r)["totals"]
     assert r.status_code == 200
     assert totals["input_tokens"] == 1000
     assert totals["output_tokens"] == 500
@@ -1366,6 +2054,35 @@ async def test_total_tokens_does_not_double_count_cached_or_reasoning(authed_cli
     assert totals["reasoning_tokens"] == 200
     # 1000 + 500 = 1500, NOT 1000 + 500 + 400 + 100 + 200 = 2200.
     assert totals["total_tokens"] == 1500
+    body = r.json()
+    for section in ("by_model", "by_day_model"):
+        assert len(body[section]) == 1
+        assert body[section][0]["reasoning_tokens"] == 200
+        assert body[section][0]["is_embedding"] is False
+        assert body[section][0]["cached_tokens"] == 400
+        assert body[section][0]["cache_write_tokens"] == 100
+        assert body[section][0]["cache_hit_rate"] == pytest.approx(0.4)
+
+
+@pytest.mark.asyncio
+async def test_model_efficiency_separates_embedding_and_llm_usage_for_the_same_model(authed_client):
+    """Embedding input must never inflate prompt-cache denominators or LLM model rows."""
+    await _insert_event(
+        input_tokens=1000, output_tokens=500, cached_tokens=400, cache_write_tokens=100, reasoning_tokens=200
+    )
+    await _insert_event(input_tokens=9000, output_tokens=0, metadata={"operation": "embedding"})
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    models = {row["is_embedding"]: row for row in body["by_model"]}
+    assert len(body["by_model"]) == 2
+    assert models[False]["input_tokens"] == 1000
+    assert models[False]["cache_hit_rate"] == pytest.approx(0.4)
+    assert models[False]["reasoning_tokens"] == 200
+    assert models[True]["input_tokens"] == 9000
+    assert body["by_day_model"] == [{"date": row["date"], **models[False]} for row in body["by_day_model"]]
+    assert sum(row["input_tokens"] for row in body["by_day_model"]) == 1000
 
 
 @pytest.mark.asyncio
@@ -1396,7 +2113,7 @@ async def test_execution_metrics_do_not_feed_cost_summary_when_usage_events_are_
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["totals"]["cost_usd"] == pytest.approx(0.0)
     assert body["totals"]["input_tokens"] == 0
@@ -1418,15 +2135,16 @@ async def test_execution_metrics_do_not_stack_on_usage_events(authed_client, mon
     await _insert_event(created_at=now - timedelta(days=1), total_cost_usd=3.0)
     await _insert_execution_metric(timestamp=now, total_cost_usd=99.0)
 
+    await _prepare_closed_days()
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    totals = r.json()["totals"]
+    totals = _json_with_exact_money(r)["totals"]
     assert totals["requests"] == 1
     assert totals["cost_usd"] == pytest.approx(3.0)
     _assert_absent(totals, SUMMARY_TOTALS_INTERNAL_FIELDS)
-    budget = r.json()["budget"]
+    budget = _json_with_exact_money(r)["budget"]
     assert budget["recorded_monthly_cost_usd"] == pytest.approx(3.0)
     _assert_absent(budget, SUMMARY_BUDGET_INTERNAL_FIELDS)
 
@@ -1442,13 +2160,115 @@ async def test_usage_events_endpoint_returns_paginated_durable_events(authed_cli
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/events?range=7d&limit=1&offset=0")
+        body = _json_with_exact_money(r)
+        assert r.status_code == 200
+        assert body["total"] is None
+        assert body["offset"] == 0
+        assert body["limit"] == 1
+        assert body["has_more"] is True
+        assert body["next_cursor"]
+        assert len(body["events"]) == 1
+        assert body["events"][0]["pricing_version"] == "2026-04-23"
 
-    body = r.json()
-    assert r.status_code == 200
-    assert body["total"] == 2
-    assert body["limit"] == 1
-    assert len(body["events"]) == 1
-    assert body["events"][0]["pricing_version"] == "2026-04-23"
+        await _insert_event(
+            user_id=canonical_test_user_id("auth0|newer"),
+            model_name="newer-than-first-page",
+            total_cost_usd=9.0,
+        )
+        second = await client.get(
+            "/api/v1/admin/usage/events",
+            params={"range": "7d", "limit": 1, "cursor": body["next_cursor"]},
+        )
+
+    second_body = second.json()
+    assert second.status_code == 200
+    assert second_body["events"][0]["id"] != body["events"][0]["id"]
+    assert second_body["events"][0]["model_name"] != "newer-than-first-page"
+
+
+@pytest.mark.asyncio
+async def test_usage_event_exports_keep_immutable_total_separate_from_adjustments(authed_client):
+    event_id = await _insert_event(
+        model_name="adjusted-event",
+        input_cost_usd=Decimal("1.25"),
+        output_cost_usd=Decimal("0"),
+        total_cost_usd=Decimal("1.25"),
+    )
+    await _insert_adjustment(usage_event_id=event_id, amount_usd=Decimal("-0.25"))
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/events?range=7d")
+        csv_response = await client.get("/api/v1/admin/usage/events.csv?range=7d")
+
+    assert response.status_code == 200, response.text
+    event = next(item for item in response.json()["events"] if item["model_name"] == "adjusted-event")
+    assert event["input_cost_usd_exact"] == "1.25"
+    assert event["output_cost_usd_exact"] == "0"
+    assert event["adjustments_usd_exact"] == "-0.25"
+    assert event["total_cost_usd_exact"] == "1.25"
+
+    csv_event = next(
+        row for row in csv.DictReader(io.StringIO(csv_response.text)) if row["model_name"] == "adjusted-event"
+    )
+    assert Decimal(csv_event["input_cost_usd"]) == Decimal("1.25")
+    assert Decimal(csv_event["adjustments_usd"]) == Decimal("-0.25")
+    assert Decimal(csv_event["total_cost_usd"]) == Decimal("1.25")
+
+
+@pytest.mark.asyncio
+async def test_usage_event_exports_never_present_legacy_estimates_as_exact_spend(authed_client):
+    await _insert_event(
+        model_name="legacy-estimate",
+        total_cost_usd=Decimal("99.125"),
+        metadata={"operation": "chat_completion", "provider_usage": {"cost": "99.125"}},
+        accounting_contract_version=0,
+    )
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/events?range=7d")
+        csv_response = await client.get("/api/v1/admin/usage/events.csv?range=7d")
+
+    assert response.status_code == 200
+    legacy = next(event for event in response.json()["events"] if event["model_name"] == "legacy-estimate")
+    assert legacy["total_cost_usd"] is None
+    assert legacy["total_cost_usd_exact"] is None
+    assert legacy["adjustments_usd"] is None
+    assert legacy["adjustments_usd_exact"] is None
+    assert legacy["input_cost_usd"] is None
+    assert legacy["pricing_version"] is None
+    assert legacy["pricing_basis"] == {}
+    assert legacy["metadata"] == {"operation": "chat_completion"}
+
+    csv_legacy = next(
+        row for row in csv.DictReader(io.StringIO(csv_response.text)) if row["model_name"] == "legacy-estimate"
+    )
+    assert csv_legacy["total_cost_usd"] == ""
+    assert csv_legacy["adjustments_usd"] == ""
+    assert csv_legacy["pricing_version"] == ""
+    assert json.loads(csv_legacy["pricing_basis"]) == {}
+    assert json.loads(csv_legacy["metadata"]) == {"operation": "chat_completion"}
+
+
+@pytest.mark.asyncio
+async def test_usage_events_cursor_is_bound_to_filters(authed_client):
+    await _insert_event(provider="openai", model_name="gpt-5.5", total_cost_usd=1.0)
+    await _insert_event(provider="openai", model_name="gpt-5.4", total_cost_usd=1.0)
+
+    async with authed_client as client:
+        first = await client.get(
+            "/api/v1/admin/usage/events",
+            params={"range": "7d", "limit": 1, "provider": "openai"},
+        )
+        cursor = first.json()["next_cursor"]
+        mismatched = await client.get(
+            "/api/v1/admin/usage/events",
+            params={"range": "7d", "limit": 1, "provider": "anthropic", "cursor": cursor},
+        )
+
+    assert first.status_code == 200
+    assert cursor
+    assert mismatched.status_code == 400
+    assert mismatched.json()["detail"] == "Invalid or mismatched usage-events cursor."
 
 
 @pytest.mark.asyncio
@@ -1493,7 +2313,7 @@ async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_cli
             params={"range": "7d", "user_id": canonical_test_user_id("auth0|alice")},
         )
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["user_id"] == canonical_test_user_id("auth0|alice")
     assert body["totals"]["cost_usd"] == pytest.approx(3.25)
@@ -1542,3 +2362,60 @@ async def test_usage_events_csv_export_neutralizes_formula_cells(authed_client):
     assert row["user_id"] == "'=cmd|' /C calc'!A0"
     assert row["agent_name"] == "'@malicious-agent"
     assert row["model_name"] == "'+malicious-model"
+
+
+@pytest.mark.asyncio
+async def test_summary_compares_calendar_windows_without_embedding_cache_dilution(authed_client, monkeypatch):
+    """Protect prior-window boundaries, exact spend, weighted LLM cache rates, and history's missing baseline."""
+    _freeze_usage_summary_clock(monkeypatch, datetime(2026, 5, 15, 12, tzinfo=timezone.utc))
+    for day, cost, input_tokens, cached_tokens, output_tokens in (
+        (datetime(2026, 5, 14, tzinfo=timezone.utc), 2, 1000, 700, 400),
+        (datetime(2026, 4, 15, tzinfo=timezone.utc), 1, 500, 100, 200),
+    ):
+        await _insert_event(
+            created_at=day,
+            total_cost_usd=cost,
+            input_tokens=input_tokens,
+            cached_tokens=cached_tokens,
+            output_tokens=output_tokens,
+        )
+        await _insert_event(
+            created_at=day,
+            total_cost_usd=cost,
+            input_tokens=input_tokens * 10,
+            output_tokens=0,
+            metadata={"operation": "embedding"},
+        )
+    await _insert_event(created_at=datetime(2026, 3, 16, tzinfo=timezone.utc), total_cost_usd=999)
+    await _prepare_closed_days()
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=30d")
+        assert response.status_code == 200, response.text
+        comparison = response.json()["comparison"]
+        assert comparison["previous_since"].startswith("2026-03-17T00:00:00")
+        assert comparison["previous_until"].startswith("2026-04-16T00:00:00")
+        assert comparison["previous_month_until"].startswith("2026-04-16T00:00:00")
+        assert comparison["cost_percent_change"] == 100
+        assert comparison["requests_percent_change"] == 0
+        assert comparison["input_tokens_percent_change"] == 100
+        assert comparison["output_tokens_percent_change"] == 100
+        assert comparison["monthly_cost_percent_change"] == 100
+        assert comparison["cache_hit_rate_change_pp"] == pytest.approx(50)
+        response = await client.get("/api/v1/admin/usage/summary?range=all")
+        assert response.status_code == 200, response.text
+        history = response.json()["comparison"]
+        assert history["previous_since"] is None
+        assert history["cost_percent_change"] is None
+        assert history["cache_hit_rate_change_pp"] is None
+
+
+@pytest.mark.asyncio
+async def test_summary_comparison_has_no_infinite_change_from_zero_baseline(authed_client):
+    await _insert_event(input_tokens=100, cached_tokens=0)
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+    assert response.status_code == 200, response.text
+    comparison = response.json()["comparison"]
+    assert comparison["cost_percent_change"] is None
+    assert comparison["requests_percent_change"] is None
+    assert comparison["cache_hit_rate_change_pp"] is None

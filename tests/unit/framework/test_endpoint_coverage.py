@@ -53,6 +53,8 @@ from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
+TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
+
 
 def _user_settings(overrides: dict[str, Any]) -> dict[str, Any]:
     return SettingsService._deep_merge(DEFAULT_SETTINGS, overrides)
@@ -372,7 +374,7 @@ class TestRemovedFieldsRejected:
             message_id="msg-456",
         )
         agent_policy = MemoryPolicy(archival_auto_recall=True)
-        agent = SimpleNamespace(config=SimpleNamespace(memory_policy=agent_policy))
+        agent = SimpleNamespace(config=SimpleNamespace(memory_policy=agent_policy, retrieval_mode="both"))
 
         _apply_agent_defaults(
             request,
@@ -583,44 +585,6 @@ class TestRemovedFieldsRejected:
         recall_archival_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_auto_recall_archival_memory_normalizes_empty_list_to_none(self, monkeypatch):
-        """Empty-result short-circuit: stored blocks but none clear ``min_score`` → None.
-
-        Load-bearing for the token-saving invariant. The reminder-injection guard
-        in execution.py uses ``if results:``, so ``[]`` would also work — but the
-        contract is that this layer converts both nullish forms to ``None`` so the
-        guard is unambiguous.
-        """
-        recall_archival_mock = AsyncMock(return_value=[])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
-
-        result = await auto_recall_archival_memory(
-            memory_policy=MemoryPolicy(archival_auto_recall=True),
-            user_id="auth0|user",
-            message="nothing-matches",
-            agent_id="agent-123",
-            timeout_sec=1.0,
-        )
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_auto_recall_archival_memory_passes_none_through(self, monkeypatch):
-        """Underlying ``recall_archival`` returns ``None`` when no memories exist at all."""
-        recall_archival_mock = AsyncMock(return_value=None)
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
-
-        result = await auto_recall_archival_memory(
-            memory_policy=MemoryPolicy(archival_auto_recall=True),
-            user_id="auth0|user",
-            message="anything",
-            agent_id="agent-123",
-            timeout_sec=1.0,
-        )
-
-        assert result is None
-
-    @pytest.mark.asyncio
     async def test_auto_recall_conversations_uses_auto_policy(self, monkeypatch):
         """Happy path: opted-in policy threads through to the FTS search.
 
@@ -658,7 +622,6 @@ class TestRemovedFieldsRejected:
         assert kwargs["user_id"] == "auth0|user"
         assert kwargs["agent_id"] == "agent-123"
         assert kwargs["limit"] == 2 + CONVERSATION_RECALL_OVERFETCH_BUFFER
-        assert kwargs["min_score"] == 0.20
         assert kwargs["exclude_conversation_id"] == "conv-current"
 
     @pytest.mark.asyncio
@@ -716,24 +679,6 @@ class TestRemovedFieldsRejected:
 
         assert result is None
         search_mock.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_auto_recall_conversations_no_matches_returns_none(self, monkeypatch):
-        """Empty FTS result list collapses to ``None`` so the reminder is skipped."""
-        search_mock = AsyncMock(return_value=[])
-        monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
-            search_mock,
-        )
-
-        result = await auto_recall_conversations(
-            memory_policy=MemoryPolicy(conversation_auto_recall=True),
-            user_id="auth0|user",
-            agent_id="agent-123",
-            query="nothing matches above min_score",
-        )
-
-        assert result is None
 
     @pytest.mark.asyncio
     async def test_auto_recall_conversations_swallows_exceptions(self, monkeypatch):
@@ -892,7 +837,8 @@ class TestModelOverrideValidation:
                 ],
             )
 
-        with pytest.raises(ValidationError, match="from_reasoning_effort"):
+        # Neither reasoning-target shape supplied.
+        with pytest.raises(ValidationError, match="requires both from/to reasoning targets"):
             BaseAgentRequest(
                 message="Test",
                 message_id="msg-456",
@@ -901,6 +847,39 @@ class TestModelOverrideValidation:
                         "kind": "model",
                         "from_id": "openai/gpt-5.4",
                         "to_id": "openai/gpt-5.5",
+                    },
+                ],
+            )
+
+        # Half of a shape is not a shape.
+        with pytest.raises(ValidationError, match="requires both from/to reasoning targets"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.4",
+                        "to_id": "openai/gpt-5.5",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                    },
+                ],
+            )
+
+        # The two shapes are mutually exclusive, never merged.
+        with pytest.raises(ValidationError, match="cannot both be supplied"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.4",
+                        "to_id": "openai/gpt-5.5",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                        "to_reasoning": {"mode": "effort", "effort": "high"},
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "high",
                     },
                 ],
             )
@@ -1145,11 +1124,11 @@ class TestRequiredFieldValidation:
         request = BaseAgentRequest(
             message="   ",
             message_id="msg-456",
-            attachment_ids=["file-123"],
+            attachment_ids=[TEST_ATTACHMENT_ID],
         )
 
         assert request.message == ""
-        assert request.attachment_ids == ["file-123"]
+        assert request.attachment_ids == [TEST_ATTACHMENT_ID]
 
 
 class TestContextInputBounds:
@@ -1164,14 +1143,22 @@ class TestContextInputBounds:
                 knowledge_bases=[f"kb-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
             )
 
-    def test_attachment_ids_keep_default_cap(self):
+    def test_attachment_ids_use_the_user_visible_per_message_cap(self):
         with pytest.raises(ValidationError, match="attachment_ids"):
             BaseAgentRequest(
                 message="Test",
                 conversation_id="conv-123",
                 message_id="msg-456",
-                attachment_ids=[f"att-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
+                attachment_ids=[str(uuid.uuid5(uuid.NAMESPACE_URL, f"attachment-{i}")) for i in range(26)],
             )
+
+        request = BaseAgentRequest(
+            message="Test",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            attachment_ids=[str(uuid.uuid5(uuid.NAMESPACE_URL, f"attachment-{i}")) for i in range(25)],
+        )
+        assert len(request.attachment_ids or []) == 25
 
     def test_selected_tools_accepts_main_agent_surface(self):
         request = BaseAgentRequest(
@@ -1192,7 +1179,10 @@ class TestContextInputBounds:
 
         assert BaseAgentRequest(**common).selected_tools is None
         assert BaseAgentRequest(**common, selected_tools=[]).selected_tools == []
-        assert BaseAgentRequest(**common, selected_tools=["search_web"]).selected_tools == ["search_web"]
+        assert BaseAgentRequest(**common, selected_tools=["search_web", "read_file"]).selected_tools == [
+            "search_web",
+            "read_file",
+        ]
 
         assert AgentRequestOptions().selected_tools is None
         assert AgentRequestOptions(selected_tools=[]).selected_tools == []

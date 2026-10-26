@@ -65,7 +65,9 @@ async def test_cancel_goal_external_wait_builds_provider_request(
     ]
 
 
-async def test_eval_cancel_uses_boundary_fixture() -> None:
+async def test_eval_cancel_uses_boundary_fixture(
+    workflow_event_provider: _WorkflowEventProvider,
+) -> None:
     set_conversation_id("conv_1")
     try:
         with fixture_scope("core"):
@@ -80,6 +82,12 @@ async def test_eval_cancel_uses_boundary_fixture() -> None:
                 workflow_run_id=instance_id,
                 reason="AgentFlow goal continuation completed.",
             )
+            assert workflow_event_provider.cancellation_requests == [
+                WorkflowEventWaitCancellation(
+                    workflow_run_id=instance_id,
+                    reason="AgentFlow goal continuation completed.",
+                )
+            ]
     finally:
         set_conversation_id(None)
 

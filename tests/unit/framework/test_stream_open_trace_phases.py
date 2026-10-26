@@ -19,6 +19,7 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import (
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
     Agent,
 )
 from framework.llm import litellm_service
@@ -172,6 +173,51 @@ async def test_failed_provider_open_still_reports_the_wait(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_closing_after_model_stream_start_persists_failed_phase(monkeypatch):
+    """Closing the chat generator cannot leave the visible stream phase open."""
+    agent = Agent(name="TestAgent")
+    monkeypatch.setattr(agent.llm_service, "create_response", _fake_create_response())
+    context = _make_context()
+    context.conversation_id = "conv_1"
+    context.persist_trace_phases = True
+    persisted_events = []
+    monkeypatch.setattr(
+        "framework.agents.agent.queue_trace_phase_persistence",
+        lambda _context, event: persisted_events.append(event),
+    )
+
+    stream = agent.chat(
+        messages=list(context.conversation_history or []),
+        context=context,
+        params=LLMCallOverrides(model="openai/gpt-5.4"),
+        tools=[],
+        system_messages=[],
+    )
+    while True:
+        event, _payload = await stream.__anext__()
+        if (
+            event is not None
+            and event.type is EventType.START
+            and event.metadata
+            and event.metadata.additional_data.get("phase_name") == _STREAM_MODEL_RESPONSE_DIAGNOSTIC
+        ):
+            break
+
+    await stream.aclose()
+
+    phase_ends = [
+        event
+        for event in persisted_events
+        if event.type is EventType.END
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == _STREAM_MODEL_RESPONSE_DIAGNOSTIC
+    ]
+    assert len(phase_ends) == 1
+    assert phase_ends[0].content["success"] is False
+    assert phase_ends[0].content["error_type"] == "GeneratorExit"
+
+
+@pytest.mark.asyncio
 async def test_metadata_only_first_chunk_does_not_start_ttft_clock(monkeypatch):
     agent = Agent(name="TestAgent")
 
@@ -218,14 +264,39 @@ def _assert_provider_span_is_isolated(response_metadata: dict, *, operation: str
     assert "open_provider_stream" not in prepare_names
 
 
+def _assert_stream_processing_is_a_stream_sibling(response_metadata: dict) -> None:
+    spans = _section_spans(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
+    processing_span = next(span for span in spans if span["name"] == "stream_processing")
+    assert processing_span["parent_span_id"] is None
+    assert processing_span["success"] is True
+
+
+def _assert_provider_request_setup(response_metadata: dict, *, chat_completions: bool = False) -> None:
+    [setup_span] = [
+        span
+        for span in _section_spans(response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC)
+        if span["name"] == "provider_request_setup"
+    ]
+    assert setup_span["label"] == "Prepare provider request"
+    assert setup_span["result"] == {"effective_model": "openai/gpt-5.4", "chat_completions": chat_completions}
+    assert setup_span["success"] is True
+
+
 @pytest.mark.asyncio
-async def test_responses_api_path_records_open_provider_stream_in_its_own_section():
-    service = LiteLLMService()
+async def test_responses_api_path_records_open_provider_stream_in_its_own_section(admitted_budget_context):
+    service = LiteLLMService(enable_cost_tracking=False)
 
     async def _fake_stream():
         yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_1", output=[]))
 
-    with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+    with (
+        patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+        patch(
+            "framework.llm.litellm_service._prepare_provider_budget_attempt",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("framework.llm.litellm_service._mark_provider_budget_attempt_started", new=AsyncMock()),
+    ):
         mock_litellm.aresponses = AsyncMock(return_value=_fake_stream())
         mock_litellm.num_retries = 3
         mock_litellm.request_timeout = 60
@@ -244,11 +315,37 @@ async def test_responses_api_path_records_open_provider_stream_in_its_own_sectio
             pass
 
     _assert_provider_span_is_isolated(response_metadata, operation="responses_api")
+    _assert_provider_request_setup(response_metadata)
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_path_records_open_provider_stream_in_its_own_section():
-    service = LiteLLMService()
+async def test_chat_fallback_closes_provider_request_setup_with_chat_route():
+    service = LiteLLMService(enable_cost_tracking=False)
+    response_metadata: dict = {}
+    expected_stream = object()
+    create_chat_completion = AsyncMock(return_value=expected_stream)
+
+    with (
+        patch.object(service, "_supports_previous_response_id", return_value=False),
+        patch.object(service, "create_chat_completion", create_chat_completion),
+    ):
+        stream = await service.create_response(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+            response_metadata=response_metadata,
+            _resolved_model=SimpleNamespace(model="openai/gpt-5.4"),
+        )
+
+    assert stream is expected_stream
+    _assert_provider_request_setup(response_metadata, chat_completions=True)
+    create_chat_completion.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_chat_completions_path_records_open_provider_stream_in_its_own_section(admitted_budget_context):
+    service = LiteLLMService(enable_cost_tracking=False)
 
     async def _fake_stream():
         yield SimpleNamespace(
@@ -256,7 +353,14 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
             model="openai/gpt-5.4",
         )
 
-    with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch(
+            "framework.llm.litellm_service._prepare_provider_budget_attempt",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("framework.llm.litellm_service._mark_provider_budget_attempt_started", new=AsyncMock()),
+    ):
         import litellm as _real_litellm
 
         mock_litellm.exceptions = _real_litellm.exceptions
@@ -274,3 +378,14 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
             pass
 
     _assert_provider_span_is_isolated(response_metadata, operation="chat_completion")
+    _assert_stream_processing_is_a_stream_sibling(response_metadata)
+    spans = _section_spans(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
+    processing_span = next(span for span in spans if span["name"] == "stream_processing")
+    provider_span = next(span for span in spans if span["name"] == "provider_stream_duration")
+    assert processing_span["parent_span_id"] is None
+    assert provider_span["parent_span_id"] is None
+
+
+@pytest.fixture(autouse=True)
+def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
+    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)

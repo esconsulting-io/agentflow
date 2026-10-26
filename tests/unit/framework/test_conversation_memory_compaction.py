@@ -33,7 +33,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         self.prompts.append(messages[0]["content"])
@@ -152,7 +152,7 @@ async def test_sub_agent_history_with_one_user_turn_compacts(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=llm,
     )
 
@@ -163,6 +163,7 @@ async def test_sub_agent_history_with_one_user_turn_compacts(monkeypatch):
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_sub_one_user",
+        summarize_even_if_under_limit=True,
     )
 
     # Compaction occurred — original 102 msgs collapsed to system + summary + tail
@@ -186,7 +187,7 @@ async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=llm,
     )
 
@@ -196,6 +197,7 @@ async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_main_many_users",
+        summarize_even_if_under_limit=True,
     )
 
     assert len(pruned) < 30
@@ -212,7 +214,7 @@ def test_calculate_recent_count_extends_split_left_across_assistant_tool_pair():
     assistant+tool pair is fully in the recent slice rather than split.
     """
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=10, keep_messages=4),
+        config=MemoryConfig(keep_messages=4),
         llm_service=None,
     )
     messages = [
@@ -253,7 +255,7 @@ async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypa
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=10, keep_messages=4),
+        config=MemoryConfig(keep_messages=4),
         llm_service=llm,
     )
 
@@ -290,13 +292,13 @@ async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypa
 
 @pytest.mark.asyncio
 async def test_history_at_threshold_is_returned_as_is(monkeypatch):
-    """History exactly at max_conversation_messages must NOT compact."""
+    """History within the active model window must NOT compact."""
     _install_checkpoint_store(monkeypatch)
     captured = _capture_system_events(monkeypatch)
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=10, keep_messages=4),
+        config=MemoryConfig(keep_messages=4),
         llm_service=llm,
     )
 
@@ -321,7 +323,7 @@ async def test_history_one_message_over_threshold_compacts_to_target(monkeypatch
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=10, keep_messages=4),
+        config=MemoryConfig(keep_messages=4),
         llm_service=llm,
     )
 
@@ -331,6 +333,7 @@ async def test_history_one_message_over_threshold_compacts_to_target(monkeypatch
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_just_over",
+        summarize_even_if_under_limit=True,
     )
 
     assert len(llm.prompts) == 1
@@ -346,7 +349,7 @@ async def test_summarize_even_if_under_limit_forces_compaction(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=50, keep_messages=4),
+        config=MemoryConfig(keep_messages=4),
         llm_service=llm,
     )
 
@@ -384,7 +387,7 @@ async def test_first_system_anchored_other_system_msgs_in_chronological_position
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=6),
+        config=MemoryConfig(keep_messages=6),
         llm_service=llm,
     )
 
@@ -403,6 +406,7 @@ async def test_first_system_anchored_other_system_msgs_in_chronological_position
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_refinements",
+        summarize_even_if_under_limit=True,
     )
 
     # Primary system prompt anchored at index 0.
@@ -428,7 +432,7 @@ async def test_visibility_event_written_for_main_agent(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=llm,
     )
 
@@ -437,6 +441,7 @@ async def test_visibility_event_written_for_main_agent(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_visibility_main",
+        summarize_even_if_under_limit=True,
     )
 
     visible = _visibility_events(captured)
@@ -465,7 +470,7 @@ async def test_no_visibility_event_when_history_under_threshold(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=50, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=llm,
     )
 
@@ -495,7 +500,7 @@ async def test_visibility_event_nests_under_sub_agent_call_id(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=llm,
     )
 
@@ -507,6 +512,7 @@ async def test_visibility_event_nests_under_sub_agent_call_id(monkeypatch):
         _stamp_seqs(history),
         conversation_id="conv_sub_visibility",
         persist_checkpoint=False,
+        summarize_even_if_under_limit=True,
         parent_call_id=sub_call_id,
         root_call_id=root_call_id,
     )
@@ -730,7 +736,7 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=llm,
     )
 
@@ -739,6 +745,7 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_idempotent",
+        summarize_even_if_under_limit=True,
     )
     first_visible = list(_visibility_events(captured))
     assert len(first_visible) == 1
@@ -746,6 +753,7 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_idempotent",
+        summarize_even_if_under_limit=True,
     )
     # Second call: checkpoint is current → no new persist → no new visibility event.
     second_visible = _visibility_events(captured)
@@ -768,7 +776,7 @@ async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=6),
+        config=MemoryConfig(keep_messages=6),
         llm_service=llm,
     )
 
@@ -790,6 +798,7 @@ async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_marker",
+        summarize_even_if_under_limit=True,
     )
 
     assert len(llm.prompts) == 1
@@ -844,7 +853,7 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
     """A losing CAS writer must report it did not win so the caller suppresses
     a duplicate compaction event."""
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=_FakeLLMService(),
     )
 
@@ -857,7 +866,6 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
         return MemoryCheckpoint(
             summary_text="winner summary",
             covered_until_seq=999,
-            max_conversation_messages=20,
             keep_messages=10,
         ).model_dump()
 
@@ -876,7 +884,7 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
 @pytest.mark.asyncio
 async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=_FakeLLMService(),
     )
 
@@ -919,7 +927,6 @@ async def test_racing_compactions_emit_single_visible_event(monkeypatch):
         return MemoryCheckpoint(
             summary_text="winner",
             covered_until_seq=seq,
-            max_conversation_messages=20,
             keep_messages=10,
         ).model_dump()
 
@@ -934,7 +941,7 @@ async def test_racing_compactions_emit_single_visible_event(monkeypatch):
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_cas))
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        config=MemoryConfig(keep_messages=10),
         llm_service=_FakeLLMService(),
     )
 
@@ -945,6 +952,7 @@ async def test_racing_compactions_emit_single_visible_event(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_racing",
+        summarize_even_if_under_limit=True,
     )
     # Simulate a concurrent winner having advanced coverage to the boundary
     # before this second pass tries to persist, by forcing the CAS loser path:
@@ -953,6 +961,7 @@ async def test_racing_compactions_emit_single_visible_event(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_racing",
+        summarize_even_if_under_limit=True,
     )
 
     visible = _visibility_events(captured)

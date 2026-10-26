@@ -7,10 +7,19 @@ provenance out of the model's reconstructed conversation context.
 
 from __future__ import annotations
 
+from typing import Literal
+
+from framework.llm.model_registry import _REASONING_BUDGET_LABEL_PREFIX
 from framework.services.system_events import SystemEventKind, write_system_event
 
+# Keyed by ``reasoning_config_label``: every reasoning intent a chat turn can
+# apply, not just the effort selector. Budget-mode labels carry their token
+# count and are rendered below instead of listed here.
 _REASONING_EFFORT_DISPLAY_NAMES = {
+    "default": "Provider Default",
     "none": "None",
+    "enabled": "Enabled",
+    "minimal": "Minimal",
     "low": "Low",
     "medium": "Medium",
     "high": "High",
@@ -19,7 +28,14 @@ _REASONING_EFFORT_DISPLAY_NAMES = {
 }
 
 
+def chat_configuration_event_part_id(message_id: str, kind: Literal["model", "root_agent"]) -> str:
+    """Identify the durable selector notice belonging to one exact user message."""
+    return f"ctx_chat_configuration_{message_id}_{kind}"
+
+
 def _reasoning_effort_display_name(value: str) -> str:
+    if value.startswith(_REASONING_BUDGET_LABEL_PREFIX):
+        return f"{int(value.removeprefix(_REASONING_BUDGET_LABEL_PREFIX)):,} Thinking Tokens"
     return _REASONING_EFFORT_DISPLAY_NAMES[value]
 
 
@@ -66,7 +82,7 @@ async def write_model_chat_configuration_change_event(
 
     await write_system_event(
         conversation_id=conversation_id,
-        part_id=f"ctx_chat_configuration_{message_id}_model",
+        part_id=chat_configuration_event_part_id(message_id, "model"),
         kind=SystemEventKind.CHAT_CONFIGURATION_CHANGED,
         trigger_display=trigger_display,
         body=trigger_display,
@@ -93,7 +109,7 @@ async def write_root_agent_chat_configuration_change_event(
     icon_color: str | None = None,
 ) -> None:
     """Persist one exact root-agent transition as a timeline-only event."""
-    trigger_display = f"Root agent changed from {from_agent_display} to {to_agent_display}."
+    trigger_display = f"Switched from {from_agent_display} to {to_agent_display}"
     metadata = {
         "chat_change_kind": "root_agent",
         "chat_change_from_id": from_agent_id,
@@ -108,7 +124,7 @@ async def write_root_agent_chat_configuration_change_event(
 
     await write_system_event(
         conversation_id=conversation_id,
-        part_id=f"ctx_chat_configuration_{message_id}_root_agent",
+        part_id=chat_configuration_event_part_id(message_id, "root_agent"),
         kind=SystemEventKind.CHAT_CONFIGURATION_CHANGED,
         trigger_display=trigger_display,
         body=trigger_display,

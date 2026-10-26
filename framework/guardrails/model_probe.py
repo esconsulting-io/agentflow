@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timezone
 import time
 from typing import Any
 
 import litellm
 
+from framework.budget.providers import tenant_budget_context
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
     GUARDRAIL_POLICY_NATIVE_MODELS,
@@ -17,10 +20,25 @@ from framework.guardrails.parsing import (
     build_policy_native_messages,
     extract_json_object,
 )
+from framework.llm._prompt_cache import resolve_anthropic_cache_ttls
 from framework.llm.http_client import install_shared_http_client
+from framework.llm.litellm_service import (
+    _provider_request_rate_dimensions,
+    _release_budget_reservation_bundle,
+    arm_provider_dispatch_accounting,
+    attach_provider_request_correlation,
+    capture_provider_charge_plan,
+    check_and_reserve_tenant_capacity,
+    provider_credential_reference,
+    record_provider_attempt_failure,
+    record_raw_chat_completion_usage,
+)
+from framework.llm.model_registry import supports_json_schema_response_format
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 
@@ -34,8 +52,8 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
     definition = next((item for item in load_guardrail_definitions() if item.slug == guardrail_id), None)
     if definition is None or definition.evaluator_type != "llm":
         raise ValueError("guardrail_id is invalid")
-    if model not in definition.allowed_models:
-        raise ValueError(f"model is not allowed for guardrail {guardrail_id!r}")
+    if not supports_json_schema_response_format(model):
+        raise ValueError(f"Guardrail model {model!r} must support strict JSON-schema responses")
     tenant_service = get_tenant_llm_service()
     try:
         credentials = await tenant_service.resolve_litellm_credentials(tenant, model)
@@ -48,40 +66,125 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
 
     install_shared_http_client(litellm)
     started = time.perf_counter()
+    usage_context = LLMUsageContext(
+        agent_name=SYSTEM_USAGE_AGENT_NAME,
+        budget_context=tenant_budget_context(tenant),
+    )
 
+    response_format = build_guardrail_verdict_response_format((guardrail_id,))
     try:
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             messages = build_policy_native_messages(policy=policy, user_text=_PROBE_USER_TEXT)
-            response_format = build_guardrail_verdict_response_format((guardrail_id,))
+            temperature = GUARDRAIL_POLICY_NATIVE_TEMPERATURE
+            max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
+        else:
+            messages = [
+                {"role": "system", "content": policy},
+                {"role": "user", "content": _PROBE_USER_TEXT},
+            ]
+            temperature = 0.0
+            max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
+
+        provider_kwargs = dict(params)
+        if response_format is not None:
+            provider_kwargs["response_format"] = response_format
+        charge_plan = await capture_provider_charge_plan(
+            model=model,
+            operation="chat_completion",
+            credentials=credentials,
+            effective_at=datetime.now(timezone.utc),
+            request_dimensions=_provider_request_rate_dimensions(
+                model=model,
+                params=provider_kwargs,
+                service_tier=None,
+            ),
+            requested_cache_write_ttl=resolve_anthropic_cache_ttls(model).most_expensive,
+            tenant_id=tenant,
+        )
+        budget_reservations = await check_and_reserve_tenant_capacity(
+            tenant,
+            context=usage_context,
+        )
+        usage_event_key = f"guardrail_probe_{guardrail_id}_{time.time_ns()}"
+        provider_request_id = attach_provider_request_correlation(provider_kwargs, model)
+        provider_dispatch_attempt = None
+        provider_started = False
+        try:
+            provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                context=usage_context,
+                tenant_id=tenant,
+                model=model,
+                usage_event_key=usage_event_key,
+                budget_reservations=budget_reservations,
+                operation="chat_completion",
+                provider_request_id=provider_request_id,
+                charge_plan=charge_plan,
+                request_params={
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    **provider_kwargs,
+                },
+            )
+            provider_started = True
             response: Any = await litellm.acompletion(
                 model=model,
                 messages=messages,
-                temperature=GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
-                max_tokens=GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
+                temperature=temperature,
+                max_tokens=max_tokens,
                 timeout=15,
                 drop_params=True,
-                response_format=response_format,
-                **params,
+                num_retries=0,
+                **provider_kwargs,
             )
-            content = response.choices[0].message.content if getattr(response, "choices", None) else None
-            payload = extract_json_object(content)
-            if not isinstance(payload, dict) or payload.get("state") not in (0, -1, 1):
-                raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict")
-        else:
-            response: Any = await litellm.acompletion(
+        except (asyncio.CancelledError, Exception) as exc:
+            accounting = record_provider_attempt_failure(
+                tenant_id=tenant,
+                context=usage_context,
                 model=model,
-                messages=[
-                    {"role": "system", "content": policy},
-                    {"role": "user", "content": _PROBE_USER_TEXT},
-                ],
-                temperature=0.0,
-                max_tokens=32,
-                timeout=15,
-                drop_params=True,
-                **params,
+                operation="guardrail_probe",
+                usage_event_key=usage_event_key,
+                budget_reservations=budget_reservations,
+                provider_dispatch_attempt=provider_dispatch_attempt,
+                provider_started=provider_started,
+                provider_request_id=provider_request_id,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                error_type=type(exc).__name__,
             )
-            if not getattr(response, "choices", None):
-                raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
+            if isinstance(exc, asyncio.CancelledError):
+                await await_cancellation_safe(accounting)
+            else:
+                await accounting
+            raise
+        else:
+            await await_cancellation_safe(
+                record_raw_chat_completion_usage(
+                    tenant_id=tenant,
+                    context=usage_context,
+                    model=model,
+                    response=response,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    usage_event_key=usage_event_key,
+                    budget_reservations=budget_reservations,
+                    provider_dispatch_attempt=provider_dispatch_attempt,
+                    credential_version_reference=provider_credential_reference(provider_kwargs),
+                    charge_plan=charge_plan,
+                )
+            )
+        finally:
+            await _release_budget_reservation_bundle(
+                budget_reservations,
+                model=model,
+                operation="guardrail_probe",
+                raise_on_exhaustion=False,
+            )
+        if not getattr(response, "choices", None):
+            raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
+        content = response.choices[0].message.content
+        payload = extract_json_object(content)
+        if not isinstance(payload, dict) or payload.get("state") not in (0, -1, 1):
+            raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict")
     except litellm.exceptions.AuthenticationError:
         # LiteLLM may legitimately source platform credentials from standard
         # provider environment variables when ``params`` has no explicit key.

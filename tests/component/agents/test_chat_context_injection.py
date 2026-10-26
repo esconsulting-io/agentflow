@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
@@ -32,7 +33,13 @@ class _DeterministicTestEmbedder:
     provider key, so this embedder supplies stable vectors in-process.
     """
 
+    model = DEFAULT_EMBEDDING_MODEL
+    effective_model = DEFAULT_EMBEDDING_MODEL
+    dimensions = DEFAULT_EMBEDDING_DIMENSION
     dimension = DEFAULT_EMBEDDING_DIMENSION
+
+    async def prepare_model(self, _tenant_id: str | None) -> str:
+        return self.effective_model
 
     async def initialize(self) -> None:
         return None
@@ -78,6 +85,11 @@ def _stub_rehydrated_kb_embeddings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(LiteLLMEmbedder, "embed_query", _embed_query)
     monkeypatch.setattr(LiteLLMEmbedder, "get_embedding_dimension", lambda _self: embedder.dimension)
 
+    async def _prepare_model(_self, _tenant_id: str | None) -> str:
+        return DEFAULT_EMBEDDING_MODEL
+
+    monkeypatch.setattr(LiteLLMEmbedder, "prepare_model", _prepare_model)
+
 
 @contextlib.asynccontextmanager
 async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
@@ -121,7 +133,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""
 
-    async def _fake_init_auth(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_auth(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=canonical_test_user_id("test-user"))
         return user_settings_fixture(), fake_agent
 
@@ -218,36 +230,36 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
 
 
 def _stub_attachment_authz_seam(monkeypatch):
-    """Stub the DB-backed attachment-authorization seam.
+    """Stub batch persistence while retaining uploader authorization and context construction.
 
-    ``gather_authorized_attachment_contents`` now runs every attachment id
-    through ``get_authorized_attachment_metadata`` → ``get_attachment_metadata``
-    → ``get_database()`` *before* the content read. The content read itself is
-    stubbed per-test (``framework.execution.attachments.get_attachment_content``),
-    but the metadata/authorization fetch is a separate seam that otherwise hits
-    a live Postgres.
-
-    Patching only ``get_attachment_metadata`` keeps the real authorization chain
-    (``gather_attachment_contents`` → ``_authorize_attachment`` →
-    ``require_attachment_access``) and the real context-injection logic
-    (``build_llm_input_with_context_tags`` / ``build_user_content``) exercised:
-    the returned row carries ``uploaded_by_user_id`` matching the test user and
-    no ``conversation_id``, so authorization resolves through the uploader-match
-    branch without a DB round-trip or tenant-admin lookup.
+    Real PostgreSQL grant, partition, snapshot and query-count behavior is owned by
+    test_attachment_catalog_reads; these component cases protect the resulting LLM input.
     """
+    from types import SimpleNamespace
+
     from app.endpoints import attachment_access as authz_mod
 
-    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
-        file_type = ".png" if str(file_id).lower().startswith("img") else ".pdf"
+    @contextlib.asynccontextmanager
+    async def metadata_session():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    async def database():
+        return SimpleNamespace(async_session_factory=metadata_session)
+
+    async def metadata_batch(file_ids, *, session):
         return {
-            "file_id": file_id,
-            "file_type": file_type,
-            "uploaded_by_user_id": TEST_USER.user_id,
-            "conversation_id": None,
-            "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
+            file_id: {
+                "file_id": file_id,
+                "file_type": ".png" if file_id.startswith("55555555") else ".pdf",
+                "uploaded_by_user_id": TEST_USER.user_id,
+                "conversation_id": None,
+                "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
+            }
+            for file_id in file_ids
         }
 
-    monkeypatch.setattr(authz_mod, "get_attachment_metadata", _fake_get_attachment_metadata)
+    monkeypatch.setattr(authz_mod, "get_database", database)
+    monkeypatch.setattr(authz_mod, "get_attachment_metadata_by_ids", metadata_batch)
 
 
 # Utilities
@@ -268,9 +280,9 @@ class FakeAgent:
                 self.max_turns = overrides["max_turns"]
                 self.enable_reflection = False
                 self.max_reflection_attempts = 0
-                self.max_conversation_messages = 50
                 self.keep_messages = 30
                 self.memory_policy = MemoryPolicy()
+                self.retrieval_mode = "both"
 
         self.config = Cfg(self._config_overrides)
         self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()
@@ -279,6 +291,9 @@ class FakeAgent:
 
     def list_tools(self):
         return []
+
+    def resolve_selected_tool_names(self, selected_tools, *, request_context=None):
+        return {"retrieval"} if selected_tools is None else set(selected_tools)
 
     async def run(
         self,
@@ -303,6 +318,47 @@ class FakeAgent:
             if False:
                 yield None
         return
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,search_count", [("both", 1), ("automatic", 1), ("tool_calls", 0)])
+async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, search_count):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = FakeAgent()
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    search = AsyncMock(return_value={"results": [], "total_results": 0})
+    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search)
+    persist = AsyncMock(return_value=(0, None))
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist)
+    monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
+    request = exec_mod.BaseAgentRequest(
+        message="Find the cancellation terms",
+        message_id="kb-mode-test",
+        stream=False,
+        knowledge_bases=["33333333-3333-4333-8333-333333333333"],
+        retrieval_mode=mode,
+    )
+    await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER)
+    assert search.await_count == search_count
+    assert request.knowledge_bases == ["33333333-3333-4333-8333-333333333333"]
+    # The timeline response is the source for retry after reloading the page.
+    from datetime import datetime, timezone
+
+    from framework.database.base import ConversationPartData
+    from framework.services.timeline_service import TimelineBuilder
+
+    part = ConversationPartData(
+        id="kb-mode-test",
+        conversation_id="conversation",
+        part_type="user",
+        seq=1,
+        content=request.message,
+        started_at=datetime(2026, 10, 23, tzinfo=timezone.utc),
+        extra_metadata=persist.await_args.kwargs["extra_metadata"],
+    )
+    assert TimelineBuilder([part], []).build()[0]["metadata"]["retrieval_mode"] == mode
 
 
 @pytest.mark.asyncio
@@ -364,7 +420,7 @@ async def test_text_only_attachments_injected(monkeypatch):
         conversation_id="conv1",
         message_id="m1",
         stream=False,
-        attachment_ids=["file123"],
+        attachment_ids=["11111111-1111-4111-8111-111111111111"],
     )
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
@@ -430,7 +486,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
         conversation_id="conv-docx",
         message_id="m-docx",
         stream=False,
-        attachment_ids=["file-docx-1"],
+        attachment_ids=["22222222-2222-4222-8222-222222222222"],
     )
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
@@ -490,7 +546,7 @@ async def test_processing_placeholder_injection(monkeypatch):
         conversation_id="conv-big",
         message_id="m-big",
         stream=False,
-        attachment_ids=["file-big"],
+        attachment_ids=["33333333-3333-4333-8333-333333333333"],
     )
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
@@ -668,7 +724,7 @@ This ensures combined context formatting includes a knowledge_base_context block
                 conversation_id="conv3",
                 message_id="m3",
                 stream=False,
-                attachment_ids=["fileA"],
+                attachment_ids=["44444444-4444-4444-8444-444444444444"],
                 knowledge_bases=[kb.id],
             )
             resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
@@ -744,13 +800,13 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
         conversation_id="conv4",
         message_id="m4",
         stream=False,
-        attachment_ids=["img1"],
+        attachment_ids=["55555555-5555-4555-8555-555555555555"],
         image_detail="high",
     )
     await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
     assert len(content_fetch_calls) == 1
-    assert content_fetch_calls[0][0] == "img1"
+    assert content_fetch_calls[0][0] == "55555555-5555-4555-8555-555555555555"
     assert content_fetch_calls[0][1]["tenant"] == "syncly"
     assert content_fetch_calls[0][1]["include_vision_image"] is True
     metadata = content_fetch_calls[0][1]["metadata"]
@@ -855,7 +911,7 @@ results.
                 conversation_id="conv-ctx",
                 message_id="m-ctx",
                 stream=False,
-                attachment_ids=["file-ctx"],
+                attachment_ids=["66666666-6666-4666-8666-666666666666"],
                 knowledge_bases=[kb.id],
             )
 

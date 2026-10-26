@@ -71,7 +71,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
-- `/internal/evals/*`, `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
+- `/internal/evals/*` (`/agents`, `/models`, `/{id}/chat`, `/{id}/goal-turn`, `/runs/{run_id}`), `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
 - `/api/vapi/webhook`, `/api/calls/*` — Vapi calls URLs we registered upstream; versioning would desync
 
 **Infra (root, unversioned — ALB/k8s hit these):**
@@ -130,7 +130,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - `AGENTFLOW_STRUCTURED_ERRORS` enables stable API error fields (`code`, `message`, `request_id`, optional
   `details` / `retry_after_seconds`) while retaining FastAPI's historical `detail`; outside dev/test/local-style
   environments this is enabled by default.
-- `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 16 MiB, `0` disables);
+- `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 104 MiB, `0` disables);
   invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
 - `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
   even on early middleware/handler failures.
@@ -237,7 +237,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `target_conversation_messages` to `keep_messages` in migration `0062`. The legacy alias was
   removed entirely.
 - `config.HISTORY_RECENT_TAIL_PCT` (default `0.40`) caps the recent-tail token budget as a fraction
-  of the active model's context window; models without a registered window skip the ceiling.
+  of the active model's context window; models without a registered window emit a warning and use
+  a conservative 16,000-token window so an unknown model cannot create an unbounded request.
 - Proactive compaction fires at `HISTORY_COMPACTION_THRESHOLD_PCT` (~90% of context usage) and
   emits a `system_event` conversation part with `trigger_reason` of `context_usage_threshold`,
   `reactive_context_exceeded`, or `manual_compress`. Sub-agent compaction events are scoped under

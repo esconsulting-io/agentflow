@@ -43,6 +43,7 @@ from framework.guardrails.parsing import (
     extract_json_object,
 )
 from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -53,8 +54,9 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     TenantModelPolicyError,
+    get_available_guardrail_model_ids,
     get_tenant_llm_service,
-    resolve_tenant_model,
+    resolve_guardrail_model_from_policy,
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
@@ -165,9 +167,15 @@ async def prepare_prompt_guardrails(
     target_assistant_seq: int,
     model_policy_overlay: RuntimeModelPolicyOverlay | None = None,
     variant_targets: tuple[tuple[str, int], ...] = (),
+    eval_guardrails_enabled: bool | None = None,
 ) -> GuardrailExecutionPlan:
     """Resolve one run plan, then launch only its background prompt checks."""
-    from framework.guardrails.execution import resolve_guardrail_execution_plan
+    from framework.evals.context import eval_guardrails_enabled as active_eval_guardrails_enabled
+    from framework.guardrails.execution import GuardrailExecutionPlan, resolve_guardrail_execution_plan
+
+    enabled = eval_guardrails_enabled if eval_guardrails_enabled is not None else active_eval_guardrails_enabled()
+    if enabled is False:
+        return GuardrailExecutionPlan()
 
     job = PromptGuardrailJob(
         tenant=tenant,
@@ -183,12 +191,26 @@ async def prepare_prompt_guardrails(
         model_policy_overlay=model_policy_overlay,
         variant_targets=variant_targets,
     )
-    is_first_message = await _is_first_target_message(job)
-    if is_first_message is None:
+    # Two independent reads: the assignment list for this agent, and the COUNT
+    # that decides whether once-per-conversation guardrails apply. The plan
+    # resolve no longer takes the COUNT's answer as an argument — cadence is
+    # applied afterwards by ``for_turn`` — so the two are genuinely independent
+    # and running them together saves a serial DB round trip on the TTFT path
+    # whenever the assignment read misses its cache.
+    first_message_outcome, plan_outcome = await asyncio.gather(
+        _is_first_target_message(job),
+        resolve_guardrail_execution_plan(agent_id),
+        return_exceptions=True,
+    )
+    if isinstance(first_message_outcome, BaseException):
+        raise first_message_outcome
+    if isinstance(plan_outcome, BaseException):
+        raise plan_outcome
+    if first_message_outcome is None:
         raise RuntimeError(
             f"Prompt guardrail target {message_id!r} is not the persisted user message at seq {target_user_seq}"
         )
-    plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=is_first_message)
+    plan = plan_outcome.for_turn(is_first_message=first_message_outcome)
     _schedule_prompt_guardrails(
         job,
         execution_plan=plan,
@@ -350,59 +372,22 @@ async def _resolve_guardrail_models(
     tenant: str,
     model_policy: TenantModelPolicy | None = None,
 ) -> dict[str, GuardrailRuntimeSettings]:
-    """Resolve configured guardrail models against the tenant's enabled model policy."""
-    effective_models: dict[str, str] = {}
+    """Resolve configured guardrail models against one tenant policy snapshot."""
+    policy = model_policy or await get_tenant_llm_service().get_model_policy(tenant)
+    available_models = get_available_guardrail_model_ids(policy)
     resolved_settings: dict[str, GuardrailRuntimeSettings] = {}
 
     for guardrail_id, settings in guardrail_settings.items():
         configured_model = settings["model"]
-        effective_model = effective_models.get(configured_model)
-        if effective_model is None:
-            if configured_model in GUARDRAIL_POLICY_NATIVE_MODELS:
-                # Keep the specialized prompt protocol when its exact model is enabled. A remapped model must use
-                # the generic strict-schema evaluator selected later from the effective model.
-                try:
-                    resolved = await resolve_tenant_model(
-                        tenant,
-                        configured_model,
-                        allow_fallback=False,
-                        effective_policy=model_policy,
-                    )
-                except TenantModelPolicyError:
-                    resolved = await resolve_tenant_model(
-                        tenant,
-                        configured_model,
-                        allow_fallback=True,
-                        require_json_schema=True,
-                        effective_policy=model_policy,
-                    )
-            else:
-                resolved = await resolve_tenant_model(
-                    tenant,
-                    configured_model,
-                    allow_fallback=True,
-                    require_json_schema=True,
-                    effective_policy=model_policy,
-                )
-            effective_model = resolved.model
-            effective_models[configured_model] = effective_model
-            if resolved.was_remapped:
-                safe_increment("prompt_guardrails.model_fallback")
-                logger.info(
-                    f"Prompt guardrail model remapped for tenant={tenant} configured={configured_model} "
-                    f"effective={effective_model}",
-                    event="prompt_guardrails.model_fallback",
-                    data={
-                        "tenant": tenant,
-                        "configured_model": configured_model,
-                        "effective_model": effective_model,
-                    },
-                )
+        if configured_model not in available_models:
+            raise TenantModelPolicyError(
+                f"Guardrail model '{configured_model}' is not available for tenant '{tenant}'."
+            )
 
         resolved_settings[guardrail_id] = GuardrailRuntimeSettings(
             policy=settings["policy"],
             replacement_message=settings["replacement_message"],
-            model=effective_model,
+            model=configured_model,
         )
 
     return resolved_settings
@@ -527,14 +512,12 @@ async def _evaluate_policy_native_runtime_fallback(
     )
     try:
         if fallback_model is None:
-            resolved = await resolve_tenant_model(
-                tenant,
+            policy = model_policy or await get_tenant_llm_service().get_model_policy(tenant)
+            fallback_model = resolve_guardrail_model_from_policy(
+                policy,
                 DEFAULT_GUARDRAIL_LLM_MODEL,
-                allow_fallback=True,
-                require_json_schema=True,
-                effective_policy=model_policy,
+                tenant_id=tenant,
             )
-            fallback_model = resolved.model
             if fallback_model in GUARDRAIL_POLICY_NATIVE_MODELS:
                 raise TenantModelPolicyError("No non-policy-native strict-schema fallback model is available")
 
@@ -794,6 +777,10 @@ async def _call_guardrail_model(
         "model": model,
         "temperature": temperature,
         "stream": False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        "reasoning": background_reasoning_for_model(model),
         "max_tokens": max_tokens,
         "tenant_id": tenant,
         "allow_model_policy_fallback": False,

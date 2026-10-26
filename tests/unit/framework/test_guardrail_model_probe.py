@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -12,9 +13,43 @@ from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
 )
 from framework.guardrails.parsing import build_policy_native_messages
+from framework.llm.litellm_service import ProviderChargePlan
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _budgeted_probe_boundary(monkeypatch: pytest.MonkeyPatch):
+    attempt = SimpleNamespace()
+    reservations = SimpleNamespace()
+    charge_plan = ProviderChargePlan(
+        installation_id="installation-test",
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        provider="openai",
+        operation="chat_completion",
+        effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+        request_dimensions={},
+    )
+    calls = {
+        "capacity": AsyncMock(return_value=reservations),
+        "arm": AsyncMock(return_value=attempt),
+        "release": AsyncMock(),
+        "capture": AsyncMock(return_value=charge_plan),
+        "success": AsyncMock(return_value=True),
+        "failure": AsyncMock(return_value=True),
+        "attempt": attempt,
+        "reservations": reservations,
+        "charge_plan": charge_plan,
+    }
+    monkeypatch.setattr(model_probe, "check_and_reserve_tenant_capacity", calls["capacity"])
+    monkeypatch.setattr(model_probe, "arm_provider_dispatch_accounting", calls["arm"])
+    monkeypatch.setattr(model_probe, "_release_budget_reservation_bundle", calls["release"])
+    monkeypatch.setattr(model_probe, "capture_provider_charge_plan", calls["capture"])
+    monkeypatch.setattr(model_probe, "record_raw_chat_completion_usage", calls["success"])
+    monkeypatch.setattr(model_probe, "record_provider_attempt_failure", calls["failure"])
+    return calls
 
 
 class _TenantService:
@@ -30,7 +65,7 @@ class _TenantService:
         return ResolvedLiteLLMCredentials(self.params)
 
 
-def _response(content: str = "ok") -> SimpleNamespace:
+def _response(content: str = '{"state":0,"label":"","evidence":"","triggered_guardrail_ids":[]}') -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
@@ -46,11 +81,14 @@ def test_build_policy_native_messages_passes_raw_user_content() -> None:
 @pytest.mark.asyncio
 async def test_platform_openai_probe_allows_environment_credentials_without_explicit_key(
     monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
 ) -> None:
     call: dict[str, Any] = {}
     tenant_service = _TenantService()
 
     async def fake_acompletion(**kwargs: Any) -> SimpleNamespace:
+        _budgeted_probe_boundary["capture"].assert_awaited_once()
+        _budgeted_probe_boundary["arm"].assert_awaited_once()
         call.update(kwargs)
         return _response()
 
@@ -68,10 +106,28 @@ async def test_platform_openai_probe_allows_environment_credentials_without_expl
 
     assert tenant_service.calls == [("syncly", "openai/gpt-5.4-mini")]
     assert "api_key" not in call
+    assert call["num_retries"] == 0
+    assert call["response_format"]["type"] == "json_schema"
+    _budgeted_probe_boundary["capacity"].assert_awaited_once()
+    _budgeted_probe_boundary["arm"].assert_awaited_once()
+    assert (
+        _budgeted_probe_boundary["success"].await_args.kwargs["provider_dispatch_attempt"]
+        is _budgeted_probe_boundary["attempt"]
+    )
+    assert (
+        _budgeted_probe_boundary["success"].await_args.kwargs["charge_plan"] is _budgeted_probe_boundary["charge_plan"]
+    )
+    capture_order = _budgeted_probe_boundary["capture"].await_args
+    assert capture_order.kwargs["model"] == "openai/gpt-5.4-mini"
+    assert capture_order.kwargs["operation"] == "chat_completion"
+    assert capture_order.kwargs["tenant_id"] == "syncly"
 
 
 @pytest.mark.asyncio
-async def test_probe_passes_managed_secret_without_logging_it(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_probe_passes_managed_secret_without_logging_it(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+) -> None:
     managed_secret = "managed-platform-credential"
     call: dict[str, Any] = {}
     logger_debug = Mock()
@@ -94,6 +150,9 @@ async def test_probe_passes_managed_secret_without_logging_it(monkeypatch: pytes
 
     assert call["api_key"] == managed_secret
     assert managed_secret not in repr(logger_debug.call_args)
+    credential_reference = _budgeted_probe_boundary["success"].await_args.kwargs["credential_version_reference"]
+    assert credential_reference.startswith("sha256:")
+    assert managed_secret not in credential_reference
 
 
 @pytest.mark.asyncio
@@ -136,7 +195,10 @@ async def test_openrouter_probe_uses_canonical_litellm_params(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_bedrock_probe_uses_canonical_litellm_params(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_bedrock_probe_uses_canonical_litellm_params(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+) -> None:
     bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
     call: dict[str, Any] = {}
     params = {
@@ -152,17 +214,6 @@ async def test_bedrock_probe_uses_canonical_litellm_params(monkeypatch: pytest.M
     monkeypatch.setattr(model_probe, "get_tenant_llm_service", lambda: _TenantService(params))
     monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
     monkeypatch.setattr(model_probe.litellm, "acompletion", fake_acompletion)
-    monkeypatch.setattr(
-        "framework.guardrails.definitions.load_guardrail_definitions",
-        lambda: [
-            SimpleNamespace(
-                slug="pii_detection",
-                evaluator_type="llm",
-                allowed_models=(bedrock_model,),
-            )
-        ],
-    )
-
     await model_probe.probe_guardrail_model(
         guardrail_id="pii_detection",
         model=bedrock_model,
@@ -173,6 +224,57 @@ async def test_bedrock_probe_uses_canonical_litellm_params(monkeypatch: pytest.M
     assert call["aws_region_name"] == "us-west-2"
     assert call["aws_access_key_id"] == "AKIATEST"
     assert call["aws_secret_access_key"] == "secret-test"
+    assert _budgeted_probe_boundary["capture"].await_args.kwargs["request_dimensions"] == {
+        "routing_type": "in_region",
+        "service_tier": "default",
+        "source_region": "us-west-2",
+    }
+    assert _budgeted_probe_boundary["capture"].await_args.kwargs["requested_cache_write_ttl"] == "5m"
+
+
+@pytest.mark.asyncio
+async def test_extension_priced_probe_passes_captured_prices_to_current_admission(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+) -> None:
+    charge_plan = ProviderChargePlan(
+        installation_id="installation-test",
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        provider="bedrock",
+        operation="chat_completion",
+        effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+        request_dimensions={},
+        pricing_authority="extension_model_spec",
+        requires_price_snapshot=True,
+    )
+    _budgeted_probe_boundary["capture"].return_value = charge_plan
+    monkeypatch.setattr(
+        model_probe,
+        "get_tenant_llm_service",
+        lambda: _TenantService(
+            {
+                "aws_region_name": "us-west-2",
+                "aws_access_key_id": "AKIATEST",
+                "aws_secret_access_key": "secret-test",
+            }
+        ),
+    )
+    monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
+    monkeypatch.setattr(model_probe.litellm, "acompletion", AsyncMock(return_value=_response()))
+
+    await model_probe.probe_guardrail_model(
+        guardrail_id="pii_detection",
+        model="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        tenant="syncly",
+        policy="Policy text.",
+    )
+
+    capture_kwargs = _budgeted_probe_boundary["capture"].await_args.kwargs
+    assert capture_kwargs["tenant_id"] == "syncly"
+    assert capture_kwargs["requested_cache_write_ttl"] == "5m"
+    assert "reservation_amount" not in _budgeted_probe_boundary["capacity"].await_args.kwargs
+    assert _budgeted_probe_boundary["arm"].await_args.kwargs["charge_plan"] is charge_plan
 
 
 @pytest.mark.asyncio
@@ -198,6 +300,30 @@ async def test_byo_missing_key_fails_closed_before_probe(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_probe_fails_before_dispatch_when_exact_charge_plan_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+) -> None:
+    completion = AsyncMock()
+    _budgeted_probe_boundary["capture"].side_effect = RuntimeError("authoritative rate card unavailable")
+    monkeypatch.setattr(model_probe, "get_tenant_llm_service", lambda: _TenantService({"api_key": "secret"}))
+    monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
+    monkeypatch.setattr(model_probe.litellm, "acompletion", completion)
+
+    with pytest.raises(RuntimeError, match="authoritative rate card unavailable"):
+        await model_probe.probe_guardrail_model(
+            guardrail_id="pii_detection",
+            model="openai/gpt-5.4-mini",
+            tenant="syncly",
+            policy="Policy text.",
+        )
+
+    completion.assert_not_awaited()
+    _budgeted_probe_boundary["capacity"].assert_not_awaited()
+    _budgeted_probe_boundary["arm"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_policy_native_probe_rejects_invalid_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(model_probe, "get_tenant_llm_service", lambda: _TenantService({"api_key": "sk-or-test"}))
     monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
@@ -213,7 +339,10 @@ async def test_policy_native_probe_rejects_invalid_verdict(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
-async def test_authentication_error_is_clear_and_redacts_provider_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_authentication_error_is_clear_and_redacts_provider_detail(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+) -> None:
     leaked_secret = "provider-credential-in-error"
     auth_error = model_probe.litellm.exceptions.AuthenticationError(
         message=f"Invalid API key: {leaked_secret}",
@@ -233,3 +362,7 @@ async def test_authentication_error_is_clear_and_redacts_provider_detail(monkeyp
         )
 
     assert leaked_secret not in str(exc_info.value)
+    assert (
+        _budgeted_probe_boundary["failure"].await_args.kwargs["provider_dispatch_attempt"]
+        is _budgeted_probe_boundary["attempt"]
+    )

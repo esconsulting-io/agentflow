@@ -38,6 +38,19 @@ HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
 HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
 
 
+# Per-tenant SQLAlchemy pool defaults, shared by the engine builder
+# (framework/database/connection.py), the ``DatabaseConfig`` field defaults
+# below, and the admission-limit validation
+# (framework/database/tenant_registry.py) so the invariant check and the pool
+# it guards can never disagree about the defaults. Base pool slots are held
+# while idle; overflow slots are opened for bursts and closed on return, so
+# burst capacity lives in overflow. The admission limit must stay at or below
+# pool + overflow — validated when the managed tenant registry is constructed
+# with the registry enabled.
+DB_POOL_SIZE_DEFAULT = 5
+DB_MAX_OVERFLOW_DEFAULT = 10
+
+
 def parse_env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -48,6 +61,25 @@ def parse_env_bool(name: str, default: bool) -> bool:
     if value in {"0", "false", "f", "no", "n", "off"}:
         return False
     raise ValueError(f"{name} must be a boolean value")
+
+
+def parse_env_int(name: str, default: int, *, minimum: int) -> int:
+    """Read an integer env var, holding it to ``minimum``.
+
+    An unparseable or out-of-bounds value raises rather than falling back to the
+    default: a typo in a pool/concurrency knob must not silently ship the
+    shipped-default sizing under an operator who believes they retuned it.
+    """
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be greater than or equal to {minimum}")
+    return value
 
 
 def db_pgbouncer_mode_enabled() -> bool:
@@ -299,8 +331,8 @@ class DatabaseConfig(BaseModel):
 
     database_type: str  # Currently "postgresql"; other values are rejected by connection.create_database_instance.
     connection_string: str
-    pool_size: int = 5
-    max_overflow: int = 0
+    pool_size: int = DB_POOL_SIZE_DEFAULT
+    max_overflow: int = DB_MAX_OVERFLOW_DEFAULT
     pool_timeout: int = 30
     pool_recycle: int = 3600
     pool_pre_ping: bool = True
@@ -320,6 +352,7 @@ class ConversationData(BaseModel):
     origin_type: ConversationOriginType | None = None
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
+    scope_partition_key: str | None = None
     last_read_at: datetime | None = None
     # Bumped only by user-visible parts (see ``is_user_visible_part``). The
     # SPA's unread-dot compares ``last_read_at`` against this — not
@@ -334,6 +367,8 @@ class ConversationData(BaseModel):
     structural_version: int = 0
     has_active_generation: bool = False
     message_count: int | None = None
+    has_positive_feedback: bool = False
+    has_negative_feedback: bool = False
     attention_status: ConversationAttentionStatus | None = None
     access_level: ConversationGrantAccessLevel | None = None
     access_grants: list["ConversationGrantData"] = Field(default_factory=list)
@@ -737,6 +772,7 @@ class PromptBlockData(BaseModel):
     ttl: int | None = None
     agents: list[str] = Field(default_factory=list)
     owner_agent_id: str | None = None
+    owner_scope: dict[str, str] | None = None
     body: str | None = None
     previous: dict[str, Any] | None = None
     enabled: bool = True
@@ -783,7 +819,9 @@ class MemoryData(BaseModel):
     kind: Literal["core", "archival"]
     content: str
     source_conversation_id: str | None = None
+    scope_partition_key: str | None = None
     valid_until: datetime | None = None
+    content_embedding_model: str | None = None
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
@@ -819,10 +857,11 @@ class MemoryMutationData(BaseModel):
     source_conversation_id: str | None = None
     valid_until: datetime | None = None
     set_valid_until: bool = False
-    # Final-state archival embedding (None for core rows, which are never
-    # searched, and for deletes). Populated by the memory service before the
-    # write so the row and its vector land in one transaction.
+    # Final-state archival embedding and its exact model (both None for core
+    # rows, which are never searched, and for deletes). Populated by the memory
+    # service before the write so provenance and vector land in one transaction.
     content_embedding: list[float] | None = None
+    content_embedding_model: str | None = None
     # True when this ``update`` is a write-time dedup redirect of an archival
     # ``add`` onto a near-duplicate row. If that target was soft-deleted before
     # the target lock, the batch reverts this mutation to an insert of the
@@ -838,12 +877,14 @@ class MemoryDedupProbeData(BaseModel):
     scope: Literal["user", "agent"]
     agent_id: str | None = None
     query_embedding: list[float]
+    query_embedding_model: str
 
 
 class WikiPageData(BaseModel):
     """Full user-owned wiki page content."""
 
     owner_user_id: str
+    scope_partition_key: str | None = None
     path: str
     content: str
     created_at: datetime
@@ -859,6 +900,7 @@ class WikiPageSummaryData(BaseModel):
     """Lightweight wiki page metadata used for prompt maps and listings."""
 
     owner_user_id: str
+    scope_partition_key: str | None = None
     path: str
     size_chars: int
     created_at: datetime

@@ -26,9 +26,8 @@ from framework.batch.job_store import (
     ASYNC_JOB_OPERATIONS,
     SubmittedProviderJobClaim,
     claim_submitted_provider_jobs,
+    fail_queued_job_if_generation,
     get_pending_jobs,
-    mark_failed,
-    mark_processing,
     recover_stale_async_jobs,
     recover_stale_batch_jobs,
 )
@@ -41,6 +40,7 @@ from framework.batch.processor import (
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
+from framework.llm.model_registry import is_initial_catalog_refresh_complete, is_model_catalog_ready
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
@@ -139,54 +139,86 @@ class BatchJobWorker(PollingWorker):
                     extra={"job_id": jid, "error": str(task.exception())},
                 )
 
-    async def _mark_dispatch_failed(self, job_id: str, error: str) -> None:
+    async def _mark_dispatch_failed(self, job_id: str, error: str, claim_generation: int = 0) -> None:
         try:
-            ownership = await mark_processing(job_id)
+            failed = await fail_queued_job_if_generation(
+                job_id=job_id,
+                claim_generation=claim_generation,
+                error=error,
+            )
         except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
             logger.error(
-                "Failed to reacquire batch job before marking dispatch failure",
+                "Failed to terminalize queued batch job after dispatch failure",
                 exc_info=True,
-                extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc), "stage": "mark_processing"},
+                data={
+                    "job_id": job_id,
+                    "claim_generation": claim_generation,
+                    "tenant": self.tenant,
+                    "error_type": type(exc).__name__,
+                },
             )
             _metrics.increment(
                 "worker.batch.mark_failed_recovery_failed",
-                tags=[f"tenant:{self.tenant}", "stage:mark_processing"],
+                tags=[f"tenant:{self.tenant}", "stage:fail_queued_generation"],
             )
             return
-        if ownership is not None:
-            try:
-                await mark_failed(ownership, error)
-            except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
-                logger.error(
-                    "Failed to mark reacquired batch job failed after dispatch error",
-                    exc_info=True,
-                    extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc), "stage": "final_mark_failed"},
-                )
-                _metrics.increment(
-                    "worker.batch.mark_failed_recovery_failed",
-                    tags=[f"tenant:{self.tenant}", "stage:final_mark_failed"],
-                )
+        if not failed:
+            logger.info(
+                "Skipped stale batch dispatch failure after job state advanced",
+                event="batch_job_preclaim_failure_stale",
+                data={
+                    "job_id": job_id,
+                    "claim_generation": claim_generation,
+                    "tenant": self.tenant,
+                },
+            )
 
     async def _run_background_job(
         self,
         job_id: str,
         operation: str,
         awaitable_factory: Callable[[], Awaitable[Any]],
+        claim_generation: int = 0,
     ) -> None:
         try:
             await awaitable_factory()
         except asyncio.CancelledError:
             raise
-        # Only operational dispatch failures are terminalized here. Programming
-        # bugs and broad validation errors must surface as task exceptions so
-        # `_reap_finished_tasks` can log them without hiding the defect.
+        # Expected operational failures are terminalized without surfacing a
+        # second task-level error.
         except _DISPATCH_FAILURE_ERRORS as exc:
             logger.error(
                 "Background batch job failed before processor handled it",
+                event="batch_job_preclaim_failed",
+                data={
+                    "job_id": job_id,
+                    "operation": operation,
+                    "tenant": self.tenant,
+                    "error_type": type(exc).__name__,
+                },
                 exc_info=True,
-                extra={"job_id": job_id, "operation": operation, "tenant": self.tenant, "error": str(exc)},
             )
-            await self._mark_dispatch_failed(job_id, str(exc))
+            await self._mark_dispatch_failed(job_id, str(exc), claim_generation)
+        # A processor normally owns terminal state after ``mark_processing``.
+        # If it raises before claiming, however, the row is still queued and the
+        # next poll would dispatch it forever. Best-effort terminalization is
+        # safe in both cases because the transition is fenced to the exact
+        # queued claim generation this worker observed. The structured log
+        # keeps programming and validation defects visible without a duplicate
+        # task-reaper error.
+        except Exception as exc:
+            logger.error(
+                "Background batch job raised before processor handled it",
+                event="batch_job_preclaim_unhandled",
+                data={
+                    "job_id": job_id,
+                    "operation": operation,
+                    "tenant": self.tenant,
+                    "error_type": type(exc).__name__,
+                },
+                exc_info=True,
+            )
+            await self._mark_dispatch_failed(job_id, str(exc), claim_generation)
 
     def _dispatch_background_job(
         self,
@@ -195,6 +227,7 @@ class BatchJobWorker(PollingWorker):
         operation: str,
         task_name: str,
         awaitable_factory: Callable[[], Awaitable[Any]],
+        claim_generation: int = 0,
     ) -> bool:
         existing_task = self._async_job_tasks.get(job_id)
         if existing_task is not None and not existing_task.done():
@@ -207,7 +240,7 @@ class BatchJobWorker(PollingWorker):
 
         runner: Coroutine[Any, Any, None] | None = None
         try:
-            runner = self._run_background_job(job_id, operation, awaitable_factory)
+            runner = self._run_background_job(job_id, operation, awaitable_factory, claim_generation)
             task = asyncio.create_task(
                 runner,
                 name=task_name,
@@ -336,12 +369,16 @@ class BatchJobWorker(PollingWorker):
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
 
         try:
+            claim_generation = job.get("claim_generation", 0)
+            if type(claim_generation) is not int or claim_generation < 0:
+                raise ValueError("Batch job claim_generation must be a non-negative integer")
             request_payload = _request_payload_from_job(job, metadata if isinstance(metadata, dict) else None)
             if operation == "kb_ingest":
                 from framework.batch.processor import process_kb_ingest_job
 
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
+                    claim_generation=claim_generation,
                     operation="kb_ingest",
                     task_name=f"kb_ingest_{job_id}",
                     awaitable_factory=lambda: process_kb_ingest_job(
@@ -365,6 +402,7 @@ class BatchJobWorker(PollingWorker):
                     return
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
+                    claim_generation=claim_generation,
                     operation="kb_create",
                     task_name=f"kb_create_{job_id}",
                     awaitable_factory=lambda: process_kb_creation_job(
@@ -378,6 +416,7 @@ class BatchJobWorker(PollingWorker):
             elif operation in ("kb_refresh", "kb_reindex"):
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
+                    claim_generation=claim_generation,
                     operation=operation,
                     task_name=f"{operation}_{job_id}",
                     awaitable_factory=lambda: process_kb_index_job(
@@ -397,6 +436,7 @@ class BatchJobWorker(PollingWorker):
 
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
+                    claim_generation=claim_generation,
                     operation="system_kb_reindex",
                     task_name=f"system_kb_reindex_{job_id}",
                     awaitable_factory=lambda: process_system_kb_reindex_job(
@@ -407,11 +447,37 @@ class BatchJobWorker(PollingWorker):
                 )
                 if dispatched:
                     logger.info("Dispatched system KB reindex job", extra={"job_id": job_id, "tenant": self.tenant})
+            elif operation == "agent_lab_recommendation":
+                if not is_model_catalog_ready() and not is_initial_catalog_refresh_complete():
+                    logger.debug(
+                        "Deferring Agent Lab recommendation until the model catalog is ready",
+                        extra={"job_id": job_id, "tenant": self.tenant},
+                    )
+                    return
+                from framework.services.agent_lab_recommendation_jobs import process_agent_lab_recommendation_job
+
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    claim_generation=claim_generation,
+                    operation=operation,
+                    task_name=f"agent_lab_recommendation_{job_id}",
+                    awaitable_factory=lambda: process_agent_lab_recommendation_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
+                    ),
+                )
+                if dispatched:
+                    logger.info(
+                        "Dispatched Agent Lab recommendation job",
+                        extra={"job_id": job_id, "tenant": self.tenant},
+                    )
             elif operation in ASYNC_JOB_OPERATIONS:
                 async_request_payload = dict(request_payload)
                 async_request_payload["operation"] = operation
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
+                    claim_generation=claim_generation,
                     operation=operation,
                     task_name=f"async_job_{job_id}",
                     awaitable_factory=lambda: process_async_job(
@@ -424,13 +490,15 @@ class BatchJobWorker(PollingWorker):
                 if dispatched:
                     logger.info(
                         "Dispatched async job as background task",
-                        extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
+                        event="batch_job_async_dispatched",
+                        data={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                     )
             elif operation in _ARTIFACT_GOAL_OPERATIONS:
                 artifact_goal_request_payload = dict(request_payload)
                 artifact_goal_request_payload["operation"] = operation
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
+                    claim_generation=claim_generation,
                     operation=operation,
                     task_name=f"artifact_goal_job_{job_id}",
                     awaitable_factory=lambda: process_artifact_goal_follow_up_job(
@@ -470,7 +538,7 @@ class BatchJobWorker(PollingWorker):
                 extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc)},
             )
             _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:error"])
-            await self._mark_dispatch_failed(job_id, str(exc))
+            await self._mark_dispatch_failed(job_id, str(exc), claim_generation)
 
     async def _poll_provider_job(self, claim: SubmittedProviderJobClaim) -> None:
         job = claim.job

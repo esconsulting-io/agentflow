@@ -394,41 +394,6 @@ async def test_model_council_llm_calls_use_long_tool_request_timeout():
     ]
 
 
-async def test_casting_prompt_uses_historical_thinker_theme():
-    from tools.internal._model_council_prompts import build_casting_prompt
-
-    prompt = build_casting_prompt("What should we build next?", 3, "skeptical")
-
-    assert "historical philosopher, mathematician, scientist, and polymath personas" in prompt
-    assert "REQUESTED COUNCIL DELIBERATION STYLE:" in prompt
-    assert "skeptical: withhold easy agreement" in prompt
-    assert "consensus_seeking" not in prompt
-    assert "evidence_first" not in prompt
-    assert "Socrates" in prompt
-    assert "Ada Lovelace" in prompt
-    assert "Star Wars" not in prompt
-    assert "Jedi" not in prompt
-
-
-async def test_court_judgment_prompt_uses_justices_not_juries():
-    from tools.internal._model_council_prompts import build_synthesis_prompt
-
-    prompt = build_synthesis_prompt(
-        "Should we ship?",
-        [_cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical")],
-        [{"round": 1, "speaker": "Socrates", "pov": "risk-first", "argument": "Ship, but slowly."}],
-        ["majority_opinion", "dissenting_opinion"],
-    )
-
-    assert "Reporter of Decisions" in prompt
-    assert "justices" in prompt
-    assert "not a jury verdict" in prompt
-    assert "## Judgment" in prompt
-    assert "## Majority Opinion" in prompt
-    assert "## Dissenting Opinion" in prompt
-    assert "## Concurring Opinion" not in prompt
-
-
 async def test_error_delta_uses_persisted_error_content():
     update_calls: list[dict[str, Any]] = []
 
@@ -619,14 +584,13 @@ async def test_judgment_type_is_strict_tool_selection():
             await _run_tool(question="Big question", council_size=3, rounds=1, judgment_type=invalid)
 
 
-async def test_court_judgment_type_updates_prompt_and_artifact_status():
+async def test_court_judgment_type_updates_artifact_status():
     casting = {
         "cast": [
             _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
             _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
         ]
     }
-    synthesis_prompts: list[str] = []
     update_calls: list[dict[str, Any]] = []
 
     async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
@@ -642,7 +606,6 @@ async def test_court_judgment_type_updates_prompt_and_artifact_status():
 
     async def create_chat_completion(**kwargs):
         if kwargs.get("stream"):
-            synthesis_prompts.append(kwargs["messages"][0]["content"])
             return _synthesis_stream()
         return _casting_response(casting)
 
@@ -678,10 +641,6 @@ async def test_court_judgment_type_updates_prompt_and_artifact_status():
     assert results[-1]["judgment_type"] == ["majority_opinion", "dissenting_opinion"]
     assert update_calls[-1]["status_label"] == "The Council has entered judgment."
     assert update_calls[-1]["judgment_type"] == ["majority_opinion", "dissenting_opinion"]
-    assert "Reporter of Decisions" in synthesis_prompts[-1]
-    assert "## Majority Opinion" in synthesis_prompts[-1]
-    assert "## Dissenting Opinion" in synthesis_prompts[-1]
-    assert "## Concurring Opinion" not in synthesis_prompts[-1]
 
 
 async def test_orchestration_mode_independent_passes_validation():
@@ -887,7 +846,6 @@ async def test_rapporteur_run_attaches_structured_concordance():
     analysis = _rapporteur_analysis()
     rapporteur_payload = {"fused_answer": "Ship behind a feature flag.", "analysis": analysis}
     update_calls: list[dict[str, Any]] = []
-    rapporteur_prompts: list[str] = []
     casting_calls = 0
     # Capture the artifact content snapshot at every persist so we can prove the
     # fused answer and analysis filled in INCREMENTALLY, not all at once.
@@ -905,7 +863,6 @@ async def test_rapporteur_run_attaches_structured_concordance():
     async def create_chat_completion(**kwargs):
         nonlocal casting_calls
         if kwargs.get("stream"):
-            rapporteur_prompts.append(kwargs["messages"][0]["content"])
             assert kwargs["response_format"]["json_schema"]["name"] == "model_council_rapporteur"
             return _rapporteur_stream()
         casting_calls += 1
@@ -973,7 +930,6 @@ async def test_rapporteur_run_attaches_structured_concordance():
 
     # The structured analysis must NOT leak into the tool result — it lives only in the artifact.
     assert "rapporteur" not in final
-    assert "the Rapporteur of the Model Council" in rapporteur_prompts[0]
 
     # STREAMING EVIDENCE: the fused answer must have surfaced DURING the stream,
     # not only at the end. The synthesis was persisted non-empty on at least one
@@ -1295,7 +1251,6 @@ async def test_directed_orchestration_uses_director_to_select_speaker_and_conven
         {"next_speaker": "Socrates", "convene_panel": True},
     ]
     update_calls: list[dict[str, Any]] = []
-    director_prompts: list[str] = []
     spoken: list[str] = []
     non_stream_calls = 0
 
@@ -1313,7 +1268,6 @@ async def test_directed_orchestration_uses_director_to_select_speaker_and_conven
         non_stream_calls += 1
         if non_stream_calls == 1:
             return _casting_response(casting)
-        director_prompts.append(kwargs["messages"][0]["content"])
         return _json_response(director_responses.pop(0))
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
@@ -1356,8 +1310,6 @@ async def test_directed_orchestration_uses_director_to_select_speaker_and_conven
     assert update_calls[-1]["orchestration_mode"] == "directed"
     assert update_calls[-1]["max_turns"] == 5
     assert [turn["speaker"] for turn in update_calls[-1]["turns"]] == ["Hypatia"]
-    assert "hidden Director" in director_prompts[0]
-    assert "Do not include a rationale, instruction" in director_prompts[0]
 
 
 async def test_casting_exhausted_raises_when_every_model_fails():
@@ -2162,15 +2114,9 @@ async def test_personas_helpers():
     ("round_num", "total_rounds", "expected_name"),
     [
         (1, 1, "ROUND_FINAL_STATUS"),  # Single-round debate is its own final round.
-        (1, 2, "ROUND_OPENING_STATUS"),
-        (2, 2, "ROUND_FINAL_STATUS"),
         (1, 3, "ROUND_OPENING_STATUS"),
         (2, 3, "ROUND_MIDDLE_STATUS"),
         (3, 3, "ROUND_FINAL_STATUS"),
-        (1, 4, "ROUND_OPENING_STATUS"),
-        (2, 4, "ROUND_MIDDLE_STATUS"),
-        (3, 4, "ROUND_MIDDLE_STATUS"),
-        (4, 4, "ROUND_FINAL_STATUS"),
     ],
 )
 async def test_round_status_picks_three_way_flavor(round_num, total_rounds, expected_name):

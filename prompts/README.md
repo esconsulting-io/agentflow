@@ -110,6 +110,7 @@ A dynamic builder that has nothing to say for the current request raises
 ```python
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 
+
 @prompt_block(name="my_block", agents=["MainAgent"], ttl=300)
 async def render() -> str:
     if not _has_data():

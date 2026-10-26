@@ -22,15 +22,86 @@ import uuid
 
 import pytest
 
+from app.endpoints.chat_configuration_events import (
+    load_regenerated_root_agent_event_best_effort,
+    persist_applied_chat_configuration_changes_best_effort,
+)
+from app.endpoints.shared import BaseAgentRequest
 from framework.database.base import ConversationPartData, ExecutionMetricData
 from framework.database.connection import close_database, get_database
 from framework.models.enums import ExecutionType
+from framework.services.chat_configuration_events import write_root_agent_chat_configuration_change_event
 from framework.services.conversation_service import ConversationService
+from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.integration,
 ]
+
+
+@pytest.mark.asyncio
+async def test_repeated_regeneration_reanchors_the_persisted_root_notice_without_reviving_replaced_rows():
+    db = await get_database()
+    conversation = await ConversationService.create_conversation(title="Root notice regeneration")
+    suffix = uuid.uuid4().hex
+    target_agent_id = str(uuid.uuid4())
+    message_id = f"user_{suffix}"
+    try:
+        user = await ConversationService.add_user_message_part(
+            conversation_id=conversation.id,
+            content="Answer with the selected agent",
+            part_id=message_id,
+            seq=await ConversationService.reserve_conversation_part_seq_block(conversation.id),
+        )
+        await write_root_agent_chat_configuration_change_event(
+            conversation_id=conversation.id,
+            message_id=message_id,
+            from_agent_id=str(uuid.uuid4()),
+            to_agent_id=target_agent_id,
+            from_agent_display="Original Agent",
+            to_agent_display="Selected Agent",
+        )
+        replaced_ids: set[str] = set()
+        for index in range(2):
+            notice = await load_regenerated_root_agent_event_best_effort(
+                source_user=user, target_agent_id=target_agent_id
+            )
+            assert notice is not None
+            replaced_ids.update({user.id, notice.id})
+            assert await ConversationService.mark_parts_replaced_from_seq(conversation.id, user.seq) == 2
+            new_message_id = f"regenerated_{index}_{suffix}"
+            user = await ConversationService.add_user_message_part(
+                conversation_id=conversation.id,
+                content="Answer with the selected agent",
+                part_id=new_message_id,
+                seq=await ConversationService.reserve_conversation_part_seq_block(conversation.id),
+            )
+            await persist_applied_chat_configuration_changes_best_effort(
+                request=BaseAgentRequest(message="Answer with the selected agent", message_id=new_message_id),
+                conversation_id=conversation.id,
+                message_id=new_message_id,
+                target_agent=None,
+                persist_root_agent=False,
+                persist_model=False,
+                regenerated_root_agent_event=notice,
+            )
+            active = await ConversationService.get_conversation_parts(conversation.id, limit=None)
+            timeline = TimelineBuilder(active, metrics=[]).build()
+            assert [message["id"] for message in timeline] == [
+                f"ctx_chat_configuration_{new_message_id}_root_agent",
+                new_message_id,
+            ]
+            assert timeline[0]["metadata"]["trigger_display"] == "Switched from Original Agent to Selected Agent"
+            assert timeline[0]["metadata"]["chat_change_to_id"] == target_agent_id
+            assert {part.id for part in active}.isdisjoint(replaced_ids)
+            assert all(
+                part.extra_metadata.get("show_in_history") is False
+                for part in active
+                if part.part_type == "system_event"
+            )
+    finally:
+        await db.delete_conversation(conversation.id)
 
 
 @pytest.fixture(autouse=True)
@@ -574,7 +645,6 @@ async def test_invalidate_memory_checkpoint_clears_active_summary():
         checkpoint = {
             "summary_text": "earlier turns summarized",
             "covered_until_seq": 10,
-            "max_conversation_messages": 50,
             "keep_messages": 5,
             "summary_model": "gpt-4o-mini",
             "updated_at": "2026-01-01T00:00:00+00:00",

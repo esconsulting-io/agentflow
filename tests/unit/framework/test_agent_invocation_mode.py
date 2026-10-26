@@ -56,10 +56,9 @@ def test_current_user_is_direct_only_and_child_context_drops_personalization() -
     assert "Company: Acme" in direct
     assert "Role: Head of Sales" in direct
     assert "Location: Austin, TX" in direct
-    assert "<about_user>" in direct
-    assert "I lead enterprise renewals." in direct
+    assert "About: I lead enterprise renewals." in direct
     current_user_start = direct.index("<current_user>")
-    about_user_start = direct.index("<about_user>")
+    about_user_start = direct.index("About: I lead enterprise renewals.")
     current_user_end = direct.index("</current_user>", about_user_start)
     assert current_user_start < about_user_start < current_user_end
 
@@ -67,14 +66,13 @@ def test_current_user_is_direct_only_and_child_context_drops_personalization() -
     assert "<current_user>" not in delegated
     for marker in (
         "Name: Ada",
-        "Nickname: Ace",
         "Email: ada@example.com",
         "Company: Acme",
         "Role: Head of Sales",
         "Location: Austin, TX",
     ):
         assert marker not in delegated
-    assert "<about_user>" not in delegated
+    assert "About: I lead enterprise renewals." not in delegated
 
 
 def test_same_agent_renders_mutually_exclusive_invocation_overlays_without_leakage() -> None:

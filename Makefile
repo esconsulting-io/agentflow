@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel test-unit-shard-0 test-unit-shard-1 test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-model-catalog db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -32,6 +32,7 @@ help: ## Show this help message
 	@echo -e "  make dev-db         - Start development containers with Postgres"
 	@echo -e "  make doctor         - Check local env, Docker, and probes"
 	@echo -e "  make test-quick     - Run quick tests locally in the uv environment"
+	@echo -e "  make test-unit-parallel - Run CI unit/component shards concurrently and stop each at its first failure"
 	@echo ""
 	@echo -e "$(YELLOW)Available Commands:$(NC)"
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -112,7 +113,17 @@ test: ## Run core tests
 
 test-quick: ## Run quick tests for development feedback
 	@echo -e "$(BLUE)Running quick tests...$(NC)"
-	@$(UV_RUN) pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+	@$(UV_RUN) pytest tests/unit -m "not slow and not real_api and not live and not performance" --no-cov -x
+
+test-unit-parallel: ## Run the two CI unit/component shards concurrently with fail-fast behavior
+	@echo -e "$(BLUE)Running CI unit/component shards in parallel...$(NC)"
+	@$(MAKE) --no-print-directory -j2 test-unit-shard-0 test-unit-shard-1
+
+test-unit-shard-0: ## Run CI unit/component shard 0 locally and stop at its first failure
+	@CI_TEST_SHARD=unit CI_UNIT_SHARD_INDEX=0 CI_UNIT_SHARD_TOTAL=2 CI_REPORT_DIR=test-reports/local-unit-0 $(UV_RUN) bash scripts/run_ci_tests.sh -x
+
+test-unit-shard-1: ## Run CI unit/component shard 1 locally and stop at its first failure
+	@CI_TEST_SHARD=unit CI_UNIT_SHARD_INDEX=1 CI_UNIT_SHARD_TOTAL=2 CI_REPORT_DIR=test-reports/local-unit-1 $(UV_RUN) bash scripts/run_ci_tests.sh -x
 
 test-ci: ## Run CI-safe comprehensive tests
 	@echo -e "$(BLUE)Running CI tests...$(NC)"
@@ -129,6 +140,15 @@ test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(UV_RUN) pytest tests/unit tests/component -m "not slow and not real_api and not live" --no-cov -vv
+
+test-budget-lab: ## Run the small real PostgreSQL/Redis budget lifecycle gate
+	@./scripts/run_budget_lab.sh local
+
+test-budget-integration: ## Run the full local PostgreSQL/Redis budget integration suite
+	@./scripts/run_budget_lab.sh integration
+
+test-budget-release: ## Run the 500-attempt hottest-subject release gate
+	@./scripts/run_budget_lab.sh release
 
 coverage: ## Run core tests with opt-in coverage reporting
 	@echo -e "$(BLUE)Running core tests with coverage...$(NC)"
@@ -149,7 +169,9 @@ type-check: ## Run type checker (local)
 
 security: ## Run security tooling locally via uv
 	@echo -e "$(BLUE)Running security checks...$(NC)"
-	@$(UV_RUN) safety check --json
+	@set -eu; audit_requirements=$$(mktemp); trap 'rm -f "$$audit_requirements"' EXIT; \
+		uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$$audit_requirements"; \
+		$(UV_RUN) pip-audit --strict --no-deps --disable-pip --format json --requirement "$$audit_requirements"
 	@$(UV_RUN) bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high \
 		-f json -o bandit-report.json
 
@@ -165,6 +187,10 @@ db-migrate: ## Run database migrations (main database)
 db-migrate-all: ## Run tenant-aware migrations for configured tenant databases
 	@echo -e "$(BLUE)Running tenant-aware migrations...$(NC)"
 	@$(PYTHON_BIN) scripts/migrate_tenants.py
+
+db-migrate-model-catalog: ## Run the dedicated global model-catalog migration
+	@echo -e "$(BLUE)Running global model-catalog migration...$(NC)"
+	@$(PYTHON_BIN) scripts/migrate_model_catalog.py
 
 db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
@@ -248,10 +274,16 @@ redis-shell: ## Access Redis shell
 	@$(DOCKER_COMPOSE) exec redis redis-cli
 
 # S3 commands
+local-s3-start: ## Start persistent local S3-compatible storage on localhost:4566
+	@$(DOCKER_COMPOSE) --profile local-s3 up -d --wait localstack
+
+local-s3-stop: ## Stop local S3-compatible storage without deleting its volume
+	@$(DOCKER_COMPOSE) --profile local-s3 stop localstack
+
 s3-create-bucket: ## Create and harden the tenant S3 bucket (usage: make s3-create-bucket TENANT=acme S3_ENDPOINT_URL=http://localhost:4569)
 	@echo -e "$(BLUE)Provisioning tenant S3 bucket...$(NC)"
 	@test -n "$(TENANT)" || (echo -e "$(RED)TENANT is required. Example: make s3-create-bucket TENANT=acme$(NC)" && exit 1)
-	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(UV_RUN) python -c "import asyncio, os; from framework.services.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
+	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -c "import asyncio, os; from framework.services.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
 
 # Monitoring and debugging
 monitor: ## Monitor resource usage

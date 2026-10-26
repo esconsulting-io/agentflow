@@ -9,6 +9,7 @@ import json
 from typing import Any
 
 from framework.cancellation import OperationCancelled
+from framework.llm.model_registry import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.serialization import cleanup_json_response
 
@@ -65,7 +66,7 @@ class BatchLLMService:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         response_format: dict | None = None,
-        reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
@@ -73,6 +74,7 @@ class BatchLLMService:
         tenant_id: str | None = None,
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
+        context: Any | None = None,
     ) -> list[dict]:
         """
         Process a batch of items through the LLM.
@@ -132,13 +134,14 @@ class BatchLLMService:
                 stream=False,
                 response_format=response_format,
                 max_tokens=max_tokens,
-                reasoning_effort=reasoning_effort,
+                reasoning=reasoning,
                 top_p=top_p,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
                 tenant_id=tenant_id,
                 cancellation_token=cancellation_token,
                 usage_event_keys=message_usage_event_keys,
+                context=context,
             )
         if len(llm_results) != len(message_index_map):
             _record_batch_result_count_mismatch(

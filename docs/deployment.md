@@ -48,6 +48,47 @@ the Make targets and scripts below.
    open http://localhost:8001/docs
    ```
 
+AgentFlow execution billing identities remain installation-global. For every
+non-local deployment, set `AGENTFLOW_CONTROL_DATABASE_URL` on application services
+and migration tasks, keeping `DATABASE_URL`/`AURORA_*` for tenant databases.
+`scripts/migrate_tenants.py` still applies the control-database lineage before
+tenant migrations. Existing rate-card and catalog snapshot rows are retained as
+historical evidence; startup no longer loads or refreshes them for pricing.
+
+`/ready` checks the code-owned catalog and independently checks configured control
+DB health. Loss of that DB still produces `503 control database unavailable`
+because installation/provider identity has not yet moved to tenant storage.
+No catalog refresh, snapshot replica poll, or pricing-table lookup is required to
+serve reviewed prices. The catalog refresh and rollback HTTP routes are removed;
+`GET /api/v1/llm/catalog` remains tenant-admin readable. Price changes require a
+reviewed code release. Retained snapshot migration utilities are historical
+maintenance surfaces, not runtime pricing controls.
+
+### Code-owned standard pricing
+
+Future attempts use reviewed JSON prices from `framework/llm/catalog/models.json`,
+`framework/llm/catalog/operations.json`, and registered code-owned extension ModelSpecs.
+Custom/scope-bound price selection, the rate-card importer, runtime refresh/rollback,
+and pricing-store readiness are removed. No pricing database or LiteLLM rate fallback
+is consulted. Existing `scope_bound` and `unconfigured` markers do not select a price
+and do not require a tenant re-save. Stored billing identities and historical rate cards
+are retained; registration still checks installation, provider, and ownership identity.
+
+The LLM configuration API accepts only the optional constant `standard_list`; it no longer
+allows selecting custom prices. All configuration responses report `standard_list`.
+OpenRouter and xAI chat still require exact provider receipts for actual spend; a JSON
+estimate is never substituted for a missing receipt. xAI TTS uses the reviewed JSON
+character rate and the provider's character count.
+
+Missing reviewed prices fail closed. The operation catalog currently covers the three
+OpenAI embedding models and xAI TTS. Titan embedding and rerank models have no reviewed
+operation price and are unavailable. Add exact prices, units, provenance and tests through
+review before enabling them; do not copy a live LiteLLM price map into runtime state.
+
+See [pricing cutover and local QA](pricing-cutover-qa.md) for covered paths and the separate
+shared-database retirement work. The control database is still required for accounting
+identity, independent of pricing. Do not remove its secret or health gate in this release.
+
 ## Health/Docs-Only Mode
 
 Use this only to inspect imports, `/health`, or OpenAPI without a database.
@@ -93,10 +134,124 @@ Application deploys are split across two repositories:
    `.github/workflows/terraform-deploy.yml`.
 3. The infra workflow defaults to `strict-maintenance`: it stops both
    application services, runs the tenant-aware ECS migration task, and only
-   then promotes the new API and worker task definitions. Select `compatible`
+   then promotes the new API and worker task definitions. That task must receive
+   the same `AGENTFLOW_CONTROL_DATABASE_URL` secret as the services; its
+   `scripts/migrate_tenants.py` command migrates the global catalog before all
+   tenant lineages. Select `compatible`
    only when every migration in the image is safe against the running revision;
    destructive migrations require `strict-maintenance`.
 4. Smoke-test `/health`, `/ready`, and a versioned API route after rollout.
+
+### Exact execution-spend cutover checks
+
+Revisions `0211_exact_provider_cost_precision` and `0212_execution_charges` are
+a strict cutover, not a rolling-compatible expand phase. Revision 0211 only
+widens cost columns to exact, unconstrained numeric values. Revision 0212 adds
+the exact-accounting columns and the `NOT VALID` contract-envelope constraint,
+after backfilling budget attribution onto every historical usage row itself,
+set-based and under locks on both usage append paths. Never query those
+columns or that constraint before 0212 has been applied.
+
+Use this order for every tenant database. Steps 1 and 2 are the quiesce-and-drain
+phase before the tenant-aware migration task; keep traffic closed from step 1
+through the postflight:
+
+1. Stop old API replicas so no producer can enqueue more legacy usage.
+2. Keep the old worker running only long enough to drain legacy
+   `record_llm_usage` items, then stop every old worker replica.
+3. Run the pre-0211 drain check below. Do not continue until the queued count
+   is zero: a queued pre-cutover write cannot be rewritten in place and would
+   violate the envelope constraint after 0212, so it must drain through the
+   old worker first. Historical rows are not a blocker — 0212 attributes them.
+4. Apply 0211 and 0212. Revision 0212 repeats the drain check while holding
+   table locks and refuses the cutover if queued work appeared after the
+   preflight.
+5. Run the post-0212 checks below before starting the new API and worker tasks.
+6. Start the new tasks together, then repeat the contract-envelope query to
+   verify that new rows use contract version 1.
+
+The pre-0211 drain check uses only columns that already exist before 0212:
+
+```sql
+SELECT COUNT(*) AS queued_usage_writes_requiring_drain
+FROM persistence_outbox
+WHERE handler = 'record_llm_usage'
+  AND (
+    payload->>'accounting_contract_version' IS DISTINCT FROM '1'
+    OR usage_budget_subject_key IS NULL
+  );
+```
+
+A nonzero result is a deployment blocker. Finish the drain; do not rewrite
+outbox evidence in place. After the count is zero, run the tenant-aware
+migration task through 0212. Once it succeeds, confirm that every
+cost column reports NULL precision and scale:
+
+```sql
+SELECT table_name, column_name, numeric_precision, numeric_scale
+FROM information_schema.columns
+WHERE table_name IN (
+    'llm_usage_events', 'persistence_outbox', 'conversations',
+    'budget_monthly_balances', 'budget_operations',
+    'budget_operation_counters', 'budget_counter_events',
+    'usage_daily_rollups'
+)
+  AND column_name LIKE '%cost_usd'
+ORDER BY table_name, column_name;
+```
+
+Never run the remaining checks until 0212 succeeds. Then verify its columns,
+constraint state, and preserved historical envelope:
+
+```sql
+SELECT column_name, is_nullable, column_default
+FROM information_schema.columns
+WHERE table_name = 'llm_usage_events'
+  AND column_name IN (
+    'accounting_contract_version', 'usage_event_digest',
+    'billable_line_items', 'charge_source', 'charge_currency',
+    'charge_digest', 'charge_source_reference', 'installation_id',
+    'billing_scope_id', 'credential_version_id', 'rate_card_id'
+  )
+ORDER BY column_name;
+
+SELECT conname, convalidated
+FROM pg_constraint
+WHERE conrelid = 'llm_usage_events'::regclass
+  AND conname = 'llm_usage_events_execution_charge_envelope_check';
+
+SELECT accounting_contract_version, success, COUNT(*)
+FROM llm_usage_events
+GROUP BY accounting_contract_version, success
+ORDER BY accounting_contract_version NULLS FIRST, success;
+```
+
+The contract constraint must exist with `convalidated = false`; `NOT VALID`
+preserves historical rows while still rejecting every new insert or update
+whose exact-accounting envelope is not contract version 1. Immediately after
+the migration, historical rows may still have a NULL contract version. After
+the new tasks start, only newly persisted rows are expected to add version-1
+counts. A future contract migration must be a separate reviewed change.
+
+The precision check is intentionally separate from the 0212 accounting checks:
+0211 owns numeric precision, while 0212 owns the accounting envelope. Both are
+post-migration verification; neither changes the preflight ordering.
+
+Also inspect parked provider dispatch evidence:
+
+```sql
+SELECT id, payload->>'usage_event_key' AS usage_event_key,
+       payload->>'phase' AS phase, attempts, last_error, next_retry_at
+FROM persistence_outbox
+WHERE handler = 'provider_dispatch_attempt'
+  AND payload->>'phase' = 'dispatchable'
+ORDER BY created_at;
+```
+
+These rows represent ambiguous post-dispatch outcomes. They intentionally keep
+their admission hold and are never converted into estimated spend or deleted by
+the stale-attempt worker. Alert on them and retain the evidence; provider-cost
+reconciliation is outside this phase.
 
 On push to `main`, `publish-image.yml` publishes the dev image and triggers the
 dev `agentflow-infra` deploy with the exact image tag it just pushed. Manual
@@ -208,6 +363,136 @@ to downgrade until that drain condition is true. Pending submitted jobs remain
 intact and can be claimed after either the forward rollout or a coordinated
 downgrade.
 
+### Revisions 0203 and later are one-way
+
+Revision `0203_collapse_legacy_agent_lab_lane_origin` rewrites legacy lane
+metadata into the canonical Agent Lab session schema and its `downgrade()`
+raises unconditionally — there is no drain condition that makes it succeed.
+That makes every revision from `0203` onward one-way as a block: several of
+them have a conditional downgrade of their own, but Alembic cannot walk past
+`0203` to reach an earlier revision.
+
+Once a tenant has applied `0203`, restoring the pre-migration database backup
+together with the matching older image is the only reverse path. Do not invoke
+Alembic downgrade and do not roll that tenant back to an older AgentFlow image
+on the migrated database. If rollout fails, keep writers stopped and deploy a
+forward fix.
+
+### Revision 0211 widens the month-spend counter with the ledger
+
+Revision `0211_exact_provider_cost_precision` drops the fixed decimal scale on
+every cost column, including `tenant_month_spend.total_cost_usd`. The counter is
+maintained by an `AFTER INSERT` trigger that copies `llm_usage_events.
+total_cost_usd` straight across, so widening the ledger without widening the
+counter would let PostgreSQL silently round any cost carrying more than eight
+decimal places on the way into the counter — the ledger and the counter would
+then disagree, with nothing raised. Both move in the same revision; no operator
+action is required.
+
+### Revision 0213 BYO pricing-authorization rollout
+
+Revision `0213_byo_pricing_authorization` adds
+`llm_configurations.pricing_authorization` and backfills every pre-existing row
+to `standard_list`, which is what those configurations already did: before the
+column existed a stored BYO configuration was validated and priced from the
+published model catalog alone. No re-save is required, and tenants keep billing
+at the same published rates across the rollout.
+
+The column remains retained migration history. Current code treats all prior markers
+as standard pricing for future attempts; it neither reuses custom rates nor reprices
+historical attempts. No configuration backfill is required for this cutover.
+
+### Revision 0209 message-count field removal
+
+Revision `0209_remove_max_conversation_messages` requires
+`strict-maintenance`. It drops a column selected and written by older AgentFlow
+images, so stop every API, worker, scheduler, and administrative process before
+running migrations. Promote only the matching image after every tenant reaches
+the revision; do not use `compatible` mode.
+
+Do not roll an individual process back to an older image after revision `0209`
+is applied. The removed per-agent values cannot be reconstructed, so the
+migration refuses to downgrade. A full rollback requires restoring the
+pre-migration database backup together with the matching older image while all
+writers remain stopped.
+
+### First-deploy wave for the context-ledger stack
+
+The context-ledger stack that ships with revision `0209` changes two persisted
+runtime shapes without a migration. Nothing is dropped or rewritten in advance,
+so both shapes are converted lazily and produce a one-time fleet-wide wave on
+the first deploy. Both waves are per conversation, self-resolving, and need no
+operator action; plan capacity and alert thresholds around them. The design
+records are D5 and D7 in `docs/context-ledger-decisions.md`.
+
+**Checkpoint invalidation wave.** `MemoryCheckpoint` now carries a
+`MemoryCheckpointFingerprint` (summary model, prompt version, compaction
+adapter, compaction mode, retention policy, schema version). Checkpoints
+written by an older image have no fingerprint field, so it loads as `None` and
+`is_memory_checkpoint_compatible` rejects them. Two costs follow, both scoped
+to conversations that had already compacted before the deploy:
+
+- Every request for such a conversation loses the windowed-parts fast path.
+  `_resolve_checkpoint_window` returns no window, so history is rebuilt from
+  the full conversation-parts history instead of from `covered_until_seq`.
+  This repeats on every request until a compatible checkpoint persists.
+- The first turn that triggers compaction runs a full-rebuild summarization
+  synchronously in the request path. An incompatible checkpoint fails the
+  reuse branch, and the background cold-start branch requires that no
+  checkpoint exists at all, so the request falls through to the blocking
+  summarizer instead of returning a stale summary and refreshing off the
+  critical path. Expect added request latency and summarizer LLM spend
+  proportional to conversation length, not the usual incremental delta.
+
+The rebuild is chunked to the summarizer prompt budget; each chunk is one
+summarizer call bounded by `HISTORY_SUMMARY_TIMEOUT_SECONDS` (default `30`).
+A chunk that times out fails the whole summarization for that turn: the turn
+degrades to the recent tail plus a dropped-history notice, no checkpoint is
+written, and the next compaction retries the rebuild. Raise the timeout only
+if the wave shows repeated timeouts on long conversations; the retry is
+otherwise self-correcting. Once one compatible checkpoint persists, that
+conversation returns to the incremental summary and windowed-parts paths.
+
+**Prompt-cache invalidation wave (user-message send-time stamps).** Every
+user-role message now renders with a leading `<sent_at/>` anchor, so the first
+request of every conversation after the deploy sends new bytes from its first
+user turn onward and can read nothing from the pre-deploy prompt cache. Both
+history-snapshot schema versions are bumped (`7` to `8` root, `5` to `6`
+sub-agent scoped) so unstamped snapshots are discarded on read rather than
+mixed into stamped rebuilds. The cost is one full prompt-cache write per
+conversation on its next turn; it is per conversation, self-resolving after
+that turn, and needs no operator action. Expect a one-time spike in
+`cache_creation_input_tokens` with a matching dip in `cache_read_input_tokens`.
+
+**Response-chain reset wave.** Persisted response-chain state is now
+`provider` + `response_id` + `model`; older images wrote only the first two.
+Every such value deserializes to `None`, so the chain cannot be resumed. On a
+non-regenerate chat request the endpoint clears the root state and logs a
+WARNING with event `chat.response_chain_malformed_state_cleared`; scoped sub-agent states
+simply return no chain and are overwritten on their next successful turn. The
+effect is one chain break per conversation: that turn replays canonical history
+in full and stores a new chain id at the end of it. The break is harmless but
+visible in logs and in provider input-token counts for that one turn.
+
+**What to watch.** During the first hours after promotion, expect and confirm
+that these subside:
+
+- Summarizer call volume and latency. A spike in calls to the summarizer model
+  and in chat request latency is the expected shape of the wave. It must decay
+  as conversations re-checkpoint; a flat, non-decaying rate means checkpoints
+  are not persisting, not that the wave is still draining.
+- The chain-reset log line (`chat.response_chain_malformed_state_cleared`). It
+  should fire at most once per conversation and trend to zero. Every state the
+  deserializer rejects -- the expected pre-provenance shape and a genuinely
+  corrupt value alike -- takes the same recovery and logs this one line, so a
+  rate that does not decay is the signal to investigate, not the first spike.
+- `HistoryBudgetExceeded` events. Unlike a summarizer timeout, this is a
+  terminal sizing error and is not degraded to a tail-only turn — it surfaces
+  to the user. A rebuild prices the whole conversation through the summarizer
+  prompt budget, so any increase belongs to conversations that cannot be
+  summarized at the configured window, and those need a sizing decision rather
+  than a retry.
+
 ### Protected Deployment Files
 
 The deploy workflow and repo-local GitHub scripts are intentionally protected:
@@ -228,11 +513,15 @@ so attempted changes fail with a clear message.
 | `WORKER_MODE` | Non-local | API, workers | `web`, `worker`, or `both`. Omission defaults to `both` only in local/dev/test environments; all other environments fail startup. |
 | `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | Production | API, migrations | Preferred tenant database connection settings. |
 | `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
+| `AGENTFLOW_CONTROL_DATABASE_URL` | Every non-local deployment | API, workers, control migration | Dedicated installation-control PostgreSQL DSN for installation/provider billing identities and retained historical catalog data. Still required outside local development; runtime prices come from code. Do not point it at a tenant database. |
+| `AGENTFLOW_INSTALLATION_ID` | With control database | API, workers, control migration | Stable canonical non-nil UUID identifying this AgentFlow installation and owning its provider billing scopes, credential versions, rate cards, and execution charges. |
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
-| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * tenants * (DB_POOL_SIZE + DB_MAX_OVERFLOW)`, plus one readiness slot per process. Defaults: `5` and `0`. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * warm tenants * DB_POOL_SIZE` held while idle, plus `replicas * bursting tenants * DB_MAX_OVERFLOW` borrowed during bursts (overflow connections close on return), plus one readiness slot per process. Defaults: `5` and `10`. Size against ~80% of the server's `max_connections`; past that, add pgbouncer rather than lowering tenant capacity. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
+| `USAGE_METRICS_DEADLINE_SECONDS` | Optional | API | Opt-in deadline for `GET /api/v1/admin/usage/metrics`. The report runs its 28 queries on 4 sessions at a time: 2 queries per session (14 pool checkouts), or 1 query per session (28 checkouts) when `DB_TENANT_REGISTRY_ENABLED=true`, so a managed lease is never held for longer than one query while other sessions wait for admission. Unset, empty, or `0` (default) means no deadline: a slow or overlapping report returns `200`. A positive number of seconds covers gate wait, pool wait, and queries; a report still unfinished then is cancelled and returns `504` with `Retry-After: 30`. Negative or non-numeric values fail startup. The same deadline applies to `GET /api/v1/admin/usage/latency-stages`, which reads through the same helper. |
+| `USAGE_METRICS_SHARED_GATE` | Optional | API | Opt-in connection bound for `GET /api/v1/admin/usage/metrics`. `false` (default): each report has its own 4 sessions, so R overlapping reports use up to 4R pool connections and none waits for another. `true`: all overlapping reports for one tenant database in the process share 4 sessions; a report then waits for the reports ahead of it, so combine it with `USAGE_METRICS_DEADLINE_SECONDS` to bound that wait. `GET /api/v1/admin/usage/latency-stages` uses the same gate. |
 | `DB_POOL_PRE_PING`, `DB_POOL_USE_LIFO` | Optional | API, workers | QueuePool hygiene switches for stale sockets and idle-slot reuse. Both default to `true`. |
 | `DB_TENANT_REGISTRY_ENABLED` | Optional | API, workers | Enables managed session leases, per-tenant/process admission, pool lifecycle metrics, and typed fast saturation. Defaults to `false`, preserving the prior QueuePool behavior for first rollout and rollback. |
-| `DB_TENANT_ADMISSION_LIMIT`, `DB_PROCESS_ADMISSION_LIMIT` | With managed registry | API, workers | Maximum concurrent managed session leases for one tenant and the whole process. Defaults: `5` and `50`. Set the tenant value no higher than `DB_POOL_SIZE + DB_MAX_OVERFLOW`; set the process value from the database connection budget described below. |
+| `DB_TENANT_ADMISSION_LIMIT`, `DB_PROCESS_ADMISSION_LIMIT` | With managed registry | API, workers | Maximum concurrent managed session leases for one tenant and the whole process. Defaults: `12` and `50`. The tenant value must not exceed `DB_POOL_SIZE + DB_MAX_OVERFLOW` (validated when the managed registry is constructed with `DB_TENANT_REGISTRY_ENABLED=true`; violating configs fail loudly. With the registry off the check is skipped, so a stale limit never blocks the `DB_TENANT_REGISTRY_ENABLED=false` rollback). Size it from demand: p95 concurrent in-flight turns for the busiest tenant x ~1.5 connections per turn, plus ~30% headroom; set the process value from the database connection budget described below. |
 | `DB_ADMISSION_TIMEOUT_SECONDS`, `DB_BUSY_RETRY_AFTER_SECONDS` | With managed registry | API, workers | Admission wait before `DatabaseBusyError`; HTTP requests receive `503 database_busy` and `Retry-After`. Defaults: `1.0` and `1` second. |
 | `DB_TENANT_IDLE_EVICTION_ENABLED`, `DB_TENANT_IDLE_TTL_SECONDS`, `DB_TENANT_SWEEP_INTERVAL_SECONDS` | Optional | API, workers | Idle engine eviction is separately opt-in. Defaults: `false`, `900`, and `60` seconds. Only engines with zero managed leases and zero checked-out connections are removed; disposal happens outside the registry lock. |
 | `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | With managed registry | API, workers | Bounded drain for active session leases and in-progress engine initialization before engine disposal. Default: `20` seconds. |
@@ -297,6 +586,115 @@ Rollback is either `DB_TENANT_REGISTRY_ENABLED=false` plus an ordinary service r
 Neither path needs a migration. This change does not authorize increasing pool sizes; connection-budget changes remain
 a separate capacity decision.
 
+### Memory embedding-provenance rollout
+
+Revision `0242_memory_embedding_provenance` deliberately leaves historical
+vectors unlabelled. The migration only adds a nullable column: it does not
+build an index, call an embedding provider, or rewrite existing rows. This
+makes the schema compatible with a rolling old/new application deployment.
+
+After the new image is deployed, every new or changed archival memory stores
+its vector and exact model together. Historical rows with missing or mismatched
+provenance remain available to keyword recall, but semantic recall, candidate
+selection, and vector dedup exclude them until they are re-embedded. That
+temporary quality reduction is intentional: unknown vectors are never treated
+as if they belonged to the current model space.
+
+Backfill is an independent, idempotent operational job and must not gate image
+promotion. Start it as soon as `0242` is applied, alongside promotion rather
+than after it. The older image ignores the provenance column, so the job is
+safe while old pods still serve traffic, and every hour it waits widens the
+window in which vector dedup cannot see legacy rows. Inventory each tenant
+first. Exit codes are `0` when complete, `1` while archival rows still require
+embedding, and `2` when the run itself failed (missing configuration, provider
+or database error), so monitoring can tell pending work from a broken job:
+
+```bash
+DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
+  uv run python scripts/backfill_memory_embeddings.py
+DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
+  uv run python scripts/backfill_memory_embeddings.py --apply \
+    --batch-size 16 --pause-seconds 1
+DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
+  uv run python scripts/backfill_memory_embeddings.py
+```
+
+`--batch-size` accepts 1-32 rows per provider request and
+`--pause-seconds` adds pacing after each committed batch. Provider I/O happens
+outside database transactions; each update commits at most one configured
+batch, so the job holds no table lock while waiting on the provider. Use
+`--owner-user-id <user-id>` only for targeted retries; tenant-wide dry-run
+counts remain the completion signal.
+
+Do not infer a historical model from vector width: different models can share
+the same dimension. Do not stamp a model name onto an old vector unless the
+original model is independently proven. Re-embedding is what makes the vector
+and its provenance trustworthy.
+
+During a rolling deployment an old writer may still create another unlabelled
+row. This is safe: the row stays keyword-searchable and the idempotent job will
+pick it up on a later pass. Continue scheduled runs until each tenant reports
+`archival_rows_requiring_embedding=0`, and retain that output in the deployment
+record. Until a tenant's backfill completes, a new archival memory that
+restates a legacy fact is stored as a separate row, because legacy rows are
+excluded from vector dedup. The backfill re-embeds rows but never merges them,
+so those duplicates persist after it finishes; keeping the window short is the
+mitigation.
+
+A run that exits `2` is not pending work: fix the cause and rerun. The job
+retries from the lowest pending id, so a row the provider rejects on every
+attempt blocks that tenant's progress; isolate it with `--owner-user-id` and
+`--batch-size 1`.
+
+Rollback requires no data rewrite. The older image ignores the nullable
+provenance column, and the newer image can resume later and continue the same
+idempotent backfill. Schema downgrade drops the column but is not required for
+an ordinary image rollback.
+
+### Personal Wiki partition-schema rollout
+
+Revision `0243_personal_wiki_scope_partition` changes the `wiki_pages`
+primary key from `(owner_user_id, path)` to
+`(owner_user_id, scope_partition_key, path)`. It does not backfill rows or
+recompute content. PostgreSQL supplies the constant quarantine value when the
+column is added, builds the replacement unique index concurrently, and then
+takes a short exclusive lock only to swap the primary-key constraint. Schedule
+the migration away from unusually long Wiki transactions and monitor lock
+waits, but a full Wiki maintenance window is not required.
+
+The migration preserves every existing page under the explicit
+`wiki:unpartitioned:v1` key. That is a quarantine namespace, not an inferred
+account assignment. A scoped runtime never falls back to it, and no operator
+should copy those rows into an account or location without separately proving
+the owner and destination scope. Record this post-migration inventory once per
+tenant:
+
+```sql
+SELECT scope_partition_key, count(*) AS page_count
+FROM wiki_pages
+GROUP BY scope_partition_key
+ORDER BY scope_partition_key;
+```
+
+For this storage-only rollout, every row must still be
+`wiki:unpartitioned:v1`. No runtime configuration can activate Personal Wiki
+partitioning in this revision; the service remains pinned to the quarantine
+namespace even when the broader runtime-session partition flag is enabled for
+completed resources. A later Wiki promotion must supply its own completed
+isolation matrix and legacy-owner disposition before scoped writes begin. Its
+hard prerequisites include partition-aware sleep-time curation, prompt-cache
+keys and invalidation, tools, UI scope switches, workers, maintenance paths,
+and rollback evidence.
+
+The migration retains the quarantine default, so pre-`0243` and `0243` writers
+can overlap during this storage-only rollout: an older writer can create only
+an unpartitioned quarantined row, and the new image is also pinned to that same
+namespace. An image-only rollback is therefore safe before Wiki partition
+activation. The downgrade refuses when any row is outside the explicit legacy
+namespace. After a later release permits scoped Wiki writes, do not resume an
+older image or downgrade this schema: roll forward, or restore the complete
+pre-activation backup if data corruption requires a full database rollback.
+
 ## Auth Modes
 
 Local development can use:
@@ -324,3 +722,21 @@ make doctor
 
 `scripts/migrate_all_databases.sh` remains only as a wrapper around
 `scripts/migrate_tenants.py`.
+
+
+### Measuring pool reuse before changing retention
+
+`agentflow.database.pool.checkout`, `pool.checkin` and `pool.connection_hold_seconds` are emitted by the common
+SQLAlchemy engine layer with either `DB_TENANT_REGISTRY_ENABLED` value. Counts include readiness/background pools;
+checkouts mean leases, whereas `database.connection.opened` means successful physical socket creation. Managed
+admission gauges remain owned by the optional registry. Set `DD_TRACE_ENABLED=true` and a reachable
+DogStatsD agent to collect metrics. Enabling the managed registry is not required for checkout/hold observations.
+
+Compare opens and closes with checkouts, plus hold-time tails under representative mixed traffic. Retaining more
+slots within the same total capacity avoids overflow close/reopen churn, but increases the idle floor across every
+cached tenant engine. Before setting `DB_POOL_SIZE=15, DB_MAX_OVERFLOW=0` instead of `5/10`, verify all replicas and
+processes, warm/cached tenant counts, background/readiness pools, migration/other clients and actual server
+`max_connections` with headroom. A local same-capacity benchmark alone does not justify that fleet setting.
+The benchmark's fleet calculation includes one readiness slot per declared process, in addition to tenant and
+vector pools. Account for migrations and other services through `--other-connections`; these cannot be inferred
+from an application-only benchmark.

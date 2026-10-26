@@ -123,6 +123,33 @@ async def test_get_batch_status_allows_owner():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["owner", "other-user", "other-tenant"])
+async def test_kb_upload_status_exposes_extraction_outcomes_only_to_owner(owner):
+    job = _job(canonical_test_user_id(f"auth0|{'owner' if owner == 'other-tenant' else owner}"))
+    job.update(total_items=3, processed_items=3)
+    if owner == "other-tenant":
+        job["metadata"]["tenant_id"] = "tenant-b"
+    job["metadata"]["operation"] = "kb_ingest"
+    count_items = AsyncMock(return_value={"indexed_items": 1, "empty_items": 1, "failed_items": 1})
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=job)),
+        patch.object(batches, "count_kb_ingest_outcomes", new=count_items),
+    ):
+        if owner != "owner":
+            with pytest.raises(HTTPException) as exc:
+                await batches.get_batch_status("batch-1", current_user=_user())
+            assert exc.value.status_code == 404
+            count_items.assert_not_awaited()
+        else:
+            response = await batches.get_batch_status("batch-1", current_user=_user())
+            assert response.status == "completed"
+            assert response.failed_items == 1
+            assert response.empty_items == 1
+            assert response.indexed_items == 1
+            count_items.assert_awaited_once_with("batch-1")
+
+
+@pytest.mark.asyncio
 async def test_get_batch_status_reconciles_completed_kb_refresh_marker():
     job = _job(canonical_test_user_id("auth0|owner"))
     job["metadata"] = {
@@ -181,6 +208,28 @@ async def test_stream_batch_status_emits_initial_and_terminal_statuses():
 
 
 @pytest.mark.asyncio
+async def test_stream_batch_status_stops_for_submission_unknown_recovery_state():
+    submission_unknown = _job(canonical_test_user_id("auth0|owner"))
+    submission_unknown["status"] = "submission_unknown"
+    submission_unknown["completed_at"] = None
+    submission_unknown["error"] = "Provider submission outcome is unknown"
+
+    with patch.object(batches, "get_status", new=AsyncMock(return_value=submission_unknown)) as get_status:
+        events = [
+            event
+            async for event in batches._batch_status_events(
+                "batch-1",
+                current_user=_user(),
+                poll_interval=0,
+            )
+        ]
+
+    assert [event["status"] for event in events] == ["submission_unknown"]
+    assert events[0]["job"]["error"] == "Provider submission outcome is unknown"
+    get_status.assert_awaited_once_with("batch-1")
+
+
+@pytest.mark.asyncio
 async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
     acquire_slot = AsyncMock(return_value=True)
     with (
@@ -234,6 +283,7 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
     job["metadata"] = {
         "tenant_id": "tenant-a",
         "operation": "label",
+        "budget_context": {"provider": "private-funder"},
         "config": {
             "webhook_url": "https://example.com/webhooks/agentflow/batches",
             "webhook_secret": "whsec_private",
@@ -424,4 +474,52 @@ async def test_delete_batch_rejects_active_job_without_deleting():
 
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail == "Cancel the batch before deleting it"
+    delete_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_submission_unknown_batch_cannot_be_cancelled() -> None:
+    job = _job()
+    job["status"] = "submission_unknown"
+    mark_cancelled = AsyncMock()
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=job)),
+        patch.object(batches, "mark_cancelled", new=mark_cancelled),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await batches.cancel_batch("batch-1", current_user=_user())
+
+    assert exc_info.value.status_code == 409
+    mark_cancelled.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_submission_unknown_batch_cannot_be_retried() -> None:
+    job = _job()
+    job["status"] = "submission_unknown"
+    get_failed_items = AsyncMock()
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=job)),
+        patch.object(batches, "get_failed_items", new=get_failed_items),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await batches.retry_failed_batch_items("batch-1", current_user=_user())
+
+    assert exc_info.value.status_code == 409
+    get_failed_items.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_submission_unknown_batch_cannot_be_deleted() -> None:
+    job = _job()
+    job["status"] = "submission_unknown"
+    delete_job = AsyncMock()
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=job)),
+        patch.object(batches, "delete_job", new=delete_job),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await batches.delete_batch("batch-1", current_user=_user())
+
+    assert exc_info.value.status_code == 409
     delete_job.assert_not_awaited()

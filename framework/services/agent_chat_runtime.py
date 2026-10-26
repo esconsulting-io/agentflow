@@ -21,7 +21,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
 from framework.models.question_models import QuestionPermissionError
-from framework.observability.llmobs import resolve_ml_app, start_llmobs_span
+from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
@@ -601,9 +601,10 @@ async def record_conversation_run_event_markers(
             raw_event_type == EventType.APPROVAL_PENDING.value and content.get("escalated") is True
         ):
             marker_value["escalated"] = True
+        marker_id = conversation_interaction_marker_id(conversation_id, kind, request_id)
         try:
             await ConversationService.project_marker_and_run_status(
-                marker_id=conversation_interaction_marker_id(conversation_id, kind, request_id),
+                marker_id=marker_id,
                 conversation_id=conversation_id,
                 user_id=user_id,
                 kind=kind,
@@ -613,8 +614,22 @@ async def record_conversation_run_event_markers(
                 source_id=request_id,
                 value=marker_value,
             )
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Failed to project {kind} marker/run status for request {request_id}: {e}")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f"Failed to project {kind} marker/run status",
+                event="conversation_marker_projection_failed",
+                data={
+                    "operation": "project",
+                    "kind": kind,
+                    "marker_id": marker_id,
+                    "request_id": request_id,
+                    "run_id": run_id,
+                    "exception_type": type(exc).__name__,
+                },
+                conversation_id=conversation_id,
+                call_id=call_id,
+                exc_info=True,
+            )
         return
 
     kind = _interaction_marker_kind(raw_event_type)
@@ -627,8 +642,21 @@ async def record_conversation_run_event_markers(
             marker_state="resolved",
             run_id=run_id,
         )
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to resolve {kind} marker/run status {marker_id}: {e}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            f"Failed to resolve {kind} marker/run status",
+            event="conversation_marker_projection_failed",
+            data={
+                "operation": "resolve",
+                "kind": kind,
+                "marker_id": marker_id,
+                "request_id": request_id,
+                "run_id": run_id,
+                "exception_type": type(exc).__name__,
+            },
+            conversation_id=conversation_id,
+            exc_info=True,
+        )
 
 
 class _DetachedProgressHeartbeat:
@@ -781,6 +809,28 @@ async def consume_agent_chat_stream(
                 final_status = "failed"
             if not sink_failed:
                 try:
+                    # Typed SDKs interpret a plain root END as a successful
+                    # FinalResponse. Send the existing cancellation lifecycle
+                    # discriminator first; keep END for raw-stream consumers.
+                    if final_status == "cancelled" and (
+                        is_root_error_event(event, root_call_id)
+                        or root_end_cancelled_info(event, root_call_id) is not None
+                    ):
+                        await sink.publish(
+                            {
+                                "type": "run_cancelled",
+                                "call_id": root_call_id,
+                                "root_call_id": root_call_id,
+                                "parent_call_id": None,
+                                "content": {
+                                    "conversation_id": conversation_id,
+                                    "run_id": conversation_run_id,
+                                    "status": "cancelled",
+                                    "terminal": True,
+                                    "terminal_reason": "cancelled",
+                                },
+                            }
+                        )
                     await sink.publish(event)
                 except Exception as sink_exc:  # noqa: BLE001
                     sink_failed = True
@@ -862,15 +912,40 @@ async def consume_agent_chat_stream(
                         tenant_name,
                         agent_id=agent_id,
                     )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — preserve finalization failures after recording telemetry
+            mark_llmobs_span_error(
+                span=workflow_llmobs_handle.span,
+                error_type=type(e).__name__,
+                error_message=str(e),
+            )
+            raise
         finally:
             try:
                 with contextlib.suppress(Exception):
                     await sink.finish()
             finally:
                 try:
-                    if finish_watchdog is not None:
-                        await finish_watchdog()
+                    try:
+                        if finish_watchdog is not None:
+                            await finish_watchdog()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:  # noqa: BLE001 — preserve watchdog failures after recording telemetry
+                        mark_llmobs_span_error(
+                            span=workflow_llmobs_handle.span,
+                            error_type=type(e).__name__,
+                            error_message=str(e),
+                        )
+                        raise
                 finally:
+                    if final_status == "failed":
+                        mark_llmobs_span_error(
+                            span=workflow_llmobs_handle.span,
+                            error_type=error_info.get("error_type") if error_info else None,
+                            error_message=error_info.get("error_message") if error_info else None,
+                        )
                     try:
                         workflow_llmobs_handle.annotate(
                             output_data={"final_status": final_status},

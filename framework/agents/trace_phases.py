@@ -14,6 +14,7 @@ from framework.database.base import json_object_arg
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import redact_text
 from framework.services.execution_service import ExecutionService
+from framework.utils.async_tasks import fire_and_forget
 
 TRACE_PHASE_ROLE = "phase"
 TRACE_PHASE_EXCEPTION_EVENTS_ATTR = "_agentflow_trace_phase_events"
@@ -152,6 +153,26 @@ def is_trace_phase_event(event: Event) -> bool:
     return bool(
         event.metadata and event.metadata.additional_data and event.metadata.additional_data.get("trace_phase") is True
     )
+
+
+def queue_trace_phase_persistence(context: ExecutionContext, event: Event) -> asyncio.Task[Any] | None:
+    """Queue one completed phase write for the owning executable."""
+    if (
+        event.type != EventType.END
+        or not context.persist_trace_phases
+        or not context.conversation_id
+        or not is_trace_phase_event(event)
+    ):
+        return None
+    if event.call_id in context.trace_phase_persistence_call_ids:
+        return None
+    context.trace_phase_persistence_call_ids.add(event.call_id)
+    task = fire_and_forget(
+        persist_trace_phase_completion(context, event),
+        description="trace phase persistence",
+    )
+    context.trace_phase_persistence_tasks.append(task)
+    return task
 
 
 def _is_int_not_bool(value: object) -> TypeGuard[int]:
@@ -377,7 +398,7 @@ class TracePhaseRecorder:
         caught_exc: BaseException | None = None
         try:
             yield phase
-        except (Exception, asyncio.CancelledError) as exc:
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             success = False
             error_type = type(exc).__name__
             error_message = redact_text(str(exc))

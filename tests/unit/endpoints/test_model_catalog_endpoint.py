@@ -1,50 +1,60 @@
-"""Contract tests for the /llm/catalog admin endpoints.
+"""Contract tests for the installation model-catalog endpoints.
 
 Route functions are called directly (same pattern as the other endpoint
-tests); the admin path uses the ``dev|local-dev-user`` bypass principal so
-``require_tenant_admin_principal`` short-circuits without a signed Auth0 token.
+tests). Catalog status remains tenant-admin readable; pricing mutations are removed.
 """
 
 import json
 from pathlib import Path
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 import app.endpoints.model_catalog as model_catalog_endpoint
 from app.endpoints.model_catalog import (
     CatalogStatusResponse,
     get_model_catalog_status,
-    refresh_model_catalog,
-    rollback_model_catalog,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 import framework.llm.model_catalog as model_catalog
-from framework.llm.model_catalog import ModelCatalogDisabledError, ModelCatalogRefreshError, ModelCatalogService
-from framework.llm.model_registry import clear_spec_overrides
+from framework.llm.model_catalog import ModelCatalogService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "model_catalog"
 _LITELLM_MAP = json.loads((_FIXTURES / "litellm_map_excerpt.json").read_text())
+_OPENROUTER_MODELS = {
+    entry["id"]: entry for entry in json.loads((_FIXTURES / "openrouter_laguna_models.json").read_text())["data"]
+}
+_CATALOG_MANAGE_SCOPE = "agentflow:model-catalog:manage"
 
 
-@pytest.fixture(autouse=True)
-def _clean_overrides():
-    """Catalog overrides are module-global; never leak them into other test files."""
-    clear_spec_overrides()
-    yield
-    clear_spec_overrides()
-
-
-def _user(*, admin: bool = True) -> AuthenticatedPrincipal:
+def _principal(
+    *,
+    subject: str = "auth0|catalog-user",
+    principal_type: str = "user",
+    token_scopes: list[str] | None = None,
+) -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|non-admin"),
+        user_id=canonical_test_user_id(subject, kind="service" if principal_type == "machine" else "human"),
         tenant_name="tenant-a",
-        principal_type="user",
-        token_scopes=[],
+        principal_type=principal_type,
+        token_scopes=token_scopes or [],
     )
+
+
+def _tenant_admin(*, principal_type: str = "user") -> AuthenticatedPrincipal:
+    return _principal(principal_type=principal_type, token_scopes=["agentflow:admin"])
+
+
+def _catalog_manager(*, principal_type: str = "user") -> AuthenticatedPrincipal:
+    return _principal(principal_type=principal_type, token_scopes=[_CATALOG_MANAGE_SCOPE])
+
+
+def _dev_bypass_user() -> AuthenticatedPrincipal:
+    return _principal(subject="dev|local-dev-user")
 
 
 @pytest.fixture()
@@ -54,106 +64,101 @@ def service(monkeypatch, tmp_path) -> ModelCatalogService:
     async def fake_litellm(client):
         return dict(_LITELLM_MAP), "abc123def456"
 
-    async def fake_none(client):
+    async def fake_none(client, **_kwargs):
+        return None
+
+    async def fake_openrouter(client, *, api_key=None):
+        return dict(_OPENROUTER_MODELS)
+
+    async def no_platform_key(_provider, *, secrets_manager):
         return None
 
     monkeypatch.setattr(model_catalog, "_fetch_litellm_map", fake_litellm)
+    monkeypatch.setattr(model_catalog, "resolve_platform_provider_api_key", no_platform_key)
     monkeypatch.setattr(model_catalog, "_fetch_xai_models", fake_none)
-    monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fake_none)
+    monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fake_openrouter)
     monkeypatch.setattr(model_catalog, "_fetch_models_dev", fake_none)
+    monkeypatch.setattr(model_catalog, "fetch_bedrock_price_list", fake_none)
     monkeypatch.setattr(model_catalog, "_MIN_LITELLM_MAP_ENTRIES", 1)
+    monkeypatch.setattr(model_catalog, "_MIN_OPENROUTER_MODEL_ENTRIES", 1)
     monkeypatch.setattr(model_catalog, "_MIN_PRICED_MODEL_COVERAGE", 0.0)
     monkeypatch.setattr(
         model_catalog.config_settings,
         "MODEL_CATALOG_SNAPSHOT_PATH",
         str(tmp_path / "model_catalog_snapshot.json"),
     )
+    monkeypatch.setattr(model_catalog.config_settings, "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED", False)
     instance = ModelCatalogService()
     monkeypatch.setattr(model_catalog_endpoint, "get_model_catalog_service", lambda: instance)
     return instance
 
 
-@pytest.mark.parametrize("route", [get_model_catalog_status, refresh_model_catalog, rollback_model_catalog])
-async def test_routes_reject_non_admin_principal(route, service):
+async def test_status_rejects_non_admin_principal(service):
     with pytest.raises(HTTPException) as exc:
-        await route(current_user=_user(admin=False))
+        await get_model_catalog_status(current_user=_principal())
     assert exc.value.status_code == 403
     assert exc.value.detail == "This endpoint requires a tenant admin principal."
 
 
 async def test_status_before_first_refresh_reports_code_registry(service):
-    response = await get_model_catalog_status(current_user=_user())
+    response = await get_model_catalog_status(current_user=_tenant_admin())
     assert isinstance(response, CatalogStatusResponse)
+    assert response.auto_refresh_enabled is False
+    assert response.litellm_projection_enabled is False
+    assert response.source_versions["code_model_catalog"]
     assert response.snapshot_active is False
     assert response.snapshot_id is None
     assert response.fetched_at is None
     assert response.snapshot_age_seconds is None
     assert response.snapshot_stale is False
+    assert response.catalog_ready is True
+    assert response.database_revision == 0
+    assert response.last_refresh_error is None
+    assert response.last_refresh_succeeded_at is None
     assert response.refresh_interval_seconds > 0
     assert response.applied_count == 0
     assert response.discovered_count == 0
     assert response.persisted_snapshot_loaded is False
     assert response.persisted_snapshot_last_error is None
+    assert response.persisted_snapshot_readable_schema_versions == [7, 8]
+    assert response.persisted_snapshot_write_schema_version == 7
     assert response.rollback_available is False
     assert response.drift == []
 
 
-async def test_refresh_applies_snapshot_and_returns_status(service):
-    response = await refresh_model_catalog(current_user=_user())
-    assert response.snapshot_active is True
-    assert response.snapshot_id == "litellm:abc123def456"
-    assert response.snapshot_age_seconds is not None
-    assert response.snapshot_stale is False
-    assert response.refresh_interval_seconds > 0
-    assert response.applied_count == 9
-    assert response.persisted_snapshot_path.endswith("model_catalog_snapshot.json")
-    drift_models = {entry.model for entry in response.drift}
-    assert "anthropic/claude-sonnet-4-5-20250929" in drift_models
-    sonnet = next(entry for entry in response.drift if entry.model == "anthropic/claude-sonnet-4-5-20250929")
-    assert sonnet.provenance == "litellm"
+async def test_status_response_rejects_unmodeled_service_fields(service):
+    status = service.status()
+    status["unmodeled_runtime_state"] = "would otherwise be silently dropped"
+
+    with pytest.raises(ValidationError, match="unmodeled_runtime_state"):
+        CatalogStatusResponse.model_validate(status)
 
 
-async def test_refresh_failure_returns_502_with_active_snapshot(service, monkeypatch):
-    await refresh_model_catalog(current_user=_user())
+async def test_status_response_exposes_projection_conflicts_without_schema_drift(service):
+    status = service.status()
+    status["litellm_projection"] = {
+        "metadata": {
+            "snapshot_id": "catalog:test",
+            "fetched_at": "2026-08-21T00:00:00+00:00",
+            "provenance": {"openrouter/example/model": "openrouter"},
+            "source_versions": {"openrouter": "models:example"},
+        },
+        "added_keys": ["openrouter/example/model"],
+        "replaced_keys": [],
+        "unchanged_keys": [],
+        "removed_keys": [],
+        "conflicted_keys": ["openrouter/example/conflict"],
+        "managed_keys": ["openrouter/example/model"],
+    }
 
-    async def broken_refresh():
-        raise ModelCatalogRefreshError("LiteLLM map fetch failed: boom")
+    response = CatalogStatusResponse.model_validate(status)
 
-    monkeypatch.setattr(service, "refresh", broken_refresh)
-    with pytest.raises(HTTPException) as exc:
-        await refresh_model_catalog(current_user=_user())
-    assert exc.value.status_code == 502
-    assert exc.value.detail["active_snapshot_id"] == "litellm:abc123def456"
-    assert "refresh failed" in exc.value.detail["error"]
-
-
-async def test_refresh_disabled_returns_409(service, monkeypatch):
-    async def disabled_refresh():
-        raise ModelCatalogDisabledError("Model catalog auto-refresh is disabled")
-
-    monkeypatch.setattr(service, "refresh", disabled_refresh)
-    with pytest.raises(HTTPException) as exc:
-        await refresh_model_catalog(current_user=_user())
-    assert exc.value.status_code == 409
-
-
-async def test_rollback_without_previous_returns_409(service):
-    with pytest.raises(HTTPException) as exc:
-        await rollback_model_catalog(current_user=_user())
-    assert exc.value.status_code == 409
+    assert response.model_dump() == status
+    assert response.litellm_projection is not None
+    assert response.litellm_projection.conflicted_keys == ["openrouter/example/conflict"]
 
 
-async def test_rollback_returns_previous_snapshot_status(service, monkeypatch):
-    await refresh_model_catalog(current_user=_user())
+async def test_pricing_mutation_routes_are_removed():
+    from app.endpoints.model_catalog import router
 
-    async def fake_litellm_second(client):
-        return dict(_LITELLM_MAP), "secondref0002"
-
-    monkeypatch.setattr(model_catalog, "_fetch_litellm_map", fake_litellm_second)
-    second = await refresh_model_catalog(current_user=_user())
-    assert second.snapshot_id == "litellm:secondref0002"
-    assert second.rollback_available is True
-
-    rolled_back = await rollback_model_catalog(current_user=_user())
-    assert rolled_back.snapshot_id == "litellm:abc123def456"
-    assert rolled_back.rollback_available is True
+    assert {route.path for route in router.routes} == {"/llm/catalog"}

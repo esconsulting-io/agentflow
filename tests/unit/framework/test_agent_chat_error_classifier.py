@@ -1,3 +1,5 @@
+import pytest
+
 from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
 from framework.llm.litellm_service import LLMProtocolError
 from framework.services.agent_chat_error_classifier import (
@@ -61,6 +63,11 @@ def test_classifies_responses_provider_credit_failure_from_protocol_metadata() -
 
 
 def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> None:
+    missing_model = classify_agent_chat_error(
+        exc=_exception_named("NotFoundError", "Provider model is unavailable"), status_code=404
+    )
+    assert missing_model["error_category"] == "provider_rejected_request"
+    assert missing_model["error_source"] == "provider"
     assert classify_agent_chat_error(exc=_exception_named("Timeout", "timed out"))["error_category"] == (
         "provider_timeout"
     )
@@ -85,6 +92,13 @@ def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> N
 
 
 def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget() -> None:
+    provider_extensible_budget = classify_agent_chat_error(error_type="BudgetLimitReached")
+    assert provider_extensible_budget == {
+        "error_source": "agentflow",
+        "error_category": "tenant_budget",
+        "retryable": False,
+        "user_message": ("The monthly AI budget has been reached. Contact an admin to request an increased budget."),
+    }
     assert classify_agent_chat_error(error_type="TenantBudgetExceeded") == {
         "error_source": "agentflow",
         "error_category": "tenant_budget",
@@ -100,6 +114,66 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
     assert rate_limit["retry_after_seconds"] == 12
     assert classify_agent_chat_error(error_type="TenantModelPolicyError")["error_category"] == "model_policy"
     assert classify_agent_chat_error(error_type="HistoryBudgetExceeded")["error_category"] == "request_too_large"
+
+
+def test_every_pricing_error_a_user_can_hit_is_model_policy_with_an_action() -> None:
+    """Enumerated from the runtime's own classes, so an unmapped pricing error fails here."""
+    from framework.llm import litellm_service
+
+    pricing_error_types = sorted(
+        {
+            value.__name__
+            for value in vars(litellm_service).values()
+            if isinstance(value, type)
+            and issubclass(value, litellm_service.ModelPricingMissingError)
+            and value.__module__ == litellm_service.__name__
+        }
+    )
+    assert pricing_error_types == ["ModelPricingMissingError", "ProviderCostReceiptMissingError"]
+
+    for error_type in pricing_error_types:
+        classification = classify_agent_chat_error(
+            exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"),
+        )
+        assert classification["error_category"] == "model_policy", error_type
+        assert classification["error_source"] == "agentflow", error_type
+        assert classification["retryable"] is False, error_type
+        assert classification["model"] == "openai/gpt-5.4-mini", error_type
+        user_message = classification["user_message"]
+        assert "model" in user_message.lower(), error_type
+        assert user_message.endswith("."), error_type
+
+
+def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_message() -> None:
+    """Enumerated from the resolver's own rejections, so a new one that raises bare ValueError fails here."""
+    from framework.llm.model_registry import (
+        ReasoningConfig,
+        ReasoningNotSupportedError,
+        get_code_model_spec,
+        resolve_reasoning,
+    )
+
+    mandatory_spec = get_code_model_spec("anthropic/claude-opus-5")
+    no_effort_spec = get_code_model_spec("openai/gpt-5.4-mini")
+    rejections = [
+        (ReasoningConfig(mode="disabled"), mandatory_spec),
+        (ReasoningConfig(mode="effort", effort="minimal"), mandatory_spec),
+        (ReasoningConfig(mode="budget", reasoning_budget_tokens=2048), no_effort_spec),
+        (ReasoningConfig(mode="enabled"), None),
+    ]
+    for config, spec in rejections:
+        with pytest.raises(ReasoningNotSupportedError) as raised:
+            resolve_reasoning(config, spec)
+        classification = classify_agent_chat_error(exc=raised.value)
+        assert classification["error_category"] == "model_policy", config
+        assert classification["error_source"] == "agentflow", config
+        assert classification["retryable"] is False, config
+        assert classification["user_message"] == str(raised.value), config
+
+
+def test_reasoning_rejection_is_not_an_internal_error() -> None:
+    assert classify_agent_chat_error(error_type="ValueError")["error_category"] == "internal_error"
+    assert classify_agent_chat_error(error_type="ReasoningNotSupportedError")["error_category"] == "model_policy"
 
 
 def test_approval_terminal_errors_are_non_retryable_tool_approval_errors() -> None:
@@ -303,16 +377,24 @@ def test_provider_safety_heuristic_is_limited_to_provider_error_types() -> None:
     assert provider["error_category"] == "provider_safety_policy"
 
 
-def test_enrich_error_info_preserves_stable_error_contract() -> None:
+@pytest.mark.parametrize(
+    ("error_type", "message", "category", "source", "retryable"),
+    [
+        ("PermissionDeniedError", "provider unauthorized", "provider_auth", "provider", False),
+        ("ResponseFormatValidationError", "Expected a JSON object", "response_format", "agentflow", True),
+    ],
+)
+def test_enrich_error_info_preserves_stable_error_contract(error_type, message, category, source, retryable) -> None:
     result = enrich_error_info(
-        {"error_type": "PermissionDeniedError", "error_message": "provider unauthorized"},
+        {"error_type": error_type, "error_message": message},
         request_id="req_456",
     )
 
-    assert result["error_type"] == "PermissionDeniedError"
-    assert result["error_message"] == "provider unauthorized"
-    assert result["error_category"] == "provider_auth"
-    assert result["error_source"] == "provider"
+    assert result["error_type"] == error_type
+    assert result["error_message"] == message
+    assert result["error_category"] == category
+    assert result["error_source"] == source
+    assert result["retryable"] is retryable
     assert result["request_id"] == "req_456"
 
 

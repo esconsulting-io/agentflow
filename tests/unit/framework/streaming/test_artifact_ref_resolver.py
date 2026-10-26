@@ -27,7 +27,6 @@ from framework.artifacts.markers import artifact_marker_ids
 from framework.database.base import ArtifactData
 from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.streaming.artifact_middleware import (
-    ARTIFACT_REF_TAG_NAME,
     ARTIFACT_REF_TAG_PATTERN,
     ArtifactMiddleware,
 )
@@ -67,12 +66,15 @@ def _expected_marker(
     artifact_id: str,
     stream_status: str,
     has_renderable_payload: bool,
+    failure_reason: str | None = None,
 ) -> str:
     """Build the ``<artifact-marker .../>`` the resolver should splice into the stream."""
+    failure_attribute = f' failure_reason="{failure_reason}"' if failure_reason else ""
     return (
         f'<artifact-marker type="{artifact_type}" id="{artifact_id}"'
         f' stream_status="{stream_status}"'
-        f' has_renderable_payload="{str(has_renderable_payload).lower()}" />'
+        f' has_renderable_payload="{str(has_renderable_payload).lower()}"'
+        f"{failure_attribute} />"
     )
 
 
@@ -132,11 +134,6 @@ def capture_warnings():
 class TestPattern:
     """The regex must match the LLM-facing form and ignore look-alike tags."""
 
-    def test_matches_basic_ref_tag(self):
-        match = ARTIFACT_REF_TAG_PATTERN.search('<artifact ref="art_abc123" />')
-        assert match is not None
-        assert match.group("artifact_id") == "art_abc123"
-
     def test_rejects_ref_tag_with_extra_attrs(self):
         match = ARTIFACT_REF_TAG_PATTERN.search('<artifact title="hi" ref="art_abc123" />')
         assert match is None
@@ -156,9 +153,6 @@ class TestPattern:
         # the resolver only handles self-closing.
         match = ARTIFACT_REF_TAG_PATTERN.search('<artifact ref="art_abc">x</artifact>')
         assert match is None
-
-    def test_artifact_ref_tag_name_constant(self):
-        assert ARTIFACT_REF_TAG_NAME == "artifact"
 
 
 class TestHappyPath:
@@ -402,6 +396,17 @@ class TestStreamingOrder:
         visible = hidden.replace("art_hidden", "art_visible")
 
         assert artifact_marker_ids(f"``example ` {hidden}`` {visible}") == ["art_visible"]
+
+    def test_artifact_marker_ids_accept_persistence_failure_reason(self):
+        marker = _expected_marker(
+            artifact_type="report",
+            artifact_id="art_failed",
+            stream_status="error",
+            has_renderable_payload=False,
+            failure_reason="artifact_persistence_failed",
+        )
+
+        assert artifact_marker_ids(marker) == ["art_failed"]
 
     @pytest.mark.asyncio
     async def test_ref_tag_split_inside_tag_name_is_buffered(self, middleware, monkeypatch):

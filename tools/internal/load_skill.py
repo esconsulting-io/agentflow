@@ -7,9 +7,11 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from framework import tool
-from framework.context.tool_context import get_agent_id, get_skills, get_tools
+from framework.context.tool_context import get_agent_id, get_auth_principal, get_skills, get_tools
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.services.brand_profile_service import render_runtime_brand_skill
 from framework.skills import Skill, filter_skills_for_available_tools, get_skill, list_skills
 
 SkillLoadAction = Literal["read", "list", "search"]
@@ -36,6 +38,38 @@ def _format_available_skills(skills: list[Skill]) -> str:
     if remaining > 0:
         suffix += f" (+{remaining} more)"
     return suffix + "."
+
+
+async def _load_runtime_brand_content(
+    *,
+    action: SkillLoadAction,
+    file_path: str | None,
+    query: str | None,
+) -> str:
+    body, files = await render_runtime_brand_skill()
+    paths = sorted(path for path in files if path != "SKILL.md")
+    if action == "list":
+        if file_path is not None:
+            prefix = f"{file_path.rstrip('/')}/"
+            paths = [path for path in paths if path.startswith(prefix)]
+        return "\n".join(paths) if paths else "(no files)"
+    if action == "search":
+        assert query is not None
+        query_lower = query.lower()
+        results: list[str] = []
+        for path in paths:
+            for line_number, line in enumerate(files[path].splitlines(), 1):
+                if query_lower in line.lower():
+                    results.append(f"{path}:{line_number}: {line.strip()}")
+        return "\n".join(results[:20]) if results else f"No matches for '{query}'"
+    if file_path is not None:
+        if file_path not in files:
+            raise ValueError(f"File '{file_path}' not found for skill 'brand'")
+        return files[file_path]
+    if paths:
+        listing = "\n".join(f"  {path}" for path in paths)
+        return f"{body}\n\n---\nAvailable files (use load_skill with file_path to read):\n{listing}"
+    return body
 
 
 @tool(
@@ -155,6 +189,17 @@ async def load_skill(
     db = await get_database()
     # Exact name match against the agent's bound catalog only — no aliases.
     bound_skills = await list_skills(db=db, agent_id=agent_id, scope=get_skills())
+    principal = get_auth_principal()
+    bound_skills = [
+        skill
+        for skill in bound_skills
+        if runtime_resource_is_enabled(
+            principal,
+            resource_type="skill",
+            resource_name=skill.name,
+            resource_id=str(skill.id),
+        )
+    ]
     available_tool_names = get_tools()
     if available_tool_names is None:
         raise ToolError(
@@ -189,6 +234,12 @@ async def load_skill(
         )
 
     try:
+        if skill.name == "brand":
+            return await _load_runtime_brand_content(
+                action=action,
+                file_path=file_path,
+                query=query,
+            )
         if action == "list":
             return await skill.list_files(db, directory=file_path)
         if action == "search":

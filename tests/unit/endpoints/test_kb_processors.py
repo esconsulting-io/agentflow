@@ -13,8 +13,10 @@ from app.endpoints.knowledge_bases.processors import (
     validate_chunking_parameters,
     validate_chunking_strategy,
     validate_kb_config,
+    validate_kb_embedding_model,
     validate_website_crawl_config,
 )
+from framework.services.tenant_llm_service import TenantModelPolicyError
 
 
 def test_parse_url_patterns_preserves_exact_values() -> None:
@@ -90,6 +92,42 @@ def test_legacy_chunk_overlap_with_auto_chunk_size_is_unprocessable() -> None:
 
     assert exc.value.status_code == 422
     assert "chunk_overlap requires an explicit chunk_size" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_embedding_model_validation_rejects_whitespace_without_policy_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validator = AsyncMock()
+    monkeypatch.setattr(
+        "framework.services.tenant_llm_service.validate_tenant_embedding_model",
+        validator,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await validate_kb_embedding_model(" openai/text-embedding-3-large", "tenant-a")
+
+    assert exc.value.status_code == 422
+    assert "non-empty model id" in exc.value.detail
+    validator.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_embedding_model_validation_maps_tenant_policy_errors() -> None:
+    from unittest.mock import patch
+
+    validator = AsyncMock(side_effect=TenantModelPolicyError("model unavailable"))
+    with (
+        patch(
+            "framework.services.tenant_llm_service.validate_tenant_embedding_model",
+            validator,
+        ),
+        pytest.raises(HTTPException) as exc,
+    ):
+        await validate_kb_embedding_model("openai/text-embedding-3-large", "tenant-a")
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "model unavailable"
 
 
 def test_auto_chunk_size_passes_chunking_validation() -> None:
@@ -174,4 +212,35 @@ async def test_kb_config_rejects_duplicate_name_when_existing_kb_is_unavailable(
     lookup.assert_awaited_once_with(
         "disabled-kb",
         include_unavailable=True,
+        owner_scope=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_kb_config_checks_duplicate_names_only_within_the_owner_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.plugins.contracts import ScopeRef
+
+    account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
+    lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_bases.helpers.load_knowledge_base_by_name",
+        lookup,
+    )
+
+    await validate_kb_config(
+        name="Parking Policy",
+        description="",
+        chunk_size=1000,
+        overlap_percentage=0.15,
+        vector_db_type="pgvector",
+        chunking_strategy="recursive",
+        owner_scope=account,
+    )
+
+    lookup.assert_awaited_once_with(
+        "Parking Policy",
+        include_unavailable=True,
+        owner_scope=account,
     )

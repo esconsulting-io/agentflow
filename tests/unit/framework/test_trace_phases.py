@@ -78,17 +78,18 @@ def test_trace_phase_recorder_lets_an_explicit_parent_override_the_enclosing_pha
     assert outer_phase.call_id not in {event.parent_call_id for event in child_events}
 
 
-def test_trace_phase_recorder_marks_cancelled_capture_failed():
+@pytest.mark.parametrize("exception_type", [asyncio.CancelledError, GeneratorExit])
+def test_trace_phase_recorder_marks_aborted_capture_failed(exception_type):
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     recorder = TracePhaseRecorder(context)
 
-    with pytest.raises(asyncio.CancelledError), recorder.capture("prepare", "Prepare"):
-        raise asyncio.CancelledError()
+    with pytest.raises(exception_type), recorder.capture("prepare", "Prepare"):
+        raise exception_type()
 
     end_event = recorder.events[-1]
     assert end_event.type.value == "end"
     assert end_event.content["success"] is False
-    assert end_event.content["error_type"] == "CancelledError"
+    assert end_event.content["error_type"] == exception_type.__name__
 
 
 def test_trace_phase_event_sort_key_orders_missing_seq_by_timestamp():

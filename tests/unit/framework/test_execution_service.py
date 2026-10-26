@@ -713,6 +713,7 @@ async def test_checkpoint_assistant_message_state_marks_failed_partial(mock_db):
     assert updates["extra_metadata"]["trace_phase_name"] == "text_output"
     assert updates["extra_metadata"]["is_error"] is True
     assert updates["completed_at"] is not None
+    assert mock_db.update_conversation_part.call_args.kwargs["bump_structural_version"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -1084,6 +1085,7 @@ async def test_record_delegated_query_creates_user_part_with_dq_prefix(mock_db):
         root_call_id="root_1",
         content="find my meetings tomorrow",
         seq=42,
+        started_at=datetime(2026, 4, 20, 14, 30, 5, tzinfo=timezone.utc),
         user_turn_metadata={
             "archival_recall": {
                 "owner_user_id": "auth0|memory-owner",

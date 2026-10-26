@@ -40,7 +40,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,
     ):
         from framework.llm.litellm_service import _resolve_usage_agent_id, _resolve_usage_agent_name
@@ -124,7 +124,6 @@ def _build_manager() -> tuple[ConversationMemoryManager, _FakeLLMService]:
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -167,6 +166,7 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_cold_bg",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
 
@@ -211,6 +211,7 @@ async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_sync_default",
+        summarize_even_if_under_limit=True,
         # allow_background_cold_start defaults to False
     )
 
@@ -229,6 +230,7 @@ async def test_cold_start_background_noop_without_seqs(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_no_seq",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
 
@@ -272,6 +274,7 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
         await manager.manage_conversation_history(
             _stamp_seqs(history),
             conversation_id="conv_bg_attribution",
+            summarize_even_if_under_limit=True,
             allow_background_cold_start=True,
         )
     finally:
@@ -312,6 +315,7 @@ async def test_background_summarize_completion_is_logged(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_bg_observable",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
         root_call_id="root_bg_observable",
         trigger_reason="context_usage_threshold",
@@ -577,6 +581,7 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_second_turn",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
 
@@ -592,6 +597,7 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_second_turn",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
     # No new summarization prompt
@@ -608,7 +614,6 @@ async def test_background_cold_start_defaults_to_correctness_first(monkeypatch):
     agent = Agent(
         name="TestAgent",
         llm_service=types.SimpleNamespace(),
-        max_conversation_messages=4,
         keep_messages=2,
     )
     calls: list[dict[str, object]] = []
@@ -644,7 +649,6 @@ async def test_background_cold_start_is_only_enabled_when_explicitly_requested(m
     agent = Agent(
         name="TestAgent",
         llm_service=types.SimpleNamespace(),
-        max_conversation_messages=4,
         keep_messages=2,
     )
     calls: list[dict[str, object]] = []

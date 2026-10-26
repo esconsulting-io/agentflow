@@ -18,7 +18,11 @@ import json
 from pathlib import Path
 import sys
 
-from scripts.eval.failure_report.dashboard import LocalDashboardClient, find_dashboard_paths
+from scripts.eval.failure_report.dashboard import (
+    LocalDashboardClient,
+    find_dashboard_paths,
+    parse_run_identifiers,
+)
 from scripts.eval.failure_report.models import ExecutiveSummary, ScenarioReport
 from scripts.eval.failure_report.pdf_builder import FailureReportPdfBuilder
 from scripts.eval.failure_report.summarizer import DEFAULT_SUMMARY_MODEL, FailureReportSummarizer
@@ -112,21 +116,29 @@ async def _run(args: argparse.Namespace) -> int:
 
     paths = find_dashboard_paths(evals_root)
     exclude_models = {item.strip() for item in args.exclude_models.split(",") if item.strip()}
+    run_ids = parse_run_identifiers(args.run_ids)
 
     with LocalDashboardClient(paths) as dashboard:
+        selected_runs = dashboard.selected_runs(
+            args.dataset,
+            run_ids=run_ids or None,
+            exclude_models=exclude_models,
+        )
         reports = dashboard.build_scenario_reports(
             args.dataset,
             exclude_models=exclude_models,
             min_runs=args.min_runs,
+            selected_runs=selected_runs,
         )
-        latest_runs = dashboard.latest_full_runs(args.dataset, exclude_models=exclude_models)
-        models = sorted(latest_runs)
+        models = sorted(selected_runs)
 
     if not reports:
         print(f"No scenarios below 100% pass rate for dataset {args.dataset!r} with at least {args.min_runs} runs.")
         return 0
 
     print(f"Loaded {len(reports)} scenarios below 100% pass ({len(models)} models, min_runs={args.min_runs})")
+    if run_ids:
+        print(f"Pinned to {len(selected_runs)} selected run(s)")
 
     _write_json(
         snapshot_path,
@@ -134,6 +146,8 @@ async def _run(args: argparse.Namespace) -> int:
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "dataset_id": args.dataset,
             "models": models,
+            "run_ids": [str(selected_runs[model]["id"]) for model in models],
+            "run_tags": [str(selected_runs[model].get("tag") or "") for model in models],
             "scenario_count": len(reports),
             "exclude_models": sorted(exclude_models),
             "min_runs": args.min_runs,
@@ -199,6 +213,12 @@ def main() -> None:
         "--pdf-name",
         default="failure_analysis.pdf",
         help="PDF filename inside <output-dir>/<dataset>/",
+    )
+    parser.add_argument(
+        "--run-ids",
+        action="append",
+        default=[],
+        help="Run id or dashboard tag to include (repeatable or comma-separated). Default: latest full run per model.",
     )
     parser.add_argument(
         "--exclude-models",

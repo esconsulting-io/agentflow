@@ -12,8 +12,11 @@ import copy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import functools
+import hashlib
+import json
 import time
 from typing import Any, NamedTuple, Protocol
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
@@ -29,7 +32,7 @@ from app.endpoints.chat_preparation import (
     _prepare_active_goal_review_target,
     _prepare_agent_chat_run,
     _PreparedActiveGoal,
-    refresh_active_goal_runtime_prompt_block,
+    refresh_goal_mode_for_turn,
 )
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.detached_stream import (
@@ -41,6 +44,7 @@ from app.endpoints.detached_stream import (
     _recover_duplicate_detached_stream,
     _start_detached_sse_response,
 )
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -88,8 +92,13 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
+from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
+    ensure_request_cache,
+    get_auth_principal,
     get_tenant_id,
     set_agent_id,
     set_agent_name,
@@ -119,10 +128,16 @@ from framework.execution.request_preparation import (
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
+    constrain_runtime_memory_policy,
+    executable_is_enabled_by_runtime_decisions,
+    has_runtime_scope_context,
     merge_runtime_effective_settings,
     runtime_model_policy_overlay,
+    runtime_resource_decisions,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode
+from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import Event, EventMetadata
@@ -160,6 +175,7 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_continuation_ids,
 )
+from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 from framework.utils.request_dedup import (
     RequestLockLease,
     RequestLockUnavailable,
@@ -249,25 +265,51 @@ def _chat_request_lock_conversation_id(
     return f"{conversation_key}:agent:{agent_id}"
 
 
+def _bind_authenticated_request_context(
+    current_user: AuthenticatedPrincipal, credentials: HTTPAuthorizationCredentials | None
+) -> None:
+    _set_resolved_request_tool_context(current_user=current_user, credentials=credentials, is_tenant_admin=False)
+    # Bind before spawning tasks so dependency and prompt reads share one request cache.
+    ensure_request_cache()
+
+
+async def _timed_request_dependency(name: str, operation: Awaitable[Any], timings_ms: dict[str, float] | None) -> Any:
+    started = time.perf_counter()
+    try:
+        return await operation
+    finally:
+        if timings_ms is not None:
+            timings_ms[name] = round((time.perf_counter() - started) * 1000.0, 1)
+
+
+async def _load_authenticated_agent(
+    current_user: AuthenticatedPrincipal, agent_id: str, timings_ms: dict[str, float] | None = None
+) -> tuple[Any, bool]:
+    agent, is_tenant_admin = await asyncio.gather(
+        _timed_request_dependency("auth_agent_load", get_agent_by_id(agent_id), timings_ms),
+        _timed_request_dependency(
+            "auth_admin_resolution", _resolve_request_tool_context_admin(current_user), timings_ms
+        ),
+    )
+    if not executable_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(current_user), executable=agent, resource_name=agent.name
+    ):
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+    return agent, is_tenant_admin
+
+
 async def _init_authenticated_request(
     *,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     agent_id: str,
+    timings_ms: dict[str, float] | None = None,
 ) -> tuple[dict[str, Any], Any]:
-    """Common request init: bind auth context, then load request dependencies.
-
-    Returns (user_settings, agent).
-    """
-    _set_resolved_request_tool_context(
-        current_user=current_user,
-        credentials=credentials,
-        is_tenant_admin=False,
-    )
-    user_settings, agent, is_tenant_admin = await asyncio.gather(
-        _load_user_settings(current_user.user_id),
-        get_agent_by_id(agent_id),
-        _resolve_request_tool_context_admin(current_user),
+    """Bind request context and load settings required by a real chat turn."""
+    _bind_authenticated_request_context(current_user, credentials)
+    user_settings, (agent, is_tenant_admin) = await asyncio.gather(
+        _timed_request_dependency("auth_user_settings", _load_user_settings(current_user.user_id), timings_ms),
+        _load_authenticated_agent(current_user, agent_id, timings_ms),
     )
     set_is_tenant_admin(is_tenant_admin)
     return user_settings, agent
@@ -279,10 +321,14 @@ def _apply_agent_defaults(
     agent: Any,
 ) -> None:
     """Apply the executing agent's defaults, bounded by user privacy settings."""
-    request.memory_policy = resolve_memory_policy(
-        request.memory_policy,
-        agent.config.memory_policy,
-        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+    request.retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    request.memory_policy = constrain_runtime_memory_policy(
+        resolve_memory_policy(
+            request.memory_policy,
+            agent.config.memory_policy,
+            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        ),
+        get_auth_principal(),
     )
 
 
@@ -303,18 +349,6 @@ def _build_runtime_kwargs(
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
-
-    if include_llm_overrides:
-        if request.reasoning_effort is not None:
-            kwargs["reasoning_effort"] = request.reasoning_effort
-        if request.reasoning_summary is not None:
-            kwargs["reasoning_summary"] = request.reasoning_summary
-        if request.tool_choice is not None:
-            kwargs["tool_choice"] = request.tool_choice
-    for field in ("voice", "style", "verbosity"):
-        value = getattr(request, field, None)
-        if value is not None:
-            kwargs[field] = value
 
     return kwargs
 
@@ -483,6 +517,9 @@ def _resolve_and_validate_tools(
     Validation and approval-policy work still short-circuit when none of those
     fields are present.
     """
+    if request_context is None:
+        request_context = RuntimeContext()
+    request_context.retrieval_mode = request.retrieval_mode
     selected_tool_names = _resolve_selected_tools_for_request(
         tool_catalog,
         request,
@@ -641,7 +678,9 @@ def _schedule_auto_title_if_needed(
     if not prepared_run.should_auto_title or not _conversation_needs_auto_title(conversation):
         return
     fire_and_forget(
-        _generate_title_background(conversation.id, prepared_run.capability_query),
+        _generate_title_background(
+            conversation.id, prepared_run.capability_query, budget_context=prepared_run.request_context.budget_context
+        ),
         description="generate conversation title",
     )
 
@@ -656,14 +695,14 @@ def _conversation_allows_root_agent_switch(
     *,
     allow_root_agent_switch: bool,
 ) -> bool:
-    """Allow switching for the public chat surface and legacy user-chat rows.
+    """Allow switching for interactive user/embedded chats and legacy rows.
 
     Older user-chat conversations predate ``origin_type`` and therefore have
     ``None`` here. Explicit non-user origins remain pinned to their stored
     agent through the normal scope check.
     """
     origin_type = getattr(conversation, "origin_type", None)
-    return allow_root_agent_switch and origin_type in (None, "user_chat")
+    return allow_root_agent_switch and origin_type in (None, "user_chat", "embedded_chat")
 
 
 async def _require_existing_origin_conversation_access(
@@ -683,6 +722,10 @@ async def _require_existing_origin_conversation_access(
         allow_root_agent_switch=allow_root_agent_switch,
     ):
         require_conversation_agent_scope(conversation, agent_id)
+    if is_agent_lab_child_conversation(conversation):
+        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+        await _require_writable_agent_lab_conversation(conversation)
 
 
 async def _sync_existing_origin_conversation(
@@ -800,6 +843,10 @@ async def _resolve_or_create_conversation(
                 status_code=400,
                 detail=f"Conversation {requested_conversation_id} is not an Agent Lab lane conversation.",
             )
+        if is_agent_lab_child_conversation(existing):
+            from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+            await _require_writable_agent_lab_conversation(existing)
         return ConversationResolveResult(was_created=False, conversation=existing)
 
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
@@ -1296,38 +1343,76 @@ async def _acquire_request_lock_and_slot(
     duplicate_error_code: str | None = None,
 ) -> _ExecutionLifecycle:
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
-    if lock_conversation_id is not None and lock_message_id is not None:
+    lock_requested = lock_conversation_id is not None and lock_message_id is not None
+
+    # Both children register what they took on ``lifecycle`` *before* returning.
+    # That is what makes the cancellation unwind below possible: if the gather
+    # is cancelled after a child has completed its Redis round trip, the awaited
+    # value never reaches this frame, so the lifecycle is the only remaining
+    # handle on the acquisition.
+    async def _acquire_lock() -> bool:
+        if not lock_requested:
+            return True
         acquired = await try_acquire_request_lock(
             tenant_id=current_user.tenant_name,
             conversation_id=lock_conversation_id,
             message_id=lock_message_id,
             ttl_sec=lock_ttl_sec,
         )
-        if not acquired:
-            if duplicate_error_code is not None:
-                raise conflict_error(error_code=duplicate_error_code, message=duplicate_detail)
-            raise HTTPException(status_code=409, detail=duplicate_detail)
-        lifecycle.lock_lease = RequestLockLease(
-            tenant_id=current_user.tenant_name,
-            conversation_id=lock_conversation_id,
-            message_id=lock_message_id,
-            owner_token=get_request_lock_owner_token(
+        if acquired:
+            lifecycle.lock_lease = RequestLockLease(
                 tenant_id=current_user.tenant_name,
                 conversation_id=lock_conversation_id,
                 message_id=lock_message_id,
-            ),
+                owner_token=get_request_lock_owner_token(
+                    tenant_id=current_user.tenant_name,
+                    conversation_id=lock_conversation_id,
+                    message_id=lock_message_id,
+                ),
+            )
+        return acquired
+
+    async def _acquire_slot() -> None:
+        if not stream:
+            return
+        lifecycle.sse_lease = await acquire_sse_slot_or_503(
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.user_id,
+            acquire=try_acquire_sse_slot,
         )
 
+    # Two independent Redis admissions. Serializing them cost one extra round
+    # trip on every streaming turn, so take both at once and unwind whichever
+    # one landed when the other refuses. Lock refusal keeps precedence: the
+    # duplicate-submit answer is the one the client acted on before.
     try:
-        if stream:
-            lifecycle.sse_lease = await acquire_sse_slot_or_503(
-                tenant_id=current_user.tenant_name,
-                user_id=current_user.user_id,
-                acquire=try_acquire_sse_slot,
-            )
+        acquired, slot_outcome = await asyncio.gather(_acquire_lock(), _acquire_slot(), return_exceptions=True)
     except BaseException:
+        # ``return_exceptions=True`` handles the children's own failures; this
+        # catches cancellation of the *gather*, where a disconnecting client
+        # would otherwise strand a held lock and a consumed SSE slot until their
+        # TTLs expired.
+        lifecycle.release_sse_lease()
         await lifecycle.release_lock_if_unhanded()
         raise
+
+    if isinstance(acquired, BaseException) or not acquired:
+        lifecycle.release_sse_lease()
+        if isinstance(acquired, BaseException):
+            raise acquired
+        if isinstance(slot_outcome, BaseException):
+            logger.warning(
+                f"Discarding SSE slot error behind a duplicate-submit refusal: {slot_outcome}",
+                event="execution.slot_error_discarded",
+                data={"tenant": current_user.tenant_name, "error": str(slot_outcome)},
+            )
+        if duplicate_error_code is not None:
+            raise conflict_error(error_code=duplicate_error_code, message=duplicate_detail)
+        raise HTTPException(status_code=409, detail=duplicate_detail)
+
+    if isinstance(slot_outcome, BaseException):
+        await lifecycle.release_lock_if_unhanded()
+        raise slot_outcome
     return lifecycle
 
 
@@ -1856,7 +1941,7 @@ async def _serialized_chat_run(
 
         async with contextlib.aclosing(event_generator) as guarded:
             if request_context is not None and request_context.goal_mode_active:
-                snapshot = await refresh_active_goal_runtime_prompt_block(
+                snapshot = await refresh_goal_mode_for_turn(
                     request_context,
                     conversation_id=conversation_id,
                 )
@@ -2275,6 +2360,7 @@ async def chat_with_agent(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
+    current_user = await get_execution_principal(http_request, current_user)
     return await _chat_with_agent_impl(
         request=request,
         id=id,
@@ -2293,9 +2379,23 @@ async def chat_with_agent(
 # request only needs the minimum valid budget. The request returns ``incomplete``
 # (no useful output); we never read it.
 _OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
+# A warm's prefix stays cached for at least the shortest lifetime either
+# supported provider offers (Anthropic's 5m TTL, OpenAI's 5-10 min in-memory
+# retention), so a repeat warm inside 90% of that window only bills the prefix
+# again. Every provider hit also refreshes that lifetime.
+_PREWARM_CLAIM_SECONDS = 270
+# Limit speculative backend preparation independently of real chat admission.
+_PREWARM_PREPARATION_LIMIT = 2
+_prewarm_preparation_gates: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
 
 
-async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
+async def _build_prewarm_request_context(
+    *,
+    user_id: str,
+    agent_name: str,
+    owner_agent_id: str | None,
+    budget_context: BudgetContext | None,
+) -> RuntimeContext:
     """Build the request context that produces the agent-static cacheable prefix.
 
     Only the inputs ``_build_system_messages`` reads to assemble the agent-static
@@ -2307,12 +2407,24 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
     to the real turn's cacheable region without fragmenting the cache per user or
     per navigation.
     """
-    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    # The warm issues a real provider attempt, so it needs the same trusted
+    # budget context the turn it is warming for would carry. Without it the
+    # attempt is refused for lack of one and the cache is never warmed.
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        budget_context=budget_context,
+    )
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
         request_context.prompt_configs = prompt_configs
-    all_db_prompt_blocks = await load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False)
-    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    db_prompt_blocks = await load_db_prompt_blocks(
+        agent_name,
+        owner_agent_id=owner_agent_id,
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
+    request_context.set_db_prompt_block_rows(db_prompt_blocks)
+    prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     if prompt_block_overrides:
         request_context.set_prompt_block_overrides(prompt_block_overrides)
     return request_context
@@ -2320,6 +2432,7 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
 
 @router.post("/{id}/prewarm", status_code=202)
 async def prewarm_agent_cache(
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
@@ -2344,46 +2457,114 @@ async def prewarm_agent_cache(
     misconfigured request still fails loud to the caller; only the LLM call is
     backgrounded. Warm failures are logged by ``fire_and_forget`` and never
     surfaced to the client (the SPA does not consume the warm result).
+
+    The SPA warms once per agent and conversation, so a new chat warms twice and
+    every opened conversation warms again. With Redis configured, a warm first
+    claims its exact prefix (tenant, agent, model, messages, tools) for
+    ``_PREWARM_CLAIM_SECONDS``; a warm that finds the claim held returns
+    ``{"status": "warm"}`` without a provider call. Without Redis every warm is
+    sent.
     """
     require_user_or_scoped_machine_principal_any(
         current_user,
         required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
         detail="Machine token is missing required scope for agent chat execution.",
     )
-    user_settings, agent = await _init_authenticated_request(
-        current_user=current_user,
-        credentials=credentials,
-        agent_id=id,
-    )
+    loop = asyncio.get_running_loop()
+    gate = _prewarm_preparation_gates.setdefault(loop, asyncio.Semaphore(_PREWARM_PREPARATION_LIMIT))
+    async with gate:
+        return await _prewarm_agent_cache_impl(
+            http_request=http_request, id=id, current_user=current_user, credentials=credentials
+        )
+
+
+async def _prewarm_agent_cache_impl(
+    *,
+    http_request: StarletteRequest | None,
+    id: str,
+    current_user: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> dict[str, Any]:
+    current_user = await get_execution_principal(http_request, current_user)
+    _bind_authenticated_request_context(current_user, credentials)
+    agent, is_tenant_admin = await _load_authenticated_agent(current_user, id)
+    set_is_tenant_admin(is_tenant_admin)
     agent._ensure_initialized()
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
-    # Resolve the model from the same validated user-settings contract used by
-    # a real first turn. The SPA must warm with — and then send — the same model
-    # for the prefixes to match.
+    # Warm the configured agent model used by the first turn.
     requested_model = agent.config.llm_config["model"]
     tenant_id = get_tenant_id()
     resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
     target_model = resolved.model
     provider = extract_provider(target_model, default=None)
+    if provider not in {"anthropic", "openai"}:
+        # Fail loud — no silent fallback. A provider we haven't validated a warm
+        # parameterization for would either error opaquely or warm nothing.
+        raise HTTPException(
+            status_code=400,
+            detail=f"Prompt-cache pre-warming is not supported for provider '{provider}' (model '{target_model}').",
+        )
 
-    request_context = await _build_prewarm_request_context(user_id=current_user.user_id)
+    request_context = await _build_prewarm_request_context(
+        user_id=current_user.user_id,
+        agent_name=agent.name,
+        owner_agent_id=agent._db_agent_id,
+        budget_context=current_user.runtime_budget_context,
+    )
     system_messages = agent._build_system_messages(request_context=request_context)
     tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
     # The single user message sits after the cache breakpoint; its content is
     # irrelevant to the warmed prefix. Any non-whitespace placeholder works.
     warm_messages = [*system_messages, {"role": "user", "content": "."}]
     temperature = agent.config.llm_config["temperature"]
+    target_spec = get_model_spec(target_model)
+    if provider == "anthropic" and target_spec is not None and target_spec.thinking_mechanism == "adaptive":
+        # Adaptive-thinking models key the tools+system cache on the thinking
+        # effort, so a warm at any other effort writes a cache the real turn
+        # never reads. Warm with the reasoning the agent's turn will send
+        # (``None`` lets the LLM service apply the model default, as the turn
+        # does). A per-message composer override still misses this warm.
+        warm_reasoning = configured_llm_reasoning(agent.config.llm_config)
+    else:
+        # Anthropic budget-thinking models keep the tools+system cache across
+        # thinking changes but reject thinking with ``max_tokens=0``, so they
+        # warm without it. OpenAI warms with the cheapest intent too.
+        warm_reasoning = cheapest_supported_reasoning(target_spec)
+
+    redis_client = await get_shared_redis()
+    if redis_client is not None:
+        prefix = json.dumps(
+            [
+                agent.name,
+                target_model,
+                warm_reasoning.model_dump(mode="json") if warm_reasoning is not None else None,
+                warm_messages,
+                tools,
+            ],
+            separators=(",", ":"),
+        )
+        digest = hashlib.blake2b(prefix.encode("utf-8"), digest_size=16).hexdigest()
+        claimed = await redis_client.set(
+            f"agentflow_prompt_cache_prewarm:{redis_key_segment(tenant_id)}:{digest}",
+            "1",
+            nx=True,
+            ex=_PREWARM_CLAIM_SECONDS,
+        )
+        if not claimed:
+            logger.info(
+                f"Prompt-cache pre-warm skipped for {agent.name}: prefix already warm",
+                event="prompt_cache_prewarm.skipped_warm",
+                data={"agent": agent.name, "model": target_model},
+            )
+            return {"status": "warm", "model": target_model}
 
     if provider == "anthropic":
         # max_tokens=0 prefills and writes the system+tools cache, returning
-        # empty content. Anthropic's cache is content-addressed; pass an explicit
-        # no-reasoning override so default chat thinking is not applied to the
-        # cache-write request.
-        # Toggling thinking does not invalidate the tools+system cache tier, so
-        # the real turn's adaptive thinking still reads this warmed prefix.
+        # empty content. Anthropic's cache is content-addressed; the reasoning
+        # intent was chosen above to match the cache the real turn reads.
         warm_coro = agent.llm_service.create_chat_completion(
             messages=warm_messages,
             model=target_model,
@@ -2392,11 +2573,12 @@ async def prewarm_agent_cache(
             tools=tools,
             tool_choice="auto",
             max_tokens=0,
-            reasoning_effort="none",
+            reasoning=warm_reasoning,
             tenant_id=tenant_id,
+            context=request_context,
             _resolved_model=resolved,
         )
-    elif provider == "openai":
+    else:
         # OpenAI goes through the Responses API on the real chat path, so the
         # warm must too — the Responses-API prefix differs from the
         # chat-completions one and writes a separate cache. The prompt cache key
@@ -2409,14 +2591,11 @@ async def prewarm_agent_cache(
             tools=tools,
             tool_choice="auto",
             max_tokens=_OPENAI_PREWARM_MAX_OUTPUT_TOKENS,
+            # The cheapest intent the model accepts, never a provider default.
+            # A 16-token output cap has no room for hidden reasoning.
+            reasoning=warm_reasoning,
             tenant_id=tenant_id,
-        )
-    else:
-        # Fail loud — no silent fallback. A provider we haven't validated a warm
-        # parameterization for would either error opaquely or warm nothing.
-        raise HTTPException(
-            status_code=400,
-            detail=f"Prompt-cache pre-warming is not supported for provider '{provider}' (model '{target_model}').",
+            context=request_context,
         )
 
     # Background the prefill (bounded by the LLM service's request timeout) and
@@ -2457,6 +2636,7 @@ async def _chat_with_agent_impl(
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_fixture_set: str | None = None,
+    eval_guardrails_enabled: bool | None = None,
     allow_root_agent_switch: bool = False,
     request_started_at: float | None = None,
 ) -> Any:
@@ -2467,6 +2647,11 @@ async def _chat_with_agent_impl(
     supported.
     """
     request_started_at = _request_start_stamp(request_started_at)
+    from framework.evals.actor import principal_for_eval_fixture
+
+    current_user = principal_for_eval_fixture(current_user, fixture_set=eval_fixture_set)
+    if eval_fixture_set is not None and eval_guardrails_enabled is None:
+        eval_guardrails_enabled = False
     preflight_started_at = time.perf_counter()
     # Preflight is the serial chain between request receipt and the concurrent
     # preparation gather: lock, auth, conversation resolution, dedup replay,
@@ -2485,7 +2670,20 @@ async def _chat_with_agent_impl(
             required_scopes=accepted_machine_scopes,
             detail="Machine token is missing required scope for agent chat execution.",
         )
-        # Dedup lock first — reject duplicates before any expensive DB work.
+        authenticated_request = None
+        if has_runtime_scope_context(current_user):
+            # Scoped availability is admission, not execution: reject an unknown
+            # or denied UUID before reserving a request lock or stream slot.
+            step_at = time.perf_counter()
+            with fixture_eval_tool_catalog_scope(eval_fixture_set):
+                authenticated_request = await _init_authenticated_request(
+                    current_user=current_user,
+                    credentials=credentials,
+                    agent_id=id,
+                    timings_ms=preflight_timings_ms,
+                )
+            stamp_preflight("auth_and_agent", step_at)
+        # Unscoped callers retain dedup-first admission before dependency loads.
         # ``message_id`` is always client-supplied, so even a first message (no
         # continuation token) is deduped: continuations key on their real
         # conversation id, first messages key on the new-thread namespace per
@@ -2513,15 +2711,19 @@ async def _chat_with_agent_impl(
             duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
         stamp_preflight("request_lock", step_at)
-        step_at = time.perf_counter()
-        with fixture_eval_tool_catalog_scope(eval_fixture_set):
-            user_settings, agent = await _init_authenticated_request(
-                current_user=current_user,
-                credentials=credentials,
-                agent_id=id,
-            )
-        stamp_preflight("auth_and_agent", step_at)
+        if authenticated_request is None:
+            step_at = time.perf_counter()
+            with fixture_eval_tool_catalog_scope(eval_fixture_set):
+                authenticated_request = await _init_authenticated_request(
+                    current_user=current_user,
+                    credentials=credentials,
+                    agent_id=id,
+                    timings_ms=preflight_timings_ms,
+                )
+            stamp_preflight("auth_and_agent", step_at)
+        user_settings, agent = authenticated_request
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        requested_kb_ids = request.knowledge_bases
         apply_runtime_effective_resources_to_request(request, current_user)
 
         # User personalization must be set before the parallel gather below so
@@ -2545,7 +2747,7 @@ async def _chat_with_agent_impl(
             resolve_requested_agent_knowledge_base_scope(
                 agent_db_id=agent._db_agent_id,
                 agent_name=agent.name,
-                requested_kb_ids=request.knowledge_bases,
+                requested_kb_ids=requested_kb_ids,
                 current_user=current_user,
             )
         )
@@ -2553,7 +2755,7 @@ async def _chat_with_agent_impl(
         chat_setup_tasks = [allowed_kb_ids_task, artifact_types_task]
 
         allowed_kb_ids: list[str] | None = None
-        if request.knowledge_bases:
+        if requested_kb_ids:
             # Non-empty KB selections can fail authorization; preserve the
             # contract that denied KBs reject before conversation access or
             # creation. Omitted/empty selections cannot deny and continue to
@@ -2682,7 +2884,7 @@ async def _chat_with_agent_impl(
         )
         stamp_preflight("tool_preflight_sync", step_at)
 
-        if not request.knowledge_bases and not request.stream:
+        if not requested_kb_ids and not request.stream:
             allowed_kb_ids = await allowed_kb_ids_task
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
@@ -2694,22 +2896,8 @@ async def _chat_with_agent_impl(
             root_agent_switch_requested=root_agent_switch_requested,
         )
 
-        # A selector change made on the welcome screen is applied when this
-        # first turn creates its conversation. Persist it immediately while
-        # keeping the draft preview out of the timeline until a turn exists.
-        if is_new_conversation:
-            await persist_applied_chat_configuration_changes_best_effort(
-                request=request,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                target_agent=agent,
-                persist_root_agent=True,
-                persist_model=False,
-            )
-
-        # Persist a root-agent change only after request-level validation has
-        # succeeded. A failed tool/goal/KB preflight must not retarget the
-        # conversation for a turn that never ran.
+        # Retarget only after validation. Timeline notices are saved with the
+        # prepared user message below, after any regeneration replacement.
         if not is_new_conversation and allow_root_agent_switch:
             conversation = await _switch_conversation_agent_for_turn(
                 conversation,
@@ -2724,14 +2912,6 @@ async def _chat_with_agent_impl(
                 prompt_block_registry.invalidate_agent_cache(
                     tenant_id=current_user.tenant_name,
                     agent_name=agent.name,
-                )
-                await persist_applied_chat_configuration_changes_best_effort(
-                    request=request,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    target_agent=agent,
-                    persist_root_agent=True,
-                    persist_model=False,
                 )
 
         _reject_response_variants_without_stream(request)
@@ -2760,7 +2940,7 @@ async def _chat_with_agent_impl(
                 try:
                     await _ensure_runtime_call_id_available(runtime_call_id)
                     background_allowed_kb_ids = allowed_kb_ids
-                    if not request.knowledge_bases:
+                    if not requested_kb_ids:
                         background_allowed_kb_ids = await allowed_kb_ids_task
                         if background_allowed_kb_ids is not None:
                             set_knowledge_bases(background_allowed_kb_ids)
@@ -2791,8 +2971,9 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         target_agent=agent,
-                        persist_root_agent=False,
+                        persist_root_agent=is_new_conversation or root_agent_switch_requested,
                         persist_model=True,
+                        regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
                     )
                     await artifact_types_task
                     prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
@@ -2863,6 +3044,7 @@ async def _chat_with_agent_impl(
                         variant_targets=(
                             () if compare_slots is None else _compare_variant_guardrail_targets(compare_slots)
                         ),
+                        eval_guardrails_enabled=eval_guardrails_enabled,
                     )
                     dispatch_ms = _record_agent_run_dispatch_latency(
                         prepared_run.request_context,
@@ -3010,8 +3192,9 @@ async def _chat_with_agent_impl(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 target_agent=agent,
-                persist_root_agent=False,
+                persist_root_agent=is_new_conversation or root_agent_switch_requested,
                 persist_model=True,
+                regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
             )
         except HTTPException as exc:
             replay_duplicate = (
@@ -3070,6 +3253,7 @@ async def _chat_with_agent_impl(
             target_user_seq=prepared_run.initial_seq - 1,
             target_assistant_seq=prepared_run.initial_seq,
             model_policy_overlay=runtime_model_policy_overlay(current_user),
+            eval_guardrails_enabled=eval_guardrails_enabled,
         )
         dispatch_ms = _record_agent_run_dispatch_latency(
             prepared_run.request_context,
@@ -3220,7 +3404,9 @@ async def _chat_with_agent_impl(
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
         await _cancel_and_drain_tasks(chat_setup_tasks)
-        logger.exception("Error chatting with agent")
+        retryable_registry_error = isinstance(e, (TenantBootstrapDeferred, AgentRegistryUnavailable))
+        if not retryable_registry_error:
+            logger.exception("Error chatting with agent")
         internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()
         await lifecycle.fail(status="failed", error_info=internal_error_info)
@@ -3232,4 +3418,7 @@ async def _chat_with_agent_impl(
                 error_info=internal_error_info,
                 root_call_id=lifecycle.runtime_call_id,
             )
+        if retryable_registry_error:
+            # Keep the app's retryable 503 contract after releasing execution resources.
+            raise
         raise HTTPException(status_code=500, detail="Internal error") from e

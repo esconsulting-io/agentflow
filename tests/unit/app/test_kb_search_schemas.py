@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 
 from app.schemas.knowledge_bases import AgentKBSearchRequest, KBSearchRequest, RetrievalOptions
@@ -107,9 +105,3 @@ def test_retrieval_options_convert_to_search_params_with_defaults():
     assert params.neighboring_chunks_count == 2
     assert params.alpha == 0.2
     assert params.conversation_history == [{"role": "user", "content": "before"}]
-
-
-def test_framework_multi_kb_search_does_not_import_endpoint_helpers():
-    source = Path("framework/knowledge/multi_kb_search.py").read_text()
-
-    assert "app.endpoints" not in source

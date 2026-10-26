@@ -14,6 +14,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.llm.model_registry import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
@@ -215,7 +216,6 @@ async def test_per_call_model_and_generation_config_reaches_request():
         model="openai/gpt-5.4-mini",
         temperature=0.0,
         max_tokens=1024,
-        reasoning_effort=None,
         reasoning_summary=None,
     )
 
@@ -223,10 +223,66 @@ async def test_per_call_model_and_generation_config_reaches_request():
     assert call["model"] == "openai/gpt-5.4-mini"
     assert call["temperature"] == 0.0
     assert call["max_tokens"] == 1024
-    assert call["reasoning_effort"] is None
+    assert call["reasoning"] is None
+    assert "reasoning_effort" not in call
     assert call["reasoning_summary"] is None
     assert call["execution_role"] == "agent"
     assert "model_" + "use_case" not in call
+
+
+@pytest.mark.asyncio
+async def test_canonical_reasoning_override_reaches_request_without_legacy_duplicate():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(
+        name="ReasoningAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
+    )
+
+    reasoning = ReasoningConfig(mode="effort", effort="high")
+    await _run_chat(agent, reasoning=reasoning)
+
+    call = service.create_response_calls[0]
+    assert call["reasoning"] == reasoning
+    assert "reasoning_effort" not in call
+
+
+@pytest.mark.asyncio
+async def test_configured_reasoning_visibility_reaches_request_and_per_call_override_wins():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(
+        name="ReasoningVisibilityAgent",
+        llm_service=service,
+        llm_config={
+            "model": "openai/gpt-5.4",
+            "temperature": 0.2,
+            "include_reasoning": True,
+        },
+    )
+
+    await _run_chat(agent)
+    await _run_chat(agent, include_reasoning=False)
+
+    assert service.create_response_calls[0]["include_reasoning"] is True
+    assert service.create_response_calls[1]["include_reasoning"] is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_reasoning_effort_is_converted_at_agent_do_boundary():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(
+        name="LegacyReasoningAgent",
+        llm_service=service,
+        llm_config={"model": "xai/grok-4", "temperature": 0.2},
+    )
+
+    context = ExecutionContext(call_id="call_legacy", root_call_id="call_legacy")
+    async for _ in agent._do("hi", context, reasoning_effort="high"):
+        pass
+
+    call = service.create_response_calls[0]
+    assert call["reasoning"] == ReasoningConfig(mode="effort", effort="high")
+    assert "reasoning_effort" not in call
 
 
 @pytest.mark.asyncio
@@ -243,7 +299,7 @@ async def test_delegated_sub_agent_per_call_model_keeps_sub_agent_execution_role
     call = service.create_response_calls[0]
     assert call["model"] == "openai/gpt-5.4-mini"
     assert call["execution_role"] == "sub_agent"
-    assert call["reasoning_effort"] is None
+    assert "reasoning_effort" not in call
     assert "model_" + "use_case" not in call
 
 
@@ -295,7 +351,8 @@ async def test_agent_llm_config_generation_knobs_reach_request():
     await _run_chat(agent)
 
     call = service.create_response_calls[0]
-    assert call["reasoning_effort"] == "high"
+    assert call["reasoning"] == ReasoningConfig(mode="effort", effort="high")
+    assert "reasoning_effort" not in call
     assert call["top_p"] == 0.8
     assert call["frequency_penalty"] == -0.25
     assert call["presence_penalty"] == 0.5
@@ -319,14 +376,15 @@ async def test_per_call_generation_knobs_override_agent_config():
 
     await _run_chat(
         agent,
-        reasoning_effort="medium",
+        reasoning=ReasoningConfig(mode="effort", effort="medium"),
         top_p=0.3,
         frequency_penalty=0.25,
         presence_penalty=-0.5,
     )
 
     call = service.create_response_calls[0]
-    assert call["reasoning_effort"] == "medium"
+    assert call["reasoning"] == ReasoningConfig(mode="effort", effort="medium")
+    assert "reasoning_effort" not in call
     assert call["top_p"] == 0.3
     assert call["frequency_penalty"] == 0.25
     assert call["presence_penalty"] == -0.5

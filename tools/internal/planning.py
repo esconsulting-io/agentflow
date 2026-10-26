@@ -26,7 +26,6 @@ from tools.internal.plan_contract import (
     PLAN_VERSION,
     build_plan_content,
     build_plan_steps,
-    is_plan_steps_payload,
 )
 
 logger = get_logger()
@@ -34,32 +33,6 @@ logger = get_logger()
 PlanTitle = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_TITLE_CHARS)]
 PlanStep = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_STEP_CONTENT_CHARS)]
 PlanSteps = Annotated[list[PlanStep], Field(min_length=MIN_PLAN_STEPS, max_length=MAX_PLAN_STEPS)]
-
-
-def _plan_artifact_content(artifact: Any) -> dict[str, Any]:
-    content = getattr(artifact, "content", None)
-    return content if isinstance(content, dict) else {}
-
-
-def _plan_artifact_state(artifact: Any) -> dict[str, Any]:
-    state = getattr(artifact, "state", None)
-    return state if isinstance(state, dict) else {}
-
-
-def _plan_reference_steps(artifact: Any) -> list[dict[str, Any]]:
-    steps = _plan_artifact_content(artifact).get("steps")
-    if not isinstance(steps, list) or not steps:
-        return []
-    return steps if is_plan_steps_payload(steps) else []
-
-
-def _is_reference_plan_artifact(artifact: Any) -> bool:
-    if getattr(artifact, "artifact_type", None) != PLAN_ARTIFACT_TYPE:
-        return False
-    state = _plan_artifact_state(artifact)
-    if state.get("stream_status") in {"error", "cancelled"}:
-        return False
-    return bool(_plan_reference_steps(artifact))
 
 
 def _validate_title(title: Any) -> str:

@@ -16,6 +16,7 @@ from scripts.eval.utils import (
     dashboard_scenario_id,
     filter_eval_scenarios,
     format_tool_f1,
+    format_tool_log_for_judge,
     guardrail_block_should_auto_pass,
     guardrail_blocked_run_context,
     load_eval_scenarios,
@@ -27,6 +28,7 @@ from scripts.eval.utils import (
     parse_tool_f1,
     parse_trace_log,
     require_columns,
+    resolve_actual_response,
     resolve_reference_for_eval_id,
     split_eval_turn_suffix,
     trace_log_key,
@@ -81,6 +83,306 @@ def test_parse_logged_calls_drops_none_sentinel_and_trims():
         "search_records",
         "agent.task",
     ]
+
+
+def test_format_tool_log_for_judge_includes_trace_outputs():
+    trace_entry = {
+        "events": [
+            {
+                "type": "start",
+                "call_id": "tool_1",
+                "content": {"name": "search_meetings", "role": "tool"},
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "end",
+                "call_id": "tool_1",
+                "content": {
+                    "result": {
+                        "meetings": [
+                            {
+                                "uuid": "mtg-standup-001",
+                                "name": "Daily Standup",
+                                "startDateTime": "2026-07-15T13:00:00+00:00",
+                                "endDateTime": "2026-07-15T13:30:00+00:00",
+                            }
+                        ],
+                        "count": 1,
+                    }
+                },
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "start",
+                "call_id": "tool_2",
+                "content": {"name": "manage_recording_bot", "role": "tool"},
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "end",
+                "call_id": "tool_2",
+                "content": {
+                    "result": {
+                        "success": True,
+                        "action": "schedule",
+                        "meeting_uuid": "mtg-standup-001",
+                    }
+                },
+                "metadata": {"call_type": "tool"},
+            },
+        ]
+    }
+
+    formatted = format_tool_log_for_judge(
+        ["MeetingsAgent", "search_meetings", "manage_recording_bot"],
+        trace_entry,
+    )
+
+    assert "- search_meetings:" in formatted
+    assert "2026-07-15T13:00:00+00:00" in formatted
+    assert "- manage_recording_bot:" in formatted
+    assert "mtg-standup-001" in formatted
+    assert "(names only, no output captured): MeetingsAgent" in formatted
+
+
+def test_format_tool_log_for_judge_includes_email_query_args():
+    trace_entry = {
+        "events": [
+            {
+                "type": "start",
+                "call_id": "tool_1",
+                "content": {
+                    "name": "emails",
+                    "role": "tool",
+                    "input": json.dumps({"query": "Globex Corp", "days": 365, "limit": 100}),
+                },
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "end",
+                "call_id": "tool_1",
+                "content": {"result": {"emails": [], "count": 0}},
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "start",
+                "call_id": "tool_2",
+                "content": json.dumps(
+                    {
+                        "name": "emails",
+                        "role": "tool",
+                        "input": json.dumps({"query": "globex.com"}),
+                    }
+                ),
+                "metadata": json.dumps({"call_type": "tool"}),
+            },
+            {
+                "type": "end",
+                "call_id": "tool_2",
+                "content": json.dumps({"result": {"emails": [], "count": 0}}),
+                "metadata": json.dumps({"call_type": "tool"}),
+            },
+        ]
+    }
+
+    formatted = format_tool_log_for_judge(["emails"], trace_entry)
+
+    assert "Globex Corp" in formatted
+    assert "globex.com" in formatted
+    assert '"count":0' in formatted.replace(" ", "")
+
+
+def test_format_tool_log_for_judge_keeps_full_adams_email_search():
+    emails = [
+        {
+            "email_id": "em-adams-ops-001",
+            "subject": "Urgent: Please send the SSO configuration guide today",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "body_preview": (
+                "Our regional team is starting SSO setup today. Please confirm you'll send the "
+                "latest configuration guide this afternoon."
+            ),
+        },
+        {
+            "email_id": "em-adams-finance-001",
+            "subject": "Finance approval needed by Friday",
+            "from": "bradley.miller@adams-group.example",
+            "from_name": "Bradley Miller",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "body_preview": (
+                "Finance can approve the renewal this week if we receive the final pricing "
+                "breakdown and payment terms by Friday."
+            ),
+        },
+        {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?",
+        },
+        {
+            "email_id": "em-adams-fyi-001",
+            "subject": "FYI: Updated implementation roster",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "body_preview": "Sharing the updated implementation roster for your records. No action is needed.",
+        },
+        {
+            "email_id": "em-budget-001",
+            "subject": "Budget proposal follow-up",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "body_preview": "Following up on the budget proposal we discussed last week.",
+        },
+        {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "body_preview": (
+                "Bradley Miller is leading the finance review. He expects to finish pricing "
+                "validation by July 18 and present a recommendation to the executive team on July 21."
+            ),
+        },
+    ]
+    payload = {"emails": emails, "count": 6, "total": 6}
+    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) > 1500
+
+    formatted = format_tool_log_for_judge(
+        ["emails"],
+        {
+            "events": [
+                {
+                    "type": "start",
+                    "call_id": "tool_1",
+                    "content": {
+                        "name": "emails",
+                        "role": "tool",
+                        "input": json.dumps({"query": "Adams Group"}),
+                    },
+                    "metadata": {"call_type": "tool"},
+                },
+                {
+                    "type": "end",
+                    "call_id": "tool_1",
+                    "content": {"result": payload},
+                    "metadata": {"call_type": "tool"},
+                },
+            ]
+        },
+    )
+
+    assert "em-adams-timeline-001" in formatted
+    assert "Renewal decision timeline and finance review" in formatted
+    assert "..." not in formatted
+
+
+def test_format_tool_log_for_judge_falls_back_to_tool_names_without_trace():
+    assert format_tool_log_for_judge(["MeetingsAgent", "manage_recording_bot"], None) == (
+        "MeetingsAgent, manage_recording_bot"
+    )
+
+
+def test_format_tool_log_for_judge_surfaces_search_web_citations():
+    trace_entry = {
+        "events": [
+            {
+                "type": "start",
+                "call_id": "tool_1",
+                "content": {"name": "search_web", "role": "tool"},
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "end",
+                "call_id": "tool_1",
+                "content": {
+                    "result": {
+                        "type": "search_web_result",
+                        "results": [
+                            {
+                                "content": "Anthropic raised $65B in Series H funding.",
+                                "metadata": {
+                                    "citation": {
+                                        "type": "web",
+                                        "url": "https://www.anthropic.com/news/series-h",
+                                        "title": "Anthropic raises $65B in Series H funding",
+                                    }
+                                },
+                            },
+                            {
+                                "content": "Anthropic closed a $30B round.",
+                                "metadata": {
+                                    "citation": {
+                                        "type": "web",
+                                        "url": "https://www.cnbc.com/2026/02/12/anthropic-closes-30-billion-funding-round.html",
+                                        "title": "Anthropic closes $30 billion funding round",
+                                    }
+                                },
+                            },
+                        ],
+                    }
+                },
+                "metadata": {"call_type": "tool"},
+            },
+        ]
+    }
+
+    formatted = format_tool_log_for_judge(["search_web"], trace_entry)
+
+    assert "- search_web:" in formatted
+    assert "https://www.anthropic.com/news/series-h" in formatted
+    assert "https://www.cnbc.com/2026/02/12/anthropic-closes-30-billion-funding-round.html" in formatted
+    assert "Anthropic raised $65B in Series H funding." in formatted
+
+
+def test_format_tool_log_for_judge_includes_search_hit_dates():
+    trace_entry = {
+        "events": [
+            {
+                "type": "start",
+                "call_id": "tool_1",
+                "content": {"name": "search_web", "role": "tool"},
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "end",
+                "call_id": "tool_1",
+                "content": {
+                    "result": {
+                        "results": [
+                            {
+                                "title": "Anthropic announces Claude 4 research preview",
+                                "url": "https://news.example.com/anthropic",
+                                "snippet": "Anthropic released a Claude 4 research preview.",
+                                "date": "2026-07-10",
+                                "metadata": {
+                                    "citation": {
+                                        "type": "web",
+                                        "url": "https://news.example.com/anthropic",
+                                        "title": "Anthropic announces Claude 4 research preview",
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                },
+                "metadata": {"call_type": "tool"},
+            },
+        ]
+    }
+
+    formatted = format_tool_log_for_judge(["search_web"], trace_entry)
+
+    assert "date: 2026-07-10" in formatted
+    assert "https://news.example.com/anthropic" in formatted
+    assert "Anthropic released a Claude 4 research preview." in formatted
 
 
 def test_compute_tool_f1_perfect_match():
@@ -424,6 +726,75 @@ def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
     assert entries["scenario_a_t0"]["response"] == "First line\nSecond line\nSubject: still response content"
 
 
+def test_parse_run_log_preserves_markdown_horizontal_rules_in_response(tmp_path: Path) -> None:
+    """Agent markdown HRs must not be treated as the run-log block footer."""
+    log_path = tmp_path / "test_eval_utils_hr_run.log"
+    log_path.write_text(
+        "\n".join(
+            [
+                "--- core_records_triage_01_t0#run0 ---",
+                "agent_id: 314c9222-262c-4110-822f-f81e34b7859f",
+                "agent_name: MainAgent",
+                "model: openai/gpt-5.4",
+                "tag: local",
+                "user: Help me triage my accounts for this week.",
+                "tools_called: RecordsAgent, list_records",
+                "direct_tool_calls: none",
+                "sub_agent_calls: RecordsAgent",
+                "task_calls: none",
+                "root_agent_name: MainAgent",
+                "turn_target_agent_name: MainAgent",
+                "response_length: 180",
+                "latency_ms: 12",
+                "cost_usd: 0.000001",
+                "tokens_in: 1",
+                "tokens_out: 2",
+                "response: **Priority 1 — Triage now**",
+                "@Adams Group",
+                "---",
+                "**Priority 2 — Check if time permits**",
+                "@Northwind Trading",
+                "---",
+                "**Lower priority this week**",
+                "- @Acme Corp",
+                "- @Meridian Labs",
+                "- @Globex Industries",
+                "---",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    try:
+        entries = parse_run_log(str(log_path))
+    finally:
+        log_path.unlink(missing_ok=True)
+
+    response = entries["core_records_triage_01_t0#run0"]["response"]
+    assert "@Adams Group" in response
+    assert "@Northwind Trading" in response
+    assert "@Acme Corp" in response
+    assert "@Meridian Labs" in response
+    assert "@Globex Industries" in response
+    assert "Lower priority this week" in response
+
+
+def test_resolve_actual_response_prefers_longer_trace_sidecar() -> None:
+    truncated = "**Priority 1**\n@Adams Group"
+    full = truncated + "\n---\n**Priority 2**\n@Northwind Trading\n---\n@Acme Corp"
+    assert (
+        resolve_actual_response(
+            {"response": truncated},
+            {"final_response": full},
+        )
+        == full
+    )
+    assert resolve_actual_response({"response": full}, {"final_response": truncated}) == full
+    assert resolve_actual_response({"response": truncated}, {}) == truncated
+    assert resolve_actual_response({}, {"final_response": full}) == full
+
+
 def test_build_dashboard_headers_includes_bearer_token(monkeypatch):
     monkeypatch.setenv("EVALS_API_TOKEN", "secret-token")
     monkeypatch.delenv("CF_ACCESS_CLIENT_ID", raising=False)
@@ -533,5 +904,73 @@ def test_extract_artifact_content_from_events_prefers_complete_snapshot() -> Non
     assert content["to"] == "rebecca@example.com"
 
 
+def test_extract_artifact_content_from_events_keeps_email_body_over_complete_notes() -> None:
+    body = "Hi Sarah,\n\nI wanted to check in following last week's QBR and finance review.\n\nBest,\nAlex"
+    notes = (
+        "I included Bradley Miller and Rebecca Martinez on CC since they were identified "
+        "as relevant finance/operations stakeholders."
+    )
+    events = [
+        {
+            "type": "delta",
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "sarah.chen@adams-group.example",
+                    "subject": "Checking in after last week's reviews",
+                    "body": body,
+                    "cc": "bradley.miller@adams-group.example, rebecca.martinez@adams-group.example",
+                },
+                "state": {"stream_status": "executing"},
+            },
+        },
+        {
+            "type": "delta",
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "sarah.chen@adams-group.example",
+                    "subject": "Checking in after last week's reviews",
+                    "body": notes,
+                    "cc": "bradley.miller@adams-group.example, rebecca.martinez@adams-group.example",
+                },
+                "state": {"stream_status": "complete"},
+                "preview": {"body_preview": notes},
+            },
+        },
+    ]
+
+    snapshot = eval_utils.extract_artifact_snapshot_from_events(events, "art_1")
+
+    assert snapshot is not None
+    assert snapshot["content"]["body"] == body
+    assert snapshot["content"]["to"] == "sarah.chen@adams-group.example"
+
+
 def test_extract_artifact_content_from_events_returns_none_when_missing() -> None:
     assert eval_utils.extract_artifact_content_from_events([], "art_missing") is None
+
+
+def test_extract_artifact_content_from_raw_sse_delta() -> None:
+    events = [
+        {
+            "type": "artifact_result_delta",
+            "artifact_id": "art_raw",
+            "artifact_type": "draft_email",
+            "content": {
+                "to": "rebecca@example.com",
+                "subject": "Re: SSO",
+                "body": "Hi Rebecca,\n\nFull draft body.",
+            },
+            "state": {"stream_status": "executing"},
+        }
+    ]
+
+    content = eval_utils.extract_artifact_content_from_events(events, "art_raw")
+
+    assert content is not None
+    assert content["body"] == "Hi Rebecca,\n\nFull draft body."

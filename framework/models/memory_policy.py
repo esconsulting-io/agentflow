@@ -10,7 +10,9 @@ class MemoryPolicy(BaseModel):
 
     archival_auto_recall: bool = False
     conversation_auto_recall: bool = False
-    min_score: float = Field(default=0.25, ge=0.0)
+    min_score: float = Field(
+        default=0.25, ge=0.0, description="Minimum semantic similarity for archival memory recall."
+    )
     archival_limit: int = Field(default=10, ge=1, le=50)
     conversation_limit: int = Field(default=1, ge=1, le=5)
     conversation_max_chars: int = Field(default=3000, ge=500, le=12000)

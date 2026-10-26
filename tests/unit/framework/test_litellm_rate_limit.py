@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -34,8 +36,13 @@ def _isolate_rate_limit_state(monkeypatch):
 
 
 class _StatefulBudgetRedis:
-    _RESERVE_MARKER = "redis.call('SET', lease_key, amount, 'EX', ttl)"
-    _RELEASE_MARKER = "redis.call('SET', lease_key, 'released'"
+    """A Redis fake that runs the two budget scripts by their KEYS/ARGV contract.
+
+    The reservation counter is maintained by server-side ``EVAL``, so the fake
+    emulates each script's effect rather than replaying a WATCH/MULTI
+    transaction. ``lose_responses_for`` injects the case the retry loop exists
+    for: the mutation commits but its response never arrives.
+    """
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
@@ -43,32 +50,37 @@ class _StatefulBudgetRedis:
         self.lose_responses_for: set[str] = set()
 
     async def eval(self, script: str, numkeys: int, *args: object):
-        self.calls.append(args)
-        keys = args[:numkeys]
-        argv = args[numkeys:]
-        is_reserve = self._RESERVE_MARKER in script
-        if is_reserve:
-            key, lease_key = keys
-            recorded, cap, desired = (float(value) for value in argv[:3])
-            existing = self.store.get(lease_key)
-            if existing is not None:
-                current = recorded + float(self.store.get(key, "0"))
-                result = [0, str(current), "0"] if existing == "released" else [1, str(current), existing]
-            else:
-                current = recorded + float(self.store.get(key, "0"))
-                if current >= cap:
-                    result = [0, str(current), "0"]
-                else:
-                    amount = min(desired, cap - current)
-                    self.store[lease_key] = str(amount)
-                    self.store[key] = str(float(self.store.get(key, "0")) + amount)
-                    result = [1, str(current + amount), str(amount)]
-            if key in self.lose_responses_for:
-                raise TimeoutError("mutation applied but response was lost")
-            return result
+        keys = [str(arg) for arg in args[:numkeys]]
+        argv = [str(arg) for arg in args[numkeys:]]
+        self.calls.append(tuple(keys))
+        result = self._reserve(keys, argv) if len(argv) == 4 else self._release(keys, argv)
+        if keys[0] in self.lose_responses_for:
+            self.lose_responses_for.remove(keys[0])
+            raise TimeoutError("mutation applied but response was lost")
+        return result
 
-        if self._RELEASE_MARKER not in script:
-            raise AssertionError("unexpected budget script")
+    def _reserve(self, keys: list[str], argv: list[str]) -> list[object]:
+        key, lease_key = keys
+        recorded, cap, desired, _ttl = (float(value) for value in argv)
+        existing = self.store.get(lease_key)
+        if existing is not None:
+            current = recorded + float(self.store.get(key, "0"))
+            if existing == "released":
+                return [0, repr(current), "0"]
+            return [1, repr(current), existing]
+        reservation_current = float(self.store.get(key, "0"))
+        current = recorded + reservation_current
+        if current >= cap:
+            return [0, repr(current), "0"]
+        amount = max(min(desired, cap - current), 0.0)
+        if amount > 0:
+            self.store[lease_key] = repr(amount)
+            reservation_current += amount
+            self.store[key] = repr(reservation_current)
+            current = recorded + reservation_current
+        return [1, repr(current), repr(amount)]
+
+    def _release(self, keys: list[str], argv: list[str]) -> int:
         key, lease_key = keys
         amount = self.store.get(lease_key)
         if amount is None:
@@ -79,7 +91,7 @@ class _StatefulBudgetRedis:
         if current <= 0:
             self.store.pop(key, None)
         else:
-            self.store[key] = str(current)
+            self.store[key] = repr(current)
         self.store[lease_key] = "released"
         return 1
 
@@ -143,7 +155,8 @@ async def test_preflight_uses_authenticated_user_id(monkeypatch):
     await check_and_reserve_tenant_capacity("tenant-a", context=SimpleNamespace(user_id="stale-user"))
 
     expected = canonical_test_user_id("auth0|subject-user")
-    assert captured == {"user_id": expected, "rate_limit_user_id": expected}
+    # Monetary admission now happens at dispatch arming, not RPM preflight.
+    assert captured == {"rate_limit_user_id": expected}
 
 
 async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
@@ -161,7 +174,7 @@ async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
         await check_llm_rate_limit("tenant-a", context=SimpleNamespace(user_id="auth0|bob"))
 
 
-async def test_tenant_budget_rejection_does_not_consume_rate_limit(monkeypatch):
+async def test_legacy_budget_helper_rejection_does_not_consume_rate_limit(monkeypatch):
     redis = _StatefulBudgetRedis()
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 5)
@@ -179,31 +192,14 @@ async def test_tenant_budget_rejection_does_not_consume_rate_limit(monkeypatch):
 
     monkeypatch.setattr(litellm_service, "_tenant_budget_cap", cap)
     with pytest.raises(TenantBudgetExceeded):
-        await check_and_reserve_tenant_capacity("tenant-a")
+        await litellm_service._reserve_tenant_and_user_budget("tenant-a", None)
 
     rate_limit.assert_not_awaited()
 
 
-async def test_governance_does_not_release_an_empty_bundle(monkeypatch):
-    budget = AsyncMock(return_value=_BudgetReservationBundle())
-    release = AsyncMock()
-    monkeypatch.setattr(litellm_service, "check_and_reserve_tenant_capacity", budget)
-    monkeypatch.setattr(
-        litellm_service,
-        "resolve_tenant_litellm_credentials",
-        AsyncMock(side_effect=RuntimeError("no key")),
-    )
-
-    with pytest.raises(RuntimeError, match="no key"):
-        await litellm_service._resolve_litellm_credentials_with_governance(
-            "tenant-a", context=None, target_model="openai/gpt-5.4"
-        )
-    release.assert_not_awaited()
-
-
 async def test_budget_release_uses_the_explicit_bundle_only(monkeypatch):
     release = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "_release_budget_lease", release)
+    monkeypatch.setattr(litellm_service, "_release_budget_reservation", release)
     bundle = _BudgetReservationBundle(
         tenant=_BudgetReservation(key="tenant-key", amount=1.0),
         user=_BudgetReservation(key="user-key", amount=1.0),
@@ -214,16 +210,75 @@ async def test_budget_release_uses_the_explicit_bundle_only(monkeypatch):
 
 
 async def test_redis_reservation_retries_same_lease_after_lost_response(monkeypatch):
+    """A lost response must not double-reserve: the retry reuses the same lease."""
     redis = _StatefulBudgetRedis()
     key = litellm_service._budget_key("tenant-a")
     redis.lose_responses_for.add(key)
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
 
-    with pytest.raises(RuntimeError, match="Redis budget reservation failed"):
-        await litellm_service._reserve_budget_amount(key, cap=100.0, recorded_spend=0.0, reservation_id="request-1")
+    accepted, current, amount = await litellm_service._reserve_budget_amount(
+        key,
+        cap=Decimal("100"),
+        recorded_spend=Decimal(0),
+        reservation_id="request-1",
+    )
 
-    assert len(redis.calls) == 3
-    assert float(redis.store[key]) == 1.0
+    assert accepted is True
+    assert current == Decimal("1.0")
+    assert amount == Decimal("1.0")
+    # One reservation, not two: the retry read back the lease it already wrote.
+    assert Decimal(redis.store[key]) == Decimal("1.0")
+
+
+async def test_reserve_and_release_round_trip_through_one_script_each(monkeypatch):
+    """Reserve and release are each a single atomic script, with no retry loop.
+
+    A WATCH/MULTI transaction could only retry around a concurrent writer; the
+    server-side script cannot interleave with one at all, so a contended
+    reservation needs no backoff to be correct.
+    """
+    redis = _StatefulBudgetRedis()
+    sleep = AsyncMock()
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
+    monkeypatch.setattr(litellm_service.asyncio, "sleep", sleep)
+    key = litellm_service._budget_key("tenant-a")
+
+    accepted, _current, amount = await litellm_service._reserve_budget_amount(
+        key,
+        cap=Decimal("100"),
+        recorded_spend=Decimal(0),
+        reservation_id="request-contention",
+    )
+
+    assert accepted is True
+    assert amount == Decimal("1.0")
+    assert len(redis.calls) == 1
+    sleep.assert_not_awaited()
+
+    reservation = _BudgetReservation(key=key, amount=amount, reservation_id="request-contention")
+
+    assert await litellm_service._release_budget_reservation(reservation) is True
+    assert redis.store[reservation.lease_key] == "released"
+    assert key not in redis.store
+
+
+async def test_concurrent_reservations_cannot_lose_an_increment(monkeypatch):
+    """The property the atomic script buys: two reservations both land."""
+    redis = _StatefulBudgetRedis()
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
+    key = litellm_service._budget_key("tenant-a")
+
+    first, second = await asyncio.gather(
+        litellm_service._reserve_budget_amount(
+            key, cap=Decimal("100"), recorded_spend=Decimal(0), reservation_id="request-a"
+        ),
+        litellm_service._reserve_budget_amount(
+            key, cap=Decimal("100"), recorded_spend=Decimal(0), reservation_id="request-b"
+        ),
+    )
+
+    assert first[0] is True and second[0] is True
+    assert Decimal(redis.store[key]) == first[2] + second[2]
 
 
 async def test_budget_requires_shared_redis(monkeypatch):
@@ -246,13 +301,15 @@ def _prepare_stream_span(response_metadata: dict, name: str) -> dict:
     return matches[0]
 
 
-async def test_rate_limit_reservation_is_traced_on_both_the_admit_and_the_block_path(monkeypatch):
+async def test_rate_limit_reservation_trace_retains_budget_on_admit_and_releases_on_block(monkeypatch):
     """``rate_limit_reservation`` is a contention probe: it reads 0ms whenever
     no limit is configured (``_check_llm_rate_limit_for_user`` returns without
     touching Redis), and it is the only per-request record of how long the
     shared RPM allocation took to acquire once a limit *is* configured. It
     therefore has to survive both outcomes — admitted and rejected — because a
-    probe that disappears exactly when the limiter bites is worthless.
+    probe that disappears exactly when the limiter bites is worthless. A
+    successful preflight retains its budget lease for durable accounting; only
+    the rejected path releases it here.
     """
     redis = _RateLimitRedis()
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
@@ -271,6 +328,8 @@ async def test_rate_limit_reservation_is_traced_on_both_the_admit_and_the_block_
     assert admitted_span["result"]["reserved"] is True
     assert admitted_span["success"] is True
     assert admitted_span["duration_ms"] >= 0
+    admitted_spans = admitted["_trace_diagnostics"]["prepare_model_stream"]["spans"]
+    assert "release_budget_reservation" not in {span["name"] for span in admitted_spans}
 
     # Second request in the same window exceeds the tenant's RPM of 1.
     blocked: dict = {}
@@ -281,3 +340,6 @@ async def test_rate_limit_reservation_is_traced_on_both_the_admit_and_the_block_
     assert blocked_span["success"] is False
     assert blocked_span["error_type"] == "LLMRateLimitExceeded"
     assert blocked_span["result"] == {}
+    release_span = _prepare_stream_span(blocked, "release_budget_reservation")
+    assert release_span["success"] is True
+    assert release_span["duration_ms"] >= 0

@@ -42,11 +42,6 @@ def data_provenance_disclosure(body: str, *, source: str) -> str:
     )
 
 
-def wrap_request_context(body: str) -> str:
-    """Wrap context resolved only for the current model request."""
-    return f"<request_context>\n{body.strip()}\n</request_context>"
-
-
 def wrap_turn_context(body: str) -> str:
     """Wrap context attached to the active user turn."""
     return f"<turn_context>\n{body.strip()}\n</turn_context>"
@@ -72,7 +67,6 @@ __all__ = [
     "escape_context_body",
     "named_context_block",
     "system_event_block",
-    "wrap_request_context",
     "wrap_system_reminders",
     "wrap_turn_context",
 ]

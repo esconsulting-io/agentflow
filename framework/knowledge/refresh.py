@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 import contextlib
 import copy
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+import json
+from pathlib import Path
 from typing import Any, cast
 import uuid
 from uuid import UUID
@@ -14,17 +15,30 @@ from uuid import UUID
 import sqlalchemy as sa
 
 from framework.batch.job_store import (
+    BatchJobAlreadyExists,
+    BatchJobClaimLost,
     BatchJobOwnership,
     JobMetadata,
     create_job_in_session,
     get_status,
     mark_completed,
     mark_failed,
+    parse_job_metadata,
+    run_with_processing_lease,
     save_results,
 )
-from framework.database.connection import get_database, set_current_tenant
+from framework.budget.context import BudgetContext
+from framework.context.tool_context import set_tenant_context
+from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.source_files import (
+    SourceFileRecord,
+    SourceGenerationConflict,
+    SourceVersion,
+    begin_source_processing,
+)
+from framework.knowledge.source_jobs import admit_reindex_sources_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -205,6 +219,9 @@ async def _submit_index_job(
     operation: str,
     user_id: str,
     tenant_id: str,
+    budget_context: BudgetContext,
+    denied_document_ids: tuple[str, ...] = (),
+    denied_file_names: tuple[str, ...] = (),
 ) -> tuple[RefreshJobSubmission, bool]:
     """Create or deduplicate one durable index-mutating job; returns (submission, created).
 
@@ -218,11 +235,14 @@ async def _submit_index_job(
     otherwise reject every later reindex or refresh of the same KB.
     """
     lock_key = f"kb-refresh:{kb_id}"
+    if tenant_id != get_current_tenant():
+        raise ValueError("Index job tenant differs from the active database tenant")
     job_id = str(uuid.uuid4())
     metadata = JobMetadata(
         operation=operation,
         config={"kb_id": kb_id},
         tenant_id=tenant_id,
+        budget_context=budget_context.model_dump(mode="json", by_alias=True),
     )
 
     db = await get_database()
@@ -246,13 +266,26 @@ async def _submit_index_job(
                 )
             return RefreshJobSubmission(job_id=existing_id, status=existing_status), False
 
-        await create_job_in_session(
+        if operation == KB_REINDEX_OPERATION:
+            versions = await admit_reindex_sources_in_session(
+                session,
+                kb_id=UUID(kb_id),
+                denied_document_ids=denied_document_ids,
+                denied_file_names=denied_file_names,
+            )
+            metadata = replace(
+                metadata,
+                config={"kb_id": kb_id, "source_versions": [version.model_dump(mode="json") for version in versions]},
+            )
+        collision = await create_job_in_session(
             session,
             job_id=job_id,
             user_id=user_id,
             items=[{"kb_id": kb_id}],
             metadata=metadata,
         )
+        if collision is not None:
+            raise BatchJobAlreadyExists("Index job identity is already in use")
         await session.commit()
 
     return RefreshJobSubmission(job_id=job_id, status="queued"), True
@@ -263,6 +296,7 @@ async def submit_refresh_job(
     kb: KnowledgeBase,
     user_id: str,
     tenant_id: str,
+    budget_context: BudgetContext,
 ) -> RefreshJobSubmission:
     """Create or deduplicate a durable refresh job for one authorized KB."""
     kb_id = _canonical_uuid(str(kb.id), field_name="knowledge-base ID")
@@ -276,6 +310,7 @@ async def submit_refresh_job(
         operation=KB_REFRESH_OPERATION,
         user_id=user_id,
         tenant_id=tenant_id,
+        budget_context=budget_context,
     )
     if not created:
         return submission
@@ -296,6 +331,9 @@ async def submit_reindex_job(
     kb: KnowledgeBase,
     user_id: str,
     tenant_id: str,
+    budget_context: BudgetContext,
+    denied_document_ids: tuple[str, ...] = (),
+    denied_file_names: tuple[str, ...] = (),
 ) -> RefreshJobSubmission:
     """Create or deduplicate a durable reindex job for one file-based KB."""
     kb_id = _canonical_uuid(str(kb.id), field_name="knowledge-base ID")
@@ -309,6 +347,9 @@ async def submit_reindex_job(
         operation=KB_REINDEX_OPERATION,
         user_id=user_id,
         tenant_id=tenant_id,
+        budget_context=budget_context,
+        denied_document_ids=denied_document_ids,
+        denied_file_names=denied_file_names,
     )
     return submission
 
@@ -319,10 +360,9 @@ async def _refresh_website(kb: KnowledgeBase, *, force_rebuild: bool) -> dict[st
     if not kb._initialized:
         await kb.initialize(load_source=False)
 
-    indexed_document_ids = await kb.build_or_load(force_rebuild=force_rebuild)
-    crawl_errors = list(getattr(getattr(kb, "_source", None), "crawl_errors", []) or [])
-    if crawl_errors:
-        raise ValueError(f"Website recrawl encountered {len(crawl_errors)} errors; existing index preserved")
+    indexed_document_ids = await kb.build_or_load(
+        force_rebuild=force_rebuild, allow_partial_website_crawl=force_rebuild
+    )
     if not indexed_document_ids:
         raise ValueError("Website recrawl produced no documents; existing index preserved")
 
@@ -430,6 +470,7 @@ async def process_kb_refresh_job(
 ) -> None:
     """Run one durable refresh through the existing KB refresh owner."""
     set_current_tenant(tenant_id)
+    set_tenant_context(tenant_id)
     job_id = ownership.job_id
 
     raw_kb_id = request_payload.get("kb_id")
@@ -518,92 +559,39 @@ async def process_kb_refresh_job(
         )
 
 
-async def _clear_reindex_flag(kb_id: str, *, expected_updated_at: datetime) -> None:
-    """Remove only the ``needs_reindex`` key with a targeted UPDATE.
-
-    The worker's hydrated KB instance is minutes stale by the time the loop
-    finishes; a full-row ``save_to_database`` here would clobber concurrent
-    admin edits (same race documented on ``update_kb_description``).
-    """
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
-            sa.text(
-                """
-                UPDATE knowledge_bases
-                SET config = config #- '{source_config,needs_reindex}',
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = CAST(:kb_id AS uuid)
-                  AND updated_at = :expected_updated_at
-                """
-            ),
-            {"kb_id": kb_id, "expected_updated_at": expected_updated_at},
-        )
-        await session.commit()
-
-
-async def _reindex_files(kb: KnowledgeBase, *, kb_id: str, tenant_id: str) -> dict[str, int]:
+async def _reindex_files(
+    kb: KnowledgeBase, *, records: list[SourceFileRecord], tenant_id: str, ownership: BatchJobOwnership
+) -> dict[str, int]:
     from framework.services.s3_service import get_s3_service
 
-    files = await get_s3_service(tenant_id).list_kb_files(kb_id)
-    if not files:
-        raise ValueError("Knowledge base has no stored source files to reindex")
-
-    documents_indexed = 0
-    chunks_indexed = 0
-    reindexed_document_ids: set[str] = set()
-    existing_source_files_by_s3_key: dict[str, str] = {}
-    for document in await kb.vector_db.list_documents():
-        s3_key = document.get("s3_key")
-        source_file = document.get("source_file")
-        if not s3_key or not source_file:
-            continue
-        previous = existing_source_files_by_s3_key.setdefault(str(s3_key), str(source_file))
-        if previous != str(source_file):
-            raise ValueError(f"Stored source key '{s3_key}' has ambiguous indexed source identities")
-    for entry in files:
-        s3_key = entry["key"]
-        result = await kb.process_file_incrementally(
-            s3_key,
-            force_reprocess=True,
-            source_file=existing_source_files_by_s3_key.get(s3_key),
+    terminal = [record for record in records if record.state in {"indexed", "empty"}]
+    if terminal:
+        if len(terminal) != len(records):
+            raise SourceGenerationConflict("Reindex source snapshot was only partially published")
+        return {
+            "documents_indexed": sum(record.state == "indexed" for record in records),
+            "chunks_indexed": sum(record.chunk_count for record in records),
+        }
+    store = get_s3_service(tenant_id)
+    managed_sources: dict[str, SourceFileRecord] = {}
+    try:
+        for record in records:
+            local_path = await store.download_kb_file(record.object_key)
+            if local_path is None:
+                raise ValueError(f"Original file '{record.original_filename or record.source_file}' is unavailable")
+            if local_path in managed_sources:
+                raise ValueError("Stored originals must download to distinct staging files")
+            managed_sources[local_path] = record
+        document_ids = await kb.build_or_load(
+            force_rebuild=True, managed_sources=managed_sources, job_ownership=ownership
         )
-        status = result.get("status")
-        if status == "skipped_empty":
-            # A stored file with zero extractable chunks is a permanent
-            # property of the file, not a transient failure — treating it as
-            # one would re-fail every retry at this same file and leave
-            # ``needs_reindex`` set forever. Skip it (its identity is left out
-            # of the reindexed set, so any chunks a previous non-empty version
-            # indexed are pruned below) and let the job converge.
-            logger.warning(
-                f"Reindex skipped stored source '{s3_key}': no extractable chunks",
-                event="knowledge_base_reindex_skipped_empty",
-                data={"kb_id": kb_id, "s3_key": s3_key},
-            )
-            continue
-        if status not in {"added", "updated"}:
-            detail = result.get("message") or status or "unknown error"
-            raise ValueError(f"Reindex failed for file '{s3_key}': {detail}")
-        documents_indexed += 1
-        chunks_indexed += int(result["chunk_count"])
-        reindexed_document_ids.add(str(result["document_id"]))
-
-    # A reindex converges the searchable index onto the stored source files.
-    # Documents indexed under any other identity — e.g. the local staging-path
-    # identity written by the synchronous create path, whose document_id
-    # differs from the stored S3-key identity used here — are stale duplicates
-    # of the stored sources and must not survive the reindex, or every search
-    # returns each chunk twice.
-    for document in await kb.vector_db.list_documents():
-        document_id = str(document["document_id"])
-        if document_id not in reindexed_document_ids:
-            await kb.vector_db.delete_document_chunks(document_id)
-
-    return {
-        "documents_indexed": documents_indexed,
-        "chunks_indexed": chunks_indexed,
-    }
+        chunks_indexed = kb._last_build_chunk_count
+        if chunks_indexed is None:
+            raise RuntimeError("Reindex did not produce a publication outcome")
+        return {"documents_indexed": len(document_ids), "chunks_indexed": chunks_indexed}
+    finally:
+        for local_path in managed_sources:
+            Path(local_path).unlink(missing_ok=True)
 
 
 async def process_kb_reindex_job(
@@ -612,42 +600,57 @@ async def process_kb_reindex_job(
     request_payload: dict[str, Any],
     tenant_id: str,
 ) -> None:
-    """Re-chunk and re-embed every stored source file of one file-based KB.
-
-    Each file is replaced per-document while the rest of the index stays
-    searchable, so there is no atomic swap and no finalization marker: a crash
-    or per-file failure leaves a mixed-fingerprint index that stays
-    cache-invalid until a retried job converges it.
-    """
+    """Build retained originals, then publish the entire owned generation snapshot atomically."""
     set_current_tenant(tenant_id)
+    set_tenant_context(tenant_id)
     job_id = ownership.job_id
-
-    raw_kb_id = request_payload.get("kb_id")
-    if not isinstance(raw_kb_id, str):
-        await mark_failed(ownership, "Reindex job has an invalid knowledge-base ID")
-        return
+    versions: list[SourceVersion] = []
+    kb_id: str | None = None
     try:
+        raw_kb_id = request_payload.get("kb_id")
+        if not isinstance(raw_kb_id, str):
+            raise ValueError("Reindex job has an invalid knowledge-base ID")
         kb_id = _canonical_uuid(raw_kb_id, field_name="knowledge-base ID")
-    except ValueError as exc:
-        await mark_failed(ownership, str(exc))
-        return
-    try:
-        kb = await KnowledgeBase.load_from_database(kb_id)
+        job = await get_status(job_id)
+        metadata = parse_job_metadata(job) if job is not None else None
+        config = metadata.get("config") if metadata is not None else None
+        if (
+            metadata is None
+            or metadata.get("operation") != KB_REINDEX_OPERATION
+            or metadata.get("tenant_id") != tenant_id
+            or not isinstance(config, dict)
+            or config.get("kb_id") != kb_id
+        ):
+            raise ValueError("Reindex job does not own this knowledge base")
+        snapshot = config.get("source_versions")
+        if not isinstance(snapshot, list) or not snapshot:
+            raise ValueError("Reindex job has no retained source snapshot; submit a new rebuild")
+        versions = [SourceVersion.model_validate_json(json.dumps(version)) for version in snapshot]
+        kb = await KnowledgeBase.load_from_database(kb_id, include_empty=True)
         if kb is None:
             raise ValueError(f"Knowledge base '{kb_id}' not found")
         if kb.source_type in {"url", "website"}:
             raise ValueError("Durable reindex supports file-based knowledge bases only")
-        expected_updated_at = kb.updated_at
+        # Resolve the tenant model for the fingerprint without initializing
+        # the index: cache repair must wait until ownership is validated.
+        await kb._prepare_embedding_model()
+        records = await begin_source_processing(
+            kb_id=UUID(kb_id),
+            versions=versions,
+            processing_fingerprint=build_kb_cache_fingerprint(kb),
+            job_ownership=ownership,
+        )
         await kb.initialize(load_source=False)
-
-        result = await _reindex_files(kb, kb_id=kb_id, tenant_id=tenant_id)
-        await _clear_reindex_flag(kb_id, expected_updated_at=expected_updated_at)
+        result = await run_with_processing_lease(
+            _reindex_files(kb, records=records, tenant_id=tenant_id, ownership=ownership), ownership
+        )
         await _complete_index_job(ownership, result)
         logger.info("Completed durable KB reindex", data={"job_id": job_id, "kb_id": kb_id, **result})
+    except BatchJobClaimLost:
+        raise
     except Exception as exc:  # noqa: BLE001 - worker must terminalize every reindex failure.
         safe_error = redact_text(f"Knowledge-base reindex failed: {exc}")
-        with contextlib.suppress(Exception):
-            await mark_failed(ownership, safe_error)
+        await mark_failed(ownership, safe_error)
         logger.error(
             "KB reindex failed",
             event="knowledge_base_reindex_failed",

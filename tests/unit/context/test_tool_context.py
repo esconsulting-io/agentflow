@@ -7,6 +7,7 @@ from contextvars import copy_context
 
 import pytest
 
+from framework.budget.context import BudgetSubject
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
@@ -167,6 +168,12 @@ def test_build_internal_proxy_principal_sets_background_identity():
     assert principal.credential_identity.kind == "service"
     assert principal.token_scopes == ("agentflow:background_async",)
     assert principal.token_use == "internal_proxy"
+    assert principal.runtime_budget_context is not None
+    assert principal.runtime_budget_context.actor_subject == BudgetSubject(
+        provider=actor.provider,
+        subjectType="user",
+        subjectId=actor.user_id,
+    )
 
 
 def test_build_internal_proxy_principal_rejects_bare_subject():
@@ -551,3 +558,33 @@ def test_set_full_context_requires_user_id():
             tenant_id="tenant-a",
             user_id=None,
         )
+
+
+def test_background_principals_carry_a_budget_context_without_awaiting():
+    """Building a background principal stays synchronous and still gets a context.
+
+    These builders are a public seam that org extensions call. Making them
+    async to resolve a budget context broke those consumers, and the context a
+    worker needs does not require the async seam: background work has no scope
+    path, so it is charged to the tenant.
+
+    Per-user and per-team guardrails are switched off rather than advertised
+    with no identity behind them. A context claiming they apply while carrying
+    no identity fails closed on every provider attempt, which is what left
+    sleep-time memory and wiki curation silently dead.
+    """
+
+    from framework.context.tool_context import build_service_principal
+
+    principal = build_service_principal(tenant_id="tenant-a")
+    context = principal.runtime_budget_context
+
+    assert context is not None
+    assert context.primary_subject.subject_type == "tenant"
+    assert context.primary_subject.subject_id == "tenant-a"
+    assert context.actor_subject == BudgetSubject(
+        provider="agentflow",
+        subjectType="service",
+        subjectId=principal.identity.user_id,
+    )
+    assert context.enabled_guardrail_kinds == ()

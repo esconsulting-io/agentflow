@@ -84,6 +84,14 @@ def _enable_llmobs() -> None:
         )
 
 
+async def _initialize_model_catalog_readiness() -> None:
+    """Validate code-owned candidates without a pricing store or network refresh."""
+    from framework.llm.model_registry import is_model_catalog_ready
+
+    if not is_model_catalog_ready():
+        raise RuntimeError("Code-owned model catalog is unavailable")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
@@ -102,6 +110,13 @@ async def lifespan(app: FastAPI):
     _report_budget_enforcement_unconfigured()
     _enable_llmobs()
 
+    # Load extension-contributed code prices before validating the catalog;
+    # Application.startup repeats this idempotently for non-ASGI callers.
+    from framework.extensions import load_configured_extensions
+
+    load_configured_extensions()
+    await _initialize_model_catalog_readiness()
+
     # Dedicated, app-owned threadpools for blocking sync / sandboxed tools.
     # Created before any request or background worker can dispatch a tool so
     # they never fall back to the asyncio default executor (which is shared
@@ -116,9 +131,9 @@ async def lifespan(app: FastAPI):
 
     application = await get_application()
 
-    # Configured extensions register during Application.initialize(). Mount
-    # their validated HTTP surface before the lifespan yields and this replica
-    # can serve requests or OpenAPI.
+    # Application.initialize() completes the remaining extension-owned
+    # discovery. Mount the validated HTTP surface before the lifespan yields
+    # and this replica can serve requests or OpenAPI.
     from framework.extensions.api_routes import mount_extension_api_routers
 
     mount_extension_api_routers(app)
@@ -148,30 +163,6 @@ async def lifespan(app: FastAPI):
 
     app.state.worker_tasks = []
 
-    # Model catalog refresh runs in every worker mode. Load the last good
-    # snapshot synchronously before serving traffic so the last known live
-    # catalog survives process restarts, then refresh in the background.
-    from config.settings import MODEL_CATALOG_AUTO_REFRESH
-    from framework.llm.model_registry import set_model_catalog_ready
-
-    if MODEL_CATALOG_AUTO_REFRESH:
-        from framework.llm.model_catalog import get_model_catalog_service
-
-        set_model_catalog_ready(False)
-        try:
-            get_model_catalog_service().load_persisted_snapshot()
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "Persisted model catalog snapshot load failed unexpectedly; catalog endpoints stay empty until refresh",
-                event="model_catalog.snapshot_load_unexpected_error",
-                exc_info=True,
-            )
-        app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
-        logger.info("Model catalog refresh task started")
-    else:
-        set_model_catalog_ready(False)
-        logger.info("Model catalog auto-refresh disabled; catalog lists stay gated")
-
     if worker_mode in ("both", "worker"):
         app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
         logger.info("Worker tenant discovery refresh started")
@@ -191,22 +182,43 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
         logger.info("Scheduled job worker started")
 
+        if REDIS_URL:
+            from framework.workers.funder_recovery_worker import run_funder_recovery_worker
+
+            app.state.worker_tasks.append(
+                asyncio.create_task(run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names))
+            )
+            logger.info("Dedicated funder reconciliation lane started; saved primary budgets initialize automatically")
+
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
 
-        from config.settings import MCP_TOKEN_REFRESH_WORKER_ENABLED
+        from config.settings import (
+            MCP_TOKEN_REFRESH_WORKER_ENABLED,
+            MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED,
+        )
 
         if MCP_TOKEN_REFRESH_WORKER_ENABLED:
             app.state.worker_tasks.append(asyncio.create_task(_run_mcp_token_refresh_worker()))
             logger.info("MCP OAuth token refresh worker started")
         else:
             logger.info("MCP OAuth token refresh worker disabled (MCP_TOKEN_REFRESH_WORKER_ENABLED=false)")
+        if MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED:
+            app.state.worker_tasks.append(asyncio.create_task(_run_mcp_projection_refresh_worker()))
+            logger.info("MCP user tool projection refresh worker started")
+        else:
+            logger.info(
+                "MCP user tool projection refresh worker disabled (MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED=false)"
+            )
     else:
         logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
 
     logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
 
     try:
+        from framework.budget.funder_runtime import start_funder_runtime
+
+        await start_funder_runtime()
         yield
     finally:
         logger.info("Starting application shutdown cleanup...")
@@ -268,6 +280,19 @@ async def lifespan(app: FastAPI):
         except Exception as cleanup_error:
             logger.error(
                 f"Error during shutdown cleanup: {cleanup_error}",
+                exc_info=True,
+            )
+
+        try:
+            from framework.budget.funder_runtime import close_funder_runtime
+            from framework.llm.litellm_service import close_litellm_request_cache, close_llm_counter_redis
+
+            await close_funder_runtime()
+            await close_litellm_request_cache()
+            await close_llm_counter_redis()
+        except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise
+            logger.error(
+                f"Error closing LiteLLM Redis clients: {redis_close_error}",
                 exc_info=True,
             )
 
@@ -350,6 +375,12 @@ async def _prewarm_llm_providers() -> None:
 
 async def _close_shared_http_client() -> None:
     """Close shared httpx clients at shutdown."""
+    try:
+        from framework.llm.provider_metadata_http import close_provider_metadata_client
+
+        await close_provider_metadata_client()
+    except Exception as e:  # noqa: BLE001 — attempt the other independent cleanup owners
+        logger.warning(f"Error closing shared model inventory HTTP client: {e}")
     try:
         from framework.llm.http_client import close_shared_http_client
 
@@ -564,36 +595,6 @@ async def _run_batch_worker() -> None:
             )
 
 
-async def _run_model_catalog_refresh() -> None:
-    """Periodically refresh the model-catalog overlay and live availability.
-
-    A failed refresh retains the previous snapshot for diagnostics but gates
-    catalog endpoints until LiteLLM is verified again; it must never kill the
-    loop. Expected refresh failures are logged and metered inside ``refresh()``;
-    anything else logs with traceback and emits a metric. The next interval
-    retries.
-    """
-    from config.settings import MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
-    from framework.llm.model_catalog import ModelCatalogRefreshError, get_model_catalog_service
-    from framework.llm.model_registry import set_model_catalog_ready
-    from framework.observability.metrics import safe_increment
-
-    service = get_model_catalog_service()
-    while True:
-        try:
-            await service.refresh()
-        except asyncio.CancelledError:
-            raise
-        except ModelCatalogRefreshError:
-            # Already logged and metered inside refresh(); the next interval retries.
-            pass
-        except Exception:
-            set_model_catalog_ready(False)
-            logger.error("Model catalog refresh failed unexpectedly; catalog lists stay gated", exc_info=True)
-            safe_increment("model_catalog.refresh_loop_error")
-        await asyncio.sleep(MODEL_CATALOG_REFRESH_INTERVAL_SECONDS)
-
-
 async def _run_stale_calls_cleanup() -> None:
     """Periodically clean up stale entries in ACTIVE_CALLS."""
     from framework.cancellation import cleanup_stale_calls
@@ -782,6 +783,38 @@ async def _run_mcp_token_refresh_worker() -> None:
             logger.error("MCP token refresh worker poll error", exc_info=True)
 
         await asyncio.sleep(POLL_INTERVAL)
+
+
+async def _run_mcp_projection_refresh_worker() -> None:
+    """Refresh stale per-user MCP projections across initialized tenants."""
+    from config.settings import MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS
+    from framework.workers.mcp_projection_refresh_worker import poll_tenant
+
+    poll_interval = MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS
+    per_tenant_timeout = 120
+    semaphore = asyncio.Semaphore(_WORKER_CONCURRENCY)
+
+    while True:
+        try:
+            tenant_names = _get_all_tenant_names()
+
+            async def poll_one(name: str) -> None:
+                async with semaphore:
+                    try:
+                        await asyncio.wait_for(poll_tenant(name), timeout=per_tenant_timeout)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"MCP projection refresh worker poll timed out for tenant {name}")
+                    except Exception:
+                        logger.error(f"MCP projection refresh worker poll failed for tenant {name}", exc_info=True)
+
+            if tenant_names:
+                await asyncio.gather(*(poll_one(name) for name in sorted(tenant_names)))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("MCP projection refresh worker poll error", exc_info=True)
+
+        await asyncio.sleep(poll_interval)
 
 
 async def _cleanup_services():

@@ -15,11 +15,10 @@ from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
-from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
-from framework.registry import tool_registry
+from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
-from framework.services.agent_tool_assignment_service import active_tool_authority, get_active_agent_tool_assignments
+from framework.services.agent_tool_assignment_service import active_tool_authority
 from framework.tools.tool import Tool
 
 logger = logging.getLogger(__name__)
@@ -41,29 +40,21 @@ class AgentFactory:
     _implementations: dict[str, type[Agent]] = {}
 
     @staticmethod
-    async def _resolve_assignment_tools(agent: Agent, tool_names: list[str]) -> list[Tool]:
+    async def _resolve_assignment_tools(
+        agent: Agent, tool_names: list[str], *, snapshot: AgentBuildSnapshot | None = None
+    ) -> list[Tool]:
         """Resolve one DB-authoritative assignment snapshot to runtime tools."""
         from framework.integrations.availability import (
             _required_integration_dependencies_for_tool,
-            filter_required_integration_tools,
         )
-        from framework.services.tool_service import ToolService, tool_runtime_from_data
+        from framework.tools.assigned_catalog import resolve_assigned_tools
 
-        tools = []
-        for tool_name in tool_names:
-            tool = tool_registry.get_tool(tool_name)
-            if tool is None:
-                persisted_tool = await ToolService.get_tool_by_name(tool_name)
-                tool = tool_runtime_from_data(persisted_tool) if persisted_tool is not None else None
-            if tool is None:
-                raise ValueError(
-                    f"Active assignment for tool '{tool_name}' on agent '{agent.name}' has no catalog tool"
-                )
-            tools.append(tool)
-        agent._integration_dependent_tool_names = frozenset(
-            tool.name for tool in tools if _required_integration_dependencies_for_tool(tool)
+        tools, available_tools = await resolve_assigned_tools(
+            agent.name, tool_names, persisted_tools=snapshot.tools if snapshot is not None else None
         )
-        available_tools = await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
+        agent._integration_dependent_tools = tuple(
+            tool for tool in tools if _required_integration_dependencies_for_tool(tool)
+        )
         agent._active_available_tool_names = frozenset(tool.name for tool in available_tools)
         return available_tools
 
@@ -118,6 +109,7 @@ class AgentFactory:
         llm_service: Any = None,
         _loading_path: tuple[str, ...] | None = None,
         _build_cache: dict[str, "asyncio.Future[Agent]"] | None = None,
+        _snapshot: AgentBuildSnapshot | None = None,
     ) -> Agent:
         """
         Create an agent instance from a database record.
@@ -155,6 +147,7 @@ class AgentFactory:
             raise ValueError(f"Cycle detected while loading sub-agents: {cycle_path}")
         loading_path = (*loading_path, agent_id)
 
+        owns_tree = _build_cache is None
         if _build_cache is None:
             _build_cache = {}
 
@@ -172,10 +165,21 @@ class AgentFactory:
                 llm_service=llm_service,
                 loading_path=loading_path,
                 build_cache=_build_cache,
+                snapshot=_snapshot,
             )
         )
         _build_cache[agent_id] = build_task
-        return await cls._await_shared_build(agent_id, build_task, _build_cache)
+        try:
+            return await cls._await_shared_build(agent_id, build_task, _build_cache)
+        except BaseException:
+            if owns_tree:
+                # A root with no remaining owner must not leave shielded DB or
+                # child-build work running after cancellation or a graph error.
+                tasks = list(_build_cache.values())
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     @staticmethod
     async def _await_shared_build(
@@ -205,6 +209,7 @@ class AgentFactory:
         llm_service: Any,
         loading_path: tuple[str, ...],
         build_cache: dict[str, "asyncio.Future[Agent]"],
+        snapshot: AgentBuildSnapshot | None = None,
     ) -> Agent:
         """Construct one agent (and recurse into its sub-agents).
 
@@ -215,8 +220,11 @@ class AgentFactory:
         if not db:
             raise RuntimeError("Database not configured. Cannot create agent from database.")
 
-        # Fetch agent record
-        agent_data = await db.get_agent(agent_id)
+        if snapshot is None:
+            snapshot = await load_agent_build_snapshot(db, agent_id)
+        if agent_id in snapshot.errors:
+            raise ValueError(snapshot.errors[agent_id])
+        agent_data = snapshot.configs.get(agent_id)
         if not agent_data:
             raise AgentNotFoundError(f"Agent {agent_id} not found in database")
 
@@ -239,7 +247,7 @@ class AgentFactory:
             agent._ensure_initialized()
             cls._apply_metadata_approval_config(agent_data, agent)
 
-            assignments_by_agent_id = await get_active_agent_tool_assignments(db, [agent_id])
+            assignments_by_agent_id = snapshot.assignments
             assignments = assignments_by_agent_id.get(agent_id)
             if assignments is None:
                 raise AgentNotFoundError(f"Agent {agent_id} is inactive or missing from the assignment catalog")
@@ -247,14 +255,16 @@ class AgentFactory:
             enabled_tool_assignments = sorted(agent._active_tool_assignment_names)
 
             if enabled_tool_assignments:
-                for tool in await cls._resolve_assignment_tools(agent, enabled_tool_assignments):
+                for tool in await cls._resolve_assignment_tools(agent, enabled_tool_assignments, snapshot=snapshot):
                     agent.register_tool(tool)
                     logger.debug(f"Loaded tool '{tool.name}' for user agent '{agent.name}'")
 
-            await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
-            await cls._load_tool_config_overrides(db, agent, agent_id)
-            await cls._load_agent_knowledge_bases(db, agent, agent_id)
-            await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
+            await cls._load_tool_catalog_approval_defaults(db, agent, agent_id, snapshot=snapshot)
+            await cls._load_tool_config_overrides(db, agent, agent_id, snapshot=snapshot)
+            await cls._load_agent_knowledge_bases(db, agent, agent_id, snapshot=snapshot)
+            await cls._load_sub_agents(
+                db, agent, agent_id, loading_path=loading_path, build_cache=build_cache, snapshot=snapshot
+            )
 
             logger.info(f"Created user agent '{agent.name}' with {len(enabled_tool_assignments)} assigned tools")
             return agent
@@ -288,7 +298,7 @@ class AgentFactory:
         # Initialize the runtime container before authoritative assignment hydration.
         agent._ensure_initialized()
 
-        assignments_by_agent_id = await get_active_agent_tool_assignments(db, [agent_id])
+        assignments_by_agent_id = snapshot.assignments
         assignments = assignments_by_agent_id.get(agent_id)
         if assignments is None:
             raise AgentNotFoundError(f"Agent {agent_id} is inactive or missing from the assignment catalog")
@@ -296,14 +306,18 @@ class AgentFactory:
 
         # Resolve directly from the DB snapshot captured above. TenantToolState
         # remains an optional catalog accelerator, never construction authority.
-        effective_tools = await cls._resolve_assignment_tools(agent, sorted(agent._active_tool_assignment_names))
+        effective_tools = await cls._resolve_assignment_tools(
+            agent, sorted(agent._active_tool_assignment_names), snapshot=snapshot
+        )
         agent._register_tools(effective_tools)
 
-        await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
-        await cls._load_tool_config_overrides(db, agent, agent_id)
+        await cls._load_tool_catalog_approval_defaults(db, agent, agent_id, snapshot=snapshot)
+        await cls._load_tool_config_overrides(db, agent, agent_id, snapshot=snapshot)
 
-        await cls._load_agent_knowledge_bases(db, agent, agent_id)
-        await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
+        await cls._load_agent_knowledge_bases(db, agent, agent_id, snapshot=snapshot)
+        await cls._load_sub_agents(
+            db, agent, agent_id, loading_path=loading_path, build_cache=build_cache, snapshot=snapshot
+        )
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
@@ -315,14 +329,22 @@ class AgentFactory:
         agent._active_agent_updated_at = assignments.agent_updated_at
 
     @classmethod
-    async def _load_tool_catalog_approval_defaults(cls, db: Any, agent: Agent, agent_id: str) -> None:
+    async def _load_tool_catalog_approval_defaults(
+        cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
+    ) -> None:
         """Load tenant-global catalog approval defaults below per-agent overrides."""
-        from framework.models.approval_models import ApprovalConfig
-
         tool_names = list(getattr(agent.tool_manager, "tools", {}).keys())
         if not tool_names:
             return
 
+        if snapshot is not None:
+            rows = [row for row in snapshot.catalog_policies[agent_id] if row.name in tool_names]
+        else:
+            rows = await cls._read_tool_catalog_policies(db, agent_id, tool_names)
+        cls._apply_tool_catalog_policies(agent, agent_id, rows)
+
+    @staticmethod
+    async def _read_tool_catalog_policies(db: Any, agent_id: str, tool_names: list[str]):
         try:
             async with db.async_session_factory() as session:
                 result = await session.execute(
@@ -342,80 +364,46 @@ class AgentFactory:
             logger.error(f"Failed to load tool catalog approval defaults for agent {agent_id}: {e}")
             raise RuntimeError(f"Could not hydrate tool catalog approval policy for agent '{agent_id}'") from e
 
-        for row in rows:
-            tool_name = str(row.name)
-            try:
-                cfg = {} if row.configuration is None else row.configuration
-                if not isinstance(cfg, dict):
-                    raise ValueError("tool catalog configuration must be an object")
-                if "require_approval" not in cfg:
-                    continue
-                require_approval = cfg["require_approval"]
-                if not isinstance(require_approval, bool):
-                    raise ValueError("require_approval must be a boolean")
-                if require_approval:
-                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
-                    agent.tool_manager.set_approval_override(
-                        tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
-                    )
-                else:
-                    agent.tool_manager.set_approval_override(tool_name, None)
-            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
-                agent.tool_manager.remove_tool(tool_name)
-                logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its catalog config is invalid: {e}"
-                )
+        return rows
+
+    @staticmethod
+    def _apply_tool_catalog_policies(agent: Agent, agent_id: str, rows) -> None:
+        agent.tool_manager.apply_catalog_policies(agent_id, rows)
 
     @classmethod
-    async def _load_tool_config_overrides(cls, db: Any, agent: Agent, agent_id: str) -> None:
+    async def _load_tool_config_overrides(
+        cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
+    ) -> None:
         """Load per-agent tool execution overrides from agent_tools.config."""
-        from framework.models.approval_models import ApprovalConfig
-
         try:
-            tool_configs = await db.get_agent_tool_configs(agent_id)
+            tool_configs = (
+                snapshot.assignment_policies[agent_id]
+                if snapshot is not None
+                else await db.get_agent_tool_configs(agent_id)
+            )
         except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
             logger.error(f"Failed to load tool configs for agent {agent_id}: {e}")
             raise RuntimeError(f"Could not hydrate assigned tool policy for agent '{agent_id}'") from e
 
-        for tool_name, cfg in tool_configs.items():
-            try:
-                if not isinstance(cfg, dict):
-                    raise ValueError("tool config must be an object")
-                if "require_approval" in cfg:
-                    require_approval = cfg["require_approval"]
-                    if not isinstance(require_approval, bool):
-                        raise ValueError("require_approval must be a boolean")
-                    if require_approval:
-                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
-                        agent.tool_manager.set_approval_override(
-                            tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
-                        )
-                    else:
-                        agent.tool_manager.set_approval_override(tool_name, None)
-                if "execution_timeout" in cfg:
-                    timeout = cfg["execution_timeout"]
-                    if timeout is None:
-                        agent.tool_manager.clear_execution_timeout_override(tool_name)
-                    elif isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
-                        raise ValueError("execution_timeout must be a positive number")
-                    else:
-                        agent.tool_manager.set_execution_timeout_override(tool_name, float(timeout))
-            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
-                agent.tool_manager.remove_tool(tool_name)
-                logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
-                )
+        agent.tool_manager.apply_assignment_policies(agent_id, tool_configs)
 
     @staticmethod
-    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+    def metadata_requires_approval(agent_data: Any) -> bool | None:
         metadata = {} if agent_data.metadata is None else agent_data.metadata
         if not isinstance(metadata, dict):
             raise ValueError("agents.metadata must be an object or null")
         if "require_approval" not in metadata:
-            return
+            return None
         require_approval = metadata["require_approval"]
         if not isinstance(require_approval, bool):
             raise ValueError("agents.metadata.require_approval must be a boolean")
+        return require_approval
+
+    @staticmethod
+    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+        require_approval = AgentFactory.metadata_requires_approval(agent_data)
+        if require_approval is None:
+            return
         if not require_approval:
             agent.approval_config = None
             return
@@ -425,9 +413,11 @@ class AgentFactory:
         agent.approval_config = ApprovalConfig(enabled=True)
 
     @classmethod
-    async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:
+    async def _load_agent_knowledge_bases(
+        cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
+    ) -> None:
         """Load knowledge base associations from the agent_knowledge_bases junction table."""
-        kb_ids = await db.get_knowledge_bases(agent_id)
+        kb_ids = snapshot.knowledge_bases[agent_id] if snapshot is not None else await db.get_knowledge_bases(agent_id)
         agent._registered_knowledge_bases = kb_ids
         logger.debug(f"Loaded {len(kb_ids)} knowledge bases for agent '{agent.name}'")
 
@@ -439,6 +429,7 @@ class AgentFactory:
         parent_id: str,
         loading_path: tuple[str, ...] | None = None,
         build_cache: dict[str, "asyncio.Future[Agent]"] | None = None,
+        snapshot: AgentBuildSnapshot | None = None,
     ) -> None:
         """
         Load sub-agent relationships from database and register them as tools.
@@ -452,7 +443,11 @@ class AgentFactory:
         children already attached to *this* parent.
         """
         try:
-            child_rows = (await get_active_sub_agent_relationships(db, [parent_id])).get(parent_id, ())
+            child_rows = (
+                snapshot.relationships[parent_id]
+                if snapshot is not None
+                else (await get_active_sub_agent_relationships(db, [parent_id])).get(parent_id, ())
+            )
             parent_agent._active_sub_agent_fingerprints = {
                 relationship.child_id: relationship.fingerprint for relationship in child_rows
             }
@@ -501,6 +496,7 @@ class AgentFactory:
                         llm_service=parent_agent._llm_service,
                         _loading_path=path,
                         _build_cache=build_cache,
+                        _snapshot=snapshot,
                     )
                     for cid in to_load
                 ),
@@ -584,7 +580,7 @@ class AgentFactory:
         scoped._active_agent_updated_at = sub_agent._active_agent_updated_at
         scoped._active_sub_agent_fingerprints = sub_agent._active_sub_agent_fingerprints
         scoped._active_available_tool_names = sub_agent._active_available_tool_names
-        scoped._integration_dependent_tool_names = sub_agent._integration_dependent_tool_names
+        scoped._integration_dependent_tools = sub_agent._integration_dependent_tools
         scoped._active_available_sub_agent_ids = sub_agent._active_available_sub_agent_ids
         scoped._id = sub_agent.id
         scoped._registered_knowledge_bases = list(sub_agent._registered_knowledge_bases)
@@ -651,6 +647,12 @@ class AgentFactory:
         cls.ensure_implementations_registered()
         impl_class = cls._implementations.get(agent_name)
         return bool(getattr(impl_class, "_inherit_parent_tools", False))
+
+    @classmethod
+    def is_admin_only(cls, agent_name: str) -> bool:
+        """Read access restrictions from code, never mutable tenant metadata."""
+        cls.ensure_implementations_registered()
+        return getattr(cls._implementations.get(agent_name), "_admin_only", False) is True
 
     @classmethod
     def clear_registrations(cls) -> None:

@@ -3,14 +3,215 @@ Centralized registry of model specifications including context lengths and reaso
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
+from dataclasses import dataclass, field, fields
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+import json
+from math import isfinite
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
+
+if TYPE_CHECKING:
+    from framework.extensions.contributions import ExtensionModelPricingProvenance
+
+SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
+SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
+    "temperature",
+    "top_p",
+    "frequency_penalty",
+    "presence_penalty",
+)
+ALL_SAMPLING_PARAMS: frozenset[SamplingParameter] = frozenset(SAMPLING_PARAMETER_NAMES)
+SAMPLING_PARAMS_WITHOUT_TOP_P: frozenset[SamplingParameter] = frozenset(
+    {"temperature", "frequency_penalty", "presence_penalty"}
+)
+NO_SAMPLING_PARAMS: frozenset[SamplingParameter] = frozenset()
+
+# A published rate table. ``None`` for a bucket means the provider or route
+# publishes no rate for that operation — a fact, not a missing value, and the
+# one signal billing needs to price the bucket at its conservative ceiling and
+# flag the row as an estimate instead of inventing an exact price.
+RateTable: TypeAlias = dict[str, Decimal | None]
+ServiceTierRateTables: TypeAlias = dict[str, RateTable]
+
+
+def exact_rate(value: Decimal | str | int | float) -> Decimal:
+    """Return one finite, non-negative published rate without float arithmetic."""
+    if isinstance(value, bool):
+        raise ValueError("Published rates must be finite non-negative decimals")
+    try:
+        rate = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("Published rates must be finite non-negative decimals") from exc
+    if not rate.is_finite() or rate < 0:
+        raise ValueError("Published rates must be finite non-negative decimals")
+    return rate
+
+
+def canonical_rate_string(value: Decimal | str | int | float) -> str:
+    """Serialize a rate as a plain canonical decimal string (never exponent notation)."""
+    rendered = format(exact_rate(value), "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return rendered or "0"
+
+
+def normalize_rate_table(value: Mapping[str, Decimal | str | int | float | None]) -> RateTable:
+    """Normalize every published rate, keeping unpublished buckets as ``None``."""
+    return {bucket: None if rate is None else exact_rate(rate) for bucket, rate in value.items()}
+
+
+def serialize_rate_table(value: Mapping[str, Decimal | str | int | float | None]) -> dict[str, str | None]:
+    """Serialize a rate table for the wire, preserving unpublished buckets as ``null``.
+
+    Every bucket the table declares is emitted, including the unpublished ones.
+    Dropping those keys would collapse "this route publishes no rate for that
+    operation" into "the payload did not mention it", which a client cannot tell
+    apart from an older response shape.
+    """
+    return {bucket: None if rate is None else canonical_rate_string(rate) for bucket, rate in value.items()}
+
+
+def normalize_service_tier_rate_tables(
+    value: Mapping[str, Mapping[str, Decimal | str | int | float | None]],
+) -> ServiceTierRateTables:
+    return {tier: normalize_rate_table(rates) for tier, rates in value.items()}
+
+
+class ReasoningNotSupportedError(ValueError):
+    """A reasoning control the effective model cannot honour.
+
+    Every reasoning rejection — capability resolution and the dispatch-time
+    clamp alike — raises this so the chat error classifier can present it as an
+    actionable model-policy problem instead of an opaque ``internal_error``.
+    The message is user-facing: name the model and the supported alternative.
+    """
+
+
+ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+ReasoningMode: TypeAlias = Literal["omitted", "enabled", "disabled", "effort", "budget"]
+ReasoningCapabilityState: TypeAlias = Literal["unsupported", "unknown", "supported", "mandatory"]
+ReasoningEffortSupport: TypeAlias = Literal["unknown", "none", "allowlist", "all"]
+ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
+REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
+DEFAULT_REASONING_EFFORT = "low"
+_REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
+_REASONING_EFFORT_RANK: dict[str, int] = {
+    "none": 0,
+    "minimal": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+    "xhigh": 5,
+    "max": 6,
+}
+_REASONING_BUDGET_TOKENS = {"minimal": 1024, "low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
+GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
+
+
+@dataclass(frozen=True)
+class ReasoningCapabilities:
+    """Presence-aware reasoning controls for one effective model route.
+
+    ``default_effort`` is AgentFlow's explicit-enable default. It is separate
+    from the provider behavior when the reasoning field is omitted, which is
+    recorded by ``provider_default_effort`` when the provider publishes it.
+    """
+
+    state: ReasoningCapabilityState = "unknown"
+    effort_support: ReasoningEffortSupport = "unknown"
+    supported_efforts: tuple[ReasoningEffortValue, ...] = ()
+    supports_max_tokens: bool | None = None
+    default_effort: ReasoningEffortValue | None = None
+    provider_default_effort: ReasoningEffortValue | None = None
+    supports_enabled: bool = False
+    supports_disabled: bool = False
+
+    def __post_init__(self) -> None:
+        if self.state not in {"unsupported", "unknown", "supported", "mandatory"}:
+            raise ValueError(f"Invalid reasoning capability state: {self.state!r}")
+        if self.effort_support not in {"unknown", "none", "allowlist", "all"}:
+            raise ValueError(f"Invalid reasoning effort support: {self.effort_support!r}")
+        if any(effort not in REASONING_EFFORT_VALUES for effort in self.supported_efforts):
+            raise ValueError(f"Unsupported reasoning effort in capability metadata: {self.supported_efforts!r}")
+        if len(set(self.supported_efforts)) != len(self.supported_efforts):
+            raise ValueError("Reasoning effort capabilities must contain unique values")
+        if self.effort_support == "allowlist" and not self.supported_efforts:
+            raise ValueError("Reasoning effort allowlists must not be empty")
+        if self.effort_support != "allowlist" and self.supported_efforts:
+            raise ValueError("Reasoning efforts are only valid with allowlist support")
+        if self.supports_max_tokens is not None and not isinstance(self.supports_max_tokens, bool):
+            raise ValueError("supports_max_tokens must be a boolean or null")
+        if not isinstance(self.supports_enabled, bool) or not isinstance(self.supports_disabled, bool):
+            raise ValueError("supports_enabled and supports_disabled must be booleans")
+        if self.default_effort is not None and self.default_effort not in REASONING_EFFORT_VALUES:
+            raise ValueError(f"Invalid default reasoning effort: {self.default_effort!r}")
+        if self.provider_default_effort is not None and self.provider_default_effort not in REASONING_EFFORT_VALUES:
+            raise ValueError(f"Invalid provider default reasoning effort: {self.provider_default_effort!r}")
+        if self.default_effort is not None and self.effort_support == "none":
+            raise ValueError("A default reasoning effort requires effort support")
+        if (
+            self.default_effort is not None
+            and self.effort_support == "allowlist"
+            and self.default_effort not in self.supported_efforts
+        ):
+            raise ValueError("The default reasoning effort must be in the supported effort allowlist")
+        if self.state == "mandatory" and self.supports_disabled:
+            raise ValueError("Mandatory reasoning capabilities cannot support disabling")
+
+    @classmethod
+    def from_supported_efforts(
+        cls,
+        supported_efforts: list[str] | None,
+    ) -> "ReasoningCapabilities":
+        """Capabilities for a provider that publishes an exact effort allowlist.
+
+        ``None`` means the provider publishes no reasoning controls at all,
+        which is the ``unsupported`` state — not an unknown one.
+        """
+        if supported_efforts is None:
+            return NO_REASONING_CONTROLS
+        efforts = tuple(supported_efforts)
+        if not efforts:
+            raise ValueError("reasoning-capable models must declare at least one supported reasoning effort")
+        if any(effort not in REASONING_EFFORT_VALUES for effort in efforts) or len(set(efforts)) != len(efforts):
+            raise ValueError("reasoning.supported_efforts must contain unique known values")
+        default_effort = (
+            DEFAULT_REASONING_EFFORT
+            if DEFAULT_REASONING_EFFORT in efforts
+            else min(efforts, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
+        )
+        return cls(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=efforts,
+            default_effort=default_effort,
+            supports_enabled=True,
+            supports_disabled="none" in efforts,
+        )
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "ReasoningCapabilities":
+        values = dict(payload)
+        raw_efforts = values.get("supported_efforts", ())
+        if not isinstance(raw_efforts, (list, tuple)):
+            raise ValueError("reasoning.supported_efforts must be a list")
+        values["supported_efforts"] = tuple(raw_efforts)
+        return cls(**values)
+
+
+# The positive statement that a model publishes no reasoning controls. Distinct
+# from "unknown": a spec that omits ``reasoning`` is declaring this, not
+# deferring the question.
+NO_REASONING_CONTROLS = ReasoningCapabilities(state="unsupported")
 
 
 @dataclass
@@ -20,29 +221,33 @@ class ModelSpec:
     """
 
     name: str
-    context_window: int
+    context_window: int | None
     provider: str
     description: str = ""
-    supported_reasoning_efforts: list[str] | None = None
     # Cost per 1k tokens. Canonical source for both the /models UI endpoint
     # and billing (framework.billing.pricing.compute_cost). Keys:
     #   input          — non-cached input tokens
     #   output         — generated output tokens (reasoning billed as output)
     #   cached         — cached-read input tokens (discounted)
-    #   cache_write    — cache-creation input tokens (Anthropic bills at 1.25x
-    #                    input; other providers price at input rate with no
-    #                    premium, and typically report 0 tokens here anyway)
-    cost_per_1k_tokens: dict[str, float] | None = None
+    #   cache_write    — published cache-creation input-token rate. ``None``
+    #                    means the provider or route publishes no write rate;
+    #                    billing prices such tokens at their conservative
+    #                    ceiling and flags the row as an estimate.
+    cost_per_1k_tokens: RateTable | None = None
+    # Canonical reasoning capability contract — the single source every runtime
+    # consumer reads. Every spec declares it explicitly; the default is the
+    # positive statement "this model publishes no reasoning controls".
+    reasoning: ReasoningCapabilities = field(default=NO_REASONING_CONTROLS, kw_only=True)
     # Optional alternate rate table for providers with prompt-length pricing tiers.
     # When present, billing switches to these rates if billable input tokens exceed
     # long_context_token_threshold.
     long_context_token_threshold: int | None = None
-    long_context_cost_per_1k_tokens: dict[str, float] | None = None
+    long_context_cost_per_1k_tokens: RateTable | None = None
     # Optional provider service-tier rate tables keyed by tier name (for
     # example, "flex", "batch", "priority"). These are numeric pricing facts
     # supplied by the model catalog when upstream publishes them.
-    service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
-    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
+    service_tier_cost_per_1k_tokens: ServiceTierRateTables | None = None
+    long_context_service_tier_cost_per_1k_tokens: ServiceTierRateTables | None = None
     # Optional max output token limit (UI hint; model/runtime may enforce differently)
     max_tokens: int | None = None
     # Temperature configuration (set min=max to enforce a fixed temperature)
@@ -51,9 +256,10 @@ class ModelSpec:
     max_temperature: float = 2.0
     # Vision/image input support
     supports_vision: bool = False
-    # Native function/tool calling support. Agent execution requires this;
-    # discovered models default closed until their provider catalog declares it.
-    supports_tools: bool = False
+    # Native function/tool calling support. ``None`` means the provider has
+    # not published capability metadata; it is distinct from explicit false.
+    supports_tools: bool | None = False
+    supports_json_object_response_format: bool = False
     supports_json_schema_response_format: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
@@ -63,6 +269,9 @@ class ModelSpec:
     # blocks; unsupported models reject them). Direct Anthropic models all
     # honour ``cache_control``; this flag is not consulted for them.
     supports_prompt_caching: bool = False
+    # Exact provider-published TTLs. Bedrock models must declare these per
+    # model; an empty set means AgentFlow must not emit a TTL-specific marker.
+    supported_prompt_cache_ttls: frozenset[str] = field(default_factory=frozenset)
     # How the provider realizes reasoning_effort as a thinking channel.
     # "budget": LiteLLM maps the effort to Anthropic extended-thinking
     # budget_tokens, so the chat path must fit the budget under max_tokens
@@ -72,16 +281,15 @@ class ModelSpec:
     # but never budget-clamps. None: reasoning_effort passes through
     # without request reshaping.
     thinking_mechanism: Literal["budget", "adaptive"] | None = None
-    # Whether the provider accepts sampling overrides. Claude Opus 4.7+
-    # removed temperature, top_p, and penalty parameters from the API (any
-    # request carrying them is rejected; LiteLLM's model map records this as
-    # supports_sampling_params=false but forwards the values verbatim), so
-    # the chat path must omit them for these models even without thinking.
-    supports_sampling_params: bool = True
-    # Provider support for nucleus sampling is independent from temperature
-    # and the other sampling controls. Keep this separate so one rejected
-    # parameter does not silently disable valid penalties or future controls.
-    supports_top_p: bool = True
+    # Explicit provider support for each configurable sampling parameter. An
+    # empty set is fail-closed: missing or malformed catalog metadata cannot
+    # turn an unproven provider parameter into an allowed request.
+    supported_sampling_params: frozenset[SamplingParameter] = field(default_factory=frozenset, kw_only=True)
+    # Some providers support Top P only in a restricted interval. These fields
+    # are reader-compatible metadata until the schema-8 writer is activated.
+    top_p_min: float | None = field(default=None, kw_only=True)
+    top_p_max: float | None = field(default=None, kw_only=True)
+    top_p_max_inclusive: bool = field(default=True, kw_only=True)
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
     # Dynamic catalog metadata. Code-owned models keep this unset. Discovered
@@ -90,29 +298,397 @@ class ModelSpec:
     catalog_source: str | None = None
     catalog_discovered_at: str | None = None
 
+    def __post_init__(self) -> None:
+        if isinstance(self.reasoning, Mapping):
+            self.reasoning = ReasoningCapabilities.from_payload(self.reasoning)
+        elif not isinstance(self.reasoning, ReasoningCapabilities):
+            raise ValueError("reasoning must be a ReasoningCapabilities object")
+        # A native token budget is a property of the thinking mechanism: the
+        # "budget" mechanism *is* Anthropic extended thinking's budget_tokens,
+        # so those models accept an exact reasoning budget by construction.
+        # Every such spec now declares it, so disagreement is a spec bug, not
+        # something to silently rewrite.
+        if (
+            self.thinking_mechanism == "budget"
+            and self.reasoning.state in {"supported", "mandatory"}
+            and self.reasoning.supports_max_tokens is not True
+        ):
+            raise ValueError(
+                f"'{self.name}' uses the budget thinking mechanism and must declare reasoning.supports_max_tokens=True"
+            )
+        if self.cost_per_1k_tokens is not None:
+            self.cost_per_1k_tokens = normalize_rate_table(self.cost_per_1k_tokens)
+        if self.long_context_cost_per_1k_tokens is not None:
+            self.long_context_cost_per_1k_tokens = normalize_rate_table(self.long_context_cost_per_1k_tokens)
+        if self.service_tier_cost_per_1k_tokens is not None:
+            self.service_tier_cost_per_1k_tokens = normalize_service_tier_rate_tables(
+                self.service_tier_cost_per_1k_tokens
+            )
+        if self.long_context_service_tier_cost_per_1k_tokens is not None:
+            self.long_context_service_tier_cost_per_1k_tokens = normalize_service_tier_rate_tables(
+                self.long_context_service_tier_cost_per_1k_tokens
+            )
+        supported = frozenset(self.supported_sampling_params)
+        invalid = supported - set(SAMPLING_PARAMETER_NAMES)
+        if invalid:
+            raise ValueError(f"Unsupported sampling parameter names: {sorted(invalid)}")
+        self.supported_sampling_params = supported
+        for bound_name, bound in (("top_p_min", self.top_p_min), ("top_p_max", self.top_p_max)):
+            if bound is not None and (isinstance(bound, bool) or not isinstance(bound, int | float)):
+                raise ValueError(f"{bound_name} must be a number or null")
+            if bound is not None and not 0 <= float(bound) <= 1:
+                raise ValueError(f"{bound_name} must be between 0 and 1")
+        if (
+            self.top_p_min is not None
+            and self.top_p_max is not None
+            and (self.top_p_min > self.top_p_max or (self.top_p_min == self.top_p_max and not self.top_p_max_inclusive))
+        ):
+            raise ValueError("top_p_min/top_p_max must describe a non-empty interval")
+        if not isinstance(self.top_p_max_inclusive, bool):
+            raise ValueError("top_p_max_inclusive must be a boolean")
+        cache_ttls = frozenset(self.supported_prompt_cache_ttls)
+        if invalid_cache_ttls := cache_ttls - {"5m", "1h"}:
+            raise ValueError(f"Unsupported prompt-cache TTLs: {sorted(invalid_cache_ttls)}")
+        if cache_ttls and not self.supports_prompt_caching:
+            raise ValueError("Prompt-cache TTLs require supports_prompt_caching=True")
+        self.supported_prompt_cache_ttls = cache_ttls
+
+    @property
+    def supports_top_p(self) -> bool:
+        """Whether this model explicitly supports a Top P override."""
+        return "top_p" in self.supported_sampling_params
+
+    def accepts_top_p(self, value: float) -> bool:
+        """Whether ``value`` is inside this model's published Top P range."""
+        if not self.supports_top_p:
+            return False
+        if self.top_p_min is not None and value < self.top_p_min:
+            return False
+        if self.top_p_max is not None:
+            if self.top_p_max_inclusive and value > self.top_p_max:
+                return False
+            if not self.top_p_max_inclusive and value >= self.top_p_max:
+                return False
+        return True
+
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
-ReasoningEffortValue: TypeAlias = Literal["none", "low", "medium", "high", "xhigh", "max"]
-ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
-REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
-DEFAULT_REASONING_EFFORT = "low"
-_REASONING_EFFORT_RANK: dict[str, int] = {
-    "none": 0,
-    "low": 1,
-    "medium": 2,
-    "high": 3,
-    "xhigh": 4,
-    "max": 5,
-}
-_REASONING_BUDGET_TOKENS = {"low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
-ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
-GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
+
+
+def reasoning_capability_payload(capabilities: ReasoningCapabilities | None) -> dict[str, Any] | None:
+    """Return the one JSON-safe capability projection used by API surfaces."""
+    if capabilities is None:
+        return None
+    return {
+        "state": capabilities.state,
+        "effort_support": capabilities.effort_support,
+        "supported_efforts": list(capabilities.supported_efforts),
+        "supports_max_tokens": capabilities.supports_max_tokens,
+        "default_effort": capabilities.default_effort,
+        "supports_enabled": capabilities.supports_enabled,
+        "supports_disabled": capabilities.supports_disabled,
+    }
+
+
+class ReasoningConfig(BaseModel):
+    """One validated reasoning intent shared by API, agents, and transports."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    mode: ReasoningMode = "omitted"
+    effort: ReasoningEffortValue | None = None
+    reasoning_budget_tokens: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> Self:
+        if self.mode in {"omitted", "enabled", "disabled"} and (
+            self.effort is not None or self.reasoning_budget_tokens is not None
+        ):
+            raise ValueError(f"reasoning mode '{self.mode}' cannot include effort or reasoning budget")
+        if self.mode == "effort":
+            if self.effort is None or self.effort == "none":
+                raise ValueError("reasoning effort mode requires an effort other than 'none'")
+            if self.reasoning_budget_tokens is not None:
+                raise ValueError("reasoning effort and reasoning budget are mutually exclusive")
+        if self.mode == "budget" and self.reasoning_budget_tokens is None:
+            raise ValueError("reasoning budget mode requires reasoning_budget_tokens")
+        return self
+
+    @classmethod
+    def from_legacy(cls, reasoning_effort: str | None) -> "ReasoningConfig":
+        if reasoning_effort is None:
+            return cls()
+        if reasoning_effort not in REASONING_EFFORT_VALUES:
+            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
+            raise ValueError(f"reasoning_effort must be one of: {supported}")
+        if reasoning_effort == "none":
+            return cls(mode="disabled")
+        return cls(mode="effort", effort=reasoning_effort)
+
+
+def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig | None:
+    """The reasoning intent an agent's ``llm_config`` selects, or ``None`` for the model default.
+
+    ``llm_config`` may carry ``reasoning`` (a :class:`ReasoningConfig` or its
+    payload) or the legacy ``reasoning_effort`` key, never both.
+    """
+    configured = llm_config.get("reasoning")
+    legacy_effort = llm_config.get("reasoning_effort")
+    if configured is not None and legacy_effort is not None:
+        raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+    if configured is not None:
+        return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
+    if legacy_effort is not None:
+        return ReasoningConfig.from_legacy(legacy_effort)
+    return None
+
+
+@dataclass(frozen=True)
+class ReasoningDecision:
+    """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""
+
+    config: ReasoningConfig
+    reason: str
+    effective_effort: str | None = None
+
+
+def _reasoning_is_explicit(config: ReasoningConfig) -> bool:
+    return config.mode != "omitted"
+
+
+def resolve_reasoning(config: ReasoningConfig, spec: ModelSpec | None) -> ReasoningDecision:
+    """Validate one intent against the effective model without rewriting it."""
+    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
+    if spec is None or capabilities is None:
+        if config.mode == "disabled":
+            return ReasoningDecision(config=config, reason="disabled_unknown_model")
+        if _reasoning_is_explicit(config):
+            raise ReasoningNotSupportedError("Explicit reasoning controls require a known effective model capability")
+        return ReasoningDecision(config=config, reason="omitted_unknown_model")
+
+    if config.mode == "omitted":
+        return ReasoningDecision(config=config, reason="omitted")
+    if config.mode == "disabled":
+        if capabilities.state == "mandatory":
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' requires reasoning and cannot be disabled")
+        if capabilities.state in {"unsupported", "unknown"}:
+            return ReasoningDecision(config=config, reason="disabled_unsupported")
+        if not capabilities.supports_disabled:
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' requires reasoning and cannot be disabled")
+        return ReasoningDecision(config=config, reason="disabled")
+    if capabilities.state in {"unsupported", "unknown"}:
+        raise ReasoningNotSupportedError(f"Model '{spec.name}' cannot prove support for explicit reasoning controls")
+    if config.mode == "enabled":
+        if not capabilities.supports_enabled:
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not expose an explicit enable control")
+        if spec.provider != OPENROUTER_PROVIDER_ID and capabilities.default_effort is None:
+            raise ReasoningNotSupportedError(
+                f"Model '{spec.name}' does not expose a default effort for explicit enable"
+            )
+        return ReasoningDecision(
+            config=config,
+            reason="enabled",
+            effective_effort=capabilities.default_effort,
+        )
+    if config.mode == "effort":
+        assert config.effort is not None
+        if capabilities.effort_support == "none":
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not expose an effort selector")
+        if capabilities.effort_support == "unknown":
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' has unknown reasoning effort capabilities")
+        if capabilities.effort_support == "allowlist" and config.effort not in capabilities.supported_efforts:
+            raise ReasoningNotSupportedError(
+                f"reasoning effort '{config.effort}' is not supported by model '{spec.name}'; "
+                f"supported values: {list(capabilities.supported_efforts)}"
+            )
+        return ReasoningDecision(config=config, reason="effort", effective_effort=config.effort)
+    if config.mode == "budget":
+        if capabilities.supports_max_tokens is not True:
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not support an explicit reasoning token budget")
+        return ReasoningDecision(config=config, reason="budget")
+    raise ReasoningNotSupportedError(f"Unsupported reasoning mode {config.mode!r}")
+
+
+def request_reasoning_efforts(capabilities: ReasoningCapabilities | None) -> list[ReasoningEffortValue] | None:
+    """The exact effort values a request may carry for these capabilities.
+
+    ``"none"`` is a capability fact (the model can be told not to think), never
+    a request value: :class:`ReasoningConfig` rejects ``mode="effort"`` with
+    ``effort="none"`` and expresses that intent as ``mode="disabled"``. Both the
+    ``allowlist`` and ``all`` effort-support shapes go through here so the
+    picker a client renders is exactly the set ``resolve_reasoning`` accepts.
+    """
+    if capabilities is None or capabilities.effort_support in {"none", "unknown"}:
+        return None
+    if capabilities.effort_support == "all":
+        return [effort for effort in _REASONING_EFFORT_ORDER if effort != "none"]
+    return [effort for effort in capabilities.supported_efforts if effort != "none"]
+
+
+_REASONING_BUDGET_LABEL_PREFIX = "budget:"
+
+
+def reasoning_config_label(config: ReasoningConfig) -> str:
+    """One canonical short token for a reasoning intent.
+
+    Surfaces that record a reasoning *transition* rather than dispatch one — the
+    chat-configuration timeline in particular — need a single comparable,
+    persistable string for each side. Every ``ReasoningConfig`` mode maps to
+    exactly one token, so a budget change and an enable change are as
+    representable as an effort change.
+    """
+    if config.mode == "effort":
+        assert config.effort is not None
+        return config.effort
+    if config.mode == "budget":
+        assert config.reasoning_budget_tokens is not None
+        return f"{_REASONING_BUDGET_LABEL_PREFIX}{config.reasoning_budget_tokens}"
+    if config.mode == "disabled":
+        return "none"
+    if config.mode == "enabled":
+        return "enabled"
+    return "default"
+
+
+def supported_reasoning_efforts_payload(capabilities: ReasoningCapabilities | None) -> list[str] | None:
+    """The effort picker one client should render for these capabilities.
+
+    ``allowlist`` models publish exactly what they declared, including ``"none"``
+    where they can be turned off — that is the shipped wire meaning of this
+    field, and clients map ``"none"`` to ``mode="disabled"``.
+
+    ``all`` models (OpenRouter routes whose upstream declares no restriction)
+    used to publish ``null``, which rendered as an empty picker on exactly the
+    models this control exists for. They now publish the full effort enum, with
+    ``"none"`` included on the same condition an allowlist model would carry it:
+    the model can actually stop reasoning.
+    """
+    if capabilities is None or capabilities.effort_support in {"none", "unknown"}:
+        return None
+    if capabilities.effort_support == "allowlist":
+        return list(capabilities.supported_efforts)
+    return [effort for effort in _REASONING_EFFORT_ORDER if effort != "none" or capabilities.supports_disabled]
+
+
+BACKGROUND_REASONING_EFFORT: ReasoningEffortValue = "low"
+
+
+def background_reasoning_for_model(model: str) -> ReasoningConfig:
+    """The pinned reasoning intent for framework-owned background helper calls.
+
+    Summaries, titles, guardrails, KB enrichment, query rewriting, vision
+    captions and the rest are background work: they want the cheapest thinking
+    that still answers, and they must never inherit whatever the chat path
+    happens to default to — a default change would silently move their cost and
+    latency budget.
+
+    This reproduces exactly the contract the deleted global
+    ``DEFAULT_CHAT_REASONING_EFFORT = "low"`` carried through the equally
+    deleted ``map_reasoning_effort_for_model``: ``"low"``, raised to the
+    model's floor when its lowest selectable effort is above low, and omitted
+    entirely for models with no reasoning controls. Pinning a bare ``effort="low"`` instead
+    would turn every non-reasoning helper model into a hard rejection — 33 of
+    the 71 code-owned specs declare no reasoning controls at all.
+
+    The pin is computed against the model the caller names. If tenant model
+    policy later remaps the request to a model that cannot honour it, the
+    dispatch boundary rejects it loudly rather than quietly changing the intent.
+
+    Budget-thinking models are the exception to ``"low"``: there the effort is a
+    1024-token extended-thinking budget that must fit under ``max_tokens``, and
+    helper calls routinely cap output far below that (titles at 100, query
+    rewriting at 300). Pinning ``"low"`` rejects those calls at dispatch, so
+    background work turns thinking off on budget models that can stop reasoning.
+    """
+    spec = get_model_spec(model)
+    capabilities = getattr(spec, "reasoning", None)
+    if (
+        spec is not None
+        and spec.thinking_mechanism == "budget"
+        and capabilities is not None
+        and capabilities.state == "supported"
+        and capabilities.supports_disabled
+    ):
+        return ReasoningConfig(mode="disabled")
+    efforts = request_reasoning_efforts(capabilities)
+    if not efforts:
+        return ReasoningConfig()
+    if BACKGROUND_REASONING_EFFORT in efforts:
+        return ReasoningConfig(mode="effort", effort=BACKGROUND_REASONING_EFFORT)
+    floor = min(efforts, key=lambda effort: _REASONING_EFFORT_RANK[effort])
+    if _REASONING_EFFORT_RANK[BACKGROUND_REASONING_EFFORT] < _REASONING_EFFORT_RANK[floor]:
+        return ReasoningConfig(mode="effort", effort=floor)
+    raise ReasoningNotSupportedError(
+        f"Model '{model}' does not support background reasoning effort "
+        f"'{BACKGROUND_REASONING_EFFORT}'; supported values: {efforts}"
+    )
+
+
+def cheapest_supported_reasoning(spec: ModelSpec | None) -> ReasoningConfig:
+    """The cheapest reasoning intent ``spec`` actually accepts.
+
+    Callers that only want to warm a connection or a prompt cache want the
+    least thinking the model will agree to. ``mode="disabled"`` is cheapest but
+    is a hard error on models that cannot stop reasoning, so fall back to the
+    lowest supported effort, then to ``mode="omitted"`` (send no reasoning
+    control at all) for models that expose no selector.
+    """
+    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
+    if capabilities is None or capabilities.state in {"unsupported", "unknown"}:
+        return ReasoningConfig(mode="disabled")
+    if capabilities.supports_disabled:
+        return ReasoningConfig(mode="disabled")
+    efforts = request_reasoning_efforts(capabilities)
+    if efforts:
+        return ReasoningConfig(mode="effort", effort=min(efforts, key=lambda e: _REASONING_EFFORT_RANK[e]))
+    return ReasoningConfig(mode="omitted")
+
+
+def encode_openrouter_reasoning(decision: ReasoningDecision, spec: ModelSpec) -> dict[str, Any]:
+    """Encode an already-validated decision for OpenRouter Chat Completions."""
+    if spec.provider != "openrouter":
+        raise ValueError(f"OpenRouter reasoning encoding received non-OpenRouter model '{spec.name}'")
+    if decision.config.mode == "omitted":
+        return {}
+    if decision.config.mode == "enabled":
+        return {"enabled": True}
+    if decision.config.mode == "disabled":
+        return {"enabled": False} if spec.reasoning and spec.reasoning.state in {"supported", "mandatory"} else {}
+    if decision.config.mode == "effort":
+        assert decision.config.effort is not None
+        return {"effort": decision.config.effort}
+    if decision.config.mode == "budget":
+        assert decision.config.reasoning_budget_tokens is not None
+        return {"max_tokens": decision.config.reasoning_budget_tokens}
+    raise ValueError(f"Unsupported OpenRouter reasoning mode: {decision.config.mode!r}")
+
+
+def encode_openrouter_reasoning_visibility(
+    include_reasoning: bool | None,
+    spec: ModelSpec,
+) -> dict[str, Any]:
+    """Encode response visibility without changing the reasoning decision.
+
+    OpenRouter's ``exclude`` flag controls whether reasoning is returned to the
+    caller; it does not enable, disable, or select the model's reasoning mode.
+    Keep this carrier separate from :class:`ReasoningConfig` so the runtime
+    cannot accidentally treat a display preference as a reasoning request.
+    """
+    if include_reasoning is None:
+        return {}
+    if spec.provider != OPENROUTER_PROVIDER_ID:
+        raise ValueError(f"OpenRouter reasoning visibility received non-OpenRouter model '{spec.name}'")
+    return {"exclude": not include_reasoning}
+
+
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
     {
         "model",
         "temperature",
         "max_tokens",
+        "reasoning",
         "reasoning_effort",
+        "include_reasoning",
         "top_p",
         "frequency_penalty",
         "presence_penalty",
@@ -180,996 +756,330 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "openrouter/z-ai/glm-5.2",
 )
 
+DEEPSEEK_V4_REASONING_MODELS: frozenset[str] = frozenset(
+    {
+        "openrouter/deepseek/deepseek-v4-pro",
+        "openrouter/deepseek/deepseek-v4-flash",
+    }
+)
+
 
 # LiteLLM route prefixes that map to a different application provider key.
 _PROVIDER_ALIASES = {"gemini": "google"}
 
 
-# Canonical model registry — one entry per model, keyed by provider-prefixed ID.
-# Bare-name aliases (e.g. "gpt-5") are derived automatically below.
-_CANONICAL_REGISTRY: dict[str, ModelSpec] = {
-    # === OpenAI GPT-5.5 / GPT-5.4 Series ===
-    "openai/gpt-5.5": ModelSpec(
-        "GPT-5.5 Thinking",
-        1050000,
+_CODE_CATALOG_PATH = Path(__file__).with_name("catalog") / "models.json"
+
+_STATIC_MODEL_SPEC_FIELDS = frozenset(item.name for item in fields(ModelSpec))
+_STATIC_REASONING_FIELDS = frozenset(item.name for item in fields(ReasoningCapabilities))
+_STATIC_BOOLEAN_FIELDS = frozenset(
+    {
+        "supports_vision",
+        "supports_json_object_response_format",
+        "supports_json_schema_response_format",
+        "supports_prompt_caching",
+        "top_p_max_inclusive",
+    }
+)
+_STATIC_NUMBER_FIELDS = frozenset({"default_temperature", "min_temperature", "max_temperature"})
+_STATIC_NULLABLE_NUMBER_FIELDS = frozenset({"top_p_min", "top_p_max"})
+_STATIC_NULLABLE_INTEGER_FIELDS = frozenset({"context_window", "long_context_token_threshold", "max_tokens"})
+_STATIC_RATE_BUCKETS = frozenset({"input", "output", "cached", "cache_write"})
+_STATIC_RATE_TABLE_FIELDS = (
+    "cost_per_1k_tokens",
+    "long_context_cost_per_1k_tokens",
+)
+_STATIC_SERVICE_TIER_RATE_TABLE_FIELDS = (
+    "service_tier_cost_per_1k_tokens",
+    "long_context_service_tier_cost_per_1k_tokens",
+)
+
+
+def _canonical_json_bytes(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _is_static_catalog_model_id(model_id: object) -> bool:
+    if not isinstance(model_id, str) or not model_id or model_id != model_id.strip():
+        return False
+    if any(char.isspace() for char in model_id):
+        return False
+    provider, separator, route_id = model_id.partition("/")
+    return bool(
+        separator == "/"
+        and provider
+        and route_id
+        and provider[0].isalpha()
+        and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
+    )
+
+
+def _validate_static_rate_table(
+    model_id: str,
+    field_name: str,
+    rates: object,
+    *,
+    nullable: bool,
+) -> None:
+    if rates is None and nullable:
+        return
+    error_prefix = f"Static model catalog entry {model_id!r} has incomplete required pricing; {field_name}"
+    if not isinstance(rates, dict) or set(rates) != _STATIC_RATE_BUCKETS:
+        raise RuntimeError(f"{error_prefix} must contain exactly input, output, cached, and cache_write")
+    for bucket in ("input", "output", "cached", "cache_write"):
+        value = rates[bucket]
+        if value is None:
+            if bucket in {"input", "output"}:
+                raise RuntimeError(f"{error_prefix} bucket {bucket!r} must be non-null")
+            continue
+        try:
+            exact_rate(value)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"{error_prefix} bucket {bucket!r} must be a finite non-negative decimal or null"
+            ) from exc
+
+
+def _validate_static_service_tier_rate_tables(model_id: str, field_name: str, tables: object) -> None:
+    if tables is None:
+        return
+    if not isinstance(tables, dict) or not tables:
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field {field_name!r} must be null or a non-empty object"
+        )
+    for tier, rates in tables.items():
+        if not isinstance(tier, str) or not tier or tier != tier.strip():
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} "
+                "tier names must be non-empty trimmed strings"
+            )
+        _validate_static_rate_table(model_id, f"{field_name}.{tier}", rates, nullable=False)
+
+
+def _validate_static_spec_payload(model_id: str, spec_payload: Mapping[str, Any]) -> None:
+    """Require an explicit, typed JSON value for every ModelSpec field.
+
+    Optional fields remain explicit as ``null`` or an empty list. That keeps a
+    missing catalog fact from silently acquiring a dataclass default and makes
+    new execution controls a deliberate catalog-schema change.
+    """
+    provided_fields = set(spec_payload)
+    missing_fields = sorted(_STATIC_MODEL_SPEC_FIELDS - provided_fields)
+    unknown_fields = sorted(provided_fields - _STATIC_MODEL_SPEC_FIELDS)
+    if missing_fields or unknown_fields:
+        details = []
+        if missing_fields:
+            details.append(f"missing ModelSpec fields: {', '.join(missing_fields)}")
+        if unknown_fields:
+            details.append(f"unknown ModelSpec fields: {', '.join(unknown_fields)}")
+        raise RuntimeError(f"Static model catalog entry {model_id!r} has an incomplete spec: {'; '.join(details)}")
+
+    for field_name in ("name", "provider"):
+        value = spec_payload[field_name]
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} must be a non-empty trimmed string"
+            )
+    if not isinstance(spec_payload["description"], str):
+        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'description' must be a string")
+    for field_name in ("catalog_source", "catalog_discovered_at"):
+        value = spec_payload[field_name]
+        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} "
+                "must be a non-empty trimmed string or null"
+            )
+    released_at = spec_payload["released_at"]
+    try:
+        release_date = date.fromisoformat(released_at) if isinstance(released_at, str) else None
+    except ValueError:
+        release_date = None
+    if release_date is None or release_date.isoformat() != released_at:
+        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'released_at' must be an ISO date")
+
+    for field_name in _STATIC_RATE_TABLE_FIELDS:
+        _validate_static_rate_table(
+            model_id,
+            field_name,
+            spec_payload[field_name],
+            nullable=field_name != "cost_per_1k_tokens",
+        )
+    for field_name in _STATIC_SERVICE_TIER_RATE_TABLE_FIELDS:
+        _validate_static_service_tier_rate_tables(model_id, field_name, spec_payload[field_name])
+
+    reasoning = spec_payload["reasoning"]
+    if not isinstance(reasoning, dict) or set(reasoning) != _STATIC_REASONING_FIELDS:
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} must declare every reasoning capability field explicitly"
+        )
+
+    for field_name in _STATIC_BOOLEAN_FIELDS:
+        if not isinstance(spec_payload[field_name], bool):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a boolean")
+    if spec_payload["supports_tools"] is not None and not isinstance(spec_payload["supports_tools"], bool):
+        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'supports_tools' must be a boolean or null")
+
+    for field_name in _STATIC_NUMBER_FIELDS:
+        value = spec_payload[field_name]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(float(value)):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a finite number")
+    if not (spec_payload["min_temperature"] <= spec_payload["default_temperature"] <= spec_payload["max_temperature"]):
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} temperature bounds must contain the default temperature"
+        )
+    for field_name in _STATIC_NULLABLE_NUMBER_FIELDS:
+        value = spec_payload[field_name]
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(float(value))
+        ):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a number or null")
+    for field_name in _STATIC_NULLABLE_INTEGER_FIELDS:
+        value = spec_payload[field_name]
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} must be a positive integer or null"
+            )
+
+    for field_name in ("supported_sampling_params", "supported_prompt_cache_ttls"):
+        value = spec_payload[field_name]
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a string list")
+    text_verbosity = spec_payload["supported_text_verbosity"]
+    if text_verbosity is not None and (
+        not isinstance(text_verbosity, list) or any(not isinstance(item, str) for item in text_verbosity)
+    ):
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field 'supported_text_verbosity' must be a string list or null"
+        )
+    if text_verbosity is not None and (
+        len(set(text_verbosity)) != len(text_verbosity) or set(text_verbosity) - set(TEXT_VERBOSITY_VALUES)
+    ):
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field 'supported_text_verbosity' contains unsupported values"
+        )
+    if spec_payload["thinking_mechanism"] not in {None, "budget", "adaptive"}:
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field 'thinking_mechanism' must be budget, adaptive, or null"
+        )
+
+
+def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str, ModelSpec], dict[str, Any], str]:
+    """Load the reviewed, code-owned candidate catalog without network or database I/O."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Static model catalog could not be loaded from {path}") from exc
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        raise RuntimeError("Static model catalog must use schema_version=1")
+    raw_models = payload.get("models")
+    if not isinstance(raw_models, dict) or not raw_models:
+        raise RuntimeError("Static model catalog must contain a non-empty models object")
+    expected_digest = payload.get("content_sha256")
+    actual_digest = sha256(_canonical_json_bytes(raw_models)).hexdigest()
+    if expected_digest != actual_digest:
+        raise RuntimeError("Static model catalog content_sha256 does not match its normalized model content")
+
+    source = payload.get("source")
+    required_source_fields = {
+        "name",
+        "package",
+        "git_revision",
+        "source_url",
+        "package_url",
+        "package_sha256",
+        "generated_module_sha256",
+        "license",
+        "license_sha256",
+        "attribution_file",
+    }
+    if not isinstance(source, dict) or required_source_fields - set(source):
+        raise RuntimeError("Static model catalog source provenance is incomplete")
+    if not isinstance(payload.get("captured_at"), str) or not payload["captured_at"]:
+        raise RuntimeError("Static model catalog captured_at is required")
+
+    specs: dict[str, ModelSpec] = {}
+    for model_id, entry in raw_models.items():
+        if not _is_static_catalog_model_id(model_id):
+            raise RuntimeError(f"Static model catalog contains invalid model id {model_id!r}")
+        if not isinstance(entry, dict) or not isinstance(entry.get("upstream"), dict):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} has no upstream provenance")
+        spec_payload = entry.get("spec")
+        if not isinstance(spec_payload, dict):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} has no spec object")
+        _validate_static_spec_payload(model_id, spec_payload)
+        normalized = dict(spec_payload)
+        if isinstance(normalized.get("supported_text_verbosity"), list):
+            normalized["supported_text_verbosity"] = tuple(normalized["supported_text_verbosity"])
+        try:
+            specs[model_id] = ModelSpec(**normalized)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Static model catalog entry {model_id!r} is invalid: {exc}") from exc
+    return specs, payload, actual_digest
+
+
+_CANONICAL_REGISTRY, _CODE_CATALOG_METADATA, _CODE_CATALOG_DIGEST = _load_static_code_catalog()
+
+_EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
+    "openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small",
+        8191,
         "openai",
-        "OpenAI's best model for agents, coding, and long-context professional work",
-        ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.03, "cached": 0.0005, "cache_write": 0.005},
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={"input": 0.01, "output": 0.045, "cached": 0.001, "cache_write": 0.01},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        released_at="2026-04-23",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-small"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
+        released_at="2024-01-25",
     ),
-    "openai/gpt-5.5-pro": ModelSpec(
-        "GPT-5.5 Pro",
-        1050000,
+    "openai/text-embedding-3-large": ModelSpec(
+        "Text Embedding 3 Large",
+        8191,
         "openai",
-        "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
-        ["medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.03, "output": 0.18, "cached": 0.003, "cache_write": 0.03},
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={"input": 0.06, "output": 0.27, "cached": 0.006, "cache_write": 0.06},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        released_at="2026-04-23",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-large"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
+        released_at="2024-01-25",
     ),
-    "openai/gpt-5.4": ModelSpec(
-        "GPT-5.4",
-        1050000,
+    "openai/text-embedding-ada-002": ModelSpec(
+        "Text Embedding Ada 002",
+        8191,
         "openai",
-        "Frontier model for agentic, coding, and professional workflows",
-        ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.0025, "output": 0.015, "cached": 0.00025, "cache_write": 0.0025},
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={"input": 0.005, "output": 0.0225, "cached": 0.0005, "cache_write": 0.005},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supports_top_p=False,
-        released_at="2026-03-05",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-ada-002"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
+        released_at="2022-12-15",
     ),
-    "openai/gpt-5.4-mini": ModelSpec(
-        "GPT-5.4 mini",
-        272000,
-        "openai",
-        "Strongest mini model for coding, computer use, and subagents",
-        ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.00075, "output": 0.0045, "cached": 0.000075, "cache_write": 0.00075},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supports_top_p=False,
-        released_at="2026-03-17",
-    ),
-    "openai/gpt-5.4-nano": ModelSpec(
-        "GPT-5.4 nano",
-        272000,
-        "openai",
-        "Cheapest GPT-5.4-class model for high-volume tasks",
-        ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.00125, "cached": 0.00002, "cache_write": 0.0002},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        released_at="2026-03-17",
-    ),
-    # === Anthropic Claude 4+ ===
-    # Extended-thinking Claude models declare reasoning efforts so the chat
-    # path enables Anthropic's native thinking channel, via one of two
-    # mechanisms. thinking_mechanism="budget" (Claude 4.0–4.5): LiteLLM maps
-    # each effort to a thinking budget_tokens value (low=1024, medium=2048,
-    # high=4096, xhigh=8192, max=16384), and Anthropic requires
-    # budget_tokens < max_tokens — each spec declares exactly the efforts
-    # whose budgets fit under its max_tokens, which is LiteLLM's
-    # max_output_tokens for the model. thinking_mechanism="adaptive"
-    # (Claude 4.6+): LiteLLM maps every effort to thinking
-    # {"type": "adaptive"} plus output_config {"effort": ...} with no
-    # budget_tokens, so no budget fitting applies — each spec declares
-    # exactly the efforts LiteLLM's request-build gate accepts for the model
-    # ("xhigh" is Opus 4.7+ only). "none" disables thinking on both
-    # mechanisms.
-    "anthropic/claude-sonnet-4-20250514": ModelSpec(
-        "Claude Sonnet 4",
-        200000,
-        "anthropic",
-        "Claude 4 Sonnet model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-05-22",
-    ),
-    "anthropic/claude-opus-4-20250522": ModelSpec(
-        "Claude Opus 4",
-        200000,
-        "anthropic",
-        "Claude 4 flagship model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.015, "output": 0.075, "cached": 0.0015, "cache_write": 0.01875},
-        max_tokens=32000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-05-22",
-    ),
-    "anthropic/claude-opus-4-1-20250805": ModelSpec(
-        "Claude Opus 4.1",
-        200000,
-        "anthropic",
-        "Claude 4.1 enhanced model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.015, "output": 0.075, "cached": 0.0015, "cache_write": 0.01875},
-        max_tokens=32000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-08-05",
-    ),
-    "anthropic/claude-opus-4-5-20251101": ModelSpec(
-        "Claude Opus 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 flagship model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-11-24",
-    ),
-    "anthropic/claude-opus-4-6": ModelSpec(
-        "Claude Opus 4.6",
-        1000000,
-        "anthropic",
-        "Anthropic's most intelligent model for agents and coding",
-        ["none", "low", "medium", "high", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-02-05",
-    ),
-    "anthropic/claude-sonnet-4-6": ModelSpec(
-        "Claude Sonnet 4.6",
-        1000000,
-        "anthropic",
-        "Anthropic's latest Sonnet model for agents, coding, and long-context reasoning",
-        ["none", "low", "medium", "high", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-02-17",
-    ),
-    "anthropic/claude-opus-4-7": ModelSpec(
-        "Claude Opus 4.7",
-        1000000,
-        "anthropic",
-        "Claude Opus model for complex reasoning, vision tasks, memory, and agentic coding",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supports_sampling_params=False,
-        released_at="2026-04-16",
-    ),
-    "anthropic/claude-opus-4-8": ModelSpec(
-        "Claude Opus 4.8",
-        1000000,
-        "anthropic",
-        "Anthropic's newest Opus model for long-running agents, coding, and professional workflows",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supports_sampling_params=False,
-        released_at="2026-05-28",
-    ),
-    "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
-        "Claude Sonnet 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 balanced model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-09-29",
-    ),
-    "anthropic/claude-haiku-4-5-20251001": ModelSpec(
-        "Claude Haiku 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 fast and efficient model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.001, "output": 0.005, "cached": 0.0001, "cache_write": 0.00125},
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-10-15",
-    ),
-    # === Amazon Bedrock ===
-    # Extended-thinking Claude models declare reasoning efforts so the chat
-    # path enables Anthropic's native thinking channel. LiteLLM maps each
-    # effort to a thinking budget_tokens value (low=1024, medium=2048,
-    # high=4096, xhigh=8192, max=16384), and Anthropic requires
-    # budget_tokens < max_tokens — each spec declares exactly the efforts
-    # whose budgets fit under its max_tokens, which is LiteLLM's
-    # max_output_tokens for the model. LiteLLM caps the Bedrock 3.7 Sonnet
-    # route at 8192 output tokens (the direct anthropic/ route allows
-    # 64000), so that spec cannot fit the "xhigh"/"max" budgets.
-    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0": ModelSpec(
-        "Bedrock Claude Sonnet 4",
-        200000,
+    "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(
+        "Amazon Titan Text Embeddings V2",
+        8192,
         "bedrock",
-        "Claude Sonnet 4 served through Amazon Bedrock",
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_prompt_caching=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-05-22",
-    ),
-    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": ModelSpec(
-        "Bedrock Claude 3.7 Sonnet",
-        200000,
-        "bedrock",
-        "Claude 3.7 Sonnet served through Amazon Bedrock",
-        ["none", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_prompt_caching=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-02-24",
-    ),
-    # AWS never took Claude 3.5 Sonnet v2 prompt caching to GA — only
-    # accounts grandfathered from the preview keep access — so this spec
-    # leaves supports_prompt_caching off to avoid Converse rejections.
-    "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": ModelSpec(
-        "Bedrock Claude 3.5 Sonnet",
-        200000,
-        "bedrock",
-        "Claude 3.5 Sonnet v2 served through Amazon Bedrock",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2024-10-22",
-    ),
-    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": ModelSpec(
-        "Bedrock Claude 3.5 Haiku",
-        200000,
-        "bedrock",
-        "Claude 3.5 Haiku served through Amazon Bedrock",
-        cost_per_1k_tokens={"input": 0.0008, "output": 0.004, "cached": 0.00008, "cache_write": 0.001},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supports_prompt_caching=True,
-        released_at="2024-10-22",
-    ),
-    # === XAI Grok 3+ ===
-    "xai/grok-3": ModelSpec(
-        "Grok 3",
-        131072,
-        "xai",
-        "XAI's advanced model with strong capabilities",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.00075, "cache_write": 0.003},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-04-03",
-    ),
-    "xai/grok-3-mini": ModelSpec(
-        "Grok 3 Mini",
-        131072,
-        "xai",
-        "Smaller, more efficient Grok 3",
-        ["low", "high"],
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0005, "cached": 0.000075, "cache_write": 0.0003},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-04-03",
-    ),
-    "xai/grok-4": ModelSpec(
-        "Grok 4",
-        256000,
-        "xai",
-        "XAI's most capable reasoning model",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.00075, "cache_write": 0.003},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-07-09",
-    ),
-    "xai/grok-4.3": ModelSpec(
-        "Grok 4.3",
-        1000000,
-        "xai",
-        "xAI's recommended flagship model for agentic tool calling and instruction following",
-        ["none", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-15",
-    ),
-    "xai/grok-4.20": ModelSpec(
-        "Grok 4.20",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 reasoning model",
-        ["low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-10",
-    ),
-    "xai/grok-4.20-0309-reasoning": ModelSpec(
-        "Grok 4.20 0309 Reasoning",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 reasoning model pinned to the 0309 release",
-        ["low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-09",
-    ),
-    "xai/grok-4.20-non-reasoning": ModelSpec(
-        "Grok 4.20 Non-Reasoning",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 model optimized for direct non-reasoning responses",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-10",
-    ),
-    "xai/grok-4.20-0309-non-reasoning": ModelSpec(
-        "Grok 4.20 0309 Non-Reasoning",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 non-reasoning model pinned to the 0309 release",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-09",
-    ),
-    "xai/grok-4.20-multi-agent": ModelSpec(
-        "Grok 4.20 Multi-Agent",
-        2000000,
-        "xai",
-        "Beta high-context Grok model that coordinates multiple agents for deeper research",
-        ["low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-10",
-    ),
-    "xai/grok-4.20-multi-agent-0309": ModelSpec(
-        "Grok 4.20 Multi-Agent 0309",
-        2000000,
-        "xai",
-        "Beta high-context Grok multi-agent model pinned to the 0309 release",
-        ["low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-09",
-    ),
-    "xai/grok-4-1-fast-reasoning": ModelSpec(
-        "Grok 4.1 Fast Reasoning",
-        2000000,
-        "xai",
-        "Fast reasoning model with chain-of-thought for complex problems",
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.0005, "cached": 0.00005, "cache_write": 0.0002},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-11-19",
-    ),
-    "xai/grok-4-1-fast-non-reasoning": ModelSpec(
-        "Grok 4.1 Fast",
-        2000000,
-        "xai",
-        "Fast non-reasoning model optimized for speed and tool-calling",
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.0005, "cached": 0.00005, "cache_write": 0.0002},
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-11-19",
-    ),
-    # === Google Gemini 2.5+ ===
-    "gemini/gemini-3.1-pro-preview": ModelSpec(
-        "Gemini 3.1 Pro Preview",
-        1048576,
-        "google",
-        "Google's advanced Gemini 3 model for multimodal reasoning and agentic coding",
-        GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0002, "cache_write": 0.002},
-        long_context_token_threshold=200000,
-        long_context_cost_per_1k_tokens={"input": 0.004, "output": 0.018, "cached": 0.0004, "cache_write": 0.004},
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-02-19",
-    ),
-    "gemini/gemini-3-flash-preview": ModelSpec(
-        "Gemini 3 Flash Preview",
-        1048576,
-        "google",
-        "Fast Gemini 3 with superior search and grounding",
-        GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0005, "output": 0.003, "cached": 0.00005, "cache_write": 0.0005},
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-12-17",
-    ),
-    "gemini/gemini-3.5-flash": ModelSpec(
-        "Gemini 3.5 Flash",
-        1048576,
-        "google",
-        "Google's most intelligent Flash model for sustained agentic and coding workflows",
-        GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0015, "output": 0.009, "cached": 0.00015, "cache_write": 0.0015},
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-19",
-    ),
-    "gemini/gemini-3.1-flash-lite": ModelSpec(
-        "Gemini 3.1 Flash-Lite",
-        1048576,
-        "google",
-        "Cost-efficient Gemini 3.1 model for high-volume agentic tasks",
-        GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.00025, "output": 0.0015, "cached": 0.000025, "cache_write": 0.00025},
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-03",
-    ),
-    "gemini/gemini-2.5-pro": ModelSpec(
-        "Gemini 2.5 Pro",
-        1048576,
-        "google",
-        "Google's state-of-the-art multipurpose model",
-        GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.01, "cached": 0.000125, "cache_write": 0.00125},
-        long_context_token_threshold=200000,
-        long_context_cost_per_1k_tokens={
-            "input": 0.0025,
-            "output": 0.015,
-            "cached": 0.00025,
-            "cache_write": 0.0025,
-        },
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-06-17",
-    ),
-    "gemini/gemini-2.5-flash": ModelSpec(
-        "Gemini 2.5 Flash",
-        1048576,
-        "google",
-        "Hybrid reasoning model with 1M context and thinking budgets",
-        GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0025, "cached": 0.00003, "cache_write": 0.0003},
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-06-17",
-    ),
-    "gemini/gemini-2.5-flash-lite": ModelSpec(
-        "Gemini 2.5 Flash-Lite",
-        1048576,
-        "google",
-        "Most cost-effective Gemini model for scale",
-        GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0001, "output": 0.0004, "cached": 0.00001, "cache_write": 0.0001},
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-07-22",
-    ),
-    # === OpenRouter curated chat routes ===
-    # OpenRouter is a router provider: the nested slug after openrouter/ names
-    # the upstream model route, but the credential and billing provider remains
-    # "openrouter". These v1 specs intentionally do not declare reasoning
-    # efforts or Anthropic thinking mechanisms until each route has explicit
-    # compatibility coverage.
-    "openrouter/openai/gpt-5.4": ModelSpec(
-        "OpenAI GPT-5.4",
-        1050000,
-        OPENROUTER_PROVIDER_ID,
-        "GPT-5.4 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0025, "output": 0.015, "cached": 0.00025, "cache_write": 0.0025},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-05",
-    ),
-    "openrouter/openai/gpt-5.4-mini": ModelSpec(
-        "OpenAI GPT-5.4 mini",
-        400000,
-        OPENROUTER_PROVIDER_ID,
-        "GPT-5.4 mini routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00075, "output": 0.0045, "cached": 0.000075, "cache_write": 0.00075},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-17",
-    ),
-    "openrouter/openai/gpt-5.4-nano": ModelSpec(
-        "OpenAI GPT-5.4 nano",
-        400000,
-        OPENROUTER_PROVIDER_ID,
-        "GPT-5.4 nano routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.00125, "cached": 0.00002, "cache_write": 0.0002},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-03-17",
-    ),
-    "openrouter/anthropic/claude-opus-4.8": ModelSpec(
-        "Anthropic Claude Opus 4.8",
-        1000000,
-        OPENROUTER_PROVIDER_ID,
-        "Claude Opus 4.8 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supports_sampling_params=False,
-        released_at="2026-05-28",
-    ),
-    "openrouter/anthropic/claude-sonnet-4.6": ModelSpec(
-        "Anthropic Claude Sonnet 4.6",
-        1000000,
-        OPENROUTER_PROVIDER_ID,
-        "Claude Sonnet 4.6 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-02-17",
-    ),
-    "openrouter/anthropic/claude-haiku-4.5": ModelSpec(
-        "Anthropic Claude Haiku 4.5",
-        200000,
-        OPENROUTER_PROVIDER_ID,
-        "Claude Haiku 4.5 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.001, "output": 0.005, "cached": 0.0001, "cache_write": 0.00125},
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-10-15",
-    ),
-    "openrouter/google/gemini-3.1-pro-preview": ModelSpec(
-        "Google Gemini 3.1 Pro Preview",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Gemini 3.1 Pro Preview routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0002, "cache_write": 0.000375},
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-02-19",
-    ),
-    "openrouter/google/gemini-3.5-flash": ModelSpec(
-        "Google Gemini 3.5 Flash",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Gemini 3.5 Flash routed through OpenRouter",
+        "Amazon Bedrock text embedding model",
         cost_per_1k_tokens={
-            "input": 0.0015,
-            "output": 0.009,
-            "cached": 0.00015,
-            "cache_write": 0.000083333333,
+            "input": OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_price
+            * Decimal("1000")
+            / OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_size,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
         },
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-19",
+        released_at="2024-05-30",
     ),
-    "openrouter/x-ai/grok-4.3": ModelSpec(
-        "xAI Grok 4.3",
-        1000000,
+    "openrouter/openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small (OpenRouter)",
+        8191,
         OPENROUTER_PROVIDER_ID,
-        "Grok 4.3 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-15",
-    ),
-    "openrouter/poolside/laguna-s-2.1": ModelSpec(
-        "Poolside Laguna S 2.1",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Poolside's coding model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0001, "output": 0.0002, "cached": 0.00001, "cache_write": 0.0001},
-        max_tokens=131072,
-        default_temperature=0.7,
-        supports_tools=True,
-        released_at="2026-07-21",
-    ),
-    "openrouter/thinkingmachines/inkling": ModelSpec(
-        "Thinking Machines Inkling",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Thinking Machines' multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.001, "output": 0.00405, "cached": 0.00017, "cache_write": 0.001},
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        released_at="2026-07-17",
-    ),
-    "openrouter/moonshotai/kimi-k3": ModelSpec(
-        "MoonshotAI Kimi K3",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "MoonshotAI's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.003},
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-07-16",
-    ),
-    "openrouter/meta/muse-spark-1.1": ModelSpec(
-        "Meta Muse Spark 1.1",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Meta's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.00425, "cached": 0.00015, "cache_write": 0.00125},
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-07-16",
-    ),
-    "openrouter/cohere/north-mini-code:free": ModelSpec(
-        "Cohere North Mini Code (free)",
-        256000,
-        OPENROUTER_PROVIDER_ID,
-        "Cohere's code model routed through OpenRouter's free tier",
-        cost_per_1k_tokens={"input": 0.0, "output": 0.0, "cached": 0.0, "cache_write": 0.0},
-        max_tokens=64000,
-        default_temperature=0.7,
-        supports_tools=True,
-        released_at="2026-06-17",
-    ),
-    "openrouter/z-ai/glm-5.2": ModelSpec(
-        "Z.ai GLM 5.2",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Z.ai's GLM 5.2 model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": 0.0007616,
-            "output": 0.0023936,
-            "cached": 0.00014144,
-            "cache_write": 0.0007616,
-        },
-        max_tokens=131072,
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-06-16",
-    ),
-    "openrouter/minimax/minimax-m3": ModelSpec(
-        "MiniMax M3",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "MiniMax's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0012, "cached": 0.00006, "cache_write": 0.0003},
-        max_tokens=512000,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-31",
-    ),
-    "openrouter/qwen/qwen3.7-max": ModelSpec(
-        "Qwen3.7 Max",
-        1000000,
-        OPENROUTER_PROVIDER_ID,
-        "Qwen's Qwen3.7 Max model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": 0.001475,
-            "output": 0.004425,
-            "cached": 0.000295,
-            "cache_write": 0.00184375,
-        },
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-21",
-    ),
-    "openrouter/deepseek/deepseek-v4-pro": ModelSpec(
-        "DeepSeek V4 Pro",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "DeepSeek's V4 Pro model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": 0.000435,
-            "output": 0.00087,
-            "cached": 0.000003625,
-            "cache_write": 0.000435,
-        },
-        max_tokens=384000,
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-04-24",
-    ),
-    "openrouter/deepseek/deepseek-v4-flash": ModelSpec(
-        "DeepSeek V4 Flash",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "DeepSeek's V4 Flash model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": 0.0000938,
-            "output": 0.0001876,
-            "cached": 0.00001876,
-            "cache_write": 0.0000938,
-        },
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-04-24",
-    ),
-    "openrouter/nvidia/nemotron-3-nano-30b-a3b:free": ModelSpec(
-        "NVIDIA Nemotron 3 Nano 30B A3B (free)",
-        256000,
-        OPENROUTER_PROVIDER_ID,
-        "NVIDIA's Nemotron 3 Nano model routed through OpenRouter's free tier",
-        cost_per_1k_tokens={"input": 0.0, "output": 0.0, "cached": 0.0, "cache_write": 0.0},
-        default_temperature=0.7,
-        supports_tools=True,
-        released_at="2025-12-14",
-    ),
-    "openrouter/mistralai/mistral-large-2512": ModelSpec(
-        "Mistral Large 3 2512",
-        262144,
-        OPENROUTER_PROVIDER_ID,
-        "Mistral Large 3 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0005, "output": 0.0015, "cached": 0.00005, "cache_write": 0.0005},
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-12-01",
-    ),
-    "openrouter/mistralai/codestral-2508": ModelSpec(
-        "Mistral Codestral 2508",
-        256000,
-        OPENROUTER_PROVIDER_ID,
-        "Mistral's Codestral model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0009, "cached": 0.00003, "cache_write": 0.0003},
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-08-01",
-    ),
-    "openrouter/qwen/qwen3-235b-a22b-thinking-2507": ModelSpec(
-        "Qwen3 235B A22B Thinking 2507",
-        262144,
-        OPENROUTER_PROVIDER_ID,
-        "Qwen's Qwen3 thinking model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.003, "cached": 0.0003, "cache_write": 0.0003},
-        max_tokens=32768,
-        default_temperature=0.7,
-        supports_tools=True,
-        released_at="2025-07-25",
-    ),
-    "openrouter/google/gemma-3-27b-it": ModelSpec(
-        "Google Gemma 3 27B",
-        262144,
-        OPENROUTER_PROVIDER_ID,
-        "Google's Gemma 3 model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00008, "output": 0.00045, "cached": 0.00004, "cache_write": 0.00008},
-        max_tokens=131072,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-03-12",
-    ),
-    "openrouter/meta-llama/llama-3.3-70b-instruct": ModelSpec(
-        "Meta Llama 3.3 70B Instruct",
-        131072,
-        OPENROUTER_PROVIDER_ID,
-        "Llama 3.3 70B Instruct routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0001, "output": 0.00032, "cached": 0.0001, "cache_write": 0.0001},
-        max_tokens=16384,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2024-12-06",
-    ),
-    "openrouter/openai/gpt-oss-safeguard-20b": ModelSpec(
-        "OpenAI gpt-oss-safeguard 20B",
-        131072,
-        OPENROUTER_PROVIDER_ID,
-        "OpenAI gpt-oss-safeguard 20B routed through OpenRouter for policy-native safety classification",
-        cost_per_1k_tokens={"input": 0.000075, "output": 0.0003, "cached": 0.000075, "cache_write": 0.000075},
-        max_tokens=4096,
-        default_temperature=0.1,
-        min_temperature=0.0,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        released_at="2025-10-29",
+        "OpenAI text embedding model routed through OpenRouter",
+        released_at="2024-01-25",
     ),
 }
 
@@ -1179,32 +1089,20 @@ _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerat
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
 
-def _clamp_reasoning_effort_for_model(effort: str, supported: list[str]) -> str:
-    """Upgrade or downgrade effort to the nearest tier the model actually accepts."""
-    if not supported:
-        raise ValueError("reasoning-capable models must declare at least one supported reasoning effort")
-    if effort in supported:
-        return effort
-    requested_rank = _REASONING_EFFORT_RANK.get(effort, 1)
-    upgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) >= requested_rank]
-    if upgraded:
-        return min(upgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
-    downgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) <= requested_rank]
-    if downgraded:
-        return max(downgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
-    return supported[0]
-
-
-def _resolve_default_reasoning_effort(supported: list[str]) -> str:
-    return _clamp_reasoning_effort_for_model(DEFAULT_REASONING_EFFORT, supported)
-
-
 def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], *, source: str) -> None:
     invalid = sorted(
         model_id
         for model_id, spec in specs.items()
-        if spec.supported_reasoning_efforts is not None
-        and _resolve_default_reasoning_effort(spec.supported_reasoning_efforts) not in spec.supported_reasoning_efforts
+        if spec.reasoning is not None
+        and spec.reasoning.state in {"supported", "mandatory"}
+        and spec.provider != OPENROUTER_PROVIDER_ID
+        and (
+            spec.reasoning.default_effort is None
+            or (
+                spec.reasoning.effort_support == "allowlist"
+                and spec.reasoning.default_effort not in spec.reasoning.supported_efforts
+            )
+        )
     )
     if invalid:
         raise ValueError(
@@ -1275,7 +1173,12 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
 _SPEC_OVERRIDES: dict[str, ModelSpec] = {}
 _CATALOG_REGISTRY: dict[str, ModelSpec] = {}
 _CATALOG_AVAILABLE_MODEL_IDS: frozenset[str] | None = None
-_CATALOG_READY = True
+# Dynamic overlays remain optional enrichment. The validated static JSON is the
+# process-ready candidate catalog, so a control-database or refresh outage must
+# not erase code-owned candidates. Discovered models still require an applied
+# live/persisted snapshot.
+_CATALOG_READY = False
+_INITIAL_CATALOG_REFRESH_COMPLETE = True
 _OVERRIDE_SNAPSHOT_ID: str | None = None
 
 
@@ -1289,6 +1192,15 @@ def _platform_model_replacements() -> dict[str, str]:
     from framework.extensions.contributions import extension_contribution_registry
 
     return extension_contribution_registry.platform_model_replacements()
+
+
+def get_extension_model_pricing_provenance(
+    model_id: str,
+) -> "ExtensionModelPricingProvenance | None":
+    """Return explicit production ModelSpec pricing authority for an exact model ID."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.production_model_pricing_for_model(model_id)
 
 
 def _code_model_specs() -> dict[str, ModelSpec]:
@@ -1331,11 +1243,33 @@ def set_catalog_model_specs(
 ) -> None:
     """Install one complete catalog view: live availability plus metadata overlays.
 
-    ``available_model_ids`` is the exact live LiteLLM set for production
-    refreshes. Static registry entries only contribute metadata for IDs in that
-    set; discovered IDs contribute their live provider metadata and do not
-    become code-owned defaults.
+    ``available_model_ids`` is the exact live provider set assembled by the
+    catalog sources. Provider APIs own existence; LiteLLM and provider APIs
+    contribute metadata. Static registry entries only contribute metadata for
+    IDs in that live set, while discovered IDs do not become code-owned
+    defaults.
     """
+    available_ids = validate_catalog_model_specs(
+        overrides=overrides,
+        discovered=discovered,
+        available_model_ids=available_model_ids,
+    )
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
+    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
+    _SPEC_OVERRIDES = dict(overrides)
+    _CATALOG_REGISTRY = dict(discovered)
+    _CATALOG_AVAILABLE_MODEL_IDS = available_ids
+    _CATALOG_READY = True
+    _OVERRIDE_SNAPSHOT_ID = snapshot_id
+
+
+def validate_catalog_model_specs(
+    *,
+    overrides: Mapping[str, ModelSpec],
+    discovered: Mapping[str, ModelSpec],
+    available_model_ids: Iterable[str] | None = None,
+) -> frozenset[str] | None:
+    """Validate a complete catalog view without mutating the process registry."""
     code_model_ids = set(_code_model_specs())
     unknown_overrides = sorted(set(overrides) - code_model_ids)
     if unknown_overrides:
@@ -1375,13 +1309,7 @@ def set_catalog_model_specs(
             )
     _validate_default_reasoning_effort_contract(overrides, source="Catalog overrides")
     _validate_default_reasoning_effort_contract(discovered, source="Discovered catalog")
-    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
-    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
-    _SPEC_OVERRIDES = dict(overrides)
-    _CATALOG_REGISTRY = dict(discovered)
-    _CATALOG_AVAILABLE_MODEL_IDS = available_ids
-    _CATALOG_READY = True
-    _OVERRIDE_SNAPSHOT_ID = snapshot_id
+    return available_ids
 
 
 def clear_spec_overrides() -> None:
@@ -1391,19 +1319,49 @@ def clear_spec_overrides() -> None:
     _SPEC_OVERRIDES = {}
     _CATALOG_REGISTRY = {}
     _CATALOG_AVAILABLE_MODEL_IDS = None
-    _CATALOG_READY = True
+    _CATALOG_READY = False
     _OVERRIDE_SNAPSHOT_ID = None
 
 
 def set_model_catalog_ready(ready: bool) -> None:
-    """Gate user-facing catalog lists until a live or persisted snapshot is applied."""
+    """Record whether dynamic catalog enrichment has been applied."""
     global _CATALOG_READY
     _CATALOG_READY = ready
+
+
+def set_initial_catalog_refresh_complete(complete: bool) -> None:
+    """Track the one startup window during which background work must wait."""
+    global _INITIAL_CATALOG_REFRESH_COMPLETE
+    _INITIAL_CATALOG_REFRESH_COMPLETE = complete
+
+
+def is_initial_catalog_refresh_complete() -> bool:
+    return _INITIAL_CATALOG_REFRESH_COMPLETE
+
+
+def is_model_catalog_ready() -> bool:
+    """Return whether the validated code-owned candidate catalog is ready."""
+    return bool(_CANONICAL_REGISTRY)
 
 
 def get_active_catalog_snapshot_id() -> str | None:
     """Return the snapshot id of the installed catalog overlay, if any."""
     return _OVERRIDE_SNAPSHOT_ID
+
+
+def get_code_catalog_digest() -> str:
+    """Return the stable SHA-256 identity of normalized code-owned model definitions."""
+    return _CODE_CATALOG_DIGEST
+
+
+def get_code_catalog_metadata() -> Mapping[str, Any]:
+    """Return non-secret provenance for the checked-in static catalog."""
+    return {
+        "catalog_id": _CODE_CATALOG_METADATA["catalog_id"],
+        "captured_at": _CODE_CATALOG_METADATA["captured_at"],
+        "content_sha256": _CODE_CATALOG_DIGEST,
+        "source": dict(_CODE_CATALOG_METADATA["source"]),
+    }
 
 
 def get_code_model_spec(canonical_id: str) -> ModelSpec:
@@ -1413,6 +1371,61 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
         KeyError: If ``canonical_id`` is not a canonical registry key.
     """
     return _code_model_specs()[canonical_id]
+
+
+_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset(
+    {
+        "openai/gpt-5.6-sol",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-luna",
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+    }
+)
+_GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(
+    {
+        "gemini/gemini-3.1-pro-preview",
+        "gemini/gemini-3-flash-preview",
+        "gemini/gemini-2.5-pro",
+        "gemini/gemini-2.5-flash",
+        "gemini/gemini-2.5-flash-lite",
+    }
+)
+
+
+def get_published_batch_rates(model_id: str) -> tuple[RateTable | None, RateTable | None]:
+    """Return only complete batch tables justified by first-party pricing sources."""
+    spec = get_code_model_spec(model_id)
+    standard = spec.cost_per_1k_tokens
+    long_context = spec.long_context_cost_per_1k_tokens
+    if standard is None:
+        return None, None
+
+    if spec.provider == "openai" and model_id not in _OPENAI_COMPLETE_BATCH_RATE_MODELS:
+        return None, None
+    if spec.provider in {"openai", "anthropic"}:
+        # Anthropic explicitly states that cache multipliers stack with Batch's 50% discount.
+        def transform(rates: RateTable) -> RateTable:
+            # A discount on an unpublished bucket is still unpublished.
+            return {bucket: None if rate is None else rate / 2 for bucket, rate in rates.items()}
+
+    elif spec.provider == "google" and model_id in _GOOGLE_STANDARD_CACHE_BATCH_MODELS:
+        # Google's Batch tables discount input/output while cache hits remain at Standard rates.
+        def transform(rates: RateTable) -> RateTable:
+            input_rate = rates["input"]
+            output_rate = rates["output"]
+            return {
+                "input": None if input_rate is None else input_rate / 2,
+                "output": None if output_rate is None else output_rate / 2,
+                "cached": rates["cached"],
+                "cache_write": rates["cache_write"],
+            }
+
+    else:
+        return None, None
+
+    return transform(standard), transform(long_context) if long_context is not None else None
 
 
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
@@ -1432,14 +1445,19 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
 def get_default_reasoning_effort(model: str) -> str | None:
     """Return the catalog-owned default for a reasoning-capable model."""
     spec = get_model_spec(model)
-    if spec is None or spec.supported_reasoning_efforts is None:
+    if spec is None or spec.reasoning is None or spec.reasoning.state not in {"supported", "mandatory"}:
         return None
-    return _resolve_default_reasoning_effort(spec.supported_reasoning_efforts)
+    return spec.reasoning.default_effort
 
 
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
     return [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
+
+
+def get_supported_embedding_model_ids() -> tuple[str, ...]:
+    """Return the exact embedding model IDs supported by knowledge bases."""
+    return tuple(_EMBEDDING_MODEL_SPECS)
 
 
 def get_catalog_model_ids() -> list[str]:
@@ -1455,7 +1473,7 @@ def get_known_model_ids() -> list[str]:
 def get_model_category(model: str) -> ModelCategory:
     """Return the runtime and display category for an exact model ID."""
     normalized = model.split("/", 1)[-1].lower()
-    if "embedding" in normalized:
+    if "embedding" in normalized or normalized.startswith("embed-") or "-embed-" in normalized:
         return "embedding"
     if "rerank" in normalized:
         return "rerank"
@@ -1468,10 +1486,11 @@ def get_agentflow_model_catalog_ids() -> list[str]:
     Provider catalogs may describe models that cannot satisfy AgentFlow's
     runtime contract. Keep that eligibility decision here so admin clients and
     the user-facing model picker consume the same catalog instead of
-    re-implementing capability filters. Return no models until the live catalog
-    has been applied so startup cannot expose an unverified static list.
+    re-implementing capability filters. Static presence is only candidacy;
+    tenant configuration, pricing scope, provider access, and exact Bedrock
+    inventory remain independent dispatch gates.
     """
-    if not _CATALOG_READY:
+    if not is_model_catalog_ready():
         return []
     eligible_ids = (model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id))
     replaced_ids = _apply_platform_model_replacements(eligible_ids)
@@ -1483,9 +1502,16 @@ def _apply_platform_model_replacements(model_ids: Iterable[str]) -> tuple[str, .
     return tuple(dict.fromkeys(replacements.get(model_id, model_id) for model_id in model_ids))
 
 
-def is_model_currently_available(model_id: str) -> bool:
-    """Return whether an exact model ID is in the applied live catalog set."""
+def is_model_catalog_candidate(model_id: str) -> bool:
+    """Return whether an exact ID is a static or live-discovered catalog candidate.
+
+    This is deliberately tenant-independent. Callers must still intersect the
+    candidate with tenant policy, credentials, pricing scope, and provider
+    access before treating it as selectable or dispatchable.
+    """
     canonical_model_id = get_canonical_model_id(model_id)
+    if canonical_model_id == model_id and model_id in _code_model_specs():
+        return True
     return (
         _CATALOG_READY
         and is_provider_qualified_catalog_model_id(model_id)
@@ -1496,8 +1522,29 @@ def is_model_currently_available(model_id: str) -> bool:
 
 def is_agentflow_model_catalog_id(model_id: str) -> bool:
     """Return whether a model satisfies AgentFlow's interactive-agent contract."""
+    spec = get_model_spec(model_id)
     return (
-        is_model_currently_available(model_id) and get_model_category(model_id) == "chat" and supports_tools(model_id)
+        is_model_catalog_candidate(model_id)
+        and get_model_category(model_id) == "chat"
+        and spec is not None
+        and spec.supports_tools is True
+    )
+
+
+def get_model_access_catalog_ids() -> list[str]:
+    """Return visible chat models, including models not yet proven invocable."""
+    if not is_model_catalog_ready():
+        return []
+    eligible_ids = (
+        model_id
+        for model_id in get_known_model_ids()
+        if is_model_catalog_candidate(model_id) and get_model_category(model_id) == "chat"
+    )
+    replaced_ids = _apply_platform_model_replacements(eligible_ids)
+    return sort_model_ids_for_display(
+        model_id
+        for model_id in replaced_ids
+        if is_model_catalog_candidate(model_id) and get_model_category(model_id) == "chat"
     )
 
 
@@ -1572,7 +1619,9 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    if model in _extension_model_specs():
+    from framework.extensions.contributions import extension_contribution_registry
+
+    if extension_contribution_registry.platform_model_spec(model) is not None:
         return model
     alias = _MODEL_ID_ALIASES.get(model)
     if alias is not None:
@@ -1639,7 +1688,9 @@ SupportedModelId: TypeAlias = Annotated[
 ]
 
 
-def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> None:
+def _validate_llm_config_values(
+    config: Mapping[str, Any], field_name: str, *, check_response_format_model: bool = True
+) -> None:
     if "model" in config:
         normalize_supported_model_id(
             config["model"],
@@ -1665,6 +1716,16 @@ def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> N
         if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
             supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
             raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
+    if "include_reasoning" in config and not isinstance(config["include_reasoning"], bool):
+        raise ValueError(f"{field_name}.include_reasoning must be a boolean")
+    if "reasoning" in config:
+        reasoning = config["reasoning"]
+        try:
+            ReasoningConfig.model_validate(reasoning)
+        except ValueError as exc:
+            raise ValueError(f"{field_name}.reasoning is invalid") from exc
+        if "reasoning_effort" in config:
+            raise ValueError(f"{field_name}.reasoning and legacy reasoning_effort cannot both be supplied")
     _validate_optional_float_range(config, "top_p", field_name, minimum=0.0, maximum=1.0)
     _validate_optional_float_range(config, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
     _validate_optional_float_range(config, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
@@ -1672,12 +1733,8 @@ def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> N
     if response_format is not None:
         validate_response_format(response_format)
         model = config.get("model")
-        if (
-            response_format["type"] == "json_schema"
-            and isinstance(model, str)
-            and not supports_json_schema_response_format(model)
-        ):
-            raise ValueError(f"{field_name}.model '{model}' does not support strict JSON Schema response_format")
+        if check_response_format_model and isinstance(model, str):
+            validate_model_response_format(model, response_format)
 
 
 def build_llm_config(
@@ -1685,8 +1742,9 @@ def build_llm_config(
     *,
     field_name: str = "llm_config",
     defaults: Mapping[str, Any] | None = None,
+    check_response_format_model: bool = True,
 ) -> dict[str, Any]:
-    """Build a validated LLM config, omitting optional null values."""
+    """Build a newly authored LLM config, omitting optional null values."""
     if not isinstance(config, dict):
         raise ValueError(f"{field_name} must be an object")
 
@@ -1697,7 +1755,9 @@ def build_llm_config(
         raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
 
     merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
-    _validate_llm_config_values(merged, field_name)
+    _validate_llm_config_values(merged, field_name, check_response_format_model=check_response_format_model)
+    if merged.get("top_p") is not None and isinstance(merged.get("model"), str):
+        validate_top_p_capability(merged["model"], field_name=field_name)
     return merged
 
 
@@ -1717,6 +1777,8 @@ def validate_llm_config_update(
         {key: value for key, value in update.items() if value is not None},
         field_name,
     )
+    if update.get("top_p") is not None and "model" in update:
+        validate_top_p_capability(update.get("model"), field_name=field_name)
     return update
 
 
@@ -1729,6 +1791,15 @@ def apply_llm_config_update(
     """Apply a partial LLM-config update; null removes an optional setting."""
     patch = validate_llm_config_update(dict(update))
     merged = dict(current)
+    # MIGRATION BOUNDARY (finite, ends when no stored llm_config carries
+    # ``reasoning_effort``): a config persisted before the canonical
+    # ``reasoning`` field existed still holds the legacy key. A patch supplying
+    # ``reasoning`` is the client rewriting exactly that setting, so the legacy
+    # key it supersedes is dropped here rather than colliding with it in
+    # build_llm_config — which would make such a config permanently unpatchable.
+    # Every other path still rejects both keys together.
+    if patch.get("reasoning") is not None:
+        merged.pop("reasoning_effort", None)
     for key, value in patch.items():
         if value is None:
             merged.pop(key, None)
@@ -1763,7 +1834,27 @@ def supports_vision(model: str) -> bool:
 def supports_tools(model: str) -> bool:
     """Check if a model supports native function/tool calling."""
     spec = get_model_spec(model)
-    return spec.supports_tools if spec else False
+    return spec.supports_tools is True if spec else False
+
+
+def supports_json_object_response_format(model: str) -> bool:
+    """Check declared support for unrestricted JSON-object responses."""
+    spec = get_model_spec(model)
+    return spec.supports_json_object_response_format if spec else False
+
+
+def validate_model_response_format(model: str, response_format: Mapping[str, Any] | None) -> None:
+    """Reject a response format the selected model cannot enforce."""
+    if response_format is None:
+        return
+    if response_format["type"] == "json_object":
+        supported, label = supports_json_object_response_format(model), "JSON object"
+    elif response_format["type"] == "json_schema":
+        supported, label = supports_json_schema_response_format(model), "strict JSON Schema"
+    else:
+        raise ValueError(f"Unsupported response format: {response_format['type']!r}")
+    if not supported:
+        raise ValueError(f"Model {model!r} does not support {label} responses")
 
 
 def supports_json_schema_response_format(model: str) -> bool:
@@ -1788,6 +1879,12 @@ def supports_top_p(model: str) -> bool:
     return spec.supports_top_p if spec else False
 
 
+def validate_top_p_capability(model: str | None, *, field_name: str = "llm_config") -> None:
+    """Reject a newly authored Top P override without proven model support."""
+    if not isinstance(model, str) or not supports_top_p(model):
+        raise ValueError(f"{field_name}.model {model!r} does not support Top P overrides")
+
+
 def get_model_context_window(model: str) -> int | None:
     """Get the context window size for a given model.
 
@@ -1795,6 +1892,28 @@ def get_model_context_window(model: str) -> int | None:
     """
     spec = get_model_spec(model)
     return spec.context_window if spec else None
+
+
+def public_rate_table(rates: RateTable | None) -> dict[str, float | None] | None:
+    """Project a ``ModelSpec`` rate table onto the legacy numeric API payload.
+
+    Every bucket a rate table declares is sent, including the ones whose rate is
+    ``None``. Dropping those keys would collapse "this model or route publishes
+    no rate for that operation" — the signal billing prices at a flagged ceiling
+    — into "the payload did not mention it", which a client cannot tell apart
+    from an older response shape.
+
+    ``None`` in, ``None`` out: a model with no rate table at all is a different
+    statement from a table whose buckets are unpublished.
+
+    Rates narrow to ``float`` here because this is the historical numeric field.
+    Clients that need the published rate exactly read the sibling
+    ``*_exact`` string field, which :func:`serialize_rate_table` produces
+    without going through binary floating point.
+    """
+    if rates is None:
+        return None
+    return {bucket: None if rate is None else float(rate) for bucket, rate in rates.items()}
 
 
 def get_model_spec(model: str) -> ModelSpec | None:
@@ -1807,6 +1926,9 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
+    embedding_spec = _EMBEDDING_MODEL_SPECS.get(model)
+    if embedding_spec is not None:
+        return embedding_spec
     # Resolve canonical/bare/snapshot-alias forms to the canonical id, then
     # serve the catalog override when one is installed for that model.
     canonical_model = get_canonical_model_id(model)
@@ -1818,7 +1940,12 @@ def get_model_spec(model: str) -> ModelSpec | None:
     discovered = _CATALOG_REGISTRY.get(canonical_model)
     if discovered is not None:
         return discovered
-    return _code_model_specs()[canonical_model]
+    from framework.extensions.contributions import extension_contribution_registry
+
+    contributed = extension_contribution_registry.platform_model_spec(canonical_model)
+    if contributed is not None:
+        return contributed
+    return _CANONICAL_REGISTRY.get(canonical_model)
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:
@@ -1846,47 +1973,6 @@ def normalize_temperature_for_model(model: str, temperature: float | None) -> fl
     return max(spec.min_temperature, min(spec.max_temperature, temperature))
 
 
-def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None:
-    """
-    Validate reasoning effort against model capabilities.
-
-    Returns the effort unchanged if supported, clamps to the nearest supported
-    tier when the requested effort is unavailable, None if the model doesn't
-    accept reasoning_effort at all, or raises ValueError on unknown efforts.
-    """
-    if effort is None:
-        return None
-
-    spec = get_model_spec(model)
-
-    if spec is not None and spec.supported_reasoning_efforts is None:
-        return None
-
-    if spec and spec.supported_reasoning_efforts is not None:
-        if effort in spec.supported_reasoning_efforts:
-            return effort
-        if effort not in _REASONING_EFFORT_RANK:
-            raise ValueError(
-                f"reasoning_effort='{effort}' is not supported by model '{model}'. "
-                f"Supported values: {spec.supported_reasoning_efforts}"
-            )
-        requested_rank = _REASONING_EFFORT_RANK[effort]
-        min_supported = min(
-            spec.supported_reasoning_efforts,
-            key=lambda candidate: _REASONING_EFFORT_RANK[candidate],
-        )
-        if requested_rank < _REASONING_EFFORT_RANK[min_supported]:
-            return min_supported
-        raise ValueError(
-            f"reasoning_effort='{effort}' is not supported by model '{model}'. "
-            f"Supported values: {spec.supported_reasoning_efforts}"
-        )
-
-    # Known spec without reasoning support (e.g. Bedrock Claude 3.5), or an
-    # unknown model — don't send reasoning_effort to avoid provider errors.
-    return None
-
-
 class LLMGenerationConfig(BaseModel):
     """Validated generation knobs for framework-owned LLM operations."""
 
@@ -1895,7 +1981,11 @@ class LLMGenerationConfig(BaseModel):
     model: SupportedModelId | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    reasoning: ReasoningConfig | None = None
     reasoning_effort: ReasoningEffortValue | None = None
+    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
+    # flag. Supplying it for any other provider's model is rejected at dispatch.
+    include_reasoning: bool | None = None
     top_p: float | None = None
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
@@ -1917,10 +2007,10 @@ class LLMGenerationConfig(BaseModel):
         spec = get_model_spec(self.model)
         if spec is None:
             raise ValueError(f"llm_config.model '{self.model}' has no ModelSpec")
-        if self.reasoning_effort is not None:
-            mapped_effort = map_reasoning_effort_for_model(self.reasoning_effort, self.model)
-            if mapped_effort is None:
-                raise ValueError(f"llm_config.model '{self.model}' does not support reasoning_effort")
+        if self.reasoning is not None and self.reasoning_effort is not None:
+            raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+        reasoning_config = self.reasoning or ReasoningConfig.from_legacy(self.reasoning_effort)
+        resolve_reasoning(reasoning_config, spec)
         if self.max_tokens is not None and spec.max_tokens is not None and self.max_tokens > spec.max_tokens:
             raise ValueError(f"llm_config.max_tokens exceeds {spec.max_tokens} for model '{self.model}'")
         if self.temperature is not None and not spec.min_temperature <= self.temperature <= spec.max_temperature:
@@ -1934,19 +2024,23 @@ class LLMGenerationConfig(BaseModel):
             "frequency_penalty": self.frequency_penalty,
             "presence_penalty": self.presence_penalty,
         }
-        unsupported_sampling = [name for name, value in sampling_values.items() if value is not None]
-        if unsupported_sampling and not spec.supports_sampling_params:
+        unsupported_sampling = [
+            name
+            for name, value in sampling_values.items()
+            if value is not None and name not in spec.supported_sampling_params
+        ]
+        if unsupported_sampling:
+            if "top_p" in unsupported_sampling:
+                raise ValueError(f"llm_config.model '{self.model}' does not support Top P overrides")
             raise ValueError(
                 f"llm_config.model '{self.model}' does not support sampling parameters: "
                 f"{', '.join(unsupported_sampling)}"
             )
-        thinking_enabled = self.reasoning_effort not in (None, "none") and spec.thinking_mechanism is not None
-        if thinking_enabled and unsupported_sampling:
-            raise ValueError(
-                f"llm_config.model '{self.model}' does not support sampling parameters with reasoning_effort"
-            )
+        effective_effort = reasoning_config.effort
+        thinking_enabled = effective_effort is not None and spec.thinking_mechanism is not None
         if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:
-            budget_tokens = _REASONING_BUDGET_TOKENS[self.reasoning_effort]
+            assert effective_effort is not None
+            budget_tokens = _REASONING_BUDGET_TOKENS[effective_effort]
             if self.max_tokens <= budget_tokens:
                 raise ValueError(
                     f"llm_config.max_tokens must exceed reasoning budget {budget_tokens} for model '{self.model}'"

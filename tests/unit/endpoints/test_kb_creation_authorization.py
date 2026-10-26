@@ -9,6 +9,7 @@ from app.endpoints.knowledge_bases import create_from_files, create_from_url
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import set_current_tenant
 from framework.knowledge import creation
+from framework.plugins.contracts import ScopeRef
 from framework.utils import async_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -147,3 +148,40 @@ async def test_url_creation_authorizes_before_mode_selection_and_side_effects(
     create_kb_instance.assert_not_called()
     register_kb_in_registry.assert_not_awaited()
     schedule_background_work.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("path", "module", "request_kwargs"),
+    [
+        (
+            "/api/v1/knowledge-bases",
+            create_from_files,
+            {
+                "files": {"files": ("source.txt", b"source content", "text/plain")},
+                "data": {"name": "scoped-files-kb"},
+            },
+        ),
+        (
+            "/api/v1/knowledge-bases/create-from-url",
+            create_from_url,
+            {"data": {"name": "scoped-url-kb", "website_url": "https://docs.example.test"}},
+        ),
+    ],
+)
+async def test_scoped_creation_fails_closed_without_durable_operations(
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    module: object,
+    request_kwargs: dict[str, object],
+) -> None:
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
+
+    async def _selected_creation_scope(_request, principal):
+        return (ScopeRef(provider="xplor", scope_type="account", scope_id="location-1"),), principal
+
+    monkeypatch.setattr(module, "selected_knowledge_base_operation_scope", _selected_creation_scope)
+
+    response = await _post_as(_principal(is_admin=True), path, **request_kwargs)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Scoped knowledge-base creation requires durable creation operations."

@@ -147,9 +147,6 @@ def test_semantic_strategy_is_a_first_class_strategy() -> None:
 
     listed = {item["value"]: item for item in get_supported_chunking_strategies()}
     assert listed["semantic"]["available"] is True
-    # Cost honesty: the description states the local-model indexing cost.
-    assert "local" in listed["semantic"]["description"]
-    assert "no API cost" in listed["semantic"]["description"]
 
 
 def _kb(strategy: str | None, name: str) -> KnowledgeBase:

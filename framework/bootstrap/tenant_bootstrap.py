@@ -20,14 +20,16 @@ import uuid
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.llm.model_registry import build_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.observability.metrics import safe_increment
+from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 
 logger = get_logger()
@@ -55,6 +57,8 @@ class BootstrapResult:
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
     scheduled_jobs_seeded: int = 0
+    reserved_name_collisions: int = 0
+    deferred: bool = False
     # Errors mean the tenant is not ready; warnings are non-critical cleanup/default-sync failures.
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -68,17 +72,25 @@ class TenantBootstrapError(RuntimeError):
         super().__init__("Tenant bootstrap failed: " + "; ".join(result.errors))
 
 
+class TenantBootstrapDeferred(RuntimeError):
+    """Raised when tenant provisioning must retry transient catalog contention."""
+
+    retry_after_seconds = 5
+
+    def __init__(self, tenant: str):
+        self.tenant = tenant
+        super().__init__(f"Tenant bootstrap for '{tenant}' is waiting for catalog convergence")
+
+
 def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
     llm_config = config.get("llm_config") or {}
-    if config.get("reasoning_effort"):
-        llm_config["reasoning_effort"] = config["reasoning_effort"]
     if config.get("top_p") is not None:
         llm_config["top_p"] = config["top_p"]
     if config.get("frequency_penalty") is not None:
         llm_config["frequency_penalty"] = config["frequency_penalty"]
     if config.get("presence_penalty") is not None:
         llm_config["presence_penalty"] = config["presence_penalty"]
-    return llm_config
+    return build_llm_config(llm_config)
 
 
 def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -99,9 +111,10 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "voice": config.get("voice", "default"),
         "style": config.get("style", "default"),
         "verbosity": config.get("verbosity", "medium"),
+        "retrieval_mode": config.get("retrieval_mode", "both"),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),
-        "max_turns": config.get("max_turns", 10),
+        "max_turns": config.get("max_turns", DEFAULT_MAX_TURNS),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
         "reflection_model": config.get("reflection_model"),
         "reflection_criteria": config.get("reflection_criteria"),
@@ -128,7 +141,7 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, retrieval_mode, "
                 "max_reflection_attempts, reflection_model, reflection_criteria "
                 "FROM agents WHERE lower(name) = lower(:name)"
             ),
@@ -229,6 +242,7 @@ async def _upsert_system_agents(db: Any) -> int:
             # materialized. Bootstrap continues converging code-owned fields,
             # but must not undo user choices made in Agent Configuration.
             agent_data["enable_reflection"] = existing.enable_reflection
+            agent_data["retrieval_mode"] = existing.retrieval_mode
             agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
             agent_data["reflection_model"] = existing.reflection_model
             agent_data["reflection_criteria"] = existing.reflection_criteria
@@ -258,6 +272,48 @@ async def _delete_orphaned_system_agents(db: Any) -> int:
         )
         await session.commit()
         return result.rowcount or 0
+
+
+async def _report_reserved_attribution_name_collisions(db: Any) -> int:
+    """Report existing agents that collide with current or historical usage bars."""
+    reserved_by_lookup_key = {name.lower(): name for name in RESERVED_USAGE_AGENT_NAMES}
+    reserved_lookup_keys = sorted(reserved_by_lookup_key)
+    async with db.async_session_factory() as session:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT id, name, is_active FROM agents "
+                    "WHERE lower(name) = ANY(:reserved_lookup_keys) ORDER BY name"
+                ),
+                {"reserved_lookup_keys": reserved_lookup_keys},
+            )
+        ).all()
+
+    if not rows:
+        return 0
+
+    from framework.database.connection import get_current_tenant
+
+    tenant = get_current_tenant() or ""
+    for row in rows:
+        reserved_name = reserved_by_lookup_key[row.name.lower()]
+        logger.warning(
+            f"Tenant agent '{row.name}' collides with the reserved platform attribution bucket "
+            f"'{reserved_name}'; platform usage is reported on this agent's bar until it is renamed",
+            event="usage_attribution.reserved_name_collision",
+            data={
+                "tenant": tenant,
+                "agent_id": str(row.id),
+                "agent_name": row.name,
+                "is_active": row.is_active,
+                "reserved_name": reserved_name,
+            },
+        )
+        safe_increment(
+            "usage_attribution.reserved_name_collision",
+            tags=[f"tenant:{tenant}", f"reserved_name:{reserved_name}"],
+        )
+    return len(rows)
 
 
 async def _sync_relationships(db: Any) -> int:
@@ -516,6 +572,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.database.connection import get_current_tenant
     from framework.extensions.contributions import extension_contribution_registry
+    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
     from framework.skills.defaults import load_skill_defaults
 
     skill_defaults = load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
@@ -566,62 +623,16 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             )
             name_to_agent_id = _system_agent_ids_by_name(rows)
 
-    synced_skill_defaults = []
-    for default in skill_defaults:
-        try:
-            await db.upsert_db_skill(
-                id=default.id,
-                name=default.name,
-                description=default.description,
-                body=rendered_overrides.get(default.id, (default.body, default.files))[0],
-                tags=default.tags,
-                required_tools=default.required_tools,
-                files=rendered_overrides.get(default.id, (default.body, default.files))[1],
-                is_system_skill=True,
-            )
-        except IntegrityError as exc:
-            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
-                raise
-            logger.warning(
-                f"Skipping system skill default '{default.name}' because a tenant row already uses that name"
-            )
-            continue
-        synced_skill_defaults.append(default)
+    from framework.bootstrap.resource_catalog import sync_resource_defaults
 
+    synced_skill_defaults, synced_artifact_defaults = await sync_resource_defaults(
+        db, skill_defaults, artifact_defaults, rendered_overrides
+    )
     retired_skill_count = await _retire_removed_system_skills(
-        db,
-        active_skill_ids=[default.id for default in synced_skill_defaults],
+        db, active_skill_ids=[default.id for default in synced_skill_defaults]
     )
     if retired_skill_count:
         logger.info(f"Retired {retired_skill_count} removed system skill(s)")
-
-    synced_artifact_defaults = []
-    for default in artifact_defaults:
-        try:
-            await db.upsert_db_artifact(
-                id=default.id,
-                name=default.name,
-                description=default.description,
-                body=default.body,
-                label=default.label,
-                icon=default.icon,
-                default_status=default.default_status,
-                in_progress_status=default.in_progress_status,
-                actions=default.actions,
-                requires_review=default.requires_review,
-                review_resolves_on=default.review_resolves_on,
-                supports_streaming=default.supports_streaming,
-                display_mode=default.display_mode,
-                summarizer_name=default.summarizer_name,
-            )
-        except IntegrityError as exc:
-            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
-                raise
-            logger.warning(
-                f"Skipping system artifact default '{default.name}' because a tenant row already uses that name"
-            )
-            continue
-        synced_artifact_defaults.append(default)
 
     skill_grants: list[tuple[str, str]] = []
     for default in synced_skill_defaults:
@@ -658,6 +669,8 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
         skill_assignments=skill_grants,
         artifact_assignments=resolved_artifact_grants,
     )
+    await db.remove_main_agent_authoring_assignments()
+    invalidate_tenant_prompt_block_cache(get_current_tenant())
 
     # Convergence upserts ``artifacts`` rows and grants ``agent_artifacts`` rows,
     # so any entry this process already holds for the tenant is now stale. A
@@ -680,11 +693,23 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     _assert_tenant_scoped_database(db)
 
     from framework.guardrails.definitions import load_guardrail_definitions
-    from framework.guardrails.seeding import seed_default_guardrails_for_agent
 
     definitions = load_guardrail_definitions()
     if not definitions:
         return 0
+
+    from framework.database.connection import get_current_tenant
+    from framework.services.tenant_llm_service import (
+        TenantModelPolicy,
+        TenantModelPolicyError,
+        get_tenant_llm_service,
+        resolve_guardrail_model_from_policy,
+    )
+
+    tenant = get_current_tenant()
+    model_policy: TenantModelPolicy | None = None
+    if tenant:
+        model_policy = await get_tenant_llm_service().get_model_policy(tenant)
 
     async with db.async_session_factory() as session:
         rows = await session.execute(text("SELECT id FROM agents WHERE is_active = true"))
@@ -693,6 +718,34 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     # Upsert every catalog row before seeding any binding — assignments
     # reference guardrails.id, so the catalog must exist first.
     for definition in definitions:
+        default_model = definition.default_model
+        if definition.evaluator_type == "llm":
+            try:
+                if model_policy is None:
+                    raise TenantModelPolicyError(
+                        "the tenant has no model policy from which to select a strict JSON-schema model"
+                    )
+                default_model = resolve_guardrail_model_from_policy(
+                    model_policy,
+                    definition.default_model,
+                    tenant_id=tenant,
+                )
+            except TenantModelPolicyError as exc:
+                # Catalog convergence is metadata synchronization, not guardrail
+                # execution. Preserve the code-declared model so admins can see
+                # and repair the unavailable configuration without making the
+                # entire tenant unable to start. Runtime evaluation still
+                # validates every active binding against the live tenant policy.
+                logger.warning(
+                    f"Keeping declared model for unavailable LLM guardrail {definition.slug!r}: {exc}",
+                    event="tenant_bootstrap.guardrail_model_unavailable",
+                    data={
+                        "tenant": tenant,
+                        "guardrail": definition.slug,
+                        "declared_model": definition.default_model,
+                        "error_type": type(exc).__name__,
+                    },
+                )
         await db.upsert_db_guardrail(
             id=definition.id,
             slug=definition.slug,
@@ -702,8 +755,7 @@ async def _sync_guardrail_catalog(db: Any) -> int:
             execution_mode=definition.execution_mode,
             evaluator_type=definition.evaluator_type,
             default_policy=definition.default_policy,
-            default_model=definition.default_model,
-            allowed_models=definition.allowed_models,
+            default_model=default_model,
             default_config=definition.default_config,
             default_replacement_message=definition.default_replacement_message,
             cadence=definition.cadence,
@@ -714,8 +766,9 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     # above already committed, so the guardrails.id FK targets exist.
     if agent_ids:
         async with db.async_session_factory() as session:
-            for agent_id in agent_ids:
-                await seed_default_guardrails_for_agent(db, agent_id, session=session)
+            default_ids = [definition.id for definition in definitions if definition.assigned_by_default]
+            for offset in range(0, len(agent_ids), 256):
+                await db.assign_guardrails_if_absent_in_session(session, agent_ids[offset : offset + 256], default_ids)
             await session.commit()
 
     return len(definitions)
@@ -785,6 +838,17 @@ async def load_tenant_system_kb_specs(tenant_name: str) -> list[SystemKBSpec]:
         return list(SYSTEM_KB_SPECS.values())
 
 
+async def _initialize_budget_policies(db: Any) -> None:
+    from framework.budget.policy_initialization import initialize_budget_policies_in_session
+    from framework.extensions import load_configured_extensions, snapshot_budget_policy_defaults
+
+    load_configured_extensions()
+    defaults = snapshot_budget_policy_defaults()
+    async with db.async_session_factory() as session:
+        await initialize_budget_policies_in_session(session, defaults)
+        await session.commit()
+
+
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
@@ -802,10 +866,22 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: agent upsert failed: {e}")
 
     try:
+        await _initialize_budget_policies(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Budget policy initialization failed: {e}")
+        logger.warning(f"Tenant bootstrap: budget policy initialization failed: {e}")
+
+    try:
         result.orphans_deleted = await _delete_orphaned_system_agents(db)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
         result.warnings.append(f"Orphan cleanup failed: {e}")
         logger.warning(f"Tenant bootstrap: orphan cleanup failed: {e}")
+
+    try:
+        result.reserved_name_collisions = await _report_reserved_attribution_name_collisions(db)
+    except Exception as e:  # noqa: BLE001 - reporting must never block tenant bootstrap
+        result.warnings.append(f"Reserved attribution name check failed: {e}")
+        logger.warning(f"Tenant bootstrap: reserved name check failed: {e}")
 
     try:
         result.relationships_synced = await _sync_relationships(db)
@@ -826,6 +902,9 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         tenant_specs = await load_tenant_system_kb_specs(get_current_tenant() or "")
         kb_stats = await sync_system_kb_catalog(db, specs=tenant_specs)
         result.kbs_synced = kb_stats.get("kbs_upserted", 0)
+        if kb_stats.get("skipped_locked"):
+            result.deferred = True
+            result.warnings.append("KB sync deferred because another catalog converger held the tenant lock")
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
         result.errors.append(f"KB sync failed: {e}")
         logger.warning(f"Tenant bootstrap: KB sync failed: {e}")
@@ -874,7 +953,8 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
         f"{result.guardrails_synced} guardrails, "
         f"{result.prompt_defaults_seeded} prompt defaults, "
-        f"{result.scheduled_jobs_seeded} scheduled jobs"
+        f"{result.scheduled_jobs_seeded} scheduled jobs, "
+        f"{result.reserved_name_collisions} reserved-name collisions"
     )
 
     if result.errors:

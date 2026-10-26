@@ -1,7 +1,7 @@
 import asyncio
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import Depends, HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
@@ -15,6 +15,7 @@ from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_autho
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
 from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
@@ -45,8 +46,12 @@ async def _get_s3_file_size(
 
 
 @router.get("/{id}/files", response_model=list[KnowledgeBaseDocumentResponse])
-async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
-    kb = await get_authorized_kb_from_database(id, current_user)
+async def list_kb_files(
+    request: Request,
+    id: str = Path(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
 
     # Only pgvector KBs are creatable or loadable; a different persisted type
     # is a corrupt row and must fail loudly instead of returning an empty list.
@@ -60,6 +65,16 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
     files_data: list[dict] = []
     default_source_type = kb.source_type
     documents = await kb.vector_db.list_documents()
+    documents = [
+        doc
+        for doc in documents
+        if runtime_managed_file_is_enabled(
+            current_user,
+            kb_id=str(kb.id),
+            document_id=str(doc.get("document_id") or doc.get("source_file") or get_document_filename(doc)),
+            resource_name=get_document_filename(doc),
+        )
+    ]
     s3_service = get_s3_service(current_user.tenant_name)
     s3_semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
     s3_results = await asyncio.gather(

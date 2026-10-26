@@ -200,6 +200,25 @@ def test_the_whole_stream_contains_the_wait_for_its_first_chunk():
     assert phases["provider_stream_duration"][1] == phases["__parent__"][0]
 
 
+def test_explicit_root_parent_does_not_inherit_open_span():
+    metadata: dict = {}
+    outer = llm._start_diagnostic_span(metadata, SECTION, "provider_stream_duration", "Provider stream duration")
+    sibling = llm._start_diagnostic_span(
+        metadata,
+        SECTION,
+        "stream_processing",
+        "Process provider stream",
+        parent_span_id=None,
+    )
+
+    assert outer is not None
+    assert sibling is not None
+    assert sibling["parent_span_id"] is None
+
+    llm._finish_diagnostic_span(sibling)
+    llm._finish_diagnostic_span(outer)
+
+
 def test_a_backdated_span_measures_from_the_moment_it_names():
     """``stream_drain`` cannot be opened when its work starts.
 

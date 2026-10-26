@@ -50,12 +50,8 @@ GET_URL_CONTEXT_DESCRIPTION = (
     "a truncation marker when cut. JS-rendered or paywalled pages often yield no extractable content — don't retry "
     "those. Useful for gathering context from online articles, documentation, or other web resources."
 )
-_URL_CONTEXT_ARTIFACT_TYPE = "url_context"
 # The framework Tool wrapper consumes the full sequence through
 # DeclarativeProgressEmitter; the URL fetch body stays focused on SSRF-safe I/O.
-# URL context is tool-only today. Tests compare this tuple with any future
-# artifact default for _URL_CONTEXT_ARTIFACT_TYPE so the two contracts cannot
-# drift if URL context becomes artifact-backed later.
 _URL_CONTEXT_PROGRESS_UPDATES = (
     ProgressPhrase(phase="fetching_urls", status="Fetching URL content..."),
     ProgressPhrase(phase="reading_pages", status="Reading page text..."),

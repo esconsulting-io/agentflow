@@ -22,12 +22,12 @@ from app.endpoints.execution import (
 )
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
+from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
@@ -51,6 +51,11 @@ async def compress_conversation_history(
         current_user.user_id,
         required_access_level="editor",
     )
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is not None:
+        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+        await _require_writable_agent_lab_conversation(conversation)
     background_job_id = manual_compression_job_id(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,
@@ -95,9 +100,15 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-            memory_manager = ConversationMemoryManager(
-                MemoryConfig.from_agent(agent),
-                llm_service=agent.llm_service,
+            # Use the cached manager owned by the runtime agent. Its
+            # per-conversation locks and in-flight registry must also cover
+            # manual compaction, otherwise a manual request can race a tool
+            # turn and pay for a duplicate summary call.
+            memory_manager = agent.memory_manager
+            resolved_model = await resolve_tenant_model(
+                current_user.tenant_name,
+                agent.config.llm_config["model"],
+                allow_fallback=True,
             )
 
             yield Event.delta(
@@ -124,6 +135,7 @@ async def compress_conversation_history(
                     summarize_even_if_under_limit=True,
                     allow_background_checkpoint_refresh=False,
                     force_refresh_summary=False,
+                    active_model=resolved_model.model,
                 )
                 checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
                 result = conversation_compression_result(

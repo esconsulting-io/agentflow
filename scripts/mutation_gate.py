@@ -71,9 +71,106 @@ class Mutation:
     new: str
     impact: str
     tests: tuple[str, ...]
+    # Some contracts are only observable against a real database -- a SQL sum
+    # cannot be checked by asserting on the query text. Those entries are
+    # skipped, loudly, when DATABASE_URL is unset, so a machine without a
+    # database still runs the rest of the catalog instead of aborting on a
+    # baseline it was never able to satisfy.
+    requires_database: bool = False
 
 
 MUTATIONS: tuple[Mutation, ...] = (
+    Mutation(
+        "M55-kb-search-funding-context",
+        "app/endpoints/knowledge_bases/search.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "            search_results = await kb.search(query=params.query, params=params)",
+        "with budget_context_scope(None):\n"
+        "            search_results = await kb.search(query=params.query, params=params)",
+        "Search Preview embeds queries against the generic auth funder rather than the verified selected funder.",
+        ("tests/unit/endpoints/test_kb_search_budget_context.py",),
+    ),
+    Mutation(
+        "M56-multi-kb-search-funding-context",
+        "app/endpoints/knowledge_bases/search.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "            result = await search_multiple_kbs(",
+        "with budget_context_scope(None):\n            result = await search_multiple_kbs(",
+        "Concurrent multi-KB search loses the resolved funding identity at its embedding and rewrite boundary.",
+        ("tests/unit/endpoints/test_kb_search_budget_context.py",),
+    ),
+    Mutation(
+        "M57-background-title-funding-context",
+        "app/endpoints/conversation_title_generation.py",
+        "with budget_context_scope(budget_context):",
+        "with budget_context_scope(None):",
+        "Background conversation titles fall back to the authentication funder after the chat task handoff.",
+        ("tests/unit/endpoints/test_title_budget_context.py",),
+    ),
+    Mutation(
+        "M58-manual-title-funding-context",
+        "app/endpoints/conversations.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "        title = await title_service.generate_title(payload.seed_message, "
+        "conversation_id, force=payload.force)",
+        "with budget_context_scope(None):\n"
+        "        title = await title_service.generate_title(payload.seed_message, "
+        "conversation_id, force=payload.force)",
+        "Manual title regeneration bills the generic auth funder instead of the verified selected budget.",
+        ("tests/unit/endpoints/test_title_budget_context.py",),
+    ),
+    Mutation(
+        "M53-budget-tenant-scope-readiness",
+        "framework/budget/initialization_status.py",
+        'scoped_owner = context.funder_subject.subject_type != "tenant" or row["cap_scope_provider"] is not None',
+        'scoped_owner = context.funder_subject.subject_type != "tenant"',
+        "A healthy tenant-funded authority enrolled with a product owner is incorrectly reported unavailable.",
+        (
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enrollment[True]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M54-budget-template-digest-readiness",
+        "framework/budget/initialization_status.py",
+        "or fence.cap_usd != cap",
+        'or fence.cap_usd != cap or fence.policy_digest != row["document_digest"]',
+        "Completed cap edits are falsely reported unavailable when transition and template digests differ.",
+        (
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_completed_template_cap_edit_uses_transition_fence_not_document_digest",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M51-budget-worker-policy-initialization",
+        "framework/budget/funder_enrollment.py",
+        "await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())",
+        "pass  # Mutant: leave registered extension policies absent",
+        "Existing tenants cannot enroll when their extension policy was never persisted.",
+        (
+            "tests/integration/test_funder_initial_reconciliation.py::"
+            "test_worker_initializes_missing_registered_policy_before_enrollment",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M52-budget-readiness-without-redis",
+        "framework/budget/initialization_status.py",
+        "except (AuthorityUnavailable, OSError, TimeoutError):\n"
+        '        return outcome("present", state, "live_unavailable", "unavailable")',
+        "except (AuthorityUnavailable, OSError, TimeoutError):\n"
+        '        return outcome("present", state, "ready", "verified")',
+        "An active database row is falsely reported ready after Redis authority loss.",
+        (
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_ready_requires_compatible_durable_and_live_authority[digest]",
+            "tests/integration/test_budget_initialization_status.py::"
+            "test_ready_requires_compatible_durable_and_live_authority[redis]",
+        ),
+        requires_database=True,
+    ),
     Mutation(
         "M1-connection-reuse",
         "framework/llm/http_client.py",
@@ -93,8 +190,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M3-prompt-cache-off",
         "framework/llm/_prompt_cache.py",
-        '"cache_control": _cache_control_marker(default_ttl, env_var=ttl_env_var),',
-        '"cache_control": None,',
+        '"text": content,\n                "cache_control": _cache_control_marker(ttl),',
+        '"text": content,\n                "cache_control": None,',
         "Anthropic prompt caching disabled: full prefill on every call.",
         ("tests/component/llm/test_anthropic_cache_ttl.py",),
     ),
@@ -118,8 +215,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M6-metrics-always-success",
         "framework/models/executable.py",
-        "success=success,",
-        "success=True,",
+        "finalize_metrics(\n                            success=success,",
+        "finalize_metrics(\n                            success=True,",
         "Every run records success=True: failures vanish from metrics and alerting.",
         ("tests/unit/framework/test_execution_metrics_single_row.py",),
     ),
@@ -140,6 +237,495 @@ MUTATIONS: tuple[Mutation, ...] = (
         "def _http2_available() -> bool:\n    return False",
         "HTTP/2 multiplexing silently off for every provider call.",
         ("tests/unit/framework/test_http_client.py",),
+    ),
+    Mutation(
+        "M9-false-compaction-progress",
+        "framework/agents/tool_executor.py",
+        "if background_compaction_scheduled:",
+        "if background_compaction_scheduled or proactive_compaction:",
+        "A deduplicated or already-current compaction reports background work that was never scheduled.",
+        ("tests/unit/framework/test_history_compaction_trigger.py",),
+    ),
+    Mutation(
+        "M10-unknown-window-uncapped",
+        "framework/agents/conversation_memory.py",
+        "window = UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS",
+        "window = 10**9",
+        "An unregistered model bypasses the conservative tail cap and can send an unbounded history to its provider.",
+        ("tests/unit/framework/test_history_token_ceiling.py",),
+    ),
+    Mutation(
+        "M11-history-delete-invalidation",
+        "framework/services/conversation_service.py",
+        "await result_cache.clear_conversation(conversation_id)\n"
+        "        await invalidate_history_caches(conversation_id)",
+        "await result_cache.clear_conversation(conversation_id)",
+        "Deleted conversations retain root and sub-agent history snapshots in Redis and worker-local caches.",
+        (
+            "tests/unit/framework/test_conversation_service.py",
+            "tests/unit/framework/test_history_cache_migration.py",
+        ),
+    ),
+    Mutation(
+        "M12-sub-agent-history-delete-invalidation",
+        "framework/agents/history_rebuilder.py",
+        'await _sub_agent_history_cache.delete_prefix(f"{tenant_id}:{conversation_id}:sub-agent:")',
+        "return",
+        "Deleted conversations retain scoped sub-agent history snapshots in Redis and worker-local caches.",
+        ("tests/unit/framework/test_history_cache_migration.py",),
+    ),
+    Mutation(
+        "M13-cached-summary-eviction",
+        "framework/agents/hydration_retention.py",
+        "if isinstance(message.get(CACHED_TOOL_RESULT_KEY), dict) and message[CACHED_TOOL_RESULT_KEY]:\n"
+        "            continue",
+        "if False:\n            continue",
+        "Cached-tool summaries lose their durable cache reference after the next user turn.",
+        (
+            "tests/unit/framework/test_hydration_retention_build_stub.py",
+            "tests/unit/framework/test_history_cache_migration.py",
+        ),
+    ),
+    Mutation(
+        "M14-artifact-ids-eviction",
+        "framework/agents/hydration_retention.py",
+        'history[idx] = {**message, "content": _build_stub(tool_name, call_id, artifact_ids=artifact_ids)}',
+        'history[idx] = {**message, "content": _build_stub(tool_name, call_id)}',
+        "Eviction stubs silently drop server-validated artifact references from tool results.",
+        ("tests/unit/framework/test_hydration_retention_build_stub.py",),
+    ),
+    # M15: one contract -- a history cache key without a tenant must fail closed
+    # rather than fall back to a shared empty namespace -- over the two key
+    # builders that implement it. Written once, applied to each: a gate entry
+    # has to mutate one place at a time to prove that place is covered, but the
+    # impact and the reasoning are the same sentence for both.
+    *(
+        Mutation(
+            f"M15-tenant-fail-open[{scope}]",
+            "framework/agents/history_rebuilder.py",
+            f"        return None\n    return {tenanted_key}",
+            f"        return {untenanted_key}\n    return {tenanted_key}",
+            f"{label} snapshots without a tenant use a shared empty namespace and can leak across tenants.",
+            (f"tests/unit/framework/test_history_cache_migration.py::{test_name}",),
+        )
+        for scope, label, tenanted_key, untenanted_key, test_name in (
+            (
+                "root",
+                "History",
+                'f"{tenant_id}:{conversation_id}"',
+                'f":{conversation_id}"',
+                "test_rebuild_without_tenant_skips_root_history_cache",
+            ),
+            (
+                "sub_agent",
+                "Sub-agent",
+                'f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"',
+                'f":{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"',
+                "test_sub_agent_history_without_tenant_skips_cache",
+            ),
+        )
+    ),
+    Mutation(
+        "M17-replay-decay-counter",
+        "framework/agents/history_rebuilder.py",
+        "            f'<replay_enrichment_omitted reason=\"stale_history\" '\n"
+        "            f'ttl_user_turns=\"{_history_replay_enrichment_ttl_user_turns()}\">'",
+        "            f'<replay_enrichment_omitted reason=\"stale_history\" '\n"
+        "            f'user_turns_after=\"0\" '\n"
+        "            f'ttl_user_turns=\"{_history_replay_enrichment_ttl_user_turns()}\">'",
+        "A changing age counter makes every already-decayed history prefix look newly changed on rebuild.",
+        (
+            "tests/unit/framework/test_history_cache_migration.py::"
+            "test_warm_delta_ages_old_enrichment_once_with_stable_structural_version",
+        ),
+    ),
+    Mutation(
+        "M18-guard-skips-remeasure",
+        "framework/agents/agent.py",
+        "                await _compact_history_through_checkpoint()\n"
+        "                projected_tokens = await _projected_request_tokens()\n"
+        "                if projected_tokens <= available_tokens:\n"
+        "                    return",
+        "                await _compact_history_through_checkpoint()\n                return",
+        "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
+        "the provider window is dispatched anyway and fails at the provider.",
+        (
+            "tests/component/agents/test_agent_chat_context_budget.py::"
+            "test_context_guard_raises_when_compaction_cannot_fit_the_request",
+        ),
+    ),
+    Mutation(
+        "M19-steering-trailing-only",
+        "framework/llm/_prompt_cache.py",
+        "        if message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:\n            continue",
+        "        if message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True and index == len(messages) - 1:\n"
+        "            continue",
+        "Marked active-turn steering is exempt only while trailing, so any mid-run user continuation "
+        "after it kills the turn on every Anthropic model.",
+        (
+            "tests/unit/framework/test_agent_static_helpers.py::"
+            "test_active_turn_steering_survives_injected_user_continuation",
+        ),
+    ),
+    Mutation(
+        "M20-output-reserve-unclamped",
+        "framework/agents/agent.py",
+        "            max_reserve = policy_limit_tokens // 2\n"
+        "            if output_reserve <= max_reserve:\n"
+        "                return output_reserve",
+        "            max_reserve = policy_limit_tokens // 2\n            return output_reserve",
+        "An output reserve larger than half the compaction limit yields a negative input budget, so every "
+        "call on an unregistered model fails the guard before it is sent.",
+        (
+            "tests/component/agents/test_agent_chat_context_budget.py::"
+            "test_context_guard_clamps_output_reserve_for_an_unknown_context_window",
+        ),
+    ),
+    Mutation(
+        "M21-structural-bump-suppression",
+        "framework/database/_conversation_parts_mixin.py",
+        "            structural_bump = bump_structural_version or canonical_replay_change",
+        "            structural_bump = True",
+        "Every terminal stream checkpoint invalidates the structural history snapshot, so a lifecycle-only "
+        "status write forces a full history rebuild on the next request.",
+        (
+            "tests/unit/framework/test_postgresql_part_insert_bumps_parent.py::"
+            "test_terminal_stream_checkpoint_keeps_structural_version_when_content_is_unchanged",
+        ),
+    ),
+    Mutation(
+        "M22-reasoning-provenance-fence",
+        "framework/llm/litellm_service.py",
+        '        and provenance.get("model") == target_model\n    ):',
+        "        and True\n    ):",
+        "Signed reasoning blocks persisted under a different Anthropic model replay into the current one, "
+        "which the provider rejects as an invalid signature.",
+        (
+            "tests/component/llm/test_litellm_service_core.py::"
+            "test_chat_boundary_fences_persisted_anthropic_thinking_blocks",
+        ),
+    ),
+    Mutation(
+        "M23-chained-compaction-fallthrough",
+        "framework/agents/agent.py",
+        "            if previous_response_id:\n                raise ChainedContextCompactionUnsupported(",
+        "            if False:\n                raise ChainedContextCompactionUnsupported(",
+        "An over-budget request on a provider-owned response chain locally compacts history the provider "
+        "still holds, so the turn silently loses context instead of failing closed.",
+        (
+            "tests/component/agents/test_agent_chat_context_budget.py::"
+            "test_xai_chained_request_does_not_locally_compact_provider_owned_history",
+        ),
+    ),
+    Mutation(
+        "M24-sent-at-anchor-wall-clock",
+        "framework/agents/history_rebuilder.py",
+        "    moment_utc = started_at.replace(microsecond=0)",
+        "    moment_utc = datetime.now(timezone.utc).replace(microsecond=0)",
+        "The shared user-turn stamp renders the wall clock instead of the part's immutable started_at, so every "
+        "user message in the history changes bytes on every request and no conversation ever reads a cached prefix.",
+        # The prefix-stability matrix is the canonical owner of this contract
+        # and catches the mutation two independent ways, so both are listed:
+        # scenario 1 compares consecutive requests and sees the anchor move,
+        # scenario 11 substitutes a sentinel clock and sees its digits render.
+        (
+            "tests/component/context/test_prefix_stability_matrix.py::"
+            "test_scenario_1_user_anchors_derive_from_the_persisted_send_time",
+            "tests/component/context/test_prefix_stability_matrix.py::"
+            "test_scenario_11_no_rendered_byte_comes_from_a_wall_clock",
+        ),
+    ),
+    # M25-M28 are the money paths. Their failure mode is not a slow request or
+    # a lost cache -- it is a wrong number on an invoice, in a direction the
+    # tenant either overpays or AgentFlow eats. Each mutation below is a bug
+    # that would ship silently: no exception, no log, just a different total.
+    Mutation(
+        "M25-ceiling-fallback-removed",
+        "framework/llm/litellm_service.py",
+        '    to record and its original error stands.\n    """\n'
+        "    if charge_plan is not None and charge_plan.rate_card is not None:",
+        '    to record and its original error stands.\n    """\n'
+        "    return None\n"
+        "    if charge_plan is not None and charge_plan.rate_card is not None:",
+        "A provider that was paid but returned no usable receipt has its charge dropped entirely "
+        "instead of bounded, so real spend never reaches the ledger.",
+        (
+            "tests/component/llm/test_litellm_service_core.py::"
+            "test_non_stream_exact_provider_missing_receipt_records_a_ceiling_and_returns",
+        ),
+    ),
+    Mutation(
+        "M26-month-spend-drops-pending",
+        "framework/billing/monthly_spend.py",
+        "        SELECT * FROM recorded\n        UNION ALL\n        SELECT * FROM pending",
+        "        SELECT * FROM recorded",
+        "Month-to-date spend counts only charges that have already landed, so everything still in the "
+        "outbox is invisible to budget admission and a tenant spends past its cap.",
+        # The pending half is a SQL sum: it is only observable against a real
+        # database, and asserting on the query text would pin the syntax rather
+        # than the number. Requires a DATABASE_URL whose schema is current.
+        (
+            "tests/integration/test_outbox_llm_usage.py::TestRecordLlmUsageHandler::"
+            "test_recorded_monthly_spend_counts_every_contract_version_once",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M27-charge-digest-not-fenced",
+        "framework/billing/llm_usage_writer.py",
+        '        or existing["charge_digest"] != expected_charge_digest\n',
+        "",
+        "A usage_event_key already bound to one priced charge silently accepts a retry carrying a "
+        "different charge, so a replay can rewrite what the tenant was billed for.",
+        ("tests/unit/framework/billing/test_llm_usage_writer.py",),
+    ),
+    Mutation(
+        "M28-month-spend-counter-narrow",
+        "migrations/versions/0211_exact_provider_cost_precision.py",
+        '    ("tenant_month_spend", "total_cost_usd", 20, 8),\n',
+        "",
+        "The month-spend counter stays NUMERIC(20, 8) while the ledger it copies goes unconstrained, so "
+        "PostgreSQL rounds every exact provider receipt on the way into the counter and the two disagree.",
+        (
+            "tests/unit/framework/test_exact_provider_cost_precision_migration.py::"
+            "test_the_month_spend_counter_is_widened_with_the_ledger_it_copies",
+        ),
+    ),
+    Mutation(
+        "M29-sleep-time-event-admission",
+        "framework/memory/sleep_time.py",
+        "    if not sleep_time_enabled(tenant_id):\n        return\n    # Increment",
+        "    # Increment",
+        "Paused or pricing-blocked tenants continue enqueueing maintenance on every event.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_containment_stops_event_and_queued_work_without_consuming_progress",
+        ),
+    ),
+    Mutation(
+        "M30-sleep-time-pricing-preflight",
+        "framework/memory/sleep_time.py",
+        "            await validate_memory_embedding_pricing(tenant_id)",
+        "            pass",
+        "Missing embedding prices amplify into paid memory and Wiki calls before the dependency is checked.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_missing_pricing_blocks_tenant_without_paid_wiki_or_continuation[preflight]",
+        ),
+    ),
+    Mutation(
+        "M32-sleep-time-between-stage-pause",
+        "framework/memory/sleep_time.py",
+        "return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _pricing_blocked_tenants",
+        "return tenant_id not in _pricing_blocked_tenants",
+        "An admitted memory call starts additional paid Wiki work after maintenance is paused.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call",
+        ),
+    ),
+    Mutation(
+        "M33-materialized-embedding-price",
+        "framework/llm/model_catalog.py",
+        "sorted({*snapshot.available_model_ids, *get_supported_embedding_model_ids()})",
+        "sorted(snapshot.available_model_ids)",
+        "A chat-only catalog snapshot omits the memory embedding price from the effective provider card.",
+        (
+            "tests/unit/framework/test_memory_embedding.py::"
+            "test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch[True]",
+        ),
+    ),
+    Mutation(
+        "M34-durable-claim-single-owner",
+        "framework/memory/maintenance_progress.py",
+        "AND p.claim_token IS NULL AND c.next_conversation_part_seq",
+        "AND c.next_conversation_part_seq",
+        "Competing or restarted workers repeat a paid maintenance operation.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_duplicate_claims_and_stale_completion_preserve_independent_cursors",
+            "tests/integration/test_maintenance_progress.py::test_crash_boundaries_do_not_automatically_repeat_paid_work",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M35-durable-completion-token-fence",
+        "framework/memory/maintenance_progress.py",
+        "AND p.claim_token = :token AND p.completed_seq = :after_seq",
+        "AND p.completed_seq = :after_seq",
+        "A stale worker can complete another worker's claim.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_duplicate_claims_and_stale_completion_preserve_independent_cursors",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M36-independent-wiki-progress",
+        "framework/memory/sleep_time.py",
+        "claim_maintenance(conversation_id, user_id, operation)",
+        'claim_maintenance(conversation_id, user_id, "memory")',
+        "Memory failure suppresses or replays independent Wiki work.",
+        ("tests/integration/test_maintenance_progress.py::test_recovery_does_not_repay_wiki_when_memory_failed",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M37-reviewed-source-fence",
+        "framework/memory/maintenance_progress.py",
+        "            if review_fingerprint([dict(row) for row in source.mappings()]) != claim.review_digest:\n"
+        "                return False\n",
+        "",
+        "Source edited after review is incorrectly recorded as completed.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_new_content_remains_pending_and_structural_edits_fence_completion",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M38-historical-enrollment-boundary",
+        "framework/memory/maintenance_progress.py",
+        "AND c.created_at >= e.eligible_since",
+        "",
+        "Migration silently enrolls historical conversations for paid replay.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_historical_and_wrong_owner_conversations_are_not_silently_enrolled",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M39-streaming-progress-boundary",
+        "framework/memory/sleep_time.py",
+        '        if getattr(part, "status", None) == "streaming":\n            break\n',
+        "",
+        "A streaming part and later content are retired before review.",
+        ("tests/unit/framework/test_memory_sleep_time.py::test_streaming_content_is_not_checkpointed_or_skipped_over",),
+    ),
+    Mutation(
+        "M40-empty-wiki-response-is-not-completion",
+        "framework/wiki/sleep_time_curator.py",
+        '            if content_payload is None:\n                outcome("wiki_skipped_empty_response")',
+        '            if content_payload is None:\n                outcome("wiki_unchanged")',
+        "A missing provider response is mistaken for a successful unchanged review.",
+        (
+            "tests/unit/framework/test_wiki_sleep_time_curator.py::test_empty_content_response_is_not_completed_as_unchanged",
+        ),
+    ),
+    Mutation(
+        "M41-maintenance-cancellation-before-dispatch",
+        "framework/memory/sleep_time.py",
+        "            except asyncio.CancelledError:\n"
+        "                if not provider_dispatch_started:\n"
+        '                    await abandon_maintenance_safely(claim, outcome="cancelled_before_dispatch")\n'
+        "                raise\n",
+        "            except asyncio.CancelledError:\n                raise\n",
+        "Shutdown before provider dispatch permanently strands a maintenance claim.",
+        ("tests/integration/test_maintenance_progress.py::test_cancellation_before_provider_dispatch_releases_claim",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M42-maintenance-new-turn-wakeup",
+        "framework/memory/sleep_time.py",
+        "        if made_progress:\n            should_continue = has_more\n            if not should_continue:\n",
+        "        if made_progress:\n            should_continue = has_more\n            if False:\n",
+        "A newer turn loses its only maintenance wake-up behind an in-flight claim.",
+        ("tests/integration/test_maintenance_progress.py::test_new_turn_wakeup_survives_an_in_flight_claim",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M43-maintenance-enrollment-utc",
+        "migrations/versions/0220_conversation_maintenance_progress.py",
+        "DEFAULT (clock_timestamp() AT TIME ZONE 'UTC')",
+        "DEFAULT clock_timestamp()",
+        "A non-UTC database session shifts the historical enrollment boundary.",
+        ("tests/integration/test_maintenance_progress.py::test_enrollment_epoch_default_is_utc_naive",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M45-maintenance-claim-acquisition-cleanup",
+        "framework/memory/maintenance_progress.py",
+        '                await abandon_maintenance_safely(claim, outcome="claim_acquisition_interrupted")',
+        "                pass",
+        "Cancellation or an error after claim commit strands a claim before the caller receives its token.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_claim_acquisition_interruption_after_commit_releases_claim",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M46-maintenance-abandonment-cancellation-shield",
+        "framework/memory/maintenance_progress.py",
+        "    return await await_cancellation_safe(abandon_maintenance(claim, outcome=outcome))",
+        "    return await abandon_maintenance(claim, outcome=outcome)",
+        "A second cancellation interrupts token-fenced abandonment and permanently strands pre-dispatch work.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_second_cancellation_cannot_interrupt_pre_dispatch_abandonment",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M47-maintenance-post-provider-disabled-retention",
+        "framework/memory/sleep_time.py",
+        '                elif observed_outcome == "skipped_disabled":\n'
+        "                    if provider_dispatch_started:\n"
+        '                        emit("needs_reconciliation", level=logging.WARNING)\n'
+        "                    else:\n"
+        "                        await abandon_maintenance_safely(claim, outcome=observed_outcome)",
+        '                elif observed_outcome == "skipped_disabled":\n'
+        "                    await abandon_maintenance_safely(claim, outcome=observed_outcome)",
+        "A post-dispatch disabled outcome is released and can replay a paid provider attempt.",
+        ("tests/integration/test_maintenance_progress.py::test_post_provider_disabled_outcome_retains_claim",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M48-wiki-missing-pricing-propagation",
+        "framework/wiki/sleep_time_curator.py",
+        "    except ModelPricingMissingError:\n        raise\n",
+        "    except ModelPricingMissingError as e:\n"
+        '        outcome("wiki_skipped_error", level=logging.WARNING, error=repr(str(e)))\n',
+        "Wiki swallows missing pricing, bypassing the tenant circuit breaker and allowing repeated preflight work.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispatch_claim",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M49-maintenance-dispatch-flag-threading",
+        "framework/memory/sleep_time.py",
+        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        on_provider_dispatch=on_provider_dispatch,\n"
+        "        partition=partition,\n"
+        "    )\n",
+        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        partition=partition,\n"
+        "    )\n",
+        "The paid archival embedding no longer arms the dispatch flag, so a later failure or cancellation "
+        "releases a claim whose provider call was already charged and a retry pays for it twice.",
+        (
+            "tests/unit/framework/test_maintenance_claim_evidence.py::"
+            "test_only_a_failure_before_the_first_paid_call_hands_its_claim_back",
+        ),
+    ),
+    Mutation(
+        "M50-maintenance-freeze-precedes-spend",
+        "framework/memory/sleep_time.py",
+        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        '                if operation == "memory":\n',
+        "                await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n"
+        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        '                if operation == "memory":\n',
+        "A paid embedding dispatches before the review digest is frozen, so a NULL digest under a live claim "
+        "no longer proves nothing was billed and reconciliation releases claims that already spent.",
+        (
+            "tests/unit/framework/test_maintenance_claim_evidence.py::"
+            "test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_frozen",
+        ),
     ),
 )
 
@@ -193,6 +779,11 @@ def main() -> None:
     args = parser.parse_args()
 
     selected = [m for m in MUTATIONS if not args.id or m.id in set(args.id)]
+    if not os.environ.get("DATABASE_URL"):
+        deferred = [m for m in selected if m.requires_database]
+        selected = [m for m in selected if not m.requires_database]
+        for mutation in deferred:
+            print(f"{mutation.id}: SKIPPED — needs DATABASE_URL (a real-database contract)")
 
     if args.list:
         for mutation in selected:

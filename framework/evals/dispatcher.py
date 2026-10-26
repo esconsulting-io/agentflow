@@ -12,6 +12,7 @@ import copy
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any
 
@@ -322,6 +323,61 @@ def _argument_text(value: Any) -> str:
     return ""
 
 
+_QUERY_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _query_tokens(text: str) -> list[str]:
+    return _QUERY_TOKEN_RE.findall(text.lower())
+
+
+def _query_contains_phrase(haystack: str, needle: str) -> bool:
+    """True when needle is a substring or an in-order token subsequence of haystack.
+
+    Lets ``send revised renewal terms`` match ``Send revised Globex renewal terms``
+    without treating inserted account/contact words as a miss.
+    """
+    needle_l = needle.lower()
+    if not needle_l:
+        return False
+    if needle_l in haystack:
+        return True
+    needle_tokens = _query_tokens(needle_l)
+    if not needle_tokens:
+        return False
+    index = 0
+    for token in _query_tokens(haystack):
+        if token == needle_tokens[index]:
+            index += 1
+            if index == len(needle_tokens):
+                return True
+    return False
+
+
+_ENTITY_LOOKUP_KEYS = frozenset(
+    {
+        "account_id",
+        "contact_id",
+        "email_id",
+        "meeting_id",
+        "meeting_uuid",
+        "opportunity_id",
+        "record_id",
+        "thread_id",
+    }
+)
+
+
+def _has_explicit_entity_lookup(arguments: dict[str, Any]) -> bool:
+    """True when the call already named a specific record id."""
+    for key in _ENTITY_LOOKUP_KEYS:
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+        if isinstance(value, list) and any(isinstance(item, str) and item.strip() for item in value):
+            return True
+    return False
+
+
 def _query_value(arguments: dict[str, Any]) -> str:
     return _argument_text(arguments)
 
@@ -346,11 +402,11 @@ def _matches_lookup(interaction: FixtureInteraction, tool_name: str, arguments: 
     if interaction.match_arguments is not None:
         if not all(arguments.get(key) == value for key, value in interaction.match_arguments.items()):
             return False
-        return interaction.match_query_contains is None or interaction.match_query_contains.lower() in _query_value(
-            arguments
+        return interaction.match_query_contains is None or _query_contains_phrase(
+            _query_value(arguments), interaction.match_query_contains
         )
     if interaction.match_query_contains is not None:
-        return interaction.match_query_contains.lower() in _query_value(arguments)
+        return _query_contains_phrase(_query_value(arguments), interaction.match_query_contains)
     return False
 
 
@@ -473,7 +529,7 @@ def _lookup_interaction(
         tool_interactions,
         arguments,
     )
-    if blocked_matches:
+    if blocked_matches and not (tool_name == "get_account_information" and _has_explicit_entity_lookup(arguments)):
         required_arguments = sorted(
             {key for interaction in blocked_matches for key in (interaction.match_arguments or {})}
         )
@@ -486,6 +542,17 @@ def _lookup_interaction(
                 "required_match_arguments": required_arguments,
                 "blocked_match_count": len(blocked_matches),
             },
+        )
+    if tool_name == "get_account_information" and _has_explicit_entity_lookup(arguments):
+        constrained = [item for item in defaults if item.match_arguments]
+        selected = _select_default_interaction(constrained, arguments)
+        if selected is not None:
+            return selected
+        return FixtureInteraction(
+            tool=tool_name,
+            arguments={},
+            result={"account": None, "key_contacts": [], "found": False},
+            access="read",
         )
     return _select_default_interaction(defaults, arguments)
 
@@ -532,12 +599,6 @@ def _effective_task_entries(
     return base
 
 
-def _task_is_completed(entry: dict[str, Any]) -> bool:
-    if entry.get("status") == "completed":
-        return True
-    return entry.get("completedAt") is not None
-
-
 def _assignees_from_entry(entry: dict[str, Any]) -> list[dict[str, str]]:
     assignee_ids = entry.get("assignee_user_ids")
     if not isinstance(assignee_ids, list):
@@ -556,10 +617,12 @@ def _record_from_entry(entry: dict[str, Any]) -> dict[str, str] | None:
     if not isinstance(record_uuid, str):
         return None
     record_type = entry.get("record_type")
-    name = "Globex Industries" if record_uuid == "acc-globex-001" else "Adams Group"
-    payload: dict[str, str] = {"uuid": record_uuid, "name": name}
+    payload: dict[str, str] = {"uuid": record_uuid}
     if isinstance(record_type, str):
         payload["type"] = record_type
+    record_name = entry.get("record_name")
+    if isinstance(record_name, str) and record_name:
+        payload["name"] = record_name
     return payload
 
 
@@ -600,14 +663,62 @@ def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
     assignees = _assignees_from_entry(entry)
     if assignees:
         task["assignees"] = assignees
-    if record := _record_from_entry(entry):
-        task["record"] = record
-    if meeting_uuid := entry.get("meeting_uuid"):
-        task["meetingUuid"] = meeting_uuid
+    if "record_uuid" in entry:
+        if entry["record_uuid"] is None:
+            task.pop("record", None)
+        elif record := _record_from_entry(entry):
+            existing_record = task.get("record")
+            if isinstance(existing_record, dict) and existing_record.get("uuid") == record["uuid"]:
+                existing_record.update(record)
+            else:
+                task["record"] = record
+    if "meeting_uuid" in entry:
+        if entry["meeting_uuid"] is None:
+            task.pop("meetingUuid", None)
+        else:
+            task["meetingUuid"] = entry["meeting_uuid"]
 
 
-def _task_request_fields_from_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Normalize create_task / update_task request fields for fixture echo-back."""
+def _task_argument_mismatch(tool_name: str, arguments: dict[str, Any], message: str) -> None:
+    raise FixtureDispatchError(
+        message,
+        tool_name=tool_name,
+        error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+        details={"actual_arguments": arguments},
+    )
+
+
+def _task_request_fields_from_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Map create_task / update_task request fields for fixture echo-back."""
+    for field_name in ("clear_record_link", "clear_meeting_link"):
+        value = arguments.get(field_name)
+        if value is not None and not isinstance(value, bool):
+            _task_argument_mismatch(tool_name, arguments, f"{field_name} must be true or false")
+
+    record_type = arguments.get("record_type")
+    record_uuid = arguments.get("record_uuid")
+    if (record_type is None) != (record_uuid is None):
+        _task_argument_mismatch(tool_name, arguments, "record_type and record_uuid must be provided together")
+    if arguments.get("clear_record_link") is True and (record_type is not None or record_uuid is not None):
+        _task_argument_mismatch(
+            tool_name,
+            arguments,
+            "clear_record_link cannot be combined with record_type or record_uuid",
+        )
+    meeting_uuid = arguments.get("meeting_uuid")
+    if arguments.get("clear_meeting_link") is True and meeting_uuid is not None:
+        _task_argument_mismatch(tool_name, arguments, "clear_meeting_link cannot be combined with meeting_uuid")
+    if (
+        tool_name == "update_task"
+        and arguments.get("due_at") is not None
+        and (meeting_uuid is not None or arguments.get("clear_meeting_link") is True)
+    ):
+        _task_argument_mismatch(
+            tool_name,
+            arguments,
+            "due_at cannot be combined with meeting_uuid or clear_meeting_link",
+        )
+
     fields: dict[str, Any] = {}
     if isinstance(name := arguments.get("name"), str) and name.strip():
         fields["name"] = name
@@ -628,7 +739,102 @@ def _task_request_fields_from_arguments(arguments: dict[str, Any]) -> dict[str, 
         fields["record_type"] = record_type
     if isinstance(meeting_uuid := arguments.get("meeting_uuid"), str) and meeting_uuid.strip():
         fields["meeting_uuid"] = meeting_uuid
+    if arguments.get("clear_record_link") is True:
+        fields["record_type"] = None
+        fields["record_uuid"] = None
+    if arguments.get("clear_meeting_link") is True:
+        fields["meeting_uuid"] = None
+    if tool_name == "update_task" and ("meeting_uuid" in fields or arguments.get("clear_meeting_link") is True):
+        fields["dueAt"] = None
     return fields
+
+
+_RECORD_OBJECT_TYPES = frozenset({"accounts", "contacts", "opportunities"})
+
+
+def _record_fields_from_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Normalize update_record / update_record_field request fields for fixture echo-back."""
+    if tool_name == "update_record":
+        fields = arguments.get("fields")
+        if isinstance(fields, dict):
+            return dict(fields)
+    if tool_name == "update_record_field":
+        field_id = arguments.get("field_id")
+        if isinstance(field_id, str) and field_id.strip():
+            return {field_id: arguments.get("value")}
+    return {}
+
+
+def _apply_record_write_echo(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    state_updates: dict[str, Any],
+) -> tuple[Any, dict[str, Any]]:
+    """Echo submitted record fields in fixture write responses and session state."""
+    if tool_name not in {"update_record", "update_record_field"}:
+        return result, state_updates
+    request_fields = _record_fields_from_arguments(tool_name, arguments)
+    if not request_fields:
+        return result, state_updates
+    if not isinstance(result, dict):
+        return result, state_updates
+
+    echoed = copy.deepcopy(result)
+    echoed_state = copy.deepcopy(state_updates)
+
+    record_id = arguments.get("record_id")
+    if not isinstance(record_id, str):
+        record_id = echoed.get("record_id")
+
+    object_type = arguments.get("object_type")
+    if not isinstance(object_type, str) or object_type not in _RECORD_OBJECT_TYPES:
+        for candidate in _RECORD_OBJECT_TYPES:
+            if candidate in echoed_state:
+                object_type = candidate
+                break
+
+    record = echoed.get("record")
+    if isinstance(record, dict):
+        record.update(request_fields)
+    elif isinstance(record_id, str):
+        echoed["record"] = {"id": record_id, **request_fields}
+
+    if isinstance(object_type, str) and isinstance(record_id, str):
+        bucket = echoed_state.setdefault(object_type, {})
+        if not isinstance(bucket, dict):
+            bucket = {}
+            echoed_state[object_type] = bucket
+        entry = bucket.get(record_id)
+        if isinstance(entry, dict):
+            entry.update(request_fields)
+        else:
+            bucket[record_id] = copy.deepcopy(request_fields)
+
+    if tool_name == "update_record_field" and "value" in arguments:
+        echoed["value"] = arguments["value"]
+
+    return echoed, echoed_state
+
+
+def _apply_meeting_write_echo(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    state_updates: dict[str, Any],
+) -> tuple[Any, dict[str, Any]]:
+    """Echo submitted attendees on create_meeting, matching the live tool contract."""
+    if tool_name != "create_meeting" or not isinstance(result, dict):
+        return result, state_updates
+    emails = arguments.get("attendee_emails")
+    if not isinstance(emails, list):
+        return result, state_updates
+    echoed = copy.deepcopy(result)
+    echoed["attendeeEmails"] = [email for email in emails if isinstance(email, str)]
+    echoed.setdefault("sendUpdates", "all")
+    return echoed, state_updates
 
 
 def _apply_task_write_echo(
@@ -641,7 +847,7 @@ def _apply_task_write_echo(
     """Echo submitted task fields in fixture write responses and session state."""
     if tool_name not in {"create_task", "update_task"}:
         return result, state_updates
-    request_fields = _task_request_fields_from_arguments(arguments)
+    request_fields = _task_request_fields_from_arguments(tool_name, arguments)
     if not request_fields:
         return result, state_updates
     if not isinstance(result, dict):
@@ -664,6 +870,12 @@ def _apply_task_write_echo(
     merged_entry = {**base_entry, **request_fields}
     if tool_name == "create_task":
         merged_entry.setdefault("status", "open")
+
+    task_record = task.get("record")
+    if isinstance(task_record, dict) and isinstance(task_record.get("name"), str) and task_record["name"]:
+        merged_entry["record_name"] = task_record["name"]
+    elif "record_uuid" in request_fields:
+        merged_entry.pop("record_name", None)
 
     _overlay_task_fields(task, merged_entry)
     if isinstance(tasks_state, dict) and isinstance(task_id, str):
@@ -789,6 +1001,18 @@ def _apply_interaction(
     result = copy.deepcopy(expected.result)
     state_updates = copy.deepcopy(expected.state_updates)
     result, state_updates = _apply_task_write_echo(
+        tool_name=tool_name,
+        arguments=arguments,
+        result=result,
+        state_updates=state_updates,
+    )
+    result, state_updates = _apply_meeting_write_echo(
+        tool_name=tool_name,
+        arguments=arguments,
+        result=result,
+        state_updates=state_updates,
+    )
+    result, state_updates = _apply_record_write_echo(
         tool_name=tool_name,
         arguments=arguments,
         result=result,

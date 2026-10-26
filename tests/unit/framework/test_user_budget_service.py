@@ -15,18 +15,20 @@ async def test_list_user_monthly_budgets_empty_filter_does_not_run_unfiltered_qu
 
 
 def test_user_budget_cache_evicts_least_recently_used_entry() -> None:
-    user_budget_service._cache.clear()
+    cache = user_budget_service._cache
+    cache.clear()
     try:
         for index in range(user_budget_service._CACHE_MAX_ENTRIES):
-            user_budget_service._cache_put(("tenant-a", f"user-{index}"), None)
+            cache.set(("tenant-a", f"user-{index}"), None)
 
-        hit, _ = user_budget_service._cache_get(("tenant-a", "user-0"))
-        assert hit is True
+        # ``None`` is the inherit-the-default answer, so this has to read as a
+        # hit rather than a miss — and it promotes user-0 out of eviction range.
+        assert cache.get(("tenant-a", "user-0")) is None
 
-        user_budget_service._cache_put(("tenant-a", "user-new"), 10.0)
+        cache.set(("tenant-a", "user-new"), 10.0)
 
-        assert ("tenant-a", "user-0") in user_budget_service._cache
-        assert ("tenant-a", "user-1") not in user_budget_service._cache
-        assert len(user_budget_service._cache) == user_budget_service._CACHE_MAX_ENTRIES
+        assert ("tenant-a", "user-0") in cache
+        assert ("tenant-a", "user-1") not in cache
+        assert len(cache) == user_budget_service._CACHE_MAX_ENTRIES
     finally:
-        user_budget_service._cache.clear()
+        cache.clear()

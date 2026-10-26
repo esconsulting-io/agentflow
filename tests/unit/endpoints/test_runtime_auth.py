@@ -1,24 +1,47 @@
 from __future__ import annotations
 
 from typing import Any
+import uuid
 
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
+import jwt
 import pytest
 
 from app.endpoints import runtime_auth
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from app.endpoints.shared import BaseAgentRequest
+from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.budget.providers import tenant_budget_context
+from framework.database.connection import get_current_tenant
+from framework.execution.runtime_sessions import (
+    RuntimeSessionReplayError,
+    RuntimeSessionSnapshot,
+    runtime_context_digest,
+)
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
+from framework.extensions import register_budget_primary_context_provider
+from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.identity.principal import PrincipalRef
-from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef, TenantMapping
+from framework.plugins.contracts import (
+    AuthPrincipal,
+    PluginProviderUnavailableError,
+    ScopeOption,
+    ScopePath,
+    ScopeRef,
+    TenantMapping,
+)
+from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import plugin_registry
+from framework.services import runtime_session_service as runtime_sessions
+from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition, policy_digest
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceBinding,
     EffectiveResourceBindingSource,
+    EffectiveResourceDecision,
     EffectiveScopedConfig,
 )
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
@@ -26,50 +49,160 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+async def _empty_ids() -> list[str]:
+    return []
+
+
+@pytest.mark.asyncio
+async def test_signed_customer_session_cannot_discover_or_execute_resource_author(configured_runtime, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from agents.main_agent import MainAgent
+    from agents.resource_author_agent import ResourceAuthorAgent
+    from app.endpoints import execution, meta, shared
+
+    main = MainAgent()
+    author = ResourceAuthorAgent()
+    main_id = main.config.id
+    author_id = author.config.id
+    assert main_id is not None and author_id is not None
+    execute = Mock(side_effect=AssertionError("Denied authoring must never execute"))
+    monkeypatch.setattr(author, "run", execute)
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
+    monkeypatch.setattr(
+        meta,
+        "list_agent_catalog",
+        AsyncMock(
+            return_value=[
+                (main, {"id": main_id, "name": main.name}),
+                (author, {"id": author_id, "name": author.name}),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        shared,
+        "get_agent_registry",
+        lambda: SimpleNamespace(
+            get_agent_by_id=AsyncMock(return_value=author),
+        ),
+    )
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
+    app.include_router(meta.router, prefix="/api/v1")
+    app.include_router(execution.router, prefix="/api/v1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        headers = {"Authorization": f"Bearer {exchanged.json()['accessToken']}"}
+        catalog = await client.get("/api/v1/agents", headers=headers)
+        assert catalog.status_code == 200
+        assert catalog.json() == [{"id": main_id, "name": main.name}]
+        denied = await client.post(
+            f"/api/v1/agent/{author_id}/chat",
+            headers=headers,
+            json={
+                "message": "Create a tool",
+                "message_id": "customer-authoring-denied",
+                "stream": False,
+            },
+        )
+        assert denied.status_code == 403, denied.text
+        assert denied.json() == {"detail": "Tenant admin permission required for this agent."}
+    execute.assert_not_called()
+
+
 class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.scopes = ("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat")
+        self.assert_scope = True
+        self.tenant_name: str | None = None
 
     async def authenticate(self, *, token: str | None, headers=None, metadata=None) -> AuthPrincipal | None:
         self.calls.append({"token": token, "headers": dict(headers or {}), "metadata": dict(metadata or {})})
         if token != "external-runtime-token":
             return None
+        product = ScopeOption(
+            ref=ScopeRef(provider="fake", scope_type="product", scope_id="demo-product"),
+            display_name="Demo Product",
+        )
+        account = ScopeOption(
+            ref=ScopeRef(provider="fake", scope_type="account", scope_id="demo-account"),
+            display_name="Demo Account",
+            parent_ref=product.ref,
+        )
         return AuthPrincipal(
             provider="fake",
             issuer="https://issuer.example",
             subject="runtime|user-1",
             principal_type="user",
+            tenant_name=self.tenant_name,
             user_id="plugin-mapped-user-99",
             email="runtime@example.com",
             display_name="Runtime User",
+            claims={
+                "given_name": "Ada",
+                "family_name": "Lovelace",
+            },
             scopes=self.scopes,
+            asserted_scope=ScopePath(segments=(product, account)) if self.assert_scope else None,
+            # The provider owns its vocabulary and declares its own public surface.
+            # source_token and untrusted_internal_value are deliberately undeclared.
+            public_metadata_keys=("product_id", "account_id", "account_name"),
+            runtime_metadata_keys=("product_id", "account_id"),
             metadata={
                 "product_id": "demo-product",
                 "account_id": "demo-account",
                 "account_name": "Demo Account",
+                "source_token": "external-runtime-token",
+                "untrusted_internal_value": "must-not-reach-browser",
             },
         )
 
 
 class _FakeTenantMappingProvider:
+    def __init__(
+        self,
+        tenant_name: str = "runtime_tenant",
+        *,
+        unavailable: bool = False,
+        generic_failure: bool = False,
+        missing: bool = False,
+    ) -> None:
+        self.tenant_name = tenant_name
+        self.unavailable = unavailable
+        self.generic_failure = generic_failure
+        self.missing = missing
+
     async def resolve_tenant_mapping(
         self,
         *,
         principal: AuthPrincipal,
         scope: ScopeRef | None = None,
     ) -> TenantMapping | None:
+        if self.unavailable:
+            raise PluginProviderUnavailableError("tenant directory unavailable")
+        if self.generic_failure:
+            raise TimeoutError("tenant directory timed out")
+        if self.missing:
+            return None
         return TenantMapping(
             provider="fake",
             scope=ScopeRef(provider="fake", scope_type="product", scope_id="demo-product"),
-            tenant_name="runtime_tenant",
+            tenant_name=self.tenant_name,
             metadata={"mapping_id": "mapping-1"},
         )
 
 
 class _FakeScopeResolver:
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, reject_validation: bool = False) -> None:
         self.fail = fail
+        self.reject_validation = reject_validation
+        self.unavailable = False
+        self.resolved_account_id = "demo-account"
+        self.validation_calls: list[tuple[ScopeRef, ...]] = []
 
     async def resolve_scope_path(
         self,
@@ -84,11 +217,26 @@ class _FakeScopeResolver:
             display_name="Demo Product",
         )
         account = ScopeOption(
-            ref=ScopeRef(provider="fake", scope_type="account", scope_id="demo-account"),
+            ref=ScopeRef(provider="fake", scope_type="account", scope_id=self.resolved_account_id),
             display_name="Demo Account",
             parent_ref=product.ref,
         )
         return ScopePath(segments=(product, account))
+
+    async def resolve_validated_scope_path(
+        self,
+        *,
+        principal: AuthPrincipal,
+        path: tuple[ScopeRef, ...],
+    ) -> ScopePath:
+        self.validation_calls.append(path)
+        if self.unavailable:
+            raise PluginProviderUnavailableError("scope directory unavailable")
+        if self.reject_validation:
+            raise ValueError("scope ancestry changed")
+        resolved = await self.resolve_scope_path(principal=principal, scope=path[-1])
+        assert resolved is not None
+        return resolved
 
 
 def _resource_binding(
@@ -140,8 +288,10 @@ class _FakeEffectiveConfigService:
         resource_bindings: tuple[ScopedResourceBinding, ...] = (),
         effective_resource_bindings: tuple[EffectiveResourceBinding, ...] = (),
         resource_binding_sources: tuple[EffectiveResourceBindingSource, ...] = (),
+        resource_decisions: tuple[EffectiveResourceDecision, ...] = (),
     ) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.tenant_contexts: list[str | None] = []
         self.config = config or {
             "features": {"runtimeScoped": True},
             "theme": {"density": "compact"},
@@ -149,6 +299,7 @@ class _FakeEffectiveConfigService:
         self.resource_bindings = resource_bindings
         self.effective_resource_bindings = effective_resource_bindings
         self.resource_binding_sources = resource_binding_sources
+        self.resource_decisions = resource_decisions
 
     async def get_effective_config(
         self,
@@ -157,6 +308,7 @@ class _FakeEffectiveConfigService:
         path: tuple[ScopeRef, ...],
         tenant_baseline: dict[str, Any] | None = None,
     ) -> EffectiveScopedConfig:
+        self.tenant_contexts.append(get_current_tenant())
         self.calls.append({"provider": provider, "path": path, "tenant_baseline": tenant_baseline})
         return EffectiveScopedConfig(
             provider=provider,
@@ -175,7 +327,53 @@ class _FakeEffectiveConfigService:
             resource_bindings=self.resource_bindings,
             effective_resource_bindings=self.effective_resource_bindings,
             resource_binding_sources=self.resource_binding_sources,
+            resource_decisions=self.resource_decisions,
         )
+
+
+class _FakeSnapshotService:
+    def __init__(self) -> None:
+        self.snapshots: dict[uuid.UUID, RuntimeSessionSnapshot] = {}
+        self.generations: dict[uuid.UUID, int] = {}
+        self.revoked: set[uuid.UUID] = set()
+
+    async def persist(self, **kwargs: Any) -> RuntimeSessionSnapshot:
+        family = kwargs["session_family"]
+        generation = self.generations.get(family, 0) + 1
+        self.generations[family] = generation
+        document = kwargs["snapshot_document"]
+        scoped_context = kwargs["scoped_context"]
+        snapshot = RuntimeSessionSnapshot(
+            snapshot_id=uuid.uuid4(),
+            session_family=family,
+            generation=generation,
+            context_digest=runtime_context_digest(document),
+            context_document=document,
+            canonical_partition_key=canonical_scope_partition(
+                kwargs["tenant_name"], scoped_context.get("scopePath") or []
+            ),
+            policy_revision=uuid.uuid4(),
+            policy_digest=policy_digest(scoped_context),
+        )
+        self.snapshots[snapshot.snapshot_id] = snapshot
+        return snapshot
+
+    async def load(self, **kwargs: Any) -> RuntimeSessionSnapshot:
+        snapshot = self.snapshots[kwargs["snapshot_id"]]
+        # Rotation fence: the family generation must still be current.
+        rotated = (
+            snapshot.session_family != kwargs["session_family"]
+            or snapshot.generation != kwargs["generation"]
+            or snapshot.context_digest != kwargs["context_digest"]
+            or self.generations[snapshot.session_family] != snapshot.generation
+        )
+        # Policy fence: revocation, stamped when scoped policy changes.
+        if rotated or snapshot.snapshot_id in self.revoked:
+            raise RuntimeSessionReplayError("generation or policy changed")
+        return snapshot
+
+    def revoke(self, snapshot_id: uuid.UUID) -> None:
+        self.revoked.add(snapshot_id)
 
 
 @pytest.fixture
@@ -193,6 +391,7 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(config_settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", "fake")
     monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "fake")
     monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fake")
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(
         config_settings.settings,
         "AGENTFLOW_RUNTIME_SESSION_SECRET",
@@ -204,14 +403,25 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "")
     plugin_registry.register_runtime_auth_provider("fake", auth_provider, replace=True)
     plugin_registry.register_tenant_mapping_provider("fake", _FakeTenantMappingProvider(), replace=True)
-    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(), replace=True)
+    scope_resolver = _FakeScopeResolver()
+    plugin_registry.register_scope_resolver("fake", scope_resolver, replace=True)
+    snapshot_service = _FakeSnapshotService()
+    auth_provider.snapshot_service = snapshot_service
+    auth_provider.scope_resolver = scope_resolver
+    monkeypatch.setattr(runtime_sessions, "_persist_runtime_snapshot", snapshot_service.persist)
+    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", snapshot_service.load)
     return auth_provider
 
 
-def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
+def _test_app(
+    effective_service: _FakeEffectiveConfigService,
+    snapshot_service: _FakeSnapshotService | None = None,
+) -> FastAPI:
     app = FastAPI()
     app.include_router(runtime_auth.router, prefix="/api/v1")
     app.dependency_overrides[runtime_auth.get_scoped_config_effective_service] = lambda: effective_service
+    app.dependency_overrides[runtime_auth.get_runtime_knowledge_base_catalog_loader] = lambda: lambda: _empty_ids()
+    _ = snapshot_service  # persistence is patched at the module seam, not injected
 
     @app.get("/api/v1/probe")
     async def probe(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
@@ -220,6 +430,7 @@ def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
             "userId": current_user.user_id,
             "runtimeProvider": current_user.runtime_provider,
             "accountId": current_user.account_id,
+            "name": current_user.name,
             "context": runtime_auth.runtime_scoped_context_from_principal(current_user),
         }
 
@@ -239,38 +450,137 @@ def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
 
 
 @pytest.mark.asyncio
-async def test_runtime_exchange_issues_scoped_session_for_existing_principal(configured_runtime):
-    effective_service = _FakeEffectiveConfigService()
-    app = _test_app(effective_service)
+@pytest.mark.parametrize("partition_enabled", [True, False])
+async def test_runtime_exchange_issues_scoped_session_for_existing_principal(
+    configured_runtime, monkeypatch, partition_enabled
+):
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
+    budget_tenant_contexts: list[str | None] = []
+    budget_contribution_snapshot = snapshot_budget_contributions()
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post(
-            "/api/v1/auth/runtime/exchange",
-            json={"token": "external-runtime-token", "metadata": {"launch": "worker"}},
+    async def mapped_tenant_budget_provider(*, tenant_name: str, **_kwargs):
+        budget_tenant_contexts.append(get_current_tenant())
+        return tenant_budget_context(tenant_name)
+
+    register_budget_primary_context_provider(mapped_tenant_budget_provider)
+    effective_service = _FakeEffectiveConfigService(
+        resource_decisions=(
+            EffectiveResourceDecision(
+                version="v1",
+                resource_type="tool",
+                resource_id="slack-reaction",
+                strategy="enablement",
+                binding_action="remove",
+                enabled=False,
+                binding_document={},
+                source_type="inherited",
+                provider="fake",
+                scope_type="account",
+                scope_id="demo-account",
+                binding_id="binding-1",
+            ),
         )
-        assert response.status_code == 200, response.text
-        body = response.json()
-        probe = await client.get(
-            "/api/v1/probe",
-            headers={"Authorization": f"Bearer {body['accessToken']}"},
-        )
+    )
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/auth/runtime/exchange",
+                json={"token": "external-runtime-token", "metadata": {"launch": "worker"}},
+            )
+            assert response.status_code == 200, response.text
+            body = response.json()
+            probe = await client.get(
+                "/api/v1/probe",
+                headers={"Authorization": f"Bearer {body['accessToken']}"},
+            )
+    finally:
+        restore_budget_contributions(budget_contribution_snapshot)
 
     assert body["tenant"] == "runtime_tenant"
     assert body["accountId"] == "demo-account"
     assert body["capabilities"] == {
-        "canManageTenant": True,
-        "canManageBranding": True,
-        "canManageAgentIdentity": True,
+        "canManageTenant": False,
+        "canManageBranding": False,
+        "canManageAgentIdentity": False,
         "canChat": True,
         "canUseConversations": True,
     }
+    assert body["scope"] == "agentflow:conversations agentflow:agent:chat"
     assert body["scopedContext"]["scopePath"][-1]["scopeId"] == "demo-account"
     assert body["scopedContext"]["effectiveConfig"] == {
         "features": {"runtimeScoped": True},
         "theme": {"density": "compact"},
     }
-    assert body["scopedContext"]["effectiveConfigDetail"]["effectiveResourceBindings"] is None
-    assert body["scopedContext"]["effectiveConfigDetail"]["governedResourceTypes"] is None
+    assert body["scopedContext"]["effectiveConfigDetail"]["effectiveResourceBindings"] == []
+    assert body["scopedContext"]["effectiveConfigDetail"]["governedResourceTypes"] == ["knowledge_base"]
+    assert body["scopedContext"]["effectiveConfigDetail"]["resourceDecisions"][0]["enabled"] is False
+    assert body["scopedContext"]["effectiveConfigDetail"]["toolDecisions"][0]["resource_id"] == "slack-reaction"
+    assert "metadata" not in body["scopedContext"]
+    assert "principal" not in body["scopedContext"]
+    assert "external-runtime-token" not in response.text
+    claims = jwt.decode(
+        body["accessToken"],
+        "test-runtime-session-secret-32-bytes",
+        algorithms=["HS256"],
+        audience="agentflow-api-test",
+        issuer="agentflow-runtime-test",
+    )
+    assert "external-runtime-token" not in str(claims)
+    assert "source_token" not in str(claims)
+    assert "runtime" not in claims
+    persisted_snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+    persisted_runtime = persisted_snapshot.context_document["runtime"]
+    assert persisted_snapshot.canonical_partition_key == canonical_scope_partition(
+        "runtime_tenant", persisted_runtime["scopePath"]
+    )
+    assert persisted_runtime["scopePartitionEnforced"] is partition_enabled
+    assert persisted_snapshot.policy_digest == policy_digest(persisted_runtime)
+    # MCP's metadata allowlist still governs what the session records.
+    assert "source_token" not in persisted_runtime["metadata"]
+    assert "source_token" not in persisted_runtime["principal"]["metadata"]
+    assert "untrusted_internal_value" not in persisted_runtime["metadata"]
+    assert "account_name" not in persisted_runtime["principal"]["metadata"]
+    claims = jwt.decode(body["accessToken"], options={"verify_signature": False})
+    assert "runtime" not in claims
+    assert "budgetContext" not in body["scopedContext"]
+    prohibited_claims = {
+        "account_id",
+        "budgetContext",
+        "email",
+        "name",
+        "policy_snapshot_digest",
+        "policy_snapshot_id",
+        "policy_snapshot_revision",
+        "provider",
+        "runtime",
+        "scope_partition",
+        "scope_path",
+    }
+    assert prohibited_claims.isdisjoint(claims)
+    assert claims["jti"]
+    assert claims["snapshot_id"]
+    assert claims["session_family"] == body["sessionFamily"]
+    assert claims["generation"] == 1
+    assert len(claims["context_digest"]) == 64
+    persisted_snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+    persisted_context = persisted_snapshot.context_document["runtime"]
+    assert persisted_context["budgetContext"]["funderSubject"] == {
+        "provider": "default",
+        "subjectType": "tenant",
+        "subjectId": "runtime_tenant",
+        "displayName": "runtime_tenant",
+    }
+    assert "primarySubject" not in persisted_context["budgetContext"]
+    assert persisted_context["budgetContext"]["actorSubject"] == {
+        "provider": "fake",
+        "subjectType": "user",
+        "subjectId": "plugin-mapped-user-99",
+        "displayName": "Runtime User",
+    }
+    assert "budgetContext" not in body["scopedContext"]
+    assert "principal" not in body["scopedContext"]
     assert effective_service.calls == [
         {
             "provider": "fake",
@@ -281,6 +591,8 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
             "tenant_baseline": None,
         }
     ]
+    assert effective_service.tenant_contexts == ["runtime_tenant"]
+    assert budget_tenant_contexts == ["runtime_tenant"]
     assert configured_runtime.calls[0]["metadata"] == {"launch": "worker"}
 
     assert probe.status_code == 200, probe.text
@@ -297,7 +609,444 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     )
     assert probe_body["runtimeProvider"] == "fake"
     assert probe_body["accountId"] == "demo-account"
+    assert probe_body["name"] == "Runtime User"
     assert probe_body["context"]["effectiveConfig"]["features"]["runtimeScoped"] is True
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_rotation_invalidates_old_token_in_same_session_family(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        first = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        family = first.json()["sessionFamily"]
+        second = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token", "sessionFamily": family},
+        )
+        stale = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {first.json()['accessToken']}"},
+        )
+        current = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {second.json()['accessToken']}"},
+        )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert stale.status_code == 401
+    assert stale.json()["detail"] == "Runtime session is stale or invalid."
+    assert current.status_code == 200
+    claims = jwt.decode(second.json()["accessToken"], options={"verify_signature": False})
+    assert claims["generation"] == 2
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_requires_live_session(configured_runtime, monkeypatch):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/auth/runtime/refresh")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
+    assert configured_runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rotates_live_session_without_reusing_external_assertion(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        stale = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        stale_refresh = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        current = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {refreshed.json()['accessToken']}"},
+        )
+
+    assert exchanged.status_code == 200
+    assert refreshed.json()["sessionFamily"] == exchanged.json()["sessionFamily"]
+    assert len(configured_runtime.calls) == 1
+    assert configured_runtime.calls[0]["token"] == "external-runtime-token"
+    assert stale.status_code == 401
+    assert stale.json() == {"detail": "Runtime session is stale or invalid."}
+    assert stale_refresh.status_code == 401
+    assert stale_refresh.json() == {"detail": "Runtime session is stale or invalid."}
+    assert current.status_code == 200
+    claims = jwt.decode(refreshed.json()["accessToken"], options={"verify_signature": False})
+    assert claims["generation"] == 2
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_rejects_a_changed_hierarchy(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        configured_runtime.scope_resolver.resolved_account_id = "moved-account"
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 401
+    assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_rejects_a_changed_scope_provider(configured_runtime, monkeypatch):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        plugin_registry.register_scope_resolver("replacement", _FakeScopeResolver(), replace=True)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "replacement")
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 401
+    assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_fails_closed_during_scope_provider_outage(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        configured_runtime.scope_resolver.unavailable = True
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 503
+    assert denied.json() == {"detail": "Runtime session scope verification is temporarily unavailable."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partition_enabled", [False, True])
+async def test_runtime_request_admission_allows_an_explicit_tenant_level_session(
+    configured_runtime, monkeypatch, partition_enabled
+):
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
+    configured_runtime.assert_scope = False
+    configured_runtime.tenant_name = "runtime_tenant"
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        admitted = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert exchanged.json()["scopedContext"]["scopePath"] == []
+    assert admitted.status_code == 200, admitted.text
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_rejects_a_malformed_scope_path(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        claims = jwt.decode(exchanged.json()["accessToken"], options={"verify_signature": False})
+        snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+        snapshot.context_document["runtime"]["scopePath"] = {"scopeId": "demo-account"}
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 401
+    assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rebuilds_effective_resources_without_reusing_external_assertion(configured_runtime):
+    old_binding = _resource_binding(
+        binding_id="binding-old",
+        scope_type="account",
+        scope_id="demo-account",
+        resource_type="knowledge_base",
+        resource_id="kb-old",
+        binding_action="add",
+    )
+    effective_service = _FakeEffectiveConfigService(
+        resource_bindings=(old_binding,),
+        effective_resource_bindings=(
+            EffectiveResourceBinding(
+                resource_type="knowledge_base",
+                resource_id="kb-old",
+                binding_document={},
+                source_type="local",
+                provider="fake",
+                scope_type="account",
+                scope_id="demo-account",
+                binding_id="binding-old",
+            ),
+        ),
+        resource_binding_sources=(_resource_binding_source(old_binding),),
+    )
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+
+        new_binding = _resource_binding(
+            binding_id="binding-new",
+            scope_type="account",
+            scope_id="demo-account",
+            resource_type="knowledge_base",
+            resource_id="kb-new",
+            binding_action="add",
+        )
+        effective_service.resource_bindings = (new_binding,)
+        effective_service.effective_resource_bindings = (
+            EffectiveResourceBinding(
+                resource_type="knowledge_base",
+                resource_id="kb-new",
+                binding_document={},
+                source_type="local",
+                provider="fake",
+                scope_type="account",
+                scope_id="demo-account",
+                binding_id="binding-new",
+            ),
+        )
+        effective_service.resource_binding_sources = (_resource_binding_source(new_binding),)
+
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        probe = await client.post(
+            "/api/v1/probe/chat",
+            headers={"Authorization": f"Bearer {refreshed.json()['accessToken']}"},
+            json={"message": "Use current policy.", "message_id": "b1ffba1d-4bb3-4de9-9486-f9d86e6da145"},
+        )
+
+    assert probe.status_code == 200
+    assert probe.json()["knowledgeBases"] == ["kb-new"]
+    assert len(configured_runtime.calls) == 1
+    assert configured_runtime.scope_resolver.validation_calls
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rejects_changed_tenant_mapping(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        plugin_registry.register_tenant_mapping_provider(
+            "fake",
+            _FakeTenantMappingProvider("moved_runtime_tenant"),
+            replace=True,
+        )
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == 401
+    assert refreshed.json() == {"detail": "Runtime session tenant authority changed."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replacement_provider", "expected_status", "expected_detail"),
+    [
+        (
+            _FakeTenantMappingProvider(unavailable=True),
+            503,
+            "Runtime tenant mapping is temporarily unavailable.",
+        ),
+        (
+            _FakeTenantMappingProvider(generic_failure=True),
+            503,
+            "Runtime tenant mapping is temporarily unavailable.",
+        ),
+        (
+            _FakeTenantMappingProvider(missing=True),
+            401,
+            "Runtime session tenant authority is unavailable.",
+        ),
+    ],
+)
+async def test_scoped_refresh_requires_current_tenant_mapping_authority(
+    configured_runtime,
+    replacement_provider: _FakeTenantMappingProvider,
+    expected_status: int,
+    expected_detail: str,
+):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        plugin_registry.register_tenant_mapping_provider("fake", replacement_provider, replace=True)
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == expected_status
+    assert refreshed.json() == {"detail": expected_detail}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replacement_provider", "expected_status", "expected_detail"),
+    [
+        (
+            _FakeTenantMappingProvider(generic_failure=True),
+            503,
+            "Runtime tenant mapping is temporarily unavailable.",
+        ),
+        (
+            _FakeTenantMappingProvider(missing=True),
+            401,
+            "Runtime session tenant authority is unavailable.",
+        ),
+    ],
+)
+async def test_tenant_level_refresh_requires_current_mapping_authority(
+    configured_runtime,
+    replacement_provider: _FakeTenantMappingProvider,
+    expected_status: int,
+    expected_detail: str,
+):
+    configured_runtime.assert_scope = False
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        assert exchanged.json()["scopedContext"]["scopePath"] == []
+        plugin_registry.register_tenant_mapping_provider("fake", replacement_provider, replace=True)
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == expected_status
+    assert refreshed.json() == {"detail": expected_detail}
+
+
+@pytest.mark.asyncio
+async def test_tenant_level_refresh_supports_builtin_noop_tenant_mapper(configured_runtime, monkeypatch):
+    configured_runtime.assert_scope = False
+    configured_runtime.tenant_name = "runtime_tenant"
+    register_default_providers(plugin_registry)
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert exchanged.json()["scopedContext"]["scopePath"] == []
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["tenant"] == "runtime_tenant"
+    assert refreshed.json()["scopedContext"]["scopePath"] == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rejects_an_invalid_persisted_scope_leaf(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        claims = jwt.decode(exchanged.json()["accessToken"], options={"verify_signature": False})
+        snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+        del snapshot.context_document["runtime"]["scopePath"][-1]["scopeId"]
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == 401
+    assert refreshed.json() == {"detail": "Runtime session scope authority is stale or invalid."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider_name", "expected_status", "expected_detail"),
+    [
+        ("fake-failure", 503, "Runtime tenant mapping is temporarily unavailable."),
+        ("missing-provider", 503, "Runtime tenant mapping is temporarily unavailable."),
+        ("missing-mapping", 401, "Runtime session tenant authority is unavailable."),
+    ],
+)
+async def test_scoped_exchange_fails_closed_without_current_tenant_mapping_authority(
+    configured_runtime,
+    monkeypatch,
+    provider_name: str,
+    expected_status: int,
+    expected_detail: str,
+):
+    configured_runtime.tenant_name = "runtime_tenant"
+    if provider_name == "fake-failure":
+        plugin_registry.register_tenant_mapping_provider(
+            "fake",
+            _FakeTenantMappingProvider(generic_failure=True),
+            replace=True,
+        )
+    elif provider_name == "missing-mapping":
+        plugin_registry.register_tenant_mapping_provider(
+            "fake",
+            _FakeTenantMappingProvider(missing=True),
+            replace=True,
+        )
+    else:
+        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "missing-mapper")
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == expected_status
+    assert response.json() == {"detail": expected_detail}
 
 
 @pytest.mark.asyncio
@@ -361,7 +1110,12 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
         ),
         resource_binding_sources=tuple(_resource_binding_source(binding) for binding in raw_bindings),
     )
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
+
+    async def legacy_knowledge_bases() -> list[str]:
+        return ["kb-legacy-unbound"]
+
+    app.dependency_overrides[runtime_auth.get_runtime_knowledge_base_catalog_loader] = lambda: legacy_knowledge_bases
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchange = await client.post(
@@ -386,7 +1140,7 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
         "remove",
         "override",
     ]
-    assert detail["effectiveResourceBindings"] == [
+    expected_effective_bindings = [
         {
             "resource_type": "skill",
             "resource_id": "skill-bound",
@@ -398,11 +1152,12 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
             "binding_id": "binding-skill-account",
         }
     ]
+    assert detail["effectiveResourceBindings"] == expected_effective_bindings
     assert detail["governedResourceTypes"] == ["knowledge_base", "skill"]
     assert chat_probe.status_code == 200, chat_probe.text
     assert chat_probe.json() == {
         "knowledgeBases": [],
-        "skills": ["skill-bound"],
+        "skills": ["skill-from-config"],
         "artifacts": ["artifact-from-config"],
     }
 
@@ -422,7 +1177,7 @@ async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_emp
         resource_bindings=(remove_binding,),
         resource_binding_sources=(_resource_binding_source(remove_binding),),
     )
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -437,9 +1192,28 @@ async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_emp
 
 
 @pytest.mark.asyncio
+async def test_runtime_exchange_rejects_requested_scope_that_differs_from_authenticated_assertion(
+    configured_runtime,
+):
+    app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={
+                "token": "external-runtime-token",
+                "scope": {"scopeType": "account", "scopeId": "sibling-account"},
+            },
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Requested runtime scope does not match authenticated scope."}
+
+
+@pytest.mark.asyncio
 async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime):
     effective_service = _FakeEffectiveConfigService({"settings": {"general": {"showReasoning": "yes"}}})
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -452,12 +1226,42 @@ async def test_runtime_exchange_rejects_invalid_effective_settings(configured_ru
 
 
 @pytest.mark.asyncio
+async def test_runtime_exchange_migrates_legacy_scoped_show_reasoning_override(configured_runtime):
+    effective_service = _FakeEffectiveConfigService(
+        {
+            "features": {"runtimeScoped": True},
+            "general": {"show_reasoning": False},
+            "settings": {"general": {"followUpEnabled": False}},
+        }
+    )
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scopedContext"]["effectiveConfig"] == {
+        "features": {"runtimeScoped": True},
+        "settings": {
+            "general": {
+                "followUpEnabled": False,
+                "showReasoning": False,
+            },
+        },
+    }
+
+
+@pytest.mark.asyncio
 async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resolution_fails(
     configured_runtime,
 ):
+    configured_runtime.assert_scope = False
     plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
     effective_service = _FakeEffectiveConfigService()
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -479,9 +1283,84 @@ async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resoluti
 
 
 @pytest.mark.asyncio
-async def test_runtime_exchange_accepts_authorization_bearer_token(configured_runtime):
+async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(
+    configured_runtime,
+):
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
     effective_service = _FakeEffectiveConfigService()
     app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={
+                "token": "external-runtime-token",
+                "scope": {"provider": "fake", "scopeType": "account", "scopeId": "demo-account"},
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Runtime scoped identity could not be resolved."}
+    assert effective_service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_rejects_requested_scope_when_canonical_validation_fails(
+    configured_runtime,
+):
+    configured_runtime.assert_scope = False
+    plugin_registry.register_scope_resolver(
+        "fake",
+        _FakeScopeResolver(reject_validation=True),
+        replace=True,
+    )
+    effective_service = _FakeEffectiveConfigService()
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={
+                "token": "external-runtime-token",
+                "scope": {"provider": "fake", "scopeType": "account", "scopeId": "demo-account"},
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Runtime scope path is invalid."}
+    assert configured_runtime.snapshot_service.snapshots == {}
+    assert effective_service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_fails_closed_when_budget_provider_is_unavailable(
+    configured_runtime,
+):
+    snapshot = snapshot_budget_contributions()
+
+    async def unavailable_budget_provider(**_kwargs):
+        raise RuntimeError("budget directory unavailable")
+
+    register_budget_primary_context_provider(unavailable_budget_provider)
+    effective_service = _FakeEffectiveConfigService()
+    app = _test_app(effective_service)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/auth/runtime/exchange",
+                json={"token": "external-runtime-token"},
+            )
+    finally:
+        restore_budget_contributions(snapshot)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Runtime budget context could not be resolved."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_accepts_authorization_bearer_token(configured_runtime):
+    effective_service = _FakeEffectiveConfigService()
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -496,47 +1375,19 @@ async def test_runtime_exchange_accepts_authorization_bearer_token(configured_ru
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("scopes", "expected"),
+    "provider_scopes",
     [
-        (
-            (BRANDING_WRITE_SCOPE, AGENT_IDENTITY_WRITE_SCOPE),
-            {
-                "canManageTenant": False,
-                "canManageBranding": True,
-                "canManageAgentIdentity": True,
-                "canChat": False,
-                "canUseConversations": False,
-            },
-        ),
-        (
-            ("agentflow:*",),
-            {
-                "canManageTenant": True,
-                "canManageBranding": True,
-                "canManageAgentIdentity": True,
-                "canChat": True,
-                "canUseConversations": True,
-            },
-        ),
-        (
-            ("agentflow:conversations",),
-            {
-                "canManageTenant": False,
-                "canManageBranding": False,
-                "canManageAgentIdentity": False,
-                "canChat": False,
-                "canUseConversations": True,
-            },
-        ),
+        (BRANDING_WRITE_SCOPE, AGENT_IDENTITY_WRITE_SCOPE),
+        ("agentflow:*",),
+        ("agentflow:conversations",),
     ],
     ids=["narrow-settings", "wildcard", "ordinary"],
 )
-async def test_runtime_exchange_reports_tenant_setting_capabilities(
+async def test_runtime_exchange_does_not_promote_provider_scopes_when_config_is_empty(
     configured_runtime,
-    scopes: tuple[str, ...],
-    expected: dict[str, bool],
+    provider_scopes: tuple[str, ...],
 ):
-    configured_runtime.scopes = scopes
+    configured_runtime.scopes = provider_scopes
     app = _test_app(_FakeEffectiveConfigService())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -546,4 +1397,445 @@ async def test_runtime_exchange_reports_tenant_setting_capabilities(
         )
 
     assert response.status_code == 200, response.text
-    assert response.json()["capabilities"] == expected
+    assert response.json()["scope"] == "agentflow:conversations agentflow:agent:chat"
+    assert response.json()["capabilities"] == {
+        "canManageTenant": False,
+        "canManageBranding": False,
+        "canManageAgentIdentity": False,
+        "canChat": True,
+        "canUseConversations": True,
+    }
+
+
+class TestRuntimePrincipalMetadataIsProviderOwned:
+    """Core must not know provider scope vocabulary.
+
+    Regression coverage: core previously hardcoded an allowlist of Xplor terms
+    (hq_id, product_id, product_account_id, xas_account_id) to decide what
+    entered a browser session. Providers own their vocabulary; core forwards
+    exactly what a provider declares public and interprets none of it.
+    """
+
+    @staticmethod
+    def _principal(**overrides: object) -> AuthPrincipal:
+        defaults: dict[str, object] = {
+            "provider": "fake",
+            "issuer": "https://issuer.example",
+            "subject": "user-1",
+            "metadata": {"alpha": "a", "beta": "b", "secret": "must-not-leak"},
+            "public_metadata_keys": ("alpha", "beta"),
+        }
+        defaults.update(overrides)
+        return AuthPrincipal(**defaults)  # type: ignore[arg-type]
+
+    def test_forwards_only_the_keys_the_provider_declares(self) -> None:
+        result = runtime_sessions._runtime_principal_metadata(self._principal())
+
+        assert result == {"alpha": "a", "beta": "b"}
+
+    def test_a_provider_declaring_nothing_exposes_nothing(self) -> None:
+        result = runtime_sessions._runtime_principal_metadata(self._principal(public_metadata_keys=()))
+
+        assert result == {}
+
+    def test_declared_but_absent_keys_are_skipped(self) -> None:
+        result = runtime_sessions._runtime_principal_metadata(
+            self._principal(public_metadata_keys=("alpha", "never_set"))
+        )
+
+        assert result == {"alpha": "a"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grants", [("agentflow:conversations",), ()])
+async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_runtime, monkeypatch, grants):
+    original = configured_runtime.authenticate
+
+    async def authenticate(**kwargs):
+        principal = await original(**kwargs)
+        return principal.model_copy(update={"principal_type": "service", "scopes": grants})
+
+    monkeypatch.setattr(configured_runtime, "authenticate", authenticate)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
+    app = _test_app(_FakeEffectiveConfigService())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        if not grants:
+            assert exchanged.status_code == 403
+            assert exchanged.json() == {
+                "detail": "Machine sessions require explicit nonempty capability grants without whitespace."
+            }
+            assert len(configured_runtime.snapshot_service.snapshots) == 0
+            return
+        assert exchanged.status_code == 200, exchanged.text
+        payload = exchanged.json()
+        assert payload["scope"] == "agentflow:conversations"
+        assert payload["capabilities"] == {
+            "canManageTenant": False,
+            "canManageBranding": False,
+            "canManageAgentIdentity": False,
+            "canChat": False,
+            "canUseConversations": True,
+        }
+        claims = jwt.decode(payload["accessToken"], options={"verify_signature": False})
+        assert claims["exp"] - claims["iat"] == 300
+        headers = {"Authorization": f"Bearer {payload['accessToken']}"}
+        probe = await client.get("/api/v1/probe", headers=headers)
+        assert probe.status_code == 200
+        refreshed = await client.post("/api/v1/auth/runtime/refresh", headers=headers)
+        assert refreshed.status_code == 403
+        assert refreshed.json() == {"detail": "Machine runtime sessions require external re-exchange."}
+        assert len(configured_runtime.snapshot_service.snapshots) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal_type", ["machine", "service"])
+async def test_machine_exchange_requires_active_partitioning(configured_runtime, monkeypatch, principal_type):
+    from unittest.mock import Mock
+
+    original = configured_runtime.authenticate
+
+    async def authenticate(**kwargs):
+        principal = await original(**kwargs)
+        return principal.model_copy(update={"principal_type": principal_type, "scopes": ("agentflow:agent:chat",)})
+
+    monkeypatch.setattr(configured_runtime, "authenticate", authenticate)
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    encode = Mock(side_effect=AssertionError("must not sign"))
+    monkeypatch.setattr(runtime_sessions.jwt, "encode", encode)
+    async with AsyncClient(
+        transport=ASGITransport(app=_test_app(_FakeEffectiveConfigService())), base_url="http://test"
+    ) as client:
+        response = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Machine sessions require active scope partition enforcement."}
+    assert configured_runtime.snapshot_service.snapshots == {}
+    encode.assert_not_called()
+
+
+def test_session_serialization_and_browser_adapter_exclude_server_authority():
+    import json
+
+    from framework.extensions import RuntimeSessionResult
+
+    public = {"tenant": "runtime_tenant", "scopePath": [], "effectiveConfig": {}, "warnings": []}
+    private = {key: {"secret": "server-only"} for key in ("principal", "budgetContext", "tenantMapping", "metadata")}
+    result = RuntimeSessionResult(
+        accessToken="issued-token",
+        expiresAt=123,
+        scope="agentflow:conversations",
+        tenant="runtime_tenant",
+        accountId=None,
+        server_scoped_context={**public, **private},
+        sessionFamily=uuid.uuid4(),
+    )
+    assert result.server_scoped_context == {**public, **private}
+    serialized = result.model_dump(mode="json")
+    assert serialized["scopedContext"] == public
+    assert "server_scoped_context" not in serialized
+    assert json.loads(result.model_dump_json()) == serialized
+    response = runtime_auth._exchange_response(result).model_dump(mode="json")
+    assert response == {
+        **serialized,
+        "authenticated": True,
+        "tokenType": "Bearer",
+        "capabilities": {
+            "canManageTenant": False,
+            "canManageBranding": False,
+            "canManageAgentIdentity": False,
+            "canChat": False,
+            "canUseConversations": True,
+        },
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grants", [("agentflow:agent:chat",), ("agentflow:conversations",)])
+async def test_machine_chat_approval_authority_matches_legacy(configured_runtime, monkeypatch, grants):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.endpoints.execution import _bind_tool_approval_policies
+    from app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
+    from framework.context.tool_context import apply_tool_approval_policy, set_tool_approval_policies
+    from framework.models.approval_models import ApprovalConfig
+
+    original = configured_runtime.authenticate
+
+    async def authenticate(**kwargs):
+        principal = await original(**kwargs)
+        return principal.model_copy(update={"principal_type": "machine", "scopes": grants})
+
+    monkeypatch.setattr(configured_runtime, "authenticate", authenticate)
+    async with AsyncClient(
+        transport=ASGITransport(app=_test_app(_FakeEffectiveConfigService())), base_url="http://test"
+    ) as client:
+        response = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+    assert response.status_code == 200
+    token = response.json()["accessToken"]
+    runtime = await auth0_middleware._build_runtime_session_principal(
+        await auth0_middleware._verify_runtime_session_token(token),
+        raw_token=token,
+    )
+    legacy = await auth0_middleware._get_machine_principal(
+        Request({"type": "http", "headers": []}),
+        "verified-token",
+        claims={
+            "sub": "client@clients",
+            "iss": "https://issuer.example",
+            "tenant": "runtime_tenant",
+            "scope": " ".join(grants),
+        },
+    )
+    try:
+        for principal in (legacy, runtime):
+            set_tool_approval_policies(None)
+            if grants == ("agentflow:conversations",):
+                with pytest.raises(HTTPException) as caught:
+                    require_user_or_scoped_machine_principal_any(
+                        principal, required_scopes=("agentflow:agent:chat",), detail="chat denied"
+                    )
+                assert caught.value.status_code == 403
+                assert caught.value.detail == "chat denied"
+                continue
+            require_user_or_scoped_machine_principal_any(
+                principal, required_scopes=("agentflow:agent:chat",), detail="chat denied"
+            )
+            # String policy does not consult the catalog; this is the existing consumer contract.
+            assert (
+                _bind_tool_approval_policies(
+                    None,
+                    BaseAgentRequest(message="Run tool", message_id=str(uuid.uuid4()), tool_approval_policies="never"),
+                    principal,
+                    set(),
+                )
+                == "never"
+            )
+            assert apply_tool_approval_policy("enabled_tool", ApprovalConfig(enabled=True)) is None
+    finally:
+        set_tool_approval_policies(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal_type", ["user", "machine"])
+@pytest.mark.parametrize("account_override", [False, True])
+@pytest.mark.parametrize("selected_account", ["account", "sibling"])
+async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
+    configured_runtime, monkeypatch, principal_type, account_override, selected_account
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.endpoints import direct_runs, execution, meta
+    from framework.models.enums import ExecutionType
+    from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
+
+    agent_id = "715e1fe7-8543-42b1-b620-3f6001bcbb37"
+    product = ScopeRef(provider="fake", scope_type="product", scope_id="product")
+    hq = ScopeRef(provider="fake", scope_type="hq", scope_id="hq")
+    account = ScopeRef(provider="fake", scope_type="account", scope_id=selected_account)
+    path = ScopePath(
+        segments=(
+            ScopeOption(ref=product, display_name="Product"),
+            ScopeOption(ref=hq, display_name="HQ", parent_ref=product),
+            ScopeOption(ref=account, display_name="Account", parent_ref=hq),
+        )
+    )
+    bindings = [
+        _resource_binding(
+            binding_id="hq-disable",
+            scope_type="hq",
+            scope_id="hq",
+            resource_type="sub_agent",
+            resource_id=agent_id,
+            binding_action="remove",
+        )
+    ]
+    if account_override:
+        bindings.append(
+            _resource_binding(
+                binding_id="account-enable",
+                scope_type="account",
+                scope_id="account",
+                resource_type="sub_agent",
+                resource_id=agent_id,
+                binding_action="add",
+            )
+        )
+    service = ScopedConfigEffectiveService()
+    monkeypatch.setattr(service, "_list_overrides_for_path", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        service,
+        "_list_bindings_for_path",
+        AsyncMock(
+            side_effect=lambda **kwargs: [
+                binding
+                for binding in bindings
+                if any(
+                    ref.scope_type == binding.scope_type and ref.scope_id == binding.scope_id for ref in kwargs["path"]
+                )
+            ]
+        ),
+    )
+    monkeypatch.setattr(configured_runtime.scope_resolver, "resolve_validated_scope_path", AsyncMock(return_value=path))
+    principal = AuthPrincipal(
+        provider="fake",
+        issuer="https://issuer.example",
+        subject=f"{principal_type}-parity",
+        principal_type=principal_type,
+        tenant_name="runtime_tenant",
+        scopes=("agentflow:agent:chat",),
+        asserted_scope=path,
+    )
+    effective, budget = await runtime_sessions.prepare_runtime_context(
+        principal=principal,
+        tenant_name="runtime_tenant",
+        scope_path=path,
+        effective_service=service,
+        knowledge_base_catalog_loader=_empty_ids,
+    )
+    context = runtime_sessions.build_runtime_scoped_context(
+        principal=principal,
+        tenant_name="runtime_tenant",
+        mapping=None,
+        scope_path=path,
+        effective_config=effective,
+        budget_context=budget,
+        warnings=[],
+    )
+    session = await runtime_sessions.issue_runtime_session(
+        principal=principal,
+        tenant_name="runtime_tenant",
+        scoped_context=context,
+        budget_context=budget,
+    )
+    agent = SimpleNamespace(
+        id=agent_id,
+        _db_agent_id=agent_id,
+        name="GymStudioReport",
+        label="Gym Studio Report",
+        role=ExecutionType.SUB_AGENT,
+        to_dict=lambda: {"name": "GymStudioReport", "role": "sub_agent"},
+    )
+    registry = object()
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(
+        meta, "list_agent_catalog", AsyncMock(return_value=[(agent, {"id": agent_id, **agent.to_dict()})])
+    )
+    parent_id = "b5f1b616-12ec-4f92-9b06-03e83a0f3a41"
+    parent = SimpleNamespace(_db_agent_id=parent_id, name="ParentAgent", role=ExecutionType.AGENT)
+    load_agent = AsyncMock(side_effect=lambda target_id: parent if target_id == parent_id else agent)
+    monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    app = _test_app(_FakeEffectiveConfigService())
+    app.include_router(meta.router, prefix="/api/v1")
+    app.include_router(execution.router, prefix="/api/v1")
+    monkeypatch.setattr(direct_runs, "get_agent_by_id", load_agent)
+    monkeypatch.setattr(direct_runs, "require_sub_agent", AsyncMock(return_value=agent))
+    lifecycle = execution._ExecutionLifecycle(tenant_name="runtime_tenant")
+    acquire = AsyncMock(return_value=lifecycle)
+    monkeypatch.setattr(execution, "_acquire_request_lock_and_slot", acquire)
+    resolve_conversation = AsyncMock()
+    monkeypatch.setattr(execution, "_resolve_chat_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_runs, "_resolve_or_create_conversation", resolve_conversation)
+    execute = AsyncMock(side_effect=AssertionError("denied agent must not execute"))
+    agent.run = execute
+
+    @app.post("/api/v1/admission/{target_id}")
+    async def admission(target_id: str, current_user=Depends(get_current_principal)):
+        # Exercise the exact shared chat/direct-subagent admission, stopping before paid execution.
+        await execution._init_authenticated_request(
+            current_user=current_user,
+            credentials=None,
+            agent_id=target_id,
+        )
+        return {"admitted": True}
+
+    @app.post("/api/v1/delegated")
+    async def delegated(current_user=Depends(get_current_principal)):
+        from unittest.mock import Mock
+
+        from fastapi import HTTPException
+
+        from framework.agents.tool_executor import ToolExecutor
+        from framework.tools.tool import Tool
+        from framework.tools.tool_manager import ToolManager
+
+        target = Mock(spec=Tool)
+        target.id = agent_id
+        target.name = agent.name
+        target.role = ExecutionType.SUB_AGENT
+        manager = ToolManager("MainAgent")
+        manager.register_tool(target)
+        executor = ToolExecutor(tool_manager=manager, memory_manager=SimpleNamespace(), agent_name="MainAgent")
+        try:
+            executor._resolve_tool_call_for_execution(tool_name=target.name, raw_args="{}")
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        target.run.assert_not_called()
+        return {"admitted": True}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"Authorization": f"Bearer {session.accessToken}"}
+        catalog = await client.get("/api/v1/agents", headers=headers)
+        admitted = await client.post(f"/api/v1/admission/{agent_id}", headers=headers)
+        allowed = account_override and selected_account == "account"
+        delegated_result = await client.post("/api/v1/delegated", headers=headers)
+        assert delegated_result.status_code == (200 if allowed else 403), delegated_result.text
+        if not allowed:
+            for route in (
+                f"agent/{agent_id}/chat",
+                f"agent/{agent_id}/prewarm",
+                f"agent/{agent_id}/tools/tool/run",
+                f"agent/{agent_id}/subagents/{agent_id}/run",
+            ):
+                denied = await client.post(
+                    f"/api/v1/{route}",
+                    json={"message": "test", "stream": False, "message_id": str(uuid.uuid4())}
+                    if "/tools/" not in route
+                    else {"arguments": {}},
+                    headers=headers,
+                )
+                assert denied.status_code == 404, (route, denied.text)
+                assert denied.json() == {"detail": f"Agent with ID '{agent_id}' not found"}
+            denied_child = await client.post(
+                f"/api/v1/agent/{parent_id}/subagents/{agent_id}/run",
+                json={"message": "test", "message_id": str(uuid.uuid4()), "stream": False},
+                headers=headers,
+            )
+            assert denied_child.status_code == 404, denied_child.text
+            assert denied_child.json() == {"detail": f"Sub-agent '{agent_id}' not found"}
+            acquire.assert_not_awaited()
+            resolve_conversation.assert_not_awaited()
+        bypass = await client.get("/api/v1/agents?include_scope_disabled=true", headers=headers)
+        assert bypass.status_code == 403
+    execute.assert_not_called()
+    assert catalog.status_code == 200, catalog.text
+    assert [item["id"] for item in catalog.json()] == ([agent_id] if allowed else [])
+    assert admitted.status_code == (200 if allowed else 404), admitted.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["empty_path", "missing_detail", "missing_decisions", "invalid_decisions"])
+async def test_scoped_snapshot_cannot_lose_policy_and_become_unscoped(configured_runtime, damage):
+    app = _test_app(_FakeEffectiveConfigService())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200
+        claims = jwt.decode(exchanged.json()["accessToken"], options={"verify_signature": False})
+        runtime = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])].context_document[
+            "runtime"
+        ]
+        if damage == "empty_path":
+            runtime["scopePath"] = []
+        elif damage == "missing_detail":
+            runtime.pop("effectiveConfigDetail")
+        elif damage == "missing_decisions":
+            runtime["effectiveConfigDetail"].pop("resourceDecisions")
+        else:
+            runtime["effectiveConfigDetail"]["resourceDecisions"] = [{"enabled": False}]
+        denied = await client.get(
+            "/api/v1/probe", headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"}
+        )
+    assert denied.status_code == 401, denied.text

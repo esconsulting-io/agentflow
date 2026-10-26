@@ -6,12 +6,11 @@ no real API calls.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -100,51 +99,83 @@ async def test_kb_processing_reaper_fails_stranded_kbs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sleep_time_recovery_requeues_only_rows_returned_by_stale_scan(monkeypatch):
+async def test_sleep_time_recovery_schedules_only_the_pending_conversations_it_was_given(monkeypatch):
+    """Fails when a tick requeues conversations the pending query did not return.
+
+    Also fails when the settle delay or the operator scan limit stops reaching
+    the selection query, which is what bounds what one tick may dispatch.
+    """
+    from config import settings
+    from framework.memory import maintenance_progress
+    from framework.memory.maintenance_progress import PendingMaintenance
     from framework.memory.sleep_time import CREATION_DELAY_SECONDS
 
-    rows = [
-        {"id": "conversation-1", "owner_user_id": "user-1", "agent_id": "agent-1"},
-        {"id": "conversation-2", "owner_user_id": "user-2", "agent_id": None},
-    ]
-    executed: list[tuple[str, dict[str, Any] | None]] = []
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
 
-    class _Result:
-        def mappings(self):
-            return self
+    selections: list[dict[str, int]] = []
 
-        def all(self):
-            return rows
-
-    class _Session:
-        async def execute(self, statement, params=None):  # noqa: ANN001
-            executed.append((str(statement), params))
-            return _Result()
-
-    @asynccontextmanager
-    async def fake_get_async_session():
-        yield _Session()
+    async def fake_select(*, settle_delay_seconds: int, limit: int):  # noqa: ANN202
+        selections.append({"settle_delay_seconds": settle_delay_seconds, "limit": limit})
+        return [
+            PendingMaintenance(conversation_id="conversation-1", user_id="user-1", agent_id="agent-1"),
+            PendingMaintenance(conversation_id="conversation-2", user_id="user-2", agent_id=None),
+        ]
 
     scheduled: list[tuple[str, str, str, str | None]] = []
 
     def fake_schedule(conversation_id, user_id, tenant_id, agent_id):  # noqa: ANN001
         scheduled.append((conversation_id, user_id, tenant_id, agent_id))
 
-    monkeypatch.setattr(handlers, "get_async_session", fake_get_async_session)
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", fake_select)
     monkeypatch.setattr("framework.memory.sleep_time.schedule_memory_creation", fake_schedule)
 
-    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {})
+    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {"scan_limit": 25})
 
     assert result == {"scheduled": 2}
     assert scheduled == [
         ("conversation-1", "user-1", _TENANT_ID, "agent-1"),
         ("conversation-2", "user-2", _TENANT_ID, None),
     ]
-    statement, params = executed[0]
-    assert "is_active = true" in statement
-    assert "owner_user_id IS NOT NULL" in statement
-    assert "LIMIT 100" in statement
-    assert params == {"delay": CREATION_DELAY_SECONDS}
+    assert selections == [{"settle_delay_seconds": CREATION_DELAY_SECONDS, "limit": 25}]
+
+
+@pytest.mark.asyncio
+async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_malformed_one(monkeypatch):
+    """Fails when a malformed ``scan_limit`` is coerced instead of rejected at the boundary."""
+    from config import settings
+    from framework.memory import maintenance_progress
+
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
+    select = AsyncMock(return_value=[])
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
+
+    assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
+    assert select.await_args.kwargs["limit"] == handlers.SLEEP_TIME_RECOVERY_SCAN_LIMIT
+
+    for invalid in (0, -1, True, "50", 25.0):
+        with pytest.raises(ValueError, match="scan_limit must be a positive integer"):
+            await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {"scan_limit": invalid})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["paused", "recovery_paused", "pricing_blocked"])
+async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason):
+    from config import settings
+    from framework.memory import maintenance_progress, sleep_time
+
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
+    monkeypatch.setattr(sleep_time, "_pricing_blocked_tenants", {_TENANT_ID} if reason == "pricing_blocked" else set())
+    select = AsyncMock()
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
+    scheduled = Mock()
+    monkeypatch.setattr(sleep_time, "schedule_memory_creation", scheduled)
+
+    assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
+    select.assert_not_awaited()
+    scheduled.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -162,7 +193,8 @@ async def test_kb_processing_reaper_deletes_stale_unpublished_ingestion(monkeypa
 
     deleted: list[tuple[str, str]] = []
 
-    async def fake_delete(*, kb_id: str, kb_name: str):  # noqa: ANN202
+    async def fake_delete(*, kb_id: str, kb_name: str, include_legacy_uploads: bool):  # noqa: ANN202
+        assert include_legacy_uploads is False
         deleted.append((kb_id, kb_name))
         return SimpleNamespace(verified=True)
 
@@ -384,7 +416,9 @@ async def test_kb_processing_reaper_isolates_provisional_cleanup_failure(monkeyp
             )
         ]
 
-    async def fake_delete(*, kb_id: str, kb_name: str):  # noqa: ANN202, ARG001
+    async def fake_delete(  # noqa: ANN202, ARG001
+        *, kb_id: str, kb_name: str, include_legacy_uploads: bool
+    ):
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(handlers, "_get_stranded_website_ingestions", fake_get_stranded)
@@ -513,7 +547,8 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
         extension_contribution_registry.restore(snapshot)
 
 
-def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("job_type", ["kb_processing_reaper", "conversation_topics"])
+def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch, job_type):
     from framework.bootstrap.startup import Application
     from framework.extensions import ExtensionContributionError, register_extension_scheduled_job
     from framework.extensions.contributions import extension_contribution_registry
@@ -525,13 +560,11 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
     snapshot = extension_contribution_registry.snapshot()
     handler_snapshot = dict(scheduled_job_worker._HANDLERS)
     try:
-        register_extension_scheduled_job(
-            "kb_processing_reaper", schedule="0 8 * * *", timezone="UTC", handler=replacement
-        )
+        register_extension_scheduled_job(job_type, schedule="0 8 * * *", timezone="UTC", handler=replacement)
 
-        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+        with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.get_scheduled_job_specs()
-        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+        with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.register_all_handlers()
 
         tool_defaults = import_module("agents.tool_defaults")
@@ -542,7 +575,7 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         monkeypatch.setattr(integration_manifests, "validate_integration_manifest_agent_bindings", lambda _agents: None)
         monkeypatch.setattr(integration_probes, "validate_integration_probe_bindings", lambda: None)
         monkeypatch.setattr(artifact_defaults, "load_artifact_defaults", lambda **_kwargs: [])
-        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+        with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             Application._validate_composed_registries({})
     finally:
         scheduled_job_worker._HANDLERS.clear()
@@ -618,4 +651,44 @@ def test_default_scheduled_jobs_cover_all_registered_handlers():
     handlers.register_all_handlers()
 
     seeded_types = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
-    assert seeded_types == set(scheduled_job_worker._HANDLERS.keys())
+    # Optional topics dispatch is registered, but only its settings may create
+    # or enable its job. Generic catalog seeding/repair must leave it alone.
+    assert "conversation_topics" not in seeded_types
+    assert seeded_types | {"conversation_topics"} == set(scheduled_job_worker._HANDLERS.keys())
+
+
+@pytest.mark.asyncio
+async def test_runtime_scope_policy_snapshot_reaper_runs_through_scheduled_lifecycle(monkeypatch):
+    cleanup_expired = AsyncMock(side_effect=[1000, 7])
+    service = SimpleNamespace(cleanup_expired=cleanup_expired)
+    monkeypatch.setattr(handlers, "RuntimeScopePolicySnapshotService", lambda: service)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", 1000)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT", 10_000)
+
+    result = await handlers.handle_runtime_scope_policy_snapshot_reaper(_TENANT_ID, {})
+
+    assert result == {"deleted_snapshots": 1007, "batches": 2, "backlog_may_remain": False}
+    assert cleanup_expired.await_args_list == [
+        call(tenant_name=_TENANT_ID, limit=1000),
+        call(tenant_name=_TENANT_ID, limit=1000),
+    ]
+    assert any(
+        spec["job_type"] == "runtime_scope_policy_snapshot_reaper"
+        and spec["schedule"] == "15 4 * * *"
+        and spec["timezone"] == "UTC"
+        for spec in handlers.DEFAULT_SCHEDULED_JOBS
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_scope_policy_snapshot_reaper_stops_at_run_ceiling_and_signals_backlog(monkeypatch):
+    cleanup_expired = AsyncMock(side_effect=[1000, 1000, 500])
+    service = SimpleNamespace(cleanup_expired=cleanup_expired)
+    monkeypatch.setattr(handlers, "RuntimeScopePolicySnapshotService", lambda: service)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", 1000)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT", 2500)
+
+    result = await handlers.handle_runtime_scope_policy_snapshot_reaper(_TENANT_ID, {})
+
+    assert result == {"deleted_snapshots": 2500, "batches": 3, "backlog_may_remain": True}
+    assert [entry.kwargs["limit"] for entry in cleanup_expired.await_args_list] == [1000, 1000, 500]

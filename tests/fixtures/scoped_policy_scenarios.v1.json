@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "pathOrder": ["product", "hq", "account"],
+  "paths": {
+    "product": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"}
+    ],
+    "hq": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-cousteau"}
+    ],
+    "national_hq": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-national"}
+    ],
+    "athens": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-cousteau"},
+      {"provider": "xplor", "scope_type": "account", "scope_id": "account-athens"}
+    ],
+    "downtown": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-national"},
+      {"provider": "xplor", "scope_type": "account", "scope_id": "account-downtown"}
+    ],
+    "sibling": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-cousteau"},
+      {"provider": "xplor", "scope_type": "account", "scope_id": "account-tokyo"}
+    ],
+    "airport": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-national"},
+      {"provider": "xplor", "scope_type": "account", "scope_id": "account-airport"}
+    ],
+    "franchise_hq": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-franchise"}
+    ],
+    "franchise_north": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-franchise"},
+      {"provider": "xplor", "scope_type": "account", "scope_id": "account-franchise-north"}
+    ]
+  },
+  "knowledgeBaseIsolation": {
+    "tenant": "xplor-kb-isolation",
+    "users": [
+      {"id": "product-admin", "path": "product"},
+      {"id": "national-hq-admin", "path": "national_hq"},
+      {"id": "downtown-admin-a", "path": "downtown"},
+      {"id": "downtown-admin-b", "path": "downtown"},
+      {"id": "airport-admin", "path": "airport"},
+      {"id": "franchise-hq-admin", "path": "franchise_hq"},
+      {"id": "franchise-admin", "path": "franchise_north"}
+    ],
+    "policies": [
+      {"id": "10000000-0000-4000-8000-000000000001", "name": "Product parking policy", "owner": {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"}, "marker": "PRODUCT_GLOBAL_BLUE"},
+      {"id": "10000000-0000-4000-8000-000000000002", "name": "National HQ parking policy", "owner": {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-national"}, "marker": "HQ_NATIONAL_GREEN"},
+      {"id": "10000000-0000-4000-8000-000000000003", "name": "Downtown parking policy", "owner": {"provider": "xplor", "scope_type": "account", "scope_id": "account-downtown"}, "marker": "ACCOUNT_DOWNTOWN_RED"},
+      {"id": "10000000-0000-4000-8000-000000000004", "name": "Airport parking policy", "owner": {"provider": "xplor", "scope_type": "account", "scope_id": "account-airport"}, "marker": "ACCOUNT_AIRPORT_YELLOW"},
+      {"id": "10000000-0000-4000-8000-000000000005", "name": "Franchise HQ parking policy", "owner": {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-franchise"}, "marker": "HQ_FRANCHISE_PURPLE"},
+      {"id": "10000000-0000-4000-8000-000000000006", "name": "Franchise North parking policy", "owner": {"provider": "xplor", "scope_type": "account", "scope_id": "account-franchise-north"}, "marker": "ACCOUNT_FRANCHISE_NORTH_ORANGE"},
+      {"id": "10000000-0000-4000-8000-000000000099", "name": "Ambiguous legacy parking policy", "owner": null, "marker": "LEGACY_UNBOUND_BLACK"}
+    ],
+    "expectedVisiblePolicyIds": {
+      "product": ["10000000-0000-4000-8000-000000000001"],
+      "national_hq": ["10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002"],
+      "downtown": ["10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002", "10000000-0000-4000-8000-000000000003"],
+      "airport": ["10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002", "10000000-0000-4000-8000-000000000004"],
+      "franchise_hq": ["10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000005"],
+      "franchise_north": ["10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000005", "10000000-0000-4000-8000-000000000006"]
+    }
+  },
+  "resourceTypes": [
+    {"resource_type": "tool", "strategy": "enablement"},
+    {"resource_type": "mcp_server", "strategy": "enablement"},
+    {"resource_type": "integration", "strategy": "enablement"},
+    {"resource_type": "guardrail", "strategy": "enablement"},
+    {"resource_type": "agent", "strategy": "enablement"},
+    {"resource_type": "sub_agent", "strategy": "enablement"},
+    {"resource_type": "knowledge_base", "strategy": "catalog"},
+    {"resource_type": "artifact_type", "strategy": "catalog"},
+    {"resource_type": "skill", "strategy": "catalog"},
+    {"resource_type": "managed_file", "strategy": "partitioned"},
+    {"resource_type": "wiki", "strategy": "partitioned"},
+    {"resource_type": "branding", "strategy": "configuration"},
+    {"resource_type": "memory_policy", "strategy": "configuration"}
+  ],
+  "scenarios": [
+    {
+      "id": "hq-remove-child-inherits",
+      "path": "athens",
+      "bindings": [
+        {"scope": "product-mt", "resource_type": "tool", "resource_id": "slack-reaction", "action": "add"},
+        {"scope": "hq-cousteau", "resource_type": "tool", "resource_id": "slack-reaction", "action": "remove"}
+      ],
+      "expected": {"enabled": false, "source_scope_id": "hq-cousteau", "action": "remove"}
+    },
+    {
+      "id": "account-add-wins",
+      "path": "athens",
+      "bindings": [
+        {"scope": "hq-cousteau", "resource_type": "knowledge_base", "resource_id": "kb-1", "action": "remove"},
+        {"scope": "account-athens", "resource_type": "knowledge_base", "resource_id": "kb-1", "action": "add"}
+      ],
+      "expected": {"enabled": true, "source_scope_id": "account-athens", "action": "add"}
+    },
+    {
+      "id": "sibling-isolation",
+      "path": "sibling",
+      "bindings": [
+        {"scope": "account-athens", "resource_type": "skill", "resource_id": "private-skill", "action": "add"}
+      ],
+      "expected": {"present": false}
+    },
+    {
+      "id": "reset-restores-hq",
+      "path": "athens",
+      "bindings": [
+        {"scope": "hq-cousteau", "resource_type": "branding", "resource_id": "default", "action": "override", "document": {"theme": {"accent": "blue"}}}
+      ],
+      "expected": {"source_scope_id": "hq-cousteau", "document": {"theme": {"accent": "blue"}}}
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import pytest
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentField, EnrichmentType
+from framework.llm.model_registry import ReasoningConfig
 from framework.utils.file_parsers import parse_upload_file
 
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "batch_upload_files"
@@ -148,6 +149,23 @@ def test_completion_request_preserves_explicit_model():
     config = request.to_config()
 
     assert config.model == "openai/custom-labeler"
+
+
+def test_completion_request_preserves_canonical_reasoning_for_local_batches():
+    reasoning = ReasoningConfig(mode="effort", effort="high")
+    request = CompletionRequest(
+        items=[{"content": "I love the product."}],
+        model="openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+        reasoning=reasoning,
+    )
+
+    assert request.to_config().reasoning == reasoning
+    assert request.serialized_config()["reasoning"] == reasoning.model_dump()
+
+
+def test_completion_request_rejects_legacy_reasoning_field_instead_of_dropping_it():
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        CompletionRequest(items=[{"content": "hello"}], reasoning_effort="high")
 
 
 def test_label_operation_with_custom_system_prompt_keeps_json_response_format_default():

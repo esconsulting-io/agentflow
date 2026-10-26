@@ -4,10 +4,14 @@ import asyncio
 import random
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
+from framework.artifacts.progress import (
+    ARTIFACT_PROGRESS_CONTENT_TYPE as _ARTIFACT_PROGRESS_CONTENT_TYPE,
+    ARTIFACT_RESULT_DELTA_CONTENT_TYPE as _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
+    ArtifactProgress as _ArtifactProgress,
+    ArtifactResultDelta as _ArtifactResultDelta,
+)
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -19,14 +23,12 @@ logger = get_logger()
 
 TOOL_PROGRESS_CONTENT_TYPE = "tool_progress"
 TOOL_RESULT_DELTA_CONTENT_TYPE = "tool_result_delta"
-ARTIFACT_PROGRESS_CONTENT_TYPE = "artifact_progress"
-ARTIFACT_RESULT_DELTA_CONTENT_TYPE = "artifact_result_delta"
 LIVE_STREAM_CONTENT_TYPES = frozenset(
     {
         TOOL_PROGRESS_CONTENT_TYPE,
         TOOL_RESULT_DELTA_CONTENT_TYPE,
-        ARTIFACT_PROGRESS_CONTENT_TYPE,
-        ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
+        _ARTIFACT_PROGRESS_CONTENT_TYPE,
+        _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
     }
 )
 
@@ -54,40 +56,6 @@ class ToolResultDelta(BaseModel):
     type: Literal["tool_result_delta"] = TOOL_RESULT_DELTA_CONTENT_TYPE
 
 
-class _ArtifactLivePayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class ArtifactProgress(_ArtifactLivePayload):
-    """Structured progress payload for updating durable artifact state.
-
-    This does not present the artifact. A tool's ordinary terminal result
-    returns ``artifact_ids`` for the agent to consider presenting.
-    """
-
-    type: Literal["artifact_progress"] = ARTIFACT_PROGRESS_CONTENT_TYPE
-    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
-    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
-    phase: str
-    status: str | None = None
-
-
-class ArtifactResultDelta(_ArtifactLivePayload):
-    """Structured partial result used to keep a durable artifact cache current."""
-
-    type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
-    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
-    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
-    conversation_id: str = Field(min_length=1)
-    content: dict[str, Any]
-    state: dict[str, Any] | None = None
-    preview: dict[str, Any] | None = None
-    created_by_part_id: str | None = None
-    updated_by_part_id: str | None = None
-    created_at: str | None = None
-    updated_at: str | None = None
-
-
 def _payload_type(payload: Any) -> str | None:
     payload_type = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
     return payload_type if isinstance(payload_type, str) else None
@@ -102,10 +70,10 @@ def get_live_stream_content_type(payload: Any) -> str | None:
 def validate_live_stream_content_type(payload: Any) -> str | None:
     """Validate a newly emitted live payload and return its content type."""
     payload_type = get_live_stream_content_type(payload)
-    if payload_type == ARTIFACT_PROGRESS_CONTENT_TYPE:
-        ArtifactProgress.model_validate(payload)
-    elif payload_type == ARTIFACT_RESULT_DELTA_CONTENT_TYPE:
-        ArtifactResultDelta.model_validate(payload)
+    if payload_type == _ARTIFACT_PROGRESS_CONTENT_TYPE:
+        _ArtifactProgress.model_validate(payload)
+    elif payload_type == _ARTIFACT_RESULT_DELTA_CONTENT_TYPE:
+        _ArtifactResultDelta.model_validate(payload)
     return payload_type
 
 
@@ -129,9 +97,9 @@ async def persist_live_stream_delta(
         else "result delta"
         if content_type == TOOL_RESULT_DELTA_CONTENT_TYPE
         else "artifact progress"
-        if content_type == ARTIFACT_PROGRESS_CONTENT_TYPE
+        if content_type == _ARTIFACT_PROGRESS_CONTENT_TYPE
         else "artifact result delta"
-        if content_type == ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+        if content_type == _ARTIFACT_RESULT_DELTA_CONTENT_TYPE
         else None
     )
     if label is None:

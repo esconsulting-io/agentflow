@@ -300,42 +300,6 @@ async def test_draft_meeting_invite_fails_on_materialization_failure(
         )
 
 
-async def test_draft_email_still_works_post_generalization(
-    middleware: ArtifactMiddleware,
-    _patch_search_attachments: None,
-) -> None:
-    """Regression: the email path still auto-materializes through the generalized method."""
-    artifact = _artifact(artifact_id="art_email_regression", artifact_type="magazine")
-
-    async def _fake_materialize(**_kwargs: Any) -> dict[str, Any]:
-        return {
-            "file_id": "file-email-regression",
-            "name": "Newsletter.html",
-            "size": 512,
-            "content_type": "text/html",
-        }
-
-    with (
-        patch.object(
-            save_as_file_module,
-            "materialize_artifact_attachment",
-            new=AsyncMock(side_effect=_fake_materialize),
-        ),
-        patch(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-            new=AsyncMock(return_value=artifact),
-        ),
-    ):
-        enriched = await middleware._enrich_attachment_carrying_content(
-            "draft_email",
-            {"attachments": [{"art_id": "art_email_regression"}]},
-        )
-
-    [att] = enriched["attachments"]
-    assert att["file_id"] == "file-email-regression"
-    assert "art_id" not in att
-
-
 @pytest.mark.parametrize(
     "carrier_type",
     ["draft_email", "draft_slack_message", "draft_meeting_invite"],

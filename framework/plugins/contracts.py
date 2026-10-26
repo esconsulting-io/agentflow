@@ -8,6 +8,11 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PrincipalType = Literal["user", "machine", "service", "admin"]
+ResourceDecisionStrategy = Literal["enablement", "catalog", "configuration", "partitioned"]
+
+
+class PluginProviderUnavailableError(RuntimeError):
+    """Raised when a configured provider dependency is temporarily unavailable."""
 
 
 def _non_empty(value: str, *, field_name: str) -> str:
@@ -37,6 +42,17 @@ class AuthPrincipal(_StrictContractModel):
     scopes: tuple[str, ...] = ()
     claims: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    asserted_scope: ScopePath | None = None
+    #: Metadata keys the provider considers safe to embed in a browser session.
+    #: Provider vocabulary is provider-owned: core forwards exactly these keys and
+    #: never interprets their names. A provider that declares none exposes none.
+    public_metadata_keys: tuple[str, ...] = ()
+    #: Sanitized identity metadata required to revalidate a runtime session.
+    #: Providers must include every metadata key consumed by their tenant mapper
+    #: or scope resolver; omitting one can make refresh fail closed. These values
+    #: remain in the server-owned snapshot and must never include the upstream
+    #: bearer token. Public keys are the compatibility fallback.
+    runtime_metadata_keys: tuple[str, ...] | None = None
 
     @field_validator("provider", "issuer", "subject")
     @classmethod
@@ -55,6 +71,15 @@ class AuthPrincipal(_StrictContractModel):
     def _scope_values(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         for scope in value:
             _non_empty(scope, field_name="scopes")
+        return value
+
+    @field_validator("public_metadata_keys", "runtime_metadata_keys")
+    @classmethod
+    def _metadata_key_values(cls, value: tuple[str, ...] | None, info) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        for key in value:
+            _non_empty(key, field_name=info.field_name)
         return value
 
 
@@ -100,6 +125,25 @@ class ScopeOption(_StrictContractModel):
         return self
 
 
+class ScopeDirectoryError(RuntimeError):
+    """Raised when an external scope directory cannot serve a request."""
+
+
+class ScopeDirectoryLoadingError(ScopeDirectoryError):
+    """Signal that a slow external directory is hydrating in the background."""
+
+    def __init__(
+        self,
+        message: str = "Scope directory options are still loading.",
+        *,
+        partial_options: Sequence[ScopeOption] = (),
+        retry_after_seconds: float = 1.0,
+    ) -> None:
+        super().__init__(message)
+        self.partial_options = tuple(partial_options)
+        self.retry_after_seconds = max(retry_after_seconds, 0.1)
+
+
 class ScopePath(_StrictContractModel):
     """Resolved path from a directory root to a concrete scope."""
 
@@ -118,6 +162,19 @@ class ScopePath(_StrictContractModel):
     @property
     def leaf(self) -> ScopeRef:
         return self.segments[-1].ref
+
+
+class ScopedResourceStrategy(_StrictContractModel):
+    """Provider-neutral policy strategy for one scoped resource type."""
+
+    resource_type: str
+    strategy: ResourceDecisionStrategy
+    version: Literal["v1"] = "v1"
+
+    @field_validator("resource_type")
+    @classmethod
+    def _resource_type(cls, value: str) -> str:
+        return _non_empty(value, field_name="resource_type").strip().lower()
 
 
 class TenantMapping(_StrictContractModel):
@@ -199,6 +256,18 @@ class ScopeResolver(Protocol):
 
 
 @runtime_checkable
+class ValidatedScopePathResolver(Protocol):
+    """Re-resolve a complete path against its authoritative hierarchy."""
+
+    async def resolve_validated_scope_path(
+        self,
+        *,
+        principal: AuthPrincipal,
+        path: tuple[ScopeRef, ...],
+    ) -> ScopePath: ...
+
+
+@runtime_checkable
 class TenantMappingProvider(Protocol):
     """Resolve the AgentFlow tenant associated with an external scope."""
 
@@ -214,12 +283,17 @@ __all__ = [
     "AdminAuthProvider",
     "AuthPrincipal",
     "PrincipalType",
+    "ResourceDecisionStrategy",
     "RuntimeAuthProvider",
+    "ScopeDirectoryError",
+    "ScopeDirectoryLoadingError",
     "ScopeDirectoryProvider",
     "ScopeOption",
     "ScopePath",
     "ScopeRef",
     "ScopeResolver",
+    "ScopedResourceStrategy",
+    "ValidatedScopePathResolver",
     "TenantMapping",
     "TenantMappingProvider",
 ]

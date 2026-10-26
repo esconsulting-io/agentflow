@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import asdict
-import time
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Annotated, Any
+import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
-from fastapi.encoders import jsonable_encoder
-import jwt
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.responses import Response
 
 from app.endpoints.principal_guards import (
     AGENT_IDENTITY_WRITE_SCOPE,
@@ -21,24 +20,50 @@ from app.endpoints.principal_guards import (
 from app.middleware.auth0_middleware import (
     RUNTIME_SESSION_TOKEN_USE,
     AuthenticatedPrincipal,
-    _runtime_session_audiences,
-    _runtime_session_issuers,
-    _runtime_session_secret,
+    get_current_principal,
 )
 import config.settings as config_settings
-from framework.database.connection import validate_tenant_name
-from framework.execution.scoped_runtime import validate_runtime_effective_config
-from framework.identity.principal import PrincipalRef
+from framework.budget import BudgetContext
+from framework.database.connection import get_database
+from framework.execution.runtime_session_tokens import RuntimeSessionError
+from framework.knowledge_bases.registry import list_unbound_knowledge_base_ids
 from framework.logging.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef, TenantMapping
+from framework.plugins.contracts import (
+    AuthPrincipal,
+    ScopeRef,
+)
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
+from framework.services import runtime_session_service as runtime_sessions
+from framework.services.scoped_config_effective_service import (
+    ScopedConfigEffectiveService,
+)
 
 logger = get_logger()
 
-router = APIRouter(tags=["auth"])
 
-DEFAULT_RUNTIME_SESSION_SCOPES = ("agentflow:conversations", "agentflow:agent:chat")
+class RuntimeAuthRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RuntimeSessionError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+        return handle
+
+
+router = APIRouter(tags=["auth"], route_class=RuntimeAuthRoute)
+
+RuntimeKnowledgeBaseCatalogLoader = Callable[[], Awaitable[list[str]]]
+
+
+def get_runtime_knowledge_base_catalog_loader() -> RuntimeKnowledgeBaseCatalogLoader:
+    async def load() -> list[str]:
+        return await list_unbound_knowledge_base_ids(await get_database())
+
+    return load
 
 
 class RuntimeScopeRefRequest(BaseModel):
@@ -62,6 +87,7 @@ class RuntimeAuthExchangeRequest(BaseModel):
     token: str | None = None
     scope: RuntimeScopeRefRequest | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    sessionFamily: uuid.UUID | None = None
 
 
 class RuntimeAuthExchangeResponse(BaseModel):
@@ -74,6 +100,7 @@ class RuntimeAuthExchangeResponse(BaseModel):
     authenticated: bool = True
     capabilities: dict[str, bool]
     scopedContext: dict[str, Any]
+    sessionFamily: uuid.UUID
 
 
 async def get_scoped_config_effective_service() -> ScopedConfigEffectiveService:
@@ -109,126 +136,6 @@ def _metadata_from_body(body: RuntimeAuthExchangeRequest) -> dict[str, Any]:
     return metadata
 
 
-def _scope_string(scopes: tuple[str, ...]) -> str:
-    return " ".join(scope for scope in scopes if scope)
-
-
-def _session_scopes(principal: AuthPrincipal) -> tuple[str, ...]:
-    raw_scopes = config_settings.settings.AGENTFLOW_RUNTIME_SESSION_SCOPES
-    scopes = tuple(item for item in str(raw_scopes or "").split() if item)
-    if not scopes:
-        scopes = tuple(scope for scope in principal.scopes if scope)
-    if not scopes:
-        scopes = DEFAULT_RUNTIME_SESSION_SCOPES
-    return tuple(dict.fromkeys(scopes))
-
-
-def _runtime_session_ttl_seconds() -> int:
-    ttl = config_settings.settings.AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS
-    return max(60, int(ttl))
-
-
-def _account_id(principal: AuthPrincipal) -> str | None:
-    metadata = principal.metadata or {}
-    for key in ("account_id", "accountId", "product_account_id"):
-        value = metadata.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    if principal.tenant_id:
-        return principal.tenant_id
-    return None
-
-
-def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
-    return jsonable_encoder(
-        {
-            "provider": principal.provider,
-            "issuer": principal.issuer,
-            "subject": principal.subject,
-            "principalType": principal.principal_type,
-            "tenantName": principal.tenant_name,
-            "tenantId": principal.tenant_id,
-            "userId": principal.user_id,
-            "email": principal.email,
-            "displayName": principal.display_name,
-            "scopes": list(principal.scopes),
-            "metadata": dict(principal.metadata or {}),
-        }
-    )
-
-
-def _scope_ref_payload(ref: ScopeRef) -> dict[str, Any]:
-    return {
-        "provider": ref.provider,
-        "scopeType": ref.scope_type,
-        "scopeId": ref.scope_id,
-    }
-
-
-def _scope_path_payload(path: ScopePath | None) -> list[dict[str, Any]]:
-    if path is None:
-        return []
-    return [
-        jsonable_encoder(
-            {
-                **_scope_ref_payload(segment.ref),
-                "displayName": segment.display_name,
-                "description": segment.description,
-                "parent": _scope_ref_payload(segment.parent_ref) if segment.parent_ref is not None else None,
-                "metadata": dict(segment.metadata or {}),
-            }
-        )
-        for segment in path.segments
-    ]
-
-
-def _tenant_mapping_payload(mapping: TenantMapping | None) -> dict[str, Any] | None:
-    if mapping is None:
-        return None
-    return jsonable_encoder(
-        {
-            "provider": mapping.provider,
-            "scope": _scope_ref_payload(mapping.scope),
-            "tenant": mapping.tenant_name,
-            "tenantId": mapping.tenant_id,
-            "metadata": dict(mapping.metadata or {}),
-        }
-    )
-
-
-def _effective_config_payload(effective_config: EffectiveScopedConfig | None) -> dict[str, Any] | None:
-    if effective_config is None:
-        return None
-    try:
-        validated_config = validate_runtime_effective_config(effective_config.config)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Runtime effective config violates the settings contract.",
-        ) from exc
-    has_resource_binding_policy = bool(effective_config.resource_bindings)
-    return jsonable_encoder(
-        {
-            "provider": effective_config.provider,
-            "path": [_scope_ref_payload(ref) for ref in effective_config.path],
-            "config": validated_config,
-            "sources": [asdict(source) for source in effective_config.sources],
-            "resourceBindings": [asdict(binding) for binding in effective_config.resource_bindings],
-            "resourceBindingSources": [asdict(source) for source in effective_config.resource_binding_sources],
-            "effectiveResourceBindings": (
-                [asdict(binding) for binding in effective_config.effective_resource_bindings]
-                if has_resource_binding_policy
-                else None
-            ),
-            "governedResourceTypes": (
-                sorted({binding.resource_type for binding in effective_config.resource_bindings})
-                if has_resource_binding_policy
-                else None
-            ),
-        }
-    )
-
-
 def _capabilities(scopes: tuple[str, ...]) -> dict[str, bool]:
     scope_set = set(scopes)
     has_all = "agentflow:*" in scope_set
@@ -240,10 +147,6 @@ def _capabilities(scopes: tuple[str, ...]) -> dict[str, bool]:
         "canChat": has_all or "agentflow:agent:chat" in scope_set,
         "canUseConversations": has_all or "agentflow:conversations" in scope_set,
     }
-
-
-def _session_principal_type(principal: AuthPrincipal) -> str:
-    return "machine" if principal.principal_type in {"machine", "service"} else "user"
 
 
 def _http_unavailable_from_provider_error(exc: Exception) -> HTTPException:
@@ -309,181 +212,199 @@ async def _authenticate_runtime_principal(
     return principal
 
 
-async def _resolve_runtime_context(
-    *,
-    principal: AuthPrincipal,
-    requested_scope: ScopeRef | None,
-    effective_service: ScopedConfigEffectiveService,
-) -> tuple[str, TenantMapping | None, ScopePath | None, EffectiveScopedConfig | None, list[str]]:
-    warnings: list[str] = []
-    mapping: TenantMapping | None = None
-    try:
-        mapping_provider = plugin_registry.get_tenant_mapping_provider(
-            config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER
-        )
-        mapping = await mapping_provider.resolve_tenant_mapping(principal=principal, scope=requested_scope)
-    except PluginProviderNotFoundError as exc:
-        warnings.append("tenant_mapping_provider_not_configured")
-        logger.warning(str(exc))
-    except Exception as exc:  # noqa: BLE001 - auth succeeded; tenant fallback remains useful when available
-        warnings.append("tenant_mapping_failed")
-        logger.warning(f"Runtime tenant mapping failed, falling back when possible: {exc}", exc_info=True)
-
-    tenant_name = (mapping.tenant_name if mapping is not None else principal.tenant_name) or ""
-    if not tenant_name.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Runtime authentication succeeded but no AgentFlow tenant mapping was found.",
-        )
-    try:
-        tenant_name = validate_tenant_name(tenant_name)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Runtime authentication resolved an invalid AgentFlow tenant.",
-        ) from exc
-
-    scope_for_resolution = requested_scope or (mapping.scope if mapping is not None else None)
-    scope_path: ScopePath | None = None
-    if scope_for_resolution is not None:
-        try:
-            resolver = plugin_registry.get_scope_resolver(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER)
-            scope_path = await resolver.resolve_scope_path(principal=principal, scope=scope_for_resolution)
-            if scope_path is None:
-                warnings.append("scope_resolution_unavailable")
-        except PluginProviderNotFoundError as exc:
-            warnings.append("scope_resolver_not_configured")
-            logger.warning(str(exc))
-        except Exception as exc:  # noqa: BLE001 - return tenant-level session when auth succeeded
-            warnings.append("scope_resolution_failed")
-            logger.warning(f"Runtime scope resolution failed, returning tenant-level session: {exc}", exc_info=True)
-
-    effective_config: EffectiveScopedConfig | None = None
-    if scope_path is not None:
-        try:
-            effective_config = await effective_service.get_effective_config(
-                provider=scope_path.segments[0].ref.provider,
-                path=tuple(segment.ref for segment in scope_path.segments),
-            )
-        except Exception as exc:  # noqa: BLE001 - effective config is observable metadata in this iteration
-            warnings.append("effective_config_resolution_failed")
-            logger.warning(f"Runtime effective config resolution failed: {exc}", exc_info=True)
-
-    return tenant_name, mapping, scope_path, effective_config, warnings
-
-
-def _scoped_context(
-    *,
-    principal: AuthPrincipal,
-    tenant_name: str,
-    mapping: TenantMapping | None,
-    scope_path: ScopePath | None,
-    effective_config: EffectiveScopedConfig | None,
-    warnings: list[str],
-) -> dict[str, Any]:
-    effective_payload = _effective_config_payload(effective_config)
-    fallback_reason = warnings[0] if warnings and scope_path is None else None
-    account_id = _account_id(principal)
-    return jsonable_encoder(
-        {
-            "provider": principal.provider,
-            "tenant": tenant_name,
-            "accountId": account_id,
-            "principal": _principal_payload(principal),
-            "tenantMapping": _tenant_mapping_payload(mapping),
-            "scopePath": _scope_path_payload(scope_path),
-            "effectiveConfig": (effective_payload or {}).get("config", {}),
-            "effectiveConfigDetail": effective_payload,
-            "fallback": {
-                "tenantLevel": scope_path is None,
-                "reason": fallback_reason,
-            },
-            "warnings": list(warnings),
-            "metadata": dict(principal.metadata or {}),
-        }
-    )
-
-
-def _issue_runtime_session(
-    *,
-    principal: AuthPrincipal,
-    tenant_name: str,
-    scoped_context: dict[str, Any],
-) -> RuntimeAuthExchangeResponse:
-    now = int(time.time())
-    expires_at = now + _runtime_session_ttl_seconds()
-    scopes = _session_scopes(principal)
-    scope_text = _scope_string(scopes)
-    account_id = scoped_context.get("accountId") if isinstance(scoped_context, dict) else None
-    principal_type = _session_principal_type(principal)
-    principal_ref = PrincipalRef(
-        provider=principal.provider,
-        issuer=principal.issuer,
-        subject=principal.subject,
-        kind="service" if principal_type == "machine" else "human",
-    )
-    claims = {
-        "iss": _runtime_session_issuers()[0],
-        "aud": _runtime_session_audiences()[0],
-        "iat": now,
-        "exp": expires_at,
-        "sub": principal.subject,
-        "user_id": principal_ref.user_id,
-        "principal_provider": principal_ref.provider,
-        "principal_issuer": principal_ref.issuer,
-        "principal_subject": principal_ref.subject,
-        "email": principal.email,
-        "name": principal.display_name,
-        "tenant": tenant_name,
-        "provider": principal.provider,
-        "principal_type": principal_type,
-        "token_use": RUNTIME_SESSION_TOKEN_USE,
-        "scope": scope_text,
-        "permissions": list(scopes),
-        "account_id": account_id,
-        "runtime": scoped_context,
-    }
-    access_token = jwt.encode(
-        jsonable_encoder(claims),
-        _runtime_session_secret(),
-        algorithm="HS256",
-    )
+def _exchange_response(result: runtime_sessions.RuntimeSessionResult) -> RuntimeAuthExchangeResponse:
     return RuntimeAuthExchangeResponse(
-        accessToken=access_token,
-        expiresAt=expires_at,
-        scope=scope_text,
-        tenant=tenant_name,
-        accountId=str(account_id) if account_id else None,
-        capabilities=_capabilities(scopes),
-        scopedContext=scoped_context,
+        **result.model_dump(),
+        capabilities=_capabilities(tuple(result.scope.split())),
     )
+
+
+def _refresh_principal(
+    current_principal: AuthenticatedPrincipal,
+) -> tuple[AuthPrincipal, dict[str, Any], BudgetContext, uuid.UUID]:
+    """Recover refresh authority from a verified, live runtime snapshot."""
+
+    if current_principal.token_use != RUNTIME_SESSION_TOKEN_USE:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="A live runtime session is required.",
+        )
+    if current_principal.principal_type == "machine":
+        raise HTTPException(status_code=403, detail="Machine runtime sessions require external re-exchange.")
+    scoped_context = runtime_scoped_context_from_principal(current_principal)
+    raw_principal = scoped_context.get("principal")
+    if not isinstance(raw_principal, dict):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session identity is unavailable.",
+        )
+    raw_metadata = raw_principal.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    raw_scopes = raw_principal.get("scopes")
+    if not isinstance(raw_scopes, list) or not all(isinstance(scope, str) for scope in raw_scopes):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session identity is invalid.",
+        )
+    try:
+        principal = AuthPrincipal.model_validate(
+            {
+                "provider": raw_principal.get("provider"),
+                "issuer": raw_principal.get("issuer"),
+                "subject": raw_principal.get("subject"),
+                "principal_type": raw_principal.get("principalType"),
+                "tenant_name": raw_principal.get("tenantName"),
+                "tenant_id": raw_principal.get("tenantId"),
+                "user_id": raw_principal.get("userId"),
+                "email": raw_principal.get("email"),
+                "display_name": raw_principal.get("displayName"),
+                "scopes": tuple(raw_scopes),
+                "metadata": metadata,
+                "public_metadata_keys": tuple(metadata),
+                "runtime_metadata_keys": tuple(metadata),
+            }
+        )
+        session_family = uuid.UUID(str(current_principal.token_claims["session_family"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session identity is invalid.",
+        ) from exc
+    budget_context = current_principal.runtime_budget_context
+    if budget_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session budget authority is unavailable.",
+        )
+    return principal, scoped_context, budget_context, session_family
 
 
 @router.post("/auth/runtime/exchange", response_model=RuntimeAuthExchangeResponse)
 async def exchange_runtime_auth(
     request: Request,
-    body: RuntimeAuthExchangeRequest = Body(default_factory=RuntimeAuthExchangeRequest),
-    effective_service: ScopedConfigEffectiveService = Depends(get_scoped_config_effective_service),
+    body: Annotated[RuntimeAuthExchangeRequest, Body(default_factory=RuntimeAuthExchangeRequest)],
+    effective_service: Annotated[ScopedConfigEffectiveService, Depends(get_scoped_config_effective_service)],
+    knowledge_base_catalog_loader: Annotated[
+        RuntimeKnowledgeBaseCatalogLoader, Depends(get_runtime_knowledge_base_catalog_loader)
+    ],
 ) -> RuntimeAuthExchangeResponse:
     """Exchange a plugin-authenticated runtime assertion for an AgentFlow session."""
     metadata = _metadata_from_body(body)
     principal = await _authenticate_runtime_principal(request=request, body=body, metadata=metadata)
     requested_scope = body.scope.to_scope_ref(default_provider=principal.provider) if body.scope is not None else None
-    tenant_name, mapping, scope_path, effective_config, warnings = await _resolve_runtime_context(
+    (
+        tenant_name,
+        mapping,
+        scope_path,
+        effective_config,
+        budget_context,
+        warnings,
+    ) = await runtime_sessions.resolve_runtime_context(
         principal=principal,
         requested_scope=requested_scope,
         effective_service=effective_service,
+        knowledge_base_catalog_loader=knowledge_base_catalog_loader,
     )
-    scoped_context = _scoped_context(
+    scoped_context = runtime_sessions.build_runtime_scoped_context(
         principal=principal,
         tenant_name=tenant_name,
         mapping=mapping,
         scope_path=scope_path,
         effective_config=effective_config,
+        budget_context=budget_context,
         warnings=warnings,
     )
-    return _issue_runtime_session(
+    return _exchange_response(
+        await runtime_sessions.issue_runtime_session(
+            principal=principal,
+            tenant_name=tenant_name,
+            scoped_context=scoped_context,
+            budget_context=budget_context,
+            session_family=body.sessionFamily,
+        )
+    )
+
+
+@router.post(
+    "/auth/runtime/refresh",
+    response_model=RuntimeAuthExchangeResponse,
+    responses={403: {"description": "Machine runtime sessions require external re-exchange."}},
+)
+async def refresh_runtime_auth(
+    current_principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    effective_service: Annotated[ScopedConfigEffectiveService, Depends(get_scoped_config_effective_service)],
+    knowledge_base_catalog_loader: Annotated[
+        RuntimeKnowledgeBaseCatalogLoader, Depends(get_runtime_knowledge_base_catalog_loader)
+    ],
+) -> RuntimeAuthExchangeResponse:
+    """Revalidate mapped tenant and scope authority, then rotate a live user session.
+
+    The upstream identity assertion is intentionally not persisted, so refresh
+    does not re-authenticate the user at the identity provider. Deployments that
+    require an absolute IdP liveness boundary must force periodic re-exchange.
+    """
+
+    principal, prior_scoped_context, _prior_budget_context, session_family = _refresh_principal(current_principal)
+    raw_scope_path = prior_scoped_context.get("scopePath")
+    if not isinstance(raw_scope_path, list):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session scope authority is unavailable.",
+        )
+    requested_scope: ScopeRef | None = None
+    if raw_scope_path:
+        try:
+            raw_leaf = raw_scope_path[-1]
+            if not isinstance(raw_leaf, dict):
+                raise ValueError("scope leaf must be an object")
+            requested_scope = RuntimeScopeRefRequest.model_validate(
+                {
+                    "provider": raw_leaf.get("provider"),
+                    "scopeType": raw_leaf.get("scopeType"),
+                    "scopeId": raw_leaf.get("scopeId"),
+                }
+            ).to_scope_ref(default_provider=principal.provider)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Runtime session scope authority is invalid.",
+            ) from exc
+
+    (
+        tenant_name,
+        mapping,
+        scope_path,
+        effective_config,
+        budget_context,
+        warnings,
+    ) = await runtime_sessions.resolve_runtime_context(
+        principal=principal,
+        requested_scope=requested_scope,
+        effective_service=effective_service,
+        knowledge_base_catalog_loader=knowledge_base_catalog_loader,
+        mapping_failure_is_fatal=not raw_scope_path,
+        require_tenant_mapping=prior_scoped_context.get("tenantMapping") is not None,
+    )
+    if tenant_name != current_principal.tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session tenant authority changed.",
+        )
+    scoped_context = runtime_sessions.build_runtime_scoped_context(
         principal=principal,
         tenant_name=tenant_name,
-        scoped_context=scoped_context,
+        mapping=mapping,
+        scope_path=scope_path,
+        effective_config=effective_config,
+        budget_context=budget_context,
+        warnings=warnings,
+    )
+    return _exchange_response(
+        await runtime_sessions.issue_runtime_session(
+            principal=principal,
+            tenant_name=tenant_name,
+            scoped_context=scoped_context,
+            budget_context=budget_context,
+            session_family=session_family,
+        )
     )

@@ -14,6 +14,7 @@ from typing import Any
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import system_usage_attribution
 from framework.services.service_registry import ServiceRegistry
@@ -119,6 +120,10 @@ class ContxtProcessor:
                 model=self.config.model,
                 temperature=self.config.temperature,
                 stream=False,
+                # Pin background reasoning explicitly: this helper must never inherit a
+                # chat-path reasoning default, whose change would silently move its
+                # cost and latency budget.
+                reasoning=background_reasoning_for_model(self.config.model),
                 tenant_id=get_tenant_id(),
             )
             summary = summary_resp.choices[0].message.content.strip()
@@ -201,6 +206,10 @@ document for search retrieval. Be specific and concise."""
             model=self.config.model,
             temperature=self.config.temperature,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(self.config.model),
             tenant_id=get_tenant_id(),
         )
 

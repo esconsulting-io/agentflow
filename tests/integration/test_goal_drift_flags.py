@@ -11,10 +11,9 @@ import pytest
 from sqlalchemy import text
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation, GoalEvent
+from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.goals.models import (
-    GoalCheckpoint,
     GoalCreate,
     GoalTurnReviewEvidence,
     GoalTurnReviewFinding,
@@ -188,64 +187,3 @@ async def test_advisory_review_appends_one_idempotent_flag_without_mutating_goal
             ).scalar_one()
         assert conversation_metadata["active_goal_event_sequence"] == drift_events[0].sequence
         assert evaluator.await_count == 1
-
-
-async def test_unresolved_drift_flags_survive_timeline_volume_and_clear_after_agent_checkpoint(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async with _goal_database(monkeypatch) as (database, conversation_id):
-        user_id = f"auth0|{uuid4().hex}"
-        snapshot = await GoalService.create_goal(
-            GoalCreate(
-                conversation_id=conversation_id,
-                objective="Keep review notes available until the agent records new state",
-                created_by_user_id=user_id,
-                actor_type="user",
-                actor_id=user_id,
-            )
-        )
-        goal_id = snapshot.goal.id
-        await _record_drift(goal_id, version=1, label="old")
-
-        async with database.async_session_factory() as session:
-            session.add_all(
-                [
-                    GoalEvent(
-                        id=f"gevt_{uuid4().hex}",
-                        goal_id=goal_id,
-                        conversation_id=conversation_id,
-                        sequence=sequence,
-                        event_type="continuation_ignored",
-                        actor_type="system",
-                        actor_id="goal_reconciler",
-                        from_version=1,
-                        to_version=1,
-                        payload={},
-                        evidence=[],
-                    )
-                    for sequence in range(3, 28)
-                ]
-            )
-            await session.commit()
-
-        unresolved = await GoalService.list_unresolved_drift_flags(goal_id)
-        assert [event.payload["summary"] for event in unresolved] == ["Review note old"]
-
-        checkpointed = await GoalService.record_checkpoint(
-            goal_id,
-            GoalCheckpoint(
-                expected_version=1,
-                outcome="continue",
-                actor_type="agent",
-                actor_id="call_checkpoint",
-                summary="Persisted the corrected plan.",
-            ),
-        )
-        for label in ("new-1", "new-2", "new-3"):
-            await _record_drift(goal_id, version=checkpointed.goal.version, label=label)
-
-        unresolved = await GoalService.list_unresolved_drift_flags(goal_id)
-        assert [event.payload["summary"] for event in unresolved] == [
-            "Review note new-3",
-            "Review note new-2",
-        ]

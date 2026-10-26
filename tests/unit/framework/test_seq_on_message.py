@@ -50,7 +50,6 @@ async def test_pruning_preserves_message_seq_with_zero_remap():
     """A message surviving compaction keeps its ``_seq`` — no remap step."""
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=2,
             keep_messages=2,
             enable_summarization=False,
         ),
@@ -66,7 +65,11 @@ async def test_pruning_preserves_message_seq_with_zero_remap():
         survivor_b,
     ]
 
-    pruned = await manager.manage_conversation_history(history, conversation_id="conv_prune")
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_prune",
+        summarize_even_if_under_limit=True,
+    )
 
     # The recent tail survived; with summarization disabled a drop notice is
     # prepended, but the retained turns are the SAME dict objects carrying seqs.
@@ -145,12 +148,11 @@ async def test_checkpoint_coverage_counts_seqs_from_messages():
             "summary_text": "prior summary",
             "covered_until_seq": 11,
             "updated_at": "2026-05-07T00:00:00+00:00",
-            "max_conversation_messages": 2,
             "keep_messages": 2,
         }
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=2, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=None,
     )
 

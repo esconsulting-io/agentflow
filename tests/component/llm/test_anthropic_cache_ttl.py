@@ -14,13 +14,15 @@ from __future__ import annotations
 import pytest
 
 from framework.llm._prompt_cache import (
+    AnthropicCacheTtls,
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _apply_anthropic_tool_cache,
     _cache_control_marker,
-    _cache_write_ttl_for_pricing,
+    _cache_write_quantities_for_pricing,
     _effective_anthropic_cache_ttl,
     _mark_content_parts_for_cache,
+    resolve_anthropic_cache_ttls,
 )
 
 pytestmark = pytest.mark.unit
@@ -66,56 +68,96 @@ def test_effective_ttl_invalid_raises(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_cache_control_marker_uses_breakpoint_default_when_unset(_clear_ttl_env):
-    cases = [
-        ({}, {"type": "ephemeral", "ttl": "1h"}),
-        (
-            {"default_ttl": "5m", "env_var": "ANTHROPIC_HISTORY_CACHE_TTL"},
-            {"type": "ephemeral"},
-        ),
-    ]
-    for kwargs, expected in cases:
-        assert _cache_control_marker(**kwargs) == expected, f"unexpected marker for {kwargs!r}"
+def test_cache_control_marker_renders_an_already_resolved_ttl():
+    """The marker is a pure render, so two parts of one request cannot diverge."""
+    assert _cache_control_marker("1h") == {"type": "ephemeral", "ttl": "1h"}
+    assert _cache_control_marker("5m") == {"type": "ephemeral"}
 
 
-def test_cache_control_marker_normalizes_supported_explicit_values(monkeypatch):
-    cases = [
-        ("5m", {"type": "ephemeral"}),
-        ("1h", {"type": "ephemeral", "ttl": "1h"}),
-        ("1H", {"type": "ephemeral", "ttl": "1h"}),
-        ("  1h  ", {"type": "ephemeral", "ttl": "1h"}),
-    ]
-    for configured_ttl, expected in cases:
-        monkeypatch.setenv("ANTHROPIC_CACHE_TTL", configured_ttl)
-        assert _cache_control_marker() == expected, f"unexpected marker for {configured_ttl!r}"
+def test_resolve_cache_ttls_reads_env_once_per_breakpoint_class(_clear_ttl_env, monkeypatch):
+    """Both classes resolve together, from their own env var and default."""
+    assert resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929") == AnthropicCacheTtls(
+        static="1h", history="5m"
+    )
+
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "  1H  ")
+    monkeypatch.setenv("ANTHROPIC_HISTORY_CACHE_TTL", "1h")
+    assert resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929") == AnthropicCacheTtls(
+        static="1h", history="1h"
+    )
 
 
-def test_cache_control_marker_invalid_raises(monkeypatch):
-    # Invalid values propagate the ValueError from _effective_anthropic_cache_ttl.
+def test_resolve_cache_ttls_is_inert_for_a_model_that_never_marks(_clear_ttl_env, monkeypatch):
+    """A non-caching model emits no marker, so its TTL must not fail a request."""
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+
+    assert resolve_anthropic_cache_ttls("openai/gpt-5.4") == AnthropicCacheTtls(static="1h", history="5m")
+
+
+def test_resolve_cache_ttls_invalid_raises(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1d")
     with pytest.raises(ValueError, match="ANTHROPIC_CACHE_TTL"):
-        _cache_control_marker()
+        resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929")
 
 
 # ---------------------------------------------------------------------------
-# _cache_write_ttl_for_pricing — cost accounting follows the default flip
+# _cache_write_quantities_for_pricing — provider usage owns TTL attribution
 # ---------------------------------------------------------------------------
 
 
-def test_cache_write_ttl_for_pricing_uses_static_prefix_ttl(_clear_ttl_env, monkeypatch):
-    # Provider usage aggregates cache-write tokens across breakpoints; report
-    # the static-prefix default to avoid undercounting 1h write premiums.
-    for configured_ttl in (None, "1h"):
-        if configured_ttl is None:
-            monkeypatch.delenv("ANTHROPIC_CACHE_TTL", raising=False)
-        else:
-            monkeypatch.setenv("ANTHROPIC_CACHE_TTL", configured_ttl)
-        assert _cache_write_ttl_for_pricing("anthropic/claude-sonnet-4-5-20250929", 1024) == "1h"
+def test_cache_write_quantities_preserve_mixed_anthropic_ttls():
+    assert _cache_write_quantities_for_pricing(
+        "anthropic/claude-sonnet-4-5-20250929",
+        cache_write_tokens=1024,
+        cache_write_5m_tokens=324,
+        cache_write_1h_tokens=700,
+        ttl_breakdown_present=True,
+        requested_ttl="1h",
+    ) == {"5m": 324, "1h": 700}
 
 
-def test_cache_write_ttl_for_pricing_no_write_tokens(_clear_ttl_env):
-    # No cache-write tokens means no write-TTL pricing applies.
-    assert _cache_write_ttl_for_pricing("anthropic/claude-sonnet-4-5-20250929", 0) is None
+@pytest.mark.parametrize("model", ["anthropic/claude-sonnet-4-5-20250929", "bedrock/anthropic.claude-sonnet"])
+@pytest.mark.parametrize("requested_ttl", ["5m", "1h"])
+def test_cache_write_quantities_without_a_breakdown_use_the_requested_ttl(model, requested_ttl):
+    """AgentFlow chose the marker, so an unsplit aggregate is not ambiguous.
+
+    Raising here would fail a call the provider was already paid for, turning a
+    known price into a lost one. The TTL AgentFlow asked for is the answer.
+    """
+    assert _cache_write_quantities_for_pricing(
+        model,
+        cache_write_tokens=1024,
+        cache_write_5m_tokens=0,
+        cache_write_1h_tokens=0,
+        ttl_breakdown_present=False,
+        requested_ttl=requested_ttl,
+    ) == {requested_ttl: 1024}
+
+
+def test_mixed_ttl_request_attributes_an_unsplit_aggregate_to_the_pricier_ttl():
+    """A 1h write costs 2x input against a 5m write's 1.25x, so 1h cannot under-bill."""
+    ttls = AnthropicCacheTtls(static="1h", history="5m")
+
+    assert ttls.most_expensive == "1h"
+    assert _cache_write_quantities_for_pricing(
+        "anthropic/claude-sonnet-4-5-20250929",
+        cache_write_tokens=1024,
+        cache_write_5m_tokens=0,
+        cache_write_1h_tokens=0,
+        ttl_breakdown_present=False,
+        requested_ttl=ttls.most_expensive,
+    ) == {"1h": 1024}
+
+
+def test_cache_write_quantities_allow_zero_anthropic_writes_without_breakdown():
+    assert _cache_write_quantities_for_pricing(
+        "anthropic/claude-sonnet-4-5-20250929",
+        cache_write_tokens=0,
+        cache_write_5m_tokens=0,
+        cache_write_1h_tokens=0,
+        ttl_breakdown_present=False,
+        requested_ttl="1h",
+    ) == {"5m": 0, "1h": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -123,24 +165,18 @@ def test_cache_write_ttl_for_pricing_no_write_tokens(_clear_ttl_env):
 # ---------------------------------------------------------------------------
 
 
-def test_mark_content_parts_uses_breakpoint_default(_clear_ttl_env):
-    cases = [
-        ("hello system prompt", {}, {"type": "ephemeral", "ttl": "1h"}),
-        (
-            "prior assistant turn",
-            {"default_ttl": "5m", "ttl_env_var": "ANTHROPIC_HISTORY_CACHE_TTL"},
-            {"type": "ephemeral"},
-        ),
-    ]
-    for content, kwargs, expected in cases:
-        marked = _mark_content_parts_for_cache(content, **kwargs)
-        assert marked[0]["cache_control"] == expected, f"unexpected marker for {kwargs!r}"
+def test_mark_content_parts_marks_with_the_ttl_it_is_given(_clear_ttl_env):
+    for content, ttl, expected in (
+        ("hello system prompt", "1h", {"type": "ephemeral", "ttl": "1h"}),
+        ("prior assistant turn", "5m", {"type": "ephemeral"}),
+    ):
+        marked = _mark_content_parts_for_cache(content, ttl=ttl)
+        assert marked[0]["cache_control"] == expected, f"unexpected marker for {ttl!r}"
 
 
-def test_mark_content_parts_handles_string_and_list_shapes(monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+def test_mark_content_parts_handles_string_and_list_shapes():
     for content in ("hello system prompt", [{"type": "text", "text": "hello"}]):
-        marked = _mark_content_parts_for_cache(content)
+        marked = _mark_content_parts_for_cache(content, ttl="1h")
         assert marked[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
 
@@ -161,14 +197,43 @@ def test_apply_prompt_cache_uses_current_static_ttl(_clear_ttl_env, monkeypatch)
         else:
             monkeypatch.setenv("ANTHROPIC_CACHE_TTL", configured_ttl)
         messages = [{"role": "system", "content": "stable system prompt"}]
-        result = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+        result = _apply_anthropic_prompt_cache(
+            messages,
+            "anthropic/claude-sonnet-4-5-20250929",
+            ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+        )
         assert result[0]["content"][0]["cache_control"] == expected
+
+
+def test_bedrock_static_cache_defaults_to_its_model_specific_5m_ttl(_clear_ttl_env):
+    messages = [{"role": "system", "content": "stable system prompt"}]
+
+    result = _apply_anthropic_prompt_cache(
+        messages,
+        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"),
+    )
+
+    assert result[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_bedrock_rejects_explicit_1h_when_model_supports_only_5m(_clear_ttl_env, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+
+    # The rejection now lands at the dispatch boundary, before any marker is
+    # built, which is the point of resolving once per request.
+    with pytest.raises(ValueError, match="does not support configured ANTHROPIC_CACHE_TTL='1h'"):
+        resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-4-20250514-v1:0")
 
 
 def test_apply_tool_cache_default_ttl(_clear_ttl_env):
     tools = [{"type": "function", "name": "search", "parameters": {"type": "object", "properties": {}}}]
 
-    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_tool_cache(
+        tools,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
 
     assert result[-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
@@ -192,33 +257,68 @@ def test_apply_history_cache_uses_independent_history_ttl(_clear_ttl_env, monkey
             {"role": "assistant", "content": "a1"},
             {"role": "user", "content": "u2"},
         ]
-        result = _apply_anthropic_history_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+        result = _apply_anthropic_history_cache(
+            messages,
+            "anthropic/claude-sonnet-4-5-20250929",
+            ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+        )
         assert result[2]["content"][0]["cache_control"] == expected, f"unexpected history marker for {environment!r}"
 
 
-def test_apply_prompt_cache_env_change_picked_up_between_calls(monkeypatch):
-    """A deployment that updates ANTHROPIC_CACHE_TTL mid-process (e.g. via
-    dynamic config reload) should pick up the new value on the next call
-    without a restart.
+def test_apply_prompt_cache_env_change_picked_up_between_requests(monkeypatch):
+    """A TTL change takes effect on the next request, and only between requests.
+
+    Resolution moved to the dispatch boundary, so a mid-process config reload is
+    still picked up without a restart -- but it can no longer land between two
+    parts of the same request and mark them with different TTLs than the one
+    settlement prices.
     """
+    model = "anthropic/claude-sonnet-4-5-20250929"
     monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
     result_a = _apply_anthropic_prompt_cache(
         [{"role": "system", "content": "stable"}],
-        "anthropic/claude-sonnet-4-5-20250929",
+        model,
+        ttls=resolve_anthropic_cache_ttls(model),
     )
     assert result_a[0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
     monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
     result_b = _apply_anthropic_prompt_cache(
         [{"role": "system", "content": "stable"}],
-        "anthropic/claude-sonnet-4-5-20250929",
+        model,
+        ttls=resolve_anthropic_cache_ttls(model),
     )
     assert result_b[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_one_request_marks_every_part_with_the_same_ttl(monkeypatch):
+    """The volatility this fix closes: env moving mid-request must not split a request."""
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    ttls = resolve_anthropic_cache_ttls(model)
+
+    messages = _apply_anthropic_prompt_cache(
+        [{"role": "system", "content": "stable"}],
+        model,
+        ttls=ttls,
+    )
+    # The catalog/env move after the boundary resolved, mid-request.
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    tools = _apply_anthropic_tool_cache(
+        [{"type": "function", "name": "search", "parameters": {"type": "object", "properties": {}}}],
+        model,
+        ttls=ttls,
+    )
+
+    assert messages[0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert tools[-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
 
 def test_apply_prompt_cache_noop_for_openai_regardless_of_ttl(monkeypatch):
     """TTL config only affects Anthropic — OpenAI calls still short-circuit."""
     monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
     messages = [{"role": "system", "content": "stable"}]
-    result = _apply_anthropic_prompt_cache(messages, "openai/gpt-5.4")
+    result = _apply_anthropic_prompt_cache(
+        messages, "openai/gpt-5.4", ttls=resolve_anthropic_cache_ttls("openai/gpt-5.4")
+    )
     assert result is messages  # reference preserved, no marker applied

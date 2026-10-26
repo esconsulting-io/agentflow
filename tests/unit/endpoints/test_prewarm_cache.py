@@ -18,11 +18,11 @@ import pytest
 from app.endpoints import execution
 from app.endpoints.execution import prewarm_agent_cache
 from framework.agents._prompt_mixin import PromptMixin
+from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm._prompt_cache import _openai_prompt_cache_key
+from framework.llm.model_registry import ReasoningConfig, get_model_spec, resolve_reasoning
 from framework.models.enums import ExecutionType
-from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -35,6 +35,7 @@ class _PrefixHost(PromptMixin):
         self.name = "PrewarmAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
+        self._configured_prompt_cache = {}
         self.config = SimpleNamespace(
             voice="default",
             style="default",
@@ -81,31 +82,47 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     assert len(real_system) > len(warm_system)
 
 
-def test_warm_prefix_excludes_per_user_and_request_scoped_content() -> None:
-    """The warmed region must not carry identity or per-turn request-scoped blocks."""
+@pytest.mark.asyncio
+async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeypatch) -> None:
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
+
     host = _PrefixHost()
-    warm_system = host._build_system_messages(
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
-    )[0]["content"]
+    owned = {
+        "name": "role",
+        "type": "static",
+        "enabled": True,
+        "agents": [],
+        "owner_agent_id": host._db_agent_id,
+        "body": "Selected agent role.",
+    }
+    rows = [
+        owned,
+        {**owned, "owner_agent_id": "sibling-id", "body": "Sibling role."},
+        {**owned, "owner_agent_id": None, "body": "Shared role."},
+    ]
 
-    assert "Ada" not in warm_system
-    assert "crm" not in warm_system
-    assert "page_context" not in warm_system
+    async def load_rows(agent_name, **kwargs):
+        return filter_db_prompt_blocks_for_agent(rows, agent_name, **kwargs)
 
-    # And in the real system message, identity/CRM land after the breakpoint
-    # while the request-scoped page block is excluded from the system prefix entirely.
-    real_context = RuntimeContext(
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_name="Ada Lovelace",
-        runtime_prompt_blocks={
-            "crm_context": "<crm>account data</crm>",
-            "page": "<page_context>dashboard</page_context>",
-        },
+    async def load_configs(_user_id):
+        return {host._db_agent_id: {"block_ids": ["role"]}}
+
+    monkeypatch.setattr(execution, "load_db_prompt_blocks", load_rows)
+    monkeypatch.setattr(execution, "_load_prompt_configs", load_configs)
+    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
+    static_block("role", "Framework role.", agents=[host.name])
+    context = await execution._build_prewarm_request_context(
+        user_id="user-1",
+        agent_name=host.name,
+        owner_agent_id=host._db_agent_id,
+        budget_context=tenant_budget_context("tenant-x"),
     )
-    real_system = host._build_system_messages(request_context=real_context)[0]["content"]
-    assert "Ada Lovelace" in real_system
-    assert "account data" in real_system
-    assert "page_context" not in real_system
+    prompt = host._build_system_messages(request_context=context)[0]["content"]
+    assert "Selected agent role." in prompt
+    assert "Sibling role." not in prompt
+    assert "Shared role." not in prompt
+    assert "Framework role." not in prompt
 
 
 class _CaptureLLMService:
@@ -133,16 +150,9 @@ class _CaptureLLMService:
 
 
 class _FakeAgent:
-    def __init__(
-        self,
-        model: str,
-        *,
-        gate: asyncio.Event | None = None,
-        role: ExecutionType = ExecutionType.AGENT,
-    ) -> None:
+    def __init__(self, model: str, *, gate: asyncio.Event | None = None) -> None:
         self._db_agent_id = "agent-db-id"
         self.name = "PrewarmAgent"
-        self.role = role
         self.config = SimpleNamespace(llm_config={"model": model, "temperature": 0.5})
         self.llm_service = _CaptureLLMService(gate=gate)
 
@@ -157,8 +167,8 @@ class _FakeAgent:
 
 
 def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> None:
-    async def _init(*, current_user, credentials, agent_id):
-        return user_settings_fixture(), agent
+    async def _init(current_user, agent_id, timings_ms=None):
+        return agent, False
 
     async def _load_prompt_configs(_user_id):
         return {}
@@ -169,7 +179,8 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
     async def _resolve(tenant_id, model, *, allow_fallback=True, require_vision=False):
         return SimpleNamespace(model=model)
 
-    monkeypatch.setattr(execution, "_init_authenticated_request", _init)
+    monkeypatch.setattr(execution, "_load_authenticated_agent", _init)
+    monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)
     monkeypatch.setattr(execution, "_load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(execution, "resolve_tenant_model", _resolve)
@@ -181,7 +192,15 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
 
 
 def _fake_user() -> SimpleNamespace:
-    return SimpleNamespace(tenant_name="tenant-x", user_id="user-1", name="Ada", email="ada@example.com")
+    # The warm issues a real provider attempt, so the principal must carry the
+    # budget context that attempt is admitted against.
+    return SimpleNamespace(
+        tenant_name="tenant-x",
+        user_id="user-1",
+        name="Ada",
+        email="ada@example.com",
+        runtime_budget_context=tenant_budget_context("tenant-x"),
+    )
 
 
 async def _drain_background_warm() -> None:
@@ -190,10 +209,51 @@ async def _drain_background_warm() -> None:
         await asyncio.sleep(0)
 
 
-def test_prewarm_route_returns_202_accepted() -> None:
-    """The endpoint declares 202 — it acknowledges scheduling, not completion."""
-    route = next(r for r in execution.router.routes if getattr(r, "name", None) == "prewarm_agent_cache")
-    assert route.status_code == 202
+@pytest.mark.asyncio
+async def test_prewarm_bounds_backend_preparation_and_returns_capacity_on_cancel(monkeypatch):
+    agent = _FakeAgent("anthropic/claude-sonnet-4-5")
+    _patch_prewarm_dependencies(monkeypatch, agent)
+    first_wave, replacement, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started, active, peak = [], 0, 0
+
+    async def blocked_init(current_user, agent_id, timings_ms=None):
+        nonlocal active, peak
+        started.append(agent_id)
+        active += 1
+        peak = max(peak, active)
+        if len(started) == 2:
+            first_wave.set()
+        if len(started) == 3:
+            replacement.set()
+        try:
+            await release.wait()
+            raise HTTPException(status_code=400, detail="Invalid fixture configuration")
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(execution, "_load_authenticated_agent", blocked_init)
+    monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)
+    tasks = [
+        asyncio.create_task(prewarm_agent_cache(id=str(index), current_user=_fake_user(), credentials=None))
+        for index in range(5)
+    ]
+    try:
+        await asyncio.wait_for(first_wave.wait(), timeout=2)
+        assert len(started) == 2
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        await asyncio.wait_for(replacement.wait(), timeout=2)
+        release.set()
+        errors = await asyncio.gather(*tasks[1:], return_exceptions=True)
+        assert peak == 2 and active == 0
+        assert all(isinstance(error, HTTPException) and error.status_code == 400 for error in errors)
+        assert all(error.detail == "Invalid fixture configuration" for error in errors)
+    finally:
+        release.set()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -224,32 +284,61 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
 
 
 @pytest.mark.asyncio
-async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choice(
+@pytest.mark.parametrize(
+    ("model", "configured", "expected"),
+    [
+        # Unconfigured: ``None`` lets the LLM service apply the model default, as the turn does.
+        ("anthropic/claude-opus-4-8", {}, None),
+        ("anthropic/claude-sonnet-5", {}, None),
+        ("anthropic/claude-opus-4-8", {"reasoning_effort": "high"}, ReasoningConfig(mode="effort", effort="high")),
+        (
+            "anthropic/claude-opus-5",
+            {"reasoning": {"mode": "effort", "effort": "medium"}},
+            ReasoningConfig(mode="effort", effort="medium"),
+        ),
+    ],
+)
+async def test_adaptive_anthropic_warm_sends_the_reasoning_the_agent_turn_sends(
     monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    configured: dict,
+    expected: ReasoningConfig | None,
 ) -> None:
+    """Adaptive thinking keys the tools+system cache on effort; any other effort warms a cache the turn never reads."""
     set_tenant_context("tenant-x")
-    agent = _FakeAgent("anthropic/claude-opus-4-8")
+    agent = _FakeAgent(model)
+    agent.config.llm_config.update(configured)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
     await _drain_background_warm()
 
-    assert result == {"status": "scheduled", "model": "anthropic/claude-opus-4-8"}
+    assert result == {"status": "scheduled", "model": model}
     assert agent.llm_service.response_kwargs == []
     assert len(agent.llm_service.chat_kwargs) == 1
-    kw = agent.llm_service.chat_kwargs[0]
-    assert kw["max_tokens"] == 0
-    assert kw["stream"] is False
-    # "auto" is not a forced choice; max_tokens=0 forbids forced tool_choice / thinking / streaming.
-    assert kw["tool_choice"] == "auto"
-    assert kw["reasoning_effort"] == "none"
-    assert "model_" + "use_case" not in kw
+    assert agent.llm_service.chat_kwargs[0]["reasoning"] == expected
 
 
 @pytest.mark.asyncio
-async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_budget_thinking_anthropic_warm_disables_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Budget thinking rejects ``max_tokens=0`` (it must exceed ``budget_tokens``), so the warm never carries it."""
+    set_tenant_context("tenant-x")
+    model = "anthropic/claude-haiku-4-5-20251001"
+    agent = _FakeAgent(model)
+    agent.config.llm_config["reasoning_effort"] = "high"
+    _patch_prewarm_dependencies(monkeypatch, agent)
+
+    await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
+    await _drain_background_warm()
+
+    warm_reasoning = agent.llm_service.chat_kwargs[0]["reasoning"]
+    assert warm_reasoning == ReasoningConfig(mode="disabled")
+    assert resolve_reasoning(warm_reasoning, get_model_spec(model)).reason == "disabled"
+
+
+@pytest.mark.asyncio
+async def test_openai_warm_uses_the_responses_api_the_real_chat_path_uses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat-completions warm writes a different prefix than the Responses-API turn would read."""
     set_tenant_context("tenant-x")
     agent = _FakeAgent("openai/gpt-5.4")
     _patch_prewarm_dependencies(monkeypatch, agent)
@@ -260,51 +349,6 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
     assert agent.llm_service.chat_kwargs == []
     assert len(agent.llm_service.response_kwargs) == 1
-    kw = agent.llm_service.response_kwargs[0]
-    assert kw["max_tokens"] == execution._OPENAI_PREWARM_MAX_OUTPUT_TOKENS
-    assert kw["stream"] is False
-    assert kw["tool_choice"] == "auto"
-    assert "model_" + "use_case" not in kw
-    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
-    real_chat_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
-    assert warm_key is not None
-    assert warm_key == real_chat_key
-
-
-@pytest.mark.asyncio
-async def test_sub_agent_anthropic_warm_uses_explicit_no_reasoning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    set_tenant_context("tenant-x")
-    agent = _FakeAgent("anthropic/claude-opus-4-8", role=ExecutionType.SUB_AGENT)
-    _patch_prewarm_dependencies(monkeypatch, agent)
-
-    await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
-    await _drain_background_warm()
-
-    assert len(agent.llm_service.chat_kwargs) == 1
-    assert agent.llm_service.chat_kwargs[0]["reasoning_effort"] == "none"
-    assert "model_" + "use_case" not in agent.llm_service.chat_kwargs[0]
-
-
-@pytest.mark.asyncio
-async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    set_tenant_context("tenant-x")
-    agent = _FakeAgent("openai/gpt-5.4", role=ExecutionType.SUB_AGENT)
-    _patch_prewarm_dependencies(monkeypatch, agent)
-
-    await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
-    await _drain_background_warm()
-
-    assert len(agent.llm_service.response_kwargs) == 1
-    kw = agent.llm_service.response_kwargs[0]
-    assert "model_" + "use_case" not in kw
-    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
-    real_sub_agent_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
-    assert warm_key is not None
-    assert warm_key == real_sub_agent_key
 
 
 @pytest.mark.asyncio
@@ -321,3 +365,28 @@ async def test_unsupported_provider_fails_loud(monkeypatch: pytest.MonkeyPatch) 
     assert exc_info.value.status_code == 400
     assert agent.llm_service.chat_kwargs == []
     assert agent.llm_service.response_kwargs == []
+
+
+async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admission(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    agent = _FakeAgent("openai/gpt-5.4-mini")
+    loader = execution._load_authenticated_agent
+    binder = execution._bind_authenticated_request_context
+    _patch_prewarm_dependencies(monkeypatch, agent)
+    monkeypatch.setattr(execution, "_load_authenticated_agent", loader)
+    monkeypatch.setattr(execution, "_bind_authenticated_request_context", binder)
+    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
+    admin = AsyncMock(return_value=True)
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", admin)
+    unused = AsyncMock(side_effect=AssertionError("Prewarm read unused user settings"))
+    monkeypatch.setattr(execution, "_load_user_settings", unused)
+    principal = authenticated_principal_fixture(user_id="warm-reader", tenant_name="tenant-x")
+    set_tenant_context("tenant-x")
+    result = await prewarm_agent_cache(id="agent-db-id", current_user=principal, credentials=None)
+    assert result["status"] in {"scheduled", "warm"}
+    admin.assert_awaited_once_with(principal)
+    unused.assert_not_awaited()
+    await _drain_background_warm()

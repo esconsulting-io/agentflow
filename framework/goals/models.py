@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, TypeAlias, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.utils.datetime_utils import utc_now_naive
 
 JsonObject: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
@@ -309,6 +310,13 @@ class GoalDetailsUpdate(_StrictGoalModel):
     def _validate_actor_id(cls, value: str | None) -> str | None:
         return _validate_optional_canonical_string(value, "actor_id", max_chars=255)
 
+    @field_validator("metadata")
+    @classmethod
+    def _protect_budget_context(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if GOAL_BUDGET_CONTEXT_METADATA_KEY in value:
+            raise ValueError("metadata cannot replace the server-issued goal budget context")
+        return value
+
     @field_validator("summary")
     @classmethod
     def _validate_summary(cls, value: str) -> str:
@@ -359,6 +367,13 @@ class GoalCheckpoint(_StrictGoalModel):
     @classmethod
     def _validate_actor_id(cls, value: str | None) -> str | None:
         return _validate_optional_canonical_string(value, "actor_id", max_chars=255)
+
+    @field_validator("metadata")
+    @classmethod
+    def _protect_budget_context(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if GOAL_BUDGET_CONTEXT_METADATA_KEY in value:
+            raise ValueError("metadata cannot replace the server-issued goal budget context")
+        return value
 
     @field_validator("source_event_id")
     @classmethod

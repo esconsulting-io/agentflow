@@ -13,6 +13,12 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
+FILE_AUDIO_ID = "77777777-7777-4777-8777-777777777777"
+FILE_MISSING_ID = "88888888-8888-4888-8888-888888888888"
+FILE_DIFFERENT_ID = "99999999-9999-4999-8999-999999999999"
+FILE_ATTACHMENT_ONE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+FILE_ATTACHMENT_TWO_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
 
 def _user(
     *,
@@ -40,7 +46,7 @@ def _artifact(
         id=artifact_id,
         conversation_id=conversation_id,
         artifact_type="podcast_episode",
-        content=content if content is not None else {"audio_file_id": "file_audio"},
+        content=content if content is not None else {"audio_file_id": FILE_AUDIO_ID},
         state={},
         created_at=now,
         updated_at=now,
@@ -62,7 +68,7 @@ def mock_artifact_service(monkeypatch: pytest.MonkeyPatch) -> dict:
 def mock_get_metadata(monkeypatch: pytest.MonkeyPatch) -> dict:
     state: dict = {
         "metadata": {
-            "file_id": "file_audio",
+            "file_id": FILE_AUDIO_ID,
             "original_name": "ep1.mp3",
             "conversation_id": "conv_1",
             "s3_key": "k",
@@ -92,10 +98,10 @@ async def test_happy_path_returns_metadata(
     mock_get_metadata: dict,
     mock_require_conversation_access: list,
 ) -> None:
-    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "file_audio"})
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": FILE_AUDIO_ID})
 
     metadata = await attachment_access.require_attachment_access_via_artifact(
-        file_id="file_audio",
+        file_id=FILE_AUDIO_ID,
         artifact_id="art_1",
         current_user=_user(),
     )
@@ -113,7 +119,7 @@ async def test_tenant_admin_shortcut_skips_artifact_check(
     mock_artifact_service["artifact"] = None
 
     metadata = await attachment_access.require_attachment_access_via_artifact(
-        file_id="file_audio",
+        file_id=FILE_AUDIO_ID,
         artifact_id="art_1",
         current_user=_user(
             user_id="machine-admin",
@@ -137,7 +143,7 @@ async def test_tenant_admin_with_missing_attachment_returns_404(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="missing",
+            file_id=FILE_MISSING_ID,
             artifact_id="art_1",
             current_user=_user(
                 user_id="machine-admin",
@@ -157,7 +163,7 @@ async def test_padded_file_id_rejected_before_lookup(monkeypatch: pytest.MonkeyP
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id=" file_audio ",
+            file_id=f" {FILE_AUDIO_ID} ",
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -176,7 +182,7 @@ async def test_padded_artifact_id_rejected_before_lookup(monkeypatch: pytest.Mon
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id=" art_1 ",
             current_user=_user(),
         )
@@ -196,7 +202,7 @@ async def test_artifact_missing_returns_403(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_missing",
             current_user=_user(),
         )
@@ -210,11 +216,11 @@ async def test_file_id_not_referenced_by_artifact_returns_403(
     mock_get_metadata: dict,  # noqa: ARG001
     mock_require_conversation_access: list,
 ) -> None:
-    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "different_file"})
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": FILE_DIFFERENT_ID})
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -232,7 +238,7 @@ async def test_artifact_with_empty_conversation_id_returns_403(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -255,7 +261,7 @@ async def test_conversation_access_denied_403_remapped(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -277,7 +283,7 @@ async def test_conversation_access_denied_404_remapped_to_403(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -295,7 +301,7 @@ async def test_attachment_row_missing_returns_404(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -308,9 +314,9 @@ async def test_orphaned_attachment_uses_stored_metadata_conversation_id(
     mock_get_metadata: dict,
     mock_require_conversation_access: list,
 ) -> None:
-    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "file_audio"})
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": FILE_AUDIO_ID})
     mock_get_metadata["metadata"] = {
-        "file_id": "file_audio",
+        "file_id": FILE_AUDIO_ID,
         "original_name": "ep1.mp3",
         "conversation_id": None,
         "metadata": {"conversation_id": "conv_1"},
@@ -318,7 +324,7 @@ async def test_orphaned_attachment_uses_stored_metadata_conversation_id(
     }
 
     metadata = await attachment_access.require_attachment_access_via_artifact(
-        file_id="file_audio",
+        file_id=FILE_AUDIO_ID,
         artifact_id="art_1",
         current_user=_user(),
     )
@@ -332,9 +338,9 @@ async def test_attachment_from_different_conversation_returns_403(
     mock_get_metadata: dict,
     mock_require_conversation_access: list,
 ) -> None:
-    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "file_audio"})
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": FILE_AUDIO_ID})
     mock_get_metadata["metadata"] = {
-        "file_id": "file_audio",
+        "file_id": FILE_AUDIO_ID,
         "original_name": "ep1.mp3",
         "conversation_id": "conv_other",
         "metadata": {"conversation_id": "conv_other"},
@@ -343,7 +349,7 @@ async def test_attachment_from_different_conversation_returns_403(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -357,9 +363,9 @@ async def test_padded_attachment_conversation_metadata_does_not_match_artifact(
     mock_get_metadata: dict,
     mock_require_conversation_access: list,
 ) -> None:
-    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "file_audio"})
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": FILE_AUDIO_ID})
     mock_get_metadata["metadata"] = {
-        "file_id": "file_audio",
+        "file_id": FILE_AUDIO_ID,
         "original_name": "ep1.mp3",
         "conversation_id": " conv_1 ",
         "s3_key": "k",
@@ -367,7 +373,7 @@ async def test_padded_attachment_conversation_metadata_does_not_match_artifact(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -381,9 +387,9 @@ async def test_attachment_row_conversation_overrides_stale_nested_metadata(
     mock_get_metadata: dict,
     mock_require_conversation_access: list,
 ) -> None:
-    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "file_audio"})
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": FILE_AUDIO_ID})
     mock_get_metadata["metadata"] = {
-        "file_id": "file_audio",
+        "file_id": FILE_AUDIO_ID,
         "original_name": "ep1.mp3",
         "conversation_id": "conv_other",
         "metadata": {"conversation_id": "conv_1"},
@@ -392,7 +398,7 @@ async def test_attachment_row_conversation_overrides_stale_nested_metadata(
 
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access_via_artifact(
-            file_id="file_audio",
+            file_id=FILE_AUDIO_ID,
             artifact_id="art_1",
             current_user=_user(),
         )
@@ -407,19 +413,19 @@ async def test_file_id_inside_attachments_array_authorizes(
     mock_require_conversation_access: list,  # noqa: ARG001
 ) -> None:
     mock_artifact_service["artifact"] = _artifact(
-        content={"attachments": [{"file_id": "att_1"}, {"file_id": "att_2"}]},
+        content={"attachments": [{"file_id": FILE_ATTACHMENT_ONE_ID}, {"file_id": FILE_ATTACHMENT_TWO_ID}]},
     )
     mock_get_metadata["metadata"] = {
-        "file_id": "att_2",
+        "file_id": FILE_ATTACHMENT_TWO_ID,
         "original_name": "x.pdf",
         "conversation_id": "conv_1",
         "s3_key": "k",
     }
 
     metadata = await attachment_access.require_attachment_access_via_artifact(
-        file_id="att_2",
+        file_id=FILE_ATTACHMENT_TWO_ID,
         artifact_id="art_1",
         current_user=_user(),
     )
 
-    assert metadata["file_id"] == "att_2"
+    assert metadata["file_id"] == FILE_ATTACHMENT_TWO_ID

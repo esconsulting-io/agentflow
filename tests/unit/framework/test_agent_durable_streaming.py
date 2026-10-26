@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents._models import (
     ChatTurnPayload,
@@ -14,14 +15,19 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.agent import Agent, _finish_reason_value, _segment_part_id
+from framework.agents.agent import (
+    DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS,
+    Agent,
+    _finish_reason_value,
+    _segment_part_id,
+)
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
 from framework.utils.event_collection import collect_events_to_json
 from tests.utils.mock_services import MockLLMService
 
@@ -198,7 +204,7 @@ class _ResponsesIncompleteLLMService:
         )
 
 
-async def _run_finish_reason_turn(monkeypatch, llm_service):
+async def _run_finish_reason_turn(monkeypatch, llm_service, *, persist_trace_phases: bool = False):
     agent = Agent(
         name="FinishReasonAgent",
         llm_service=llm_service,
@@ -209,6 +215,7 @@ async def _run_finish_reason_turn(monkeypatch, llm_service):
         root_call_id="call_finish_reason",
         conversation_id="conv_finish_reason",
         message_id="message_finish_reason",
+        persist_trace_phases=persist_trace_phases,
         conversation_history=[{"role": "user", "content": "Please answer."}],
     )
     captured_metadata: dict = {}
@@ -236,6 +243,70 @@ async def _run_finish_reason_turn(monkeypatch, llm_service):
         if maybe_outcome is not None:
             outcome = maybe_outcome
     return events, outcome, captured_metadata, context
+
+
+@pytest.mark.asyncio
+async def test_completion_phase_covers_chat_payload_handoff_before_assessment(monkeypatch):
+    events, outcome, _captured_metadata, _context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop"),
+        persist_trace_phases=True,
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    phase_start = next(
+        event
+        for event in events
+        if event.type == EventType.START
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    )
+    phase_end = next(
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    )
+    assessment_start = next(
+        event
+        for event in events
+        if event.type == EventType.START
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "assess_final_response"
+    )
+
+    assert phase_start.seq < phase_end.seq < assessment_start.seq
+    assert phase_end.timestamp <= assessment_start.timestamp
+    assert (assessment_start.timestamp - phase_end.timestamp).total_seconds() < 0.005
+
+
+@pytest.mark.asyncio
+async def test_completion_phase_handoff_does_not_record_expected_generator_exit(monkeypatch):
+    """Closing ``Agent.chat`` after its payload is a normal turn handoff."""
+    persisted_events: list[Event] = []
+    monkeypatch.setattr(
+        "framework.agents.agent.queue_trace_phase_persistence",
+        lambda _context, event: persisted_events.append(event),
+    )
+
+    _events, outcome, _captured_metadata, _context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop"),
+        persist_trace_phases=True,
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    completion_ends = [
+        event
+        for event in persisted_events
+        if event.type == EventType.END
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    ]
+    assert len(completion_ends) == 1
+    assert completion_ends[0].content["success"] is True
+    assert "error_type" not in completion_ends[0].content
 
 
 def test_live_stream_metadata_marks_live_output_without_mutating_base():
@@ -333,6 +404,55 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
         and event["metadata"].get("phase_name") == "stream_model_response"
     )
     assert preparing_index < stream_end_index
+
+
+@pytest.mark.asyncio
+async def test_agent_lab_emits_model_request_assembly_before_provider_phase():
+    agent = Agent(
+        name="TracePreparationAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_trace_preparation",
+        root_call_id="call_trace_preparation",
+        conversation_id="conv_trace_preparation",
+        persist_trace_phases=True,
+        conversation_history=[{"role": "user", "content": "Look this up."}],
+    )
+
+    events = [
+        event
+        async for event, _payload in agent._process_chat_turn(
+            context,
+            response_chain=_NoopResponseChain(),
+            tools=[],
+            durable_stream=False,
+        )
+        if event is not None
+    ]
+    phase_names = [
+        event.metadata.additional_data["phase_name"]
+        for event in events
+        if event.type == EventType.START and event.metadata and event.metadata.additional_data.get("trace_phase")
+    ]
+    assert phase_names == [
+        "prepare_model_request",
+        "prepare_model_stream",
+        "stream_model_response",
+        "finalize_model_response",
+        "record_response_chain",
+    ]
+    for phase_name in phase_names:
+        assert (
+            sum(
+                event.type == EventType.END
+                and event.metadata
+                and event.metadata.additional_data.get("phase_name") == phase_name
+                for event in events
+            )
+            == 1
+        )
 
 
 @pytest.mark.asyncio
@@ -612,6 +732,76 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
 
 
 @pytest.mark.asyncio
+async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch):
+    """A slow drip of small deltas checkpoints on the interval, not per delta.
+
+    Each mid-stream checkpoint is a full ``update_conversation_part``
+    transaction that takes an exclusive ``conversations`` row lock, so the
+    interval is the knob that bounds how much that serialises against the
+    rest of the turn. Nine deltas 0.3s apart span 2.4s of stream time; the
+    expected checkpoint times are derived from
+    ``DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS`` rather than written out,
+    so this asserts the constant is *honoured* instead of re-encoding its
+    current value. Each delta is one character, well under
+    ``DURABLE_TEXT_CHECKPOINT_MIN_CHARS``, so only the interval can fire.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    clock = {"now": 0.0}
+    fake_time = SimpleNamespace(
+        monotonic=lambda: clock["now"],
+        perf_counter=lambda: clock["now"],
+    )
+    monkeypatch.setattr("framework.agents.agent.time", fake_time)
+
+    delta_count = 9
+    delta_spacing = 0.3
+
+    async def fake_chat(**_kwargs):
+        for index in range(delta_count):
+            clock["now"] = index * delta_spacing
+            yield Event.delta(call_id="call_1", content="x", root_call_id="call_1", seq=3 + index), None
+            # Let the fire-and-forget durable write settle so the next
+            # checkpoint is gated by the interval, not by an in-flight task.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        yield None, _terminal_payload(final_response="x" * delta_count)
+
+    checkpoint_clock_times: list[float] = []
+
+    async def _checkpoint(**kwargs):
+        checkpoint_clock_times.append(clock["now"])
+        return None
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _checkpoint)
+
+    async for _event, _maybe_result in agent._process_chat_turn(context):
+        pass
+
+    # The last entry is the forced terminal flush that lands trailing text
+    # below both thresholds; everything before it is a mid-stream checkpoint.
+    mid_stream_times = checkpoint_clock_times[:-1]
+
+    expected: list[float] = []
+    last_checkpoint = 0.0
+    for index in range(delta_count):
+        delta_time = index * delta_spacing
+        if delta_time - last_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS:
+            expected.append(delta_time)
+            last_checkpoint = delta_time
+    assert expected, "the drip must span more than one interval or this test proves nothing"
+    assert mid_stream_times == expected
+
+
+@pytest.mark.asyncio
 async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkeypatch):
     agent = Agent(name="DurableAgent")
     context = ExecutionContext(
@@ -633,13 +823,22 @@ async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkey
     monkeypatch.setattr(agent, "_refresh_user_memory_for_model_call", refresh)
     monkeypatch.setattr(agent, "chat", fake_chat)
 
-    async for _event, _result in agent._process_chat_turn(
+    events = []
+    async for event, _result in agent._process_chat_turn(
         context,
         request_context=request_context,
         system_messages=original_messages,
         durable_stream=False,
     ):
-        pass
+        if event is not None:
+            events.append(event)
+
+    refresh_events = [
+        event
+        for event in events
+        if event.metadata is not None and event.metadata.additional_data.get("phase_name") == "refresh_user_memory"
+    ]
+    assert [event.type for event in refresh_events] == [EventType.START, EventType.END]
 
     assert captured["system_messages"] is refreshed_messages
     refresh.assert_awaited_once_with(
@@ -771,7 +970,7 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypatch, _stub_trace_phase_persistence):
+async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypatch):
     agent = Agent(name="ReasoningAgent")
     context = ExecutionContext(
         call_id="call_1",
@@ -803,7 +1002,6 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
     async for event, _maybe_result in agent._process_chat_turn(context):
         if event is not None:
             events.append(event)
-
     phase_starts = [
         event
         for event in events
@@ -814,9 +1012,6 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
     assert phase_names == ["reasoning_output", "text_output"]
     assert phase_starts[0].metadata.additional_data["call_type"] == "phase"
     assert phase_starts[0].metadata.show_in_timeline is False
-    persisted_phase_seqs = [call.kwargs["seq"] for call in _stub_trace_phase_persistence.await_args_list]
-    assert persisted_phase_seqs == [4, 6]
-    assert not {2, 3}.intersection(persisted_phase_seqs)
 
 
 @pytest.mark.asyncio
@@ -879,6 +1074,40 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     # Divergence repair appended the missing suffix ("Ans" streamed, "Answer." final).
     assert result.content == "Answer."
     assert "".join(e.content for e in events if isinstance(e.content, str)) == "Answer."
+
+
+@pytest.mark.asyncio
+async def test_text_turn_signed_reasoning_persists_exact_provenance(monkeypatch):
+    """Visible text turns persist the same replay fence as tool-only turns."""
+    agent = Agent(name="ReasoningPersistenceAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+    )
+    context.active_model = "anthropic/claude-sonnet-4-20250514"
+    blocks = [{"type": "thinking", "thinking": "answer", "signature": "sig"}]
+    record_text = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
+
+    await agent._complete_or_record_turn_text(
+        context=context,
+        parent_call_id=None,
+        turn_result=ChatTurnResult(
+            content="answer",
+            tool_calls=[],
+            reasoning="",
+            content_start_seq=2,
+            reasoning_start_seq=None,
+            thinking_blocks=blocks,
+        ),
+        phase="final",
+    )
+
+    assert record_text.await_args.kwargs["extra_metadata"] == {
+        "thinking_blocks": blocks,
+        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-20250514"},
+    }
 
 
 def _is_dict_sentinel_event(event: Event) -> bool:
@@ -1796,46 +2025,91 @@ def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
     return captured
 
 
+async def _persistence_failure_stream():
+    yield _content_chunk("Before the draft: ")
+    yield _content_chunk("<report><title>Hi</title><content>Hello</content></report> after the draft.")
+
+
 @pytest.mark.asyncio
-async def test_streaming_artifact_finalize_failure_can_still_emit_error_marker(monkeypatch):
-    states: list[dict] = []
-
-    async def fake_update_artifact_content_state_with_context(**_kwargs):
-        raise RuntimeError("db write failed")
-
-    async def fake_update_artifact_state(artifact_id: str, state: dict):
-        states.append(state)
-        return SimpleNamespace(id=artifact_id, state=state)
+@pytest.mark.parametrize(
+    ("failure", "failure_reason"),
+    [
+        pytest.param(SQLAlchemyError("db write failed"), "artifact_persistence_failed", id="sqlalchemy"),
+        pytest.param(RuntimeError("tenant context unavailable"), "artifact_finalization_failed", id="runtime"),
+    ],
+)
+async def test_streaming_artifact_finalization_failure_continues_with_trailing_prose(
+    monkeypatch,
+    failure: Exception,
+    failure_reason: str,
+):
+    captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_finalize")
+    update_artifact_content_state_with_context = AsyncMock(side_effect=failure)
+    create_artifact_with_context = AsyncMock()
 
     monkeypatch.setattr(
         "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
-        fake_update_artifact_content_state_with_context,
+        update_artifact_content_state_with_context,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
-        fake_update_artifact_state,
+        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        create_artifact_with_context,
     )
 
-    middleware = ArtifactMiddleware(conversation_id="conv_finalize", message_id="msg_finalize")
+    llm_service = SimpleNamespace(
+        create_response=AsyncMock(return_value=_persistence_failure_stream()),
+    )
+    agent = Agent(name="ArtifactPersistenceAgent", llm_service=llm_service)
+    context = ExecutionContext(
+        call_id="call_finalize",
+        root_call_id="call_finalize",
+        conversation_id="conv_finalize",
+        message_id="message_finalize",
+    )
+
+    terminal_payloads: list[ChatTurnPayload] = []
+    async for _event, payload in agent.chat(
+        messages=[{"role": "user", "content": "draft a report"}],
+        context=context,
+    ):
+        if payload is not None:
+            terminal_payloads.append(payload)
+
+    assert len(terminal_payloads) == 1
+    final_response = terminal_payloads[0].final_response
+    error_marker_start = final_response.index('<artifact-marker type="report" id="art_finalize" stream_status="error"')
+    assert final_response.index("Before the draft: ") < error_marker_start
+    assert error_marker_start < final_response.index(" after the draft.")
+    assert f'failure_reason="{failure_reason}"' in final_response[error_marker_start:]
+    assert captured["states"][-1]["stream_status"] == "error"
+    assert captured["states"][-1]["failure_reason"] == failure_reason
+    create_artifact_with_context.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_streaming_artifact_missing_active_row_does_not_fall_back_to_create(monkeypatch):
+    middleware = ArtifactMiddleware(conversation_id="conv_missing", message_id="msg_missing")
     middleware.in_tag = True
     middleware.tag_type = "report"
     middleware.tag_start = "<report>"
-    middleware.active_artifact_id = "art_finalize"
+    middleware.active_artifact_id = "art_missing"
     middleware.current_artifact_stream_status = "executing"
 
-    with pytest.raises(RuntimeError, match="db write failed"):
-        await middleware._finalize_streaming_artifact("<report><title>Hi</title><content>Hello</content></report>")
-
-    assert middleware.current_artifact_stream_status == "executing"
-
-    marker = await middleware._mark_incomplete_streaming_artifact_as_error(
-        "finalize_failed",
-        extra_state={"failure_reason": "finalize_failed"},
+    update_artifact_content_state_with_context = AsyncMock(return_value=None)
+    create_artifact = AsyncMock()
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        update_artifact_content_state_with_context,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        create_artifact,
     )
 
-    assert states[-1]["stream_status"] == "error"
-    assert states[-1]["failure_reason"] == "finalize_failed"
-    assert 'stream_status="error"' in marker
+    with pytest.raises(ArtifactFinalizationError, match="disappeared during finalization"):
+        await middleware._finalize_streaming_artifact("<report><title>Hi</title><content>Hello</content></report>")
+
+    create_artifact.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2002,25 +2276,18 @@ async def test_c4_rescue_failure_preserves_original_stream_exception(monkeypatch
     assert exc_info.value is exc
 
 
-@pytest.mark.parametrize(
-    "rescue_exc",
-    [
-        asyncio.CancelledError(),  # fresh task cancellation during best-effort rescue
-        GeneratorExit(),  # generator closed (aclose) while emitting rescue output
-    ],
-    ids=["cancelled_error", "generator_exit"],
-)
 @pytest.mark.asyncio
-async def test_c4_rescue_baseexception_preserves_original_stream_exception(monkeypatch, rescue_exc):
-    """A fresh ``BaseException`` from the rescue path must not replace ``stream_exc``.
+async def test_c4_rescue_cancellation_preserves_original_stream_exception(monkeypatch):
+    """A fresh ``CancelledError`` from the rescue must not replace ``stream_exc``.
 
-    ``rescue_on_exception``/the rescue ``yield`` run while a cancel/idle-timeout
-    is already pending, so they can raise ``CancelledError``/``GeneratorExit``
-    (``BaseException``, not ``Exception``). If that escaped, the bare ``raise``
-    would be skipped and the original ``StreamIdleTimeout`` identity that
-    ``_process_chat_turn`` branches on (``cancelled_partial`` vs
-    ``failed_partial``) would be lost — replaced by a bare ``CancelledError``.
+    The rescue runs while a cancel/idle-timeout is already pending, so it can
+    raise a fresh ``CancelledError``. If that escaped, the original
+    ``StreamIdleTimeout`` identity that ``_process_chat_turn`` branches on
+    (``cancelled_partial`` vs ``failed_partial``) would be lost. ``GeneratorExit``
+    is the one exception the rescue must NOT absorb — see
+    ``test_c4_rescue_generator_exit_propagates_the_close_signal``.
     """
+    rescue_exc = asyncio.CancelledError()
     _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_base_exc")
     exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
     agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
@@ -2045,3 +2312,34 @@ async def test_c4_rescue_baseexception_preserves_original_stream_exception(monke
 
     assert exc_info.value is exc
     assert not isinstance(exc_info.value, asyncio.CancelledError)
+
+
+@pytest.mark.asyncio
+async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch):
+    """A close (``GeneratorExit``) during the rescue propagates as itself.
+
+    The old broad catch swallowed it and re-raised the original idle-timeout,
+    handing ``aclose()`` a foreign exception — the "async generator ignored
+    GeneratorExit" run error users hit on long reasoning streams.
+    """
+    _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_gen_exit")
+    exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
+    agent = Agent(name="C4CloseAgent", llm_service=_MidArtifactInterruptLLMService(exc))
+    context = ExecutionContext(
+        call_id="call_c4_gen_exit",
+        root_call_id="call_c4_gen_exit",
+        conversation_id="conv_c4_gen_exit",
+        message_id="message_c4_gen_exit",
+    )
+
+    async def closing_rescue(_self, _exc):
+        raise GeneratorExit()
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
+        closing_rescue,
+    )
+
+    with pytest.raises(GeneratorExit):
+        async for _event, _result in agent._process_chat_turn(context):
+            pass

@@ -8,6 +8,20 @@ from framework.services.timeline_service import _terminal_outcome_metadata, buil
 pytestmark = [pytest.mark.unit]
 
 
+@pytest.mark.parametrize(
+    "stored,output",
+    [
+        ({"error_message": "Failed"}, {"private_provider_debug": "Unrelated output"}),
+        (
+            {"error_type": "PermissionDenied", "error_message": "Denied"},
+            {"error_type": "MCP_AUTH_REQUIRED", "error_message": "Connect", "details": {"server_id": "other"}},
+        ),
+    ],
+)
+def test_error_projection_does_not_promote_unrelated_output_or_conflicting_errors(stored, output):
+    assert timeline_service._execution_error_content(stored, output) == stored
+
+
 def test_terminal_outcome_metadata_drops_invalid_persisted_values(monkeypatch: pytest.MonkeyPatch):
     warnings = []
 
@@ -29,17 +43,25 @@ def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usa
         duration_ms=1240,
         custom_metrics={
             "primary_provider": "openai",
-            "primary_model": "openai/gpt-5.4-mini",
+            "primary_model": "openai/gpt-5.4-mini-2026-08-01",
+            "primary_requested_model": "openai/gpt-5.4-mini",
+            "primary_resolved_model": "openai/gpt-5.4-mini-2026-07-15",
+            "primary_served_model": "openai/gpt-5.4-mini-2026-08-01",
             "primary_input_tokens": 1200,
             "primary_output_tokens": 345,
             "primary_total_tokens": 1545,
             "primary_cache_read_tokens": 100,
             "primary_cache_creation_tokens": 25,
-            "primary_input_cost_usd": 0.01,
-            "primary_output_cost_usd": 0.02,
-            "primary_cached_cost_usd": 0.003,
-            "primary_cache_write_cost_usd": 0.004,
-            "primary_total_cost_usd": 0.037,
+            "primary_input_cost_usd": "0.0100000000000000001",
+            "primary_output_cost_usd": "0.0200000000000000002",
+            "primary_cached_cost_usd": "0.0030000000000000003",
+            "primary_cache_write_cost_usd": "0.0040000000000000004",
+            "primary_total_cost_usd": "0.037000000000000001",
+            "primary_pricing_basis": {
+                "pricing_source": "provider_rate_card",
+                "cost_source": "published_rate",
+                "rate_card_id": "openai-gpt-5.4-mini-v1",
+            },
             "primary_context_window_size": 128000,
             "primary_context_usage_percentage": 1.207,
             "primary_context_usage_summary": {
@@ -65,17 +87,21 @@ def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usa
     metadata = build_assistant_metadata(metric, "call_1")
 
     assert metadata["provider"] == "openai"
-    assert metadata["model"] == "openai/gpt-5.4-mini"
+    assert metadata["model"] == "openai/gpt-5.4-mini-2026-08-01"
+    assert metadata["requested_model"] == "openai/gpt-5.4-mini"
+    assert metadata["resolved_model"] == "openai/gpt-5.4-mini-2026-07-15"
     assert metadata["tokens"] == 1545
     assert metadata["input_tokens"] == 1200
     assert metadata["output_tokens"] == 345
     assert metadata["cached_tokens"] == 100
     assert metadata["cache_write_tokens"] == 25
-    assert metadata["total_cost_usd"] == 0.037
-    assert metadata["input_cost_usd"] == 0.01
-    assert metadata["output_cost_usd"] == 0.02
-    assert metadata["cached_cost_usd"] == 0.003
-    assert metadata["cache_write_cost_usd"] == 0.004
+    assert metadata["cost"] == "0.037000000000000001"
+    assert metadata["total_cost_usd"] == "0.037000000000000001"
+    assert metadata["input_cost_usd"] == "0.0100000000000000001"
+    assert metadata["output_cost_usd"] == "0.0200000000000000002"
+    assert metadata["cached_cost_usd"] == "0.0030000000000000003"
+    assert metadata["cache_write_cost_usd"] == "0.0040000000000000004"
+    assert metadata["pricing_basis"]["cost_source"] == "published_rate"
     assert "cost_breakdown" not in metadata
     assert metadata["context_window_size"] == 128000
     assert metadata["context_usage_percentage"] == 1.207
@@ -87,7 +113,7 @@ def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usa
     assert "primary_context_usage_detail" not in metadata
 
 
-def test_build_assistant_metadata_keeps_aggregate_cost_for_saved_runs_and_derives_provider():
+def test_build_assistant_metadata_suppresses_legacy_estimated_costs_and_derives_provider():
     metric = SimpleNamespace(
         id="metric_call_2",
         conversation_id="conv_1",
@@ -97,6 +123,11 @@ def test_build_assistant_metadata_keeps_aggregate_cost_for_saved_runs_and_derive
         custom_metrics={
             "primary_model": "anthropic/claude-sonnet-4-20250514",
             "primary_total_tokens": 900,
+            "primary_input_cost_usd": 0.003,
+            "primary_output_cost_usd": 0.009,
+            "primary_cached_cost_usd": 0.0,
+            "primary_cache_write_cost_usd": 0.0,
+            "primary_total_cost_usd": 0.012,
             "primary_context_window_size": 200000,
             "primary_context_usage_percentage": 0.45,
         },
@@ -105,7 +136,13 @@ def test_build_assistant_metadata_keeps_aggregate_cost_for_saved_runs_and_derive
     metadata = build_assistant_metadata(metric, "call_2")
 
     assert metadata["provider"] == "anthropic"
-    assert metadata["total_cost_usd"] == 0.012
+    assert metadata["cost"] is None
+    assert metadata["total_cost_usd"] is None
+    assert metadata["input_cost_usd"] is None
+    assert metadata["output_cost_usd"] is None
+    assert metadata["cached_cost_usd"] is None
+    assert metadata["cache_write_cost_usd"] is None
+    assert "pricing_basis" not in metadata
     assert "cost_breakdown" not in metadata
 
 
@@ -265,7 +302,8 @@ def test_build_assistant_metadata_rejects_boolean_numeric_metrics(monkeypatch):
     assert metadata["output_tokens"] is None
     assert metadata["cached_tokens"] is None
     assert metadata["cache_write_tokens"] is None
-    assert metadata["total_cost_usd"] == 0.02
+    assert metadata["cost"] is None
+    assert metadata["total_cost_usd"] is None
     assert metadata["input_cost_usd"] is None
     assert metadata["output_cost_usd"] is None
     assert metadata["cached_cost_usd"] is None

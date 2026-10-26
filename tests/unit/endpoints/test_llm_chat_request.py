@@ -91,6 +91,31 @@ def test_llm_chat_request_accepts_agentflow_chat_helper(helper: str) -> None:
     assert request.helper == helper
 
 
+def test_llm_chat_request_keeps_reasoning_visibility_separate_from_reasoning_mode() -> None:
+    request = LLMChatRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": False,
+            "reasoning": {"mode": "enabled"},
+            "include_reasoning": False,
+        }
+    )
+
+    assert request.reasoning is not None
+    assert request.include_reasoning is False
+
+
+def test_llm_chat_request_rejects_non_boolean_reasoning_visibility() -> None:
+    with pytest.raises(ValidationError, match="valid boolean"):
+        LLMChatRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": False,
+                "include_reasoning": "false",
+            }
+        )
+
+
 def test_llm_chat_request_rejects_syncly_specific_helper() -> None:
     with pytest.raises(ValidationError, match="Input should be"):
         LLMChatRequest.model_validate(

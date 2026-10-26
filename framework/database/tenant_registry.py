@@ -15,7 +15,12 @@ from typing import Protocol
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from framework.database.base import parse_env_bool
+from framework.database.base import (
+    DB_MAX_OVERFLOW_DEFAULT,
+    DB_POOL_SIZE_DEFAULT,
+    parse_env_bool,
+    parse_env_int,
+)
 from framework.database.errors import DatabaseBusyError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
@@ -24,10 +29,6 @@ logger = get_logger()
 
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
-
-
-def _unmanaged_session_factory() -> AbstractAsyncContextManager[AsyncSession]:
-    raise RuntimeError("Managed tenant sessions are disabled")
 
 
 class TenantDatabase(Protocol):
@@ -46,15 +47,29 @@ class TenantDatabase(Protocol):
     def install_session_factory(self, factory: SessionFactory) -> None: ...
 
 
-def _env_int(name: str, default: int, *, minimum: int) -> int:
-    raw = os.getenv(name)
-    try:
-        value = default if raw is None else int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
-    if value < minimum:
-        raise ValueError(f"{name} must be greater than or equal to {minimum}")
-    return value
+def _assert_admission_limit_fits_pool_capacity(limit: int) -> None:
+    """Hold the per-tenant admission limit to pool capacity.
+
+    The limit must never exceed ``DB_POOL_SIZE + DB_MAX_OVERFLOW``: admission
+    beyond pool capacity reintroduces QueuePool waits up to ``DB_POOL_TIMEOUT``
+    — the silent 30s stall the fast retryable 503 exists to prevent. Defaults
+    (12 <= 5 + 10) satisfy the invariant; a config that breaks it fails loudly
+    instead of degrading latency quietly.
+
+    Checked when the registry is constructed *and enabled*, not at import: a
+    stale ``DB_TENANT_ADMISSION_LIMIT`` left behind by an operator turning the
+    managed registry off must not brick the ``DB_TENANT_REGISTRY_ENABLED=false``
+    rollback, which never opens a managed lease and so cannot hit the stall.
+    """
+    pool_capacity = parse_env_int("DB_POOL_SIZE", DB_POOL_SIZE_DEFAULT, minimum=1) + parse_env_int(
+        "DB_MAX_OVERFLOW", DB_MAX_OVERFLOW_DEFAULT, minimum=0
+    )
+    if limit > pool_capacity:
+        raise ValueError(
+            f"DB_TENANT_ADMISSION_LIMIT ({limit}) exceeds pool capacity "
+            f"DB_POOL_SIZE + DB_MAX_OVERFLOW ({pool_capacity}); admission past pool capacity "
+            "queues on the pool for up to DB_POOL_TIMEOUT instead of failing fast"
+        )
 
 
 def _env_float(name: str, default: float, *, minimum: float) -> float:
@@ -86,10 +101,10 @@ class TenantDatabaseRegistrySettings:
     def from_env(cls) -> TenantDatabaseRegistrySettings:
         return cls(
             enabled=parse_env_bool("DB_TENANT_REGISTRY_ENABLED", False),
-            tenant_admission_limit=_env_int("DB_TENANT_ADMISSION_LIMIT", 5, minimum=1),
-            process_admission_limit=_env_int("DB_PROCESS_ADMISSION_LIMIT", 50, minimum=1),
+            tenant_admission_limit=parse_env_int("DB_TENANT_ADMISSION_LIMIT", 12, minimum=1),
+            process_admission_limit=parse_env_int("DB_PROCESS_ADMISSION_LIMIT", 50, minimum=1),
             admission_timeout_seconds=_env_float("DB_ADMISSION_TIMEOUT_SECONDS", 1.0, minimum=0.001),
-            retry_after_seconds=_env_int("DB_BUSY_RETRY_AFTER_SECONDS", 1, minimum=1),
+            retry_after_seconds=parse_env_int("DB_BUSY_RETRY_AFTER_SECONDS", 1, minimum=1),
             idle_eviction_enabled=parse_env_bool("DB_TENANT_IDLE_EVICTION_ENABLED", False),
             idle_ttl_seconds=_env_float("DB_TENANT_IDLE_TTL_SECONDS", 900.0, minimum=0.001),
             sweep_interval_seconds=_env_float("DB_TENANT_SWEEP_INTERVAL_SECONDS", 60.0, minimum=0.001),
@@ -147,9 +162,10 @@ class _TenantEntry:
     pending_leases: int = 0
     active_leases: int = 0
     disposed: bool = False
+    closed_by_shutdown: bool = False
+    report_checked_out: bool = False
     _checkout_lock: threading.Lock = field(default_factory=threading.Lock)
     _checked_out: int = 0
-    _checkout_started: dict[int, float] = field(default_factory=dict)
 
     @property
     def checked_out(self) -> int:
@@ -159,21 +175,16 @@ class _TenantEntry:
     def on_checkout(self, dbapi_connection, connection_record, connection_proxy) -> None:  # noqa: ARG002
         with self._checkout_lock:
             self._checked_out += 1
-            self._checkout_started[id(connection_record)] = time.monotonic()
             checked_out = self._checked_out
-        safe_increment("database.pool.checkout", include_tenant=False)
-        safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
+        if self.report_checked_out:
+            safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
 
     def on_checkin(self, dbapi_connection, connection_record) -> None:  # noqa: ARG002
-        now = time.monotonic()
         with self._checkout_lock:
-            started = self._checkout_started.pop(id(connection_record), None)
             self._checked_out = max(0, self._checked_out - 1)
             checked_out = self._checked_out
-        safe_increment("database.pool.checkin", include_tenant=False)
-        safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
-        if started is not None:
-            safe_histogram("database.pool.connection_hold_seconds", now - started, include_tenant=False)
+        if self.report_checked_out:
+            safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
 
 
 class _ManagedSessionFactory:
@@ -183,6 +194,23 @@ class _ManagedSessionFactory:
 
     def __call__(self) -> AbstractAsyncContextManager[AsyncSession]:
         return self._registry.session(self._entry)
+
+    @property
+    def admission_enabled(self) -> bool:
+        return self._registry.settings.enabled
+
+
+def sessions_are_admission_leases(database: object) -> bool:
+    """True when ``database`` admits every session through the managed registry.
+
+    With ``DB_TENANT_REGISTRY_ENABLED=true`` a session waits for admission for
+    at most ``DB_ADMISSION_TIMEOUT_SECONDS`` and then fails with
+    ``DatabaseBusyError``, so the time a caller holds one session is what other
+    waiters on the same tenant have to outlast. With the registry disabled
+    sessions come straight from the pool and no such wait exists.
+    """
+    factory = getattr(database, "async_session_factory", None)
+    return isinstance(factory, _ManagedSessionFactory) and factory.admission_enabled
 
 
 class TenantDatabaseRegistry:
@@ -195,6 +223,8 @@ class TenantDatabaseRegistry:
         max_instances: int,
         settings: TenantDatabaseRegistrySettings,
     ):
+        if settings.enabled:
+            _assert_admission_limit_fits_pool_capacity(settings.tenant_admission_limit)
         self._create_database = create_database
         self._max_instances = max_instances
         self.settings = settings
@@ -298,26 +328,28 @@ class TenantDatabaseRegistry:
         return evicted
 
     def _build_entry(self, tenant_name: str, database: TenantDatabase) -> _TenantEntry:
-        raw_session_factory = database.async_session_factory if self.settings.enabled else _unmanaged_session_factory
+        raw_session_factory = database.async_session_factory
         entry = _TenantEntry(
             tenant_name=tenant_name,
             database=database,
             raw_session_factory=raw_session_factory,
             tenant_gate=_AdmissionGate(self.settings.tenant_admission_limit, "tenant"),
             last_used_at=time.monotonic(),
+            report_checked_out=self.settings.enabled,
         )
-        if self.settings.enabled:
-            database.install_session_factory(_ManagedSessionFactory(self, entry))
-            engine = database.engine
-            if engine is not None and hasattr(engine, "sync_engine"):
-                event.listen(engine.sync_engine.pool, "checkout", entry.on_checkout)
-                event.listen(engine.sync_engine.pool, "checkin", entry.on_checkin)
+        database.install_session_factory(_ManagedSessionFactory(self, entry))
+        engine = database.engine
+        if engine is not None and hasattr(engine, "sync_engine"):
+            event.listen(engine.sync_engine.pool, "checkout", entry.on_checkout)
+            event.listen(engine.sync_engine.pool, "checkin", entry.on_checkin)
         return entry
 
     @contextlib.asynccontextmanager
     async def session(self, entry: _TenantEntry) -> AsyncIterator[AsyncSession]:
         while True:
             async with self._lock:
+                if entry.closed_by_shutdown:
+                    raise RuntimeError("Tenant database registry is shutting down")
                 current_entry = self._entries.get(entry.tenant_name)
                 if current_entry is entry:
                     if self._draining or entry.disposed:
@@ -338,17 +370,18 @@ class TenantDatabaseRegistry:
         started = time.monotonic()
         deadline = started + self.settings.admission_timeout_seconds
         try:
-            await self._process_gate.acquire(self.settings.admission_timeout_seconds)
-            process_acquired = True
-            remaining = max(0.001, deadline - time.monotonic())
-            try:
-                await entry.tenant_gate.acquire(remaining)
-            except DatabaseBusyError as exc:
-                raise DatabaseBusyError(
-                    scope=exc.scope,
-                    retry_after_seconds=self.settings.retry_after_seconds,
-                ) from exc
-            tenant_acquired = True
+            if self.settings.enabled:
+                await self._process_gate.acquire(self.settings.admission_timeout_seconds)
+                process_acquired = True
+                remaining = max(0.001, deadline - time.monotonic())
+                try:
+                    await entry.tenant_gate.acquire(remaining)
+                except DatabaseBusyError as exc:
+                    raise DatabaseBusyError(
+                        scope=exc.scope,
+                        retry_after_seconds=self.settings.retry_after_seconds,
+                    ) from exc
+                tenant_acquired = True
             async with self._lock:
                 entry.pending_leases -= 1
                 pending_lease_registered = False
@@ -462,8 +495,11 @@ class TenantDatabaseRegistry:
             async with self._lock:
                 pending_leases = sum(entry.pending_leases for entry in self._entries.values())
                 active_leases = sum(entry.active_leases for entry in self._entries.values())
+                checked_out = sum(entry.checked_out for entry in self._entries.values())
                 creating = len(self._creating)
-            if (pending_leases == 0 and active_leases == 0 and creating == 0) or time.monotonic() >= deadline:
+            if (
+                pending_leases == 0 and active_leases == 0 and checked_out == 0 and creating == 0
+            ) or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 
@@ -471,15 +507,17 @@ class TenantDatabaseRegistry:
             entries = list(self._entries.values())
             creation_tasks = [task for task in self._creation_tasks if not task.done()]
             for entry in entries:
+                entry.closed_by_shutdown = True
                 self._remove_entry_locked(entry)
             self._reaper_task = None
-        if pending_leases or active_leases or creating:
+        if pending_leases or active_leases or checked_out or creating:
             logger.warning(
                 "Tenant database registry shutdown drain timed out",
                 event="database.registry.shutdown_timeout",
                 data={
                     "pending_leases": pending_leases,
                     "active_leases": active_leases,
+                    "checked_out_connections": checked_out,
                     "initializations_in_progress": creating,
                 },
             )

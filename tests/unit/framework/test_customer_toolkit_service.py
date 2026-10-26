@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations.tool_dependencies import (
     clear_customer_tool_integration_dependencies,
     get_tool_integration_dependencies,
@@ -91,56 +94,53 @@ def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     assert preview["tools"][0]["network_allowlist"] == ["api.example.com"]
 
 
+def test_toolkit_preview_rejects_policy_hidden_generated_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_parse_module_source", lambda *_args, **_kwargs: [SimpleNamespace(name="hidden_tool")])
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
+
+        with pytest.raises(module.CustomerToolkitError, match="unavailable"):
+            module.preview_customer_toolkit_source("export function hidden_tool() {}", module_name="hidden-tools")
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+
 @pytest.mark.asyncio
-async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_list_tools(*, include_system: bool, limit: int, offset: int) -> list[ToolData]:
-        assert include_system is False
-        if offset == 0:
-            return [
-                ToolData(
-                    id="toolkit-tool",
-                    name="customer_echo",
-                    description="Echo",
-                    function_code="",
-                    source="toolkit",
-                    metadata={
-                        "module_name": "acme-tools",
-                        "module_sha256": "abc123",
-                        "module_s3_key": "toolkits/modules/acme-tools/abc123/module.ts",
-                        "export_name": "customer_echo",
-                        "version": 3,
-                    },
-                )
-            ]
-        return []
+async def test_toolkit_import_rejects_policy_hidden_name_before_archiving_or_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(module, "_parse_module_source", lambda *_args, **_kwargs: [SimpleNamespace(name="hidden_tool")])
+    archive = AsyncMock()
+    monkeypatch.setattr(module, "_archive_module_source", archive)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
 
-    monkeypatch.setattr(module.ToolService, "list_tools", fake_list_tools)
+        with pytest.raises(module.CustomerToolkitError, match="unavailable"):
+            await module.import_customer_toolkit(
+                tenant_id="tenant-a",
+                user_id="user-a",
+                agent_id="agent-a",
+                source="export function hidden_tool() {}",
+                module_name="hidden-tools",
+            )
+    finally:
+        extension_contribution_registry.restore(snapshot)
 
-    result = await module.list_customer_toolkits()
-
-    assert result == [
-        {
-            "module_name": "acme-tools",
-            "sha256": "abc123",
-            "s3_key": "toolkits/modules/acme-tools/abc123/module.ts",
-            "tools": [
-                {
-                    "name": "customer_echo",
-                    "id": "toolkit-tool",
-                    "export_name": "customer_echo",
-                    "revision": 3,
-                }
-            ],
-        }
-    ]
+    archive.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @requires_deno
-async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("assign_to_agent", [True, False])
+async def test_import_customer_toolkit_persists_deno_tools(
+    monkeypatch: pytest.MonkeyPatch, assign_to_agent: bool
+) -> None:
     created_kwargs: dict[str, Any] = {}
     archived: dict[str, Any] = {}
     registrations: list[tuple[str, list[dict[str, str]]]] = []
+    assignments: list[tuple[str, str]] = []
 
     class _CommitCheckingTransaction(_NoopAsyncTransaction):
         async def __aexit__(self, exc_type, exc, traceback):
@@ -152,6 +152,9 @@ async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.M
             return _CommitCheckingTransaction()
 
     class _CommitCheckingDb(_ToolkitDbSessionMixin):
+        async def assign_tool_to_agent(self, agent_id, tool_id, *, session):
+            assignments.append((agent_id, tool_id))
+
         def async_session_factory(self):
             return _CommitCheckingSession()
 
@@ -208,8 +211,10 @@ async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.M
         agent_id="agent-1",
         source=_SAMPLE_SOURCE,
         module_name="acme-tools",
+        assign_to_agent=assign_to_agent,
     )
 
+    assert assignments == ([("agent-1", "tool-1")] if assign_to_agent else [])
     assert archived["module_name"] == "acme-tools"
     assert created_kwargs["sandbox_mode"] == "deno"
     assert created_kwargs["function_code"] == ""

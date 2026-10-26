@@ -1,15 +1,12 @@
 """Native extended thinking for Bedrock Claude 3.7+/4.x models.
 
-The model registry declares ``supported_reasoning_efforts`` for the
-extended-thinking-capable Bedrock Claude specs, so ``create_chat_completion``
-sends ``reasoning_effort`` and LiteLLM translates it into Anthropic's native
-``thinking`` parameter. Anthropic enforces two request constraints when
-thinking is enabled — sampling overrides (``temperature``/``top_p``) are
-rejected, and ``budget_tokens`` must be >= 1024 and < ``max_tokens`` — and
-LiteLLM forwards both verbatim, so the service must drop the sampling params
-and clamp the effort to the largest declared budget that fits under the
-response cap (running without thinking only when even the smallest budget
-cannot fit).
+The model registry declares ``reasoning`` for the
+extended-thinking-capable Bedrock Claude specs, so an explicit
+``reasoning_effort`` is translated by LiteLLM into Anthropic's native
+``thinking`` parameter. Omitted reasoning remains omitted, unsupported
+efforts are rejected, sampling overrides are dropped while thinking is on,
+and a budget that cannot fit under ``max_tokens`` is rejected rather than
+silently changed.
 
 Only ``litellm.acompletion`` is mocked; param assembly, the registry mapping,
 and the stream wrapper are exercised for real.
@@ -51,7 +48,7 @@ def service():
         svc.default_model = "openai/gpt-5.4"
         svc.request_timeout = 60
         svc.enable_token_counting = True
-        svc.enable_cost_tracking = True
+        svc.enable_cost_tracking = False
         svc.enable_overhead_monitoring = False
         svc._tenant_llm_service = None
         svc._llm_semaphore = asyncio.BoundedSemaphore(1)
@@ -119,10 +116,7 @@ async def test_none_effort_disables_thinking_and_keeps_temperature(service, mode
 
 
 @pytest.mark.asyncio
-async def test_default_chat_reasoning_effort_enables_thinking(service):
-    from config.settings import DEFAULT_CHAT_REASONING_EFFORT
-
-    assert DEFAULT_CHAT_REASONING_EFFORT == "low"
+async def test_omitted_reasoning_effort_leaves_thinking_disabled(service):
     params = await _complete_and_capture_params(
         service,
         model=BEDROCK_CLAUDE_4,
@@ -130,8 +124,8 @@ async def test_default_chat_reasoning_effort_enables_thinking(service):
         max_tokens=8192,
         reasoning_effort=None,
     )
-    assert params["reasoning_effort"] == DEFAULT_CHAT_REASONING_EFFORT
-    assert "temperature" not in params
+    assert "reasoning_effort" not in params
+    assert params["temperature"] == 0.7
 
 
 @pytest.mark.asyncio
@@ -139,16 +133,15 @@ async def test_default_chat_reasoning_effort_enables_thinking(service):
 async def test_claude_3_5_bedrock_specs_unchanged(service, model):
     spec = get_model_spec(model)
     assert spec is not None
-    assert spec.supported_reasoning_efforts is None
+    assert spec.reasoning.state == "unsupported"
 
     params = await _complete_and_capture_params(
         service,
         model=model,
         temperature=0.7,
-        reasoning_effort="low",
+        reasoning_effort="none",
     )
-    # No extended-thinking support: reasoning_effort must never be sent and
-    # the temperature stays in the request.
+    # No extended-thinking support: disabling reasoning is a safe no-op.
     assert "reasoning_effort" not in params
     assert params["temperature"] == 0.7
 
@@ -156,7 +149,7 @@ async def test_claude_3_5_bedrock_specs_unchanged(service, model):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", THINKING_MODELS)
 async def test_unsupported_effort_raises_value_error(service, model):
-    with pytest.raises(ValueError, match="not supported by model"):
+    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
@@ -204,51 +197,27 @@ async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
 
 
 @pytest.mark.asyncio
-async def test_unfit_effort_clamps_to_largest_fitting_budget(service):
-    # budget_tokens must be strictly < max_tokens; max's 16384 budget does
-    # not fit an 8192-token response cap. Saturating clamp: degrade to
-    # "high" (4096), the largest declared effort whose budget fits, keep
-    # thinking on, and drop the sampling params.
-    with patch("framework.llm.litellm_service.logger") as mock_logger:
-        params = await _complete_and_capture_params(
-            service,
+async def test_unfit_effort_is_rejected_instead_of_clamped(service):
+    with pytest.raises(ValueError, match="must exceed reasoning budget 16384"):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
             model=BEDROCK_CLAUDE_4,
             temperature=0.7,
             max_tokens=8192,
             reasoning_effort="max",
         )
-    assert params["reasoning_effort"] == "high"
-    assert "temperature" not in params
-    assert params["max_tokens"] == 8192
-    warning = next(
-        call.args[0] for call in mock_logger.warning.call_args_list if "Clamping reasoning_effort" in call.args[0]
-    )
-    assert "'max'" in warning
-    assert "'high'" in warning
-    assert "budget_tokens=4096" in warning
 
 
 @pytest.mark.asyncio
-async def test_small_max_tokens_skips_thinking_with_warning(service):
-    with patch("framework.llm.litellm_service.logger") as mock_logger:
-        params = await _complete_and_capture_params(
-            service,
+async def test_small_max_tokens_rejects_reasoning_budget(service):
+    with pytest.raises(ValueError, match="must exceed reasoning budget 1024"):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
             model=BEDROCK_CLAUDE_4,
             temperature=0.7,
             max_tokens=100,
             reasoning_effort="low",
         )
-    # budget_tokens must be < max_tokens; a 100-token cap cannot fit even
-    # the smallest declared budget ("low" = 1024), so the request runs
-    # without thinking, keeps its sampling params, and warns.
-    assert "reasoning_effort" not in params
-    assert params["temperature"] == 0.7
-    assert params["max_tokens"] == 100
-    warning = next(
-        call.args[0] for call in mock_logger.warning.call_args_list if "Skipping reasoning_effort" in call.args[0]
-    )
-    assert "'low'" in warning
-    assert "max_tokens=100" in warning
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,7 @@ from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.exceptions import ToolError
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
 from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.custom_api_service import (
@@ -141,6 +142,7 @@ class IntegrationResponse(BaseModel):
 
     id: str
     kind: Literal["first_party", "custom_api"] = "first_party"
+    slug: str | None = None
     display_name: str
     category: str
     description: str
@@ -161,6 +163,9 @@ class IntegrationResponse(BaseModel):
     last_test_error: str | None = None
     base_url: str | None = None
     auth_header_name: str | None = None
+    auth_query_param: str | None = None
+    test_method: Literal["GET", "HEAD"] = "GET"
+    test_path: str | None = None
     operation_count: int = 0
     revision: int | None = None
 
@@ -223,8 +228,11 @@ class CustomApiIntegrationCreateRequest(BaseModel):
     display_name: str
     description: str
     base_url: str
-    auth_type: Literal["api_key", "none"]
+    auth_type: Literal["api_key", "bearer", "api_key_query", "none"]
     auth_header_name: str | None = None
+    auth_query_param: str | None = None
+    test_method: Literal["GET", "HEAD"] = "GET"
+    test_path: str | None = None
     api_key: str | None = None
     operations: list[CustomApiOperationRequest] = Field(default_factory=list, max_length=100)
     agent_ids: list[str] = Field(default_factory=list, max_length=100)
@@ -238,6 +246,7 @@ class CustomApiIntegrationUpdateRequest(BaseModel):
     description: str
     base_url: str
     auth_header_name: str | None = None
+    test_path: str | None = None
 
 
 class CustomApiOperationsReplaceRequest(BaseModel):
@@ -379,9 +388,9 @@ def _native_provisioning_response(native_state: NativeIntegrationState) -> Integ
         installed=provisioning.installed,
         enabled=provisioning.enabled,
         disabled=provisioning.disabled,
-        enabled_tool_names=list(provisioning.enabled_tool_names),
-        disabled_tool_names=list(provisioning.disabled_tool_names),
-        missing_tool_names=list(provisioning.missing_tool_names),
+        enabled_tool_names=[name for name in provisioning.enabled_tool_names if is_tool_exposed_in_catalog(name)],
+        disabled_tool_names=[name for name in provisioning.disabled_tool_names if is_tool_exposed_in_catalog(name)],
+        missing_tool_names=[name for name in provisioning.missing_tool_names if is_tool_exposed_in_catalog(name)],
         enabled_agent_names=list(provisioning.enabled_agent_names),
         disabled_agent_names=list(provisioning.disabled_agent_names),
         missing_agent_names=list(provisioning.missing_agent_names),
@@ -446,7 +455,9 @@ def _integration_response(
         capabilities=list(spec.capabilities),
         fields=field_specs,
         tool_bindings=[
-            IntegrationToolBindingResponse(**binding_payload) for binding_payload in spec.tool_bindings_to_dicts()
+            IntegrationToolBindingResponse(**binding_payload)
+            for binding_payload in spec.tool_bindings_to_dicts()
+            if is_tool_exposed_in_catalog(binding_payload["tool_name"])
         ],
         agent_bindings=[
             IntegrationAgentBindingResponse(**binding_payload) for binding_payload in spec.agent_bindings_to_dicts()
@@ -471,7 +482,7 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         placeholder=None,
         help=f"Sent in the {record.auth_header_name} header." if record.auth_header_name else None,
     )
-    fields = [field] if record.auth_type == "api_key" else []
+    fields = [field] if record.auth_type != "none" else []
     field_status = (
         [
             IntegrationFieldStatusResponse(
@@ -498,6 +509,7 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         tool_bindings=[
             IntegrationToolBindingResponse(tool_name=tool_name, agent_name=agent_id)
             for tool_name, agent_id in record.tool_bindings
+            if is_tool_exposed_in_catalog(tool_name)
         ],
         agent_bindings=[],
         availability=_availability_response(configured=record.configured, source=source),
@@ -507,9 +519,15 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         status=record.status,
         last_tested_at=record.last_tested_at,
         last_test_error=record.last_test_error,
+        slug=record.slug,
+        auth_query_param=record.auth_query_param,
+        test_method=record.test_method,
+        test_path=record.test_path,
         base_url=record.base_url,
         auth_header_name=record.auth_header_name,
-        operation_count=len({binding[0] for binding in record.tool_bindings}),
+        operation_count=len(
+            {tool_name for tool_name, _agent_id in record.tool_bindings if is_tool_exposed_in_catalog(tool_name)}
+        ),
         revision=record.revision,
     )
 
@@ -715,6 +733,9 @@ async def create_custom_api_integration(
             description=payload.description,
             base_url=payload.base_url,
             auth_type=payload.auth_type,
+            auth_query_param=payload.auth_query_param,
+            test_method=payload.test_method,
+            test_path=payload.test_path,
             auth_header_name=payload.auth_header_name,
             api_key=payload.api_key,
             operations=[operation.to_service_dict() for operation in payload.operations],
@@ -880,7 +901,16 @@ async def test_integration(
         custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
         if custom is None:
             raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
-        raise HTTPException(status_code=400, detail="Custom API operations are tested by running an assigned tool.")
+        from framework.integrations.custom_api_connection import test_custom_api_connection
+
+        ok, error = await test_custom_api_connection(current_user.tenant_name, integration_id)
+        await get_tenant_external_api_key_service().set_integration_probe_result(
+            tenant_id=current_user.tenant_name,
+            integration_id=f"custom_api:{custom.id}",
+            status=INTEGRATION_STATUS_CONNECTED if ok else INTEGRATION_STATUS_ERROR,
+            last_test_error=error,
+        )
+        return IntegrationTestResponse(ok=ok, error=error)
     spec = _require_known_integration(integration_id)
     tenant_id = current_user.tenant_name
     if _uses_native_provisioning(spec):
@@ -985,6 +1015,8 @@ async def install_integration(
             status_code=400,
             detail=f"Integration {integration_id!r} is managed through its dedicated OAuth endpoints.",
         )
+    if any(not is_tool_exposed_in_catalog(binding["tool_name"]) for binding in spec.tool_bindings_to_dicts()):
+        raise HTTPException(status_code=409, detail="Integration is unavailable for catalog installation.")
     try:
         result = await get_native_integration_provisioning_service().install(integration_id, current_user.tenant_name)
     except ValueError as exc:
@@ -1001,7 +1033,10 @@ async def install_integration(
     await _invalidate_integration_caches("native integration install")
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     integration = _integration_response(status, native_state=result.state)
-    provisioned_binding_count = len(result.provisioned_tool_names) + len(result.provisioned_agent_names)
+    exposed_provisioned_tool_names = [
+        name for name in result.provisioned_tool_names if is_tool_exposed_in_catalog(name)
+    ]
+    provisioned_binding_count = len(exposed_provisioned_tool_names) + len(result.provisioned_agent_names)
     if provisioned_binding_count:
         message = (
             f"Integration '{spec.display_name}' installed {provisioned_binding_count} new catalog bindings "
@@ -1014,7 +1049,7 @@ async def install_integration(
     return IntegrationInstallResponse(
         integration=integration,
         message=message,
-        provisioned_tool_names=list(result.provisioned_tool_names),
+        provisioned_tool_names=exposed_provisioned_tool_names,
         provisioned_agent_names=list(result.provisioned_agent_names),
     )
 
@@ -1041,6 +1076,7 @@ async def update_custom_api_integration(
             base_url=payload.base_url,
             auth_header_name=payload.auth_header_name,
             user_id=current_user.user_id,
+            **({"test_path": payload.test_path} if "test_path" in payload.model_fields_set else {}),
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

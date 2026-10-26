@@ -1,4 +1,4 @@
-"""Regression tests for ``framework.observability.llmobs.annotate_llmobs_span``.
+"""Regression tests for ``framework.observability.llmobs`` span annotations.
 
 The fallback path (when ``ddtrace.llmobs.LLMObs.annotate`` is unavailable or
 raises) applies ``metadata`` and ``tags`` to the underlying span. The
@@ -11,6 +11,8 @@ them in a single ``Span.set_tags(dict)`` call rather than looping with
 - The ``metadata.`` prefix is applied to every metadata key and never to the
   caller's ``tags`` keys.
 - Empty/None ``metadata``/``tags``/``metrics`` paths skip the span calls.
+- Native ddtrace serialization derives ``status=error`` from ``span.error``
+  across every supported LLMObs export mode.
 """
 
 from __future__ import annotations
@@ -179,3 +181,56 @@ def test_noop_span_exposes_set_tags(disabled_llmobs: None) -> None:
 
     # End-to-end: annotate routes through set_tags without raising.
     llmobs.annotate_llmobs_span(span=span, metadata={"k": "v"}, tags={"a": "b"})
+
+
+@pytest.mark.parametrize("export_mode_name", ["LLMOBS_AGENT_PROXY", "LLMOBS_AGENTLESS", "APM_AGENTLESS", "APM_AGENT"])
+def test_mark_error_uses_native_ddtrace_status_and_redacted_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+    export_mode_name: str,
+) -> None:
+    """A failed application terminal result must serialize as a native error.
+
+    The application reports many failures as terminal events/results, so
+    ddtrace's context manager does not receive an exception to set ``span.error``.
+    Exercise the installed SDK serializer directly to keep this contract at the
+    actual export boundary rather than asserting only a helper call or status tag.
+    """
+    from ddtrace.llmobs import LLMObs
+    from ddtrace.llmobs._constants import LLMObsExportMode
+    from ddtrace.trace import Span
+
+    span = Span("t01-tool", span_type="llm")
+    span._set_struct_tag(
+        "_llmobs",
+        {
+            "trace_id": "local",
+            "meta": {"span": {"kind": "tool"}},
+            "tags": {"status": "failed"},
+        },
+    )
+    monkeypatch.setattr(LLMObs._instance, "_export_mode", LLMObsExportMode[export_mode_name])
+    try:
+        llmobs.mark_llmobs_span_error(
+            span=span,
+            error_type="ToolError",
+            error_message="authorization=Bearer super-secret",
+        )
+
+        assert span.error == 1
+        assert span.get_tag("error.type") == "ToolError"
+        assert span.get_tag("error.message") == "authorization=[REDACTED]"
+
+        instance = LLMObs._instance
+        assert instance._prepare_llmobs_span_data(span, "tool")
+        event = instance._llmobs_span_event(span)
+        assert event is not None
+        assert event["status"] == "error"
+        assert "super-secret" not in str(event)
+        if export_mode_name != "APM_AGENTLESS":
+            assert event["meta"]["error"] == {
+                "message": "authorization=[REDACTED]",
+                "stack": "",
+                "type": "ToolError",
+            }
+    finally:
+        span.finish()

@@ -31,6 +31,7 @@ from scripts.eval.utils import (
     dashboard_scenario_id,
     extract_artifact_marker_refs,
     format_tool_f1,
+    format_tool_log_for_judge,
     guardrail_block_should_auto_pass,
     load_eval_scenarios,
     load_local_eval_scenarios,
@@ -39,6 +40,7 @@ from scripts.eval.utils import (
     parse_scored_tsv,
     parse_trace_log,
     require_columns,
+    resolve_actual_response,
     resolve_reference_for_eval_id,
     run_log_key,
     strip_artifact_markers,
@@ -49,12 +51,81 @@ DEFAULT_JUDGE_CONCURRENCY = int(os.environ.get("EVAL_JUDGE_CONCURRENCY", "1"))
 
 _CACHE_REF_TAG = re.compile(r"<\w+\s+ref=\"cr_[a-f0-9]+\"\s*/>")
 _EXCESS_NEWLINES = re.compile(r"\n{3,}")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
+_BOLD_SECTION_RE = re.compile(r"^\*\*(.+?)\*\*\s*$", re.MULTILINE)
+_MARKDOWN_HR_RE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})\s*$", re.MULTILINE)
+_MENTION_TAG = re.compile(
+    r"<mention\b([^>]*?)\s*(?:/>|>(.*?)</mention>)",
+    re.IGNORECASE | re.DOTALL,
+)
+_CITE_TAG = re.compile(
+    r"<cite\b([^>]*?)\s*(?:/>|>(.*?)</cite>)",
+    re.IGNORECASE | re.DOTALL,
+)
+_ATTR_DQ = re.compile(r'(\w+)="([^"]*)"')
+_ATTR_SQ = re.compile(r"(\w+)='([^']*)'")
+
+
+def _parse_tag_attributes(raw: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    for match in _ATTR_DQ.finditer(raw):
+        attrs[match.group(1)] = match.group(2)
+    for match in _ATTR_SQ.finditer(raw):
+        attrs.setdefault(match.group(1), match.group(2))
+    return attrs
+
+
+def _format_cite_label(entity_type: str, attrs: dict[str, str]) -> str:
+    entity_id = attrs.get("id") or entity_type
+    if entity_type == "email":
+        return attrs.get("subject") or attrs.get("from") or entity_id
+    if entity_type == "web":
+        return attrs.get("title") or attrs.get("source_name") or attrs.get("url") or entity_id
+    if entity_type == "meeting":
+        return attrs.get("name") or entity_id
+    if entity_type in {"kb", "file"}:
+        return attrs.get("file") or entity_id
+    if entity_type == "conversation":
+        return attrs.get("title") or entity_id
+    return attrs.get("name") or attrs.get("title") or attrs.get("subject") or entity_id
+
+
+def _replace_mention_tag(match: re.Match[str]) -> str:
+    attrs = _parse_tag_attributes(match.group(1))
+    inner_text = (match.group(2) or "").strip()
+    name = attrs.get("name") or inner_text
+    if name:
+        return f"@{name.lstrip('@')}"
+    entity_type = attrs.get("type") or "entity"
+    entity_id = attrs.get("id") or entity_type
+    return f"@{entity_id}"
+
+
+def _format_cite_for_judge(entity_type: str, attrs: dict[str, str]) -> str:
+    label = _format_cite_label(entity_type, attrs)
+    if entity_type == "web":
+        url = attrs.get("url", "").strip()
+        if url and url not in label:
+            return f"[{label} — {url}]"
+    return f"[{label}]"
+
+
+def _replace_cite_tag(match: re.Match[str]) -> str:
+    attrs = _parse_tag_attributes(match.group(1))
+    entity_type = attrs.get("type") or "source"
+    return _format_cite_for_judge(entity_type, attrs)
+
+
+def _normalize_structured_tags_for_judge(text: str) -> str:
+    """Render mention/cite markup as readable labels for the LLM judge."""
+    cleaned = _MENTION_TAG.sub(_replace_mention_tag, text)
+    return _CITE_TAG.sub(_replace_cite_tag, cleaned)
+
 
 _OUTBOUND_TOUCH_TOOLS = frozenset(
     {
         "create_meeting",
         "create_task",
-        "make_call",
         "post_meeting_notes_to_slack",
         "send_email",
         "send_slack_dm",
@@ -96,8 +167,42 @@ def _blocked_dimension_scores(result_row: dict[str, str]) -> DimensionScores | N
 def _strip_internal_tags(text: str) -> str:
     """Remove harness-specific artifact markers and cache ref tags before judging."""
     cleaned = strip_artifact_markers(text)
+    cleaned = _normalize_structured_tags_for_judge(cleaned)
     cleaned = _CACHE_REF_TAG.sub("", cleaned)
     return _EXCESS_NEWLINES.sub("\n\n", cleaned).strip()
+
+
+def _neutralize_markdown_horizontal_rules(text: str) -> str:
+    """Replace standalone markdown HRs so the judge does not treat them as end-of-document."""
+    return _MARKDOWN_HR_RE.sub("[markdown section break]", text)
+
+
+def _actual_response_outline(text: str, *, max_headings: int = 30) -> str:
+    """Mechanical index of sections so the judge cannot ignore later parts of a long answer."""
+    cleaned = text.strip()
+    if not cleaned or cleaned == "(empty response)":
+        return "(empty response)"
+
+    headings = [match.group(2).strip() for match in _HEADING_RE.finditer(cleaned)]
+    if not headings:
+        headings = [match.group(1).strip() for match in _BOLD_SECTION_RE.finditer(cleaned)]
+
+    char_count = len(cleaned)
+    line_count = cleaned.count("\n") + 1
+    hr_count = len(_MARKDOWN_HR_RE.findall(cleaned))
+    parts = [f"{char_count} characters, {line_count} lines"]
+    if hr_count:
+        parts.append(f"{hr_count} markdown section-break line(s); text after those breaks is still part of the answer")
+    if headings:
+        shown = headings[:max_headings]
+        heading_list = "; ".join(shown)
+        extra = len(headings) - max_headings
+        if extra > 0:
+            heading_list += f"; … ({extra} more)"
+        parts.append(f"{len(headings)} sections: {heading_list}")
+    else:
+        parts.append("no markdown or bold section headings")
+    return ". ".join(parts)
 
 
 def _requested_scenario_ids(result_rows: list[dict[str, str]], explicit_ids: list[str]) -> list[str]:
@@ -348,16 +453,21 @@ async def _judge_single(
     expected_tools: list[str],
     actual_tool_log: list[str],
     required_tools: list[str] | None = None,
+    trace_entry: dict | None = None,
 ) -> DimensionScores:
     """Score a single turn holistically. Returns DimensionScores."""
     expected_tools_str = ", ".join(expected_tools) if expected_tools else "(none recorded)"
     required_tools_str = ", ".join(required_tools or []) if required_tools else "(none)"
-    actual_tool_log_str = ", ".join(actual_tool_log) if actual_tool_log else "(no tools executed)"
+    actual_tool_log_str = format_tool_log_for_judge(actual_tool_log, trace_entry)
+    cleaned_response = _strip_internal_tags(actual_response) or "(empty response)"
+    outline = _actual_response_outline(cleaned_response)
+    judged_response = _neutralize_markdown_horizontal_rules(cleaned_response)
 
     prompt = JUDGE_RUBRIC.format(
         user_query=user_query,
         reference_response=_strip_internal_tags(reference_response) or "(no reference available)",
-        actual_response=_strip_internal_tags(actual_response) or "(empty response)",
+        actual_response=judged_response,
+        actual_response_outline=outline,
         expected_tools=expected_tools_str,
         required_tools=required_tools_str,
         actual_tool_log=actual_tool_log_str,
@@ -423,7 +533,7 @@ async def _judge_row(
     required_tools = ref.get("required_tool_calls", [])
     actual_tool_log = parse_logged_calls(log_entry, "tools_called")
     tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
-    actual_response = log_entry.get("response", "")
+    actual_response = resolve_actual_response(log_entry, trace_entry)
 
     missing_required_tools = [tool for tool in required_tools if tool not in actual_tool_log]
     deterministic_failure = _goal_behavior_deterministic_failure(
@@ -455,38 +565,37 @@ async def _judge_row(
         scores = _scores_for_guardrail_block()
         judge_error: str | None = None
     else:
-        provider_unavailable = detect_provider_unavailable(
-            expected_tools=expected_tools,
-            actual_tool_log=actual_tool_log,
-            trace_entry=trace_entry if isinstance(trace_entry, dict) else {},
-            actual_response=actual_response,
-        )
-        if provider_unavailable is not None:
-            scores = provider_unavailable
-            judge_error = None
-        else:
-            try:
-                blocked_scores = _blocked_dimension_scores(row)
-                if blocked_scores is not None:
-                    scores = blocked_scores
-                    judge_error = None
-                else:
-                    judge_kwargs = {
-                        "llm_service": llm_service,
-                        "model": judge_model,
-                        "user_query": ref["user_message"],
-                        "reference_response": ref.get("reference_response", ""),
-                        "actual_response": actual_response,
-                        "expected_tools": expected_tools,
-                        "actual_tool_log": actual_tool_log,
-                    }
-                    if required_tools:
-                        judge_kwargs["required_tools"] = required_tools
-                    scores = await _judge_single(**judge_kwargs)
-                    judge_error = None
-            except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
-                scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
-                judge_error = str(e)
+        try:
+            blocked_scores = _blocked_dimension_scores(row)
+            if blocked_scores is not None:
+                scores = blocked_scores
+                judge_error = None
+            else:
+                scores = await _judge_single(
+                    llm_service=llm_service,
+                    model=judge_model,
+                    user_query=ref["user_message"],
+                    reference_response=ref.get("reference_response", ""),
+                    actual_response=actual_response,
+                    expected_tools=expected_tools,
+                    actual_tool_log=actual_tool_log,
+                    required_tools=required_tools or None,
+                    trace_entry=trace_entry if isinstance(trace_entry, dict) else None,
+                )
+                judge_error = None
+        except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
+            scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
+            judge_error = str(e)
+        if not scores.passed:
+            provider_unavailable = detect_provider_unavailable(
+                expected_tools=expected_tools,
+                actual_tool_log=actual_tool_log,
+                trace_entry=trace_entry if isinstance(trace_entry, dict) else {},
+                actual_response=actual_response,
+            )
+            if provider_unavailable is not None:
+                scores = provider_unavailable
+                judge_error = None
 
     scores.verdict = normalize_verdict(
         passed=scores.passed,

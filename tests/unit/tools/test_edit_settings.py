@@ -116,7 +116,6 @@ async def test_editable_paths_are_visible_through_read_settings_but_read_only_pa
     assert read_user_paths >= edit_settings_module._USER_EDITABLE_PATHS
     assert read_agent_paths >= edit_settings_module._AGENT_EDITABLE_PATHS
     assert {
-        "model.maxConversationMessages",
         "model.keepMessages",
         "prompts.promptChipsSource",
         "prompts.configurationSource",
@@ -149,8 +148,8 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
     updated["general"]["showReasoning"] = False
     updated["appearance"]["chatBackgroundCss"] = "linear-gradient(red, blue)"
     updated["personalization"].update({"nickname": "Ace", "role": "Head of Sales", "location": "Austin"})
-    update_user_settings = AsyncMock(return_value=updated)
-    service = SimpleNamespace(update_user_settings=update_user_settings)
+    update_settings = AsyncMock(return_value=updated)
+    service = SimpleNamespace(update_settings=update_settings)
     get_database = AsyncMock()
     monkeypatch.setattr(edit_settings_module, "get_settings_service", AsyncMock(return_value=service))
     monkeypatch.setattr(edit_settings_module, "get_database", get_database)
@@ -178,9 +177,9 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
             {"path": "personalization.location", "value": "Austin"},
         ],
     }
-    update_user_settings.assert_awaited_once()
-    assert update_user_settings.await_args.args[0] == user_id
-    patch = update_user_settings.await_args.args[1]
+    update_settings.assert_awaited_once()
+    assert update_settings.await_args.args[0] == user_id
+    patch = update_settings.await_args.args[1]
     assert isinstance(patch, SettingsPatch)
     assert patch.to_update_dict() == {
         "general": {"showReasoning": False},
@@ -267,6 +266,17 @@ async def test_agent_scope_requires_tenant_admin_before_database_access(monkeypa
         )
 
     get_database.assert_not_awaited()
+
+
+async def test_user_scope_cannot_change_shared_tenant_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edit_settings_module.extension_registry, "uses_tenant_chat_settings", lambda: True)
+    load_service = AsyncMock()
+    monkeypatch.setattr(edit_settings_module, "get_settings_service", load_service)
+    with pytest.raises(ToolError, match="Chat settings are shared by this tenant"):
+        await edit_settings_module.edit_settings(
+            scope="user", changes=[_change("general.showReasoning", False)], runtime=_authenticated_runtime()
+        )
+    load_service.assert_not_awaited()
 
 
 async def test_agent_scope_requires_an_exact_active_target(monkeypatch: pytest.MonkeyPatch) -> None:

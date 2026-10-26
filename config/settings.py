@@ -4,6 +4,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 from dataclasses import dataclass
+import math
 import os
 from typing import Annotated, Any
 
@@ -29,6 +30,23 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
+def _model_catalog_snapshot_write_schema_version_env() -> int:
+    """Select the reviewed persisted-catalog writer without implicit coercion."""
+    name = "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION"
+    raw = os.getenv(name, "7")
+    if raw not in {"7", "8"}:
+        raise ValueError(f"{name} must be exactly 7 or 8")
+    return int(raw)
+
+
+def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
+    """Read a positive integer capped by a code-owned operational safety limit."""
+    value = _positive_int_env(name, default)
+    if value > maximum:
+        raise ValueError(f"{name} must be at most {maximum}")
+    return value
+
+
 def _model_env(name: str, default: str) -> str:
     """Read an import-time model override with a caller-owned fallback."""
     return os.getenv(name, default)
@@ -40,6 +58,57 @@ def _unit_fraction_env(name: str, default: str) -> float:
     if not 0.0 <= value <= 1.0:
         raise ValueError(f"{name} must be a float in [0.0, 1.0]")
     return value
+
+
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS = frozenset({"anthropic", "google", "openai", "openrouter", "xai"})
+
+
+def _platform_catalog_credential_providers() -> frozenset[str]:
+    """Read providers whose platform credentials may enrich the global model catalog."""
+    name = "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return frozenset()
+    providers = raw.split(",")
+    if any(not provider or provider != provider.strip() or provider != provider.lower() for provider in providers):
+        raise ValueError(f"{name} must be a comma-separated list of exact lowercase provider IDs")
+    if len(set(providers)) != len(providers):
+        raise ValueError(f"{name} cannot contain duplicate provider IDs")
+    unsupported = sorted(set(providers) - _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)
+    if unsupported:
+        raise ValueError(
+            f"{name} supports only authenticated catalog providers "
+            f"{sorted(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)}; got {unsupported}"
+        )
+    return frozenset(providers)
+
+
+def _positive_finite_float_env(name: str, default: str) -> float:
+    """Read a strictly positive, finite float setting, failing fast on bad values.
+
+    ``float()`` accepts ``inf`` and ``nan``, and a budget cap holding either is
+    not enforcement with an unusual limit — it is enforcement silently switched
+    off. The reservation script admits while ``recorded + reserved < cap``, so
+    ``inf`` admits every request and ``nan`` makes every comparison false. A cap
+    ``<= 0`` refuses every request. None of the three is a supported budget, so
+    they are rejected here rather than being discovered at dispatch.
+    """
+    value = float(os.getenv(name, default))
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be a finite float greater than 0")
+    return value
+
+
+def _optional_deadline_seconds_env(name: str) -> float | None:
+    """Read an opt-in deadline in seconds; unset, empty, or ``0`` means no deadline.
+
+    A negative or non-finite value is a typo rather than a choice, so it fails
+    fast instead of silently becoming "no deadline" or "expire immediately".
+    """
+    value = float(os.getenv(name) or "0")
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{name} must be a finite number of seconds, or 0 to disable")
+    return value or None
 
 
 # ============ LLM CONFIG DATACLASS ============
@@ -243,8 +312,12 @@ DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
 # Usage-budget reads and durable usage writes share each tenant's SQLAlchemy
 # pool with request traffic. Keep their independent admission limit below the
-# default pool size so batch fan-out cannot consume every checkout slot.
-DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "2")
+# default pool size (DB_POOL_SIZE=5 with DB_MAX_OVERFLOW=0) so batch fan-out
+# cannot consume every checkout slot. 2 was sized against a spend read that
+# scanned the tenant-month of llm_usage_events and held its slot for the whole
+# scan; the tenant_month_spend counter makes it a primary-key lookup, so a slot
+# is now held briefly enough to admit more of them without starving requests.
+DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "4")
 
 # Shared, cross-replica request-per-minute limits for outbound LLM calls. A
 # value <= 0 disables that limiter; the local semaphore above still provides
@@ -254,17 +327,58 @@ LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
 # ============ PER-TENANT LLM BUDGET ============
-LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
-LLM_BUDGET_PER_USER = float(os.getenv("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT)))
+_chat_budget_enforcement = os.getenv("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", "false")
+if _chat_budget_enforcement not in {"true", "false"}:
+    raise ValueError("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED must be true or false")
+AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED = _chat_budget_enforcement == "true"
+LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
+LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
+LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+# Opt-in deadline for GET /admin/usage/metrics, covering the wait for the
+# reporting gate, the pool wait, and the queries. Disabled by default: a slow
+# or overlapping report completes. When set, a report still unfinished after
+# this many seconds is cancelled and returns 504 with Retry-After.
+USAGE_METRICS_DEADLINE_SECONDS = _optional_deadline_seconds_env("USAGE_METRICS_DEADLINE_SECONDS")
+# Opt-in: overlapping metrics reports for one tenant database share one gate of
+# four sessions in this process, so R dashboards take 4 connections instead of
+# 4R. Disabled by default: each report has its own four sessions, so a fast
+# report is not queued behind a slow one.
+USAGE_METRICS_SHARED_GATE = os.getenv("USAGE_METRICS_SHARED_GATE", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 LLM_BUDGET_RESERVATION_USD = float(os.getenv("LLM_BUDGET_RESERVATION_USD", "1.0"))
+AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS = _positive_int_env(
+    "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
+    "1000",
+)
+AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS = _positive_int_env(
+    "AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS",
+    "70",
+)
+AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS = _positive_int_env(
+    "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
+    "64",
+)
+AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS = _positive_int_env(
+    "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
+    "500",
+)
+AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS = _positive_int_env(
+    "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
+    "1000",
+)
 
-# ============ MODEL CATALOG AUTO-REFRESH ============
-# Periodic refresh of model pricing / context-limit facts from external
-# catalogs (LiteLLM raw map as primary, xAI first-party API for xai/* models,
-# models.dev as a warn-only cross-check), overlaid onto the code-owned model
-# registry via framework.llm.model_catalog. Kill switch: when false, no
-# background refresh task runs, refreshes are rejected, and the code registry
-# serves unmodified specs.
+# ============ LEGACY CATALOG MAINTENANCE ============
+# Retained for offline verification and historical snapshot maintenance.
+# Runtime startup does not refresh, project, restore, or poll database prices.
 MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").strip().lower() in {
     "1",
     "true",
@@ -272,11 +386,17 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
     "on",
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
-# Tenant-agnostic runtime state. The model catalog writes the last good
-# snapshot here with an atomic replace and loads it during lifespan startup
-# before serving traffic. Production deployments that need cold-start
-# continuity across container replacement should point this at a persistent
-# runtime volume.
+# Expand/contract activation boundary. Keep every deployment on schema 7 until
+# all serving replicas report schema-8 reader support; setting this to 8 is a
+# separately authorized rollout action.
+MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION = _model_catalog_snapshot_write_schema_version_env()
+# Offline snapshot projection only; paid runtime paths use code schedules.
+MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
+    "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+# The retired URL is accepted only to exclude its database from tenant discovery.
+AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
+AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
     "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
@@ -296,6 +416,24 @@ MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH
 # Refresh credentials that expire within this lead time on each scan.
 MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECONDS", "600")
 
+# Per-user MCP tool projections are refreshed independently from OAuth tokens.
+# Conversation startup performs a bounded refresh for selected MCP servers, and
+# worker replicas keep active grants warm between conversations.
+MCP_TOOL_PROJECTION_TTL_SECONDS = _positive_int_env("MCP_TOOL_PROJECTION_TTL_SECONDS", "900")
+# A stale projection should trigger refresh, not immediately revoke access when
+# the provider or refresh worker has a transient outage. Exact grant IDs and
+# schema digests remain mandatory throughout this bounded grace period.
+MCP_TOOL_PROJECTION_MAX_STALE_SECONDS = _positive_int_env("MCP_TOOL_PROJECTION_MAX_STALE_SECONDS", "86400")
+MCP_TOOL_PROJECTION_CONVERSATION_LIMIT = _positive_int_env("MCP_TOOL_PROJECTION_CONVERSATION_LIMIT", "4")
+MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED = os.getenv(
+    "MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env(
+    "MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS", "60"
+)
+MCP_TOOL_PROJECTION_REFRESH_BATCH_SIZE = _positive_int_env("MCP_TOOL_PROJECTION_REFRESH_BATCH_SIZE", "100")
+MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY = _positive_int_env("MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY", "8")
+
 # ============ LLM REQUEST SNAPSHOTS ============
 # Durable capture of the assembled request input (system/developer prefix,
 # serialized tool schema, and the provider request) for every LLM call, enqueued
@@ -312,6 +450,17 @@ LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true")
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
 LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")
 
+# Cap each scheduled runtime-policy cleanup transaction so retention cannot
+# produce an unbounded delete or long-running lock footprint.
+RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE = _bounded_positive_int_env(
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", "1000", maximum=5000
+)
+# A run may use several independently committed batches to catch up after an
+# outage, but cannot monopolize the worker indefinitely.
+RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT = _bounded_positive_int_env(
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT", "10000", maximum=50000
+)
+
 # ============ TRACE PHASES ============
 # Waterfall/debug rows are profiling data, not conversation history.
 # Datadog carries long-tail operational observability; this sidecar keeps
@@ -326,15 +475,31 @@ AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_
 # last status write is older than this threshold.
 KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
+
+
+# Operational containment for both memory and Wiki maintenance. This does not
+# disable interactive memory reads/writes or provider accounting settlement.
+def _sleep_time_switch(name: str) -> bool:
+    value = os.getenv(name, "false")
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be exactly true or false")
+    return value == "true"
+
+
+AGENTFLOW_SLEEP_TIME_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_ENABLED")
+# Resume newly active conversations separately from the historical recovery scan.
+AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED")
+# Evidence-based reconciliation of interrupted maintenance claims. It makes no
+# provider call and can never complete an interval whose call is not shown to
+# have settled, so it is independent of the two spend switches above; it still
+# fails closed so a rollout can enable claim repair deliberately.
+AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
 
-# ============ CHAT REASONING DEFAULTS ============
-DEFAULT_CHAT_REASONING_EFFORT: str | None = "low"
-
 # ============ AGENT EXECUTION DEFAULTS ============
-DEFAULT_MAX_TURNS = 10
+DEFAULT_MAX_TURNS = 25
 TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches
@@ -360,8 +525,11 @@ REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS = 25
 # Proactive compaction threshold as a percentage of the model's context window.
 # After every LLM call, the actual provider-reported ``context_usage_percentage``
 # is compared against this threshold; on exceed, the next iteration's history
-# is compacted before the LLM call. Replaces the older 85% force-final-turn
-# escape hatch — compaction preserves continued tool use instead of cutting off.
+# enters the memory manager before the next LLM call. The threshold path opts
+# into background-first summarization when a refresh is needed; it does not
+# promise a synchronous summary on every turn. This replaces the older 85%
+# force-final-turn escape hatch — compaction preserves continued tool use
+# instead of cutting off.
 HISTORY_COMPACTION_THRESHOLD_PCT = float(os.getenv("HISTORY_COMPACTION_THRESHOLD_PCT", "90"))
 
 # Recent-tail size after compaction. Used by both the proactive trigger and
@@ -373,7 +541,8 @@ HISTORY_KEEP_MESSAGES = int(os.getenv("HISTORY_KEEP_MESSAGES", "5"))
 # active model's context window. After ``_calculate_recent_count`` produces a
 # count-based recent slice, ``fit_recent_tail_to_budget`` recursively shrinks
 # it (oldest first, with tool-boundary protection) until the slice fits this
-# token budget. Models without a registered context window skip the ceiling.
+# token budget. Unknown model windows use a conservative bounded cap and emit
+# a warning rather than allowing an uncapped tail.
 HISTORY_RECENT_TAIL_PCT = float(os.getenv("HISTORY_RECENT_TAIL_PCT", "0.40"))
 
 # Summary generation budget. ``SUMMARY_MAX_TOKENS`` caps the summarizer's
@@ -446,14 +615,35 @@ def _env_bool(name: str, *, default: bool) -> bool:
     raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
 
 
+def _runtime_scope_partitioning_activation() -> tuple[bool, bool]:
+    enabled = _env_bool("RUNTIME_SCOPE_PARTITIONING_ENABLED", default=False)
+    drain_confirmed = _env_bool("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", default=False)
+    if enabled and not drain_confirmed:
+        raise ValueError(
+            "RUNTIME_SCOPE_PARTITIONING_ENABLED requires "
+            "RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED=true after the claim-aware rollout is drained"
+        )
+    return enabled, drain_confirmed
+
+
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
 AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
+AGENTFLOW_LEGACY_M2M_AUTH_ENABLED = _env_bool("AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", default=True)
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_RESOLVER_PROVIDER = os.getenv("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default").strip() or "default"
 AGENTFLOW_TENANT_MAPPING_PROVIDER = os.getenv("AGENTFLOW_TENANT_MAPPING_PROVIDER", "default").strip() or "default"
+# This is an issuer switch, not a replica-local read switch. It is copied into
+# each signed runtime session so every processing replica makes the same decision.
+# Cutover is deliberately two-phase: first deploy claim-aware code everywhere
+# with both flags false; then drain old tasks and the maximum one-hour session
+# TTL before starting enabled issuers. Startup fails closed unless the deployment
+# explicitly confirms that drain invariant.
+RUNTIME_SCOPE_PARTITIONING_ENABLED, RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED = (
+    _runtime_scope_partitioning_activation()
+)
 AGENTFLOW_STRICT_DISCOVERY = _env_bool("AGENTFLOW_STRICT_DISCOVERY", default=True)
 AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED = _env_bool(
     "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
@@ -465,7 +655,8 @@ AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED = _env_bool(
 )
 KB_CREATION_OPERATIONS_ENABLED = _env_bool("KB_CREATION_OPERATIONS_ENABLED", default=False)
 KB_CREATION_MAX_ACTIVE_PER_TENANT = int(os.getenv("KB_CREATION_MAX_ACTIVE_PER_TENANT", "10"))
-KB_CREATION_RETENTION_DAYS = int(os.getenv("KB_CREATION_RETENTION_DAYS", "7"))
+KB_CREATION_RETENTION_DAYS = _positive_int_env("KB_CREATION_RETENTION_DAYS", "7")
+KB_CREATION_STORAGE_RETENTION_GRACE_DAYS = 2
 KB_CREATION_STALE_SECONDS = int(os.getenv("KB_CREATION_STALE_SECONDS", "900"))
 KB_CREATION_CLEANUP_MAX_RETRIES = int(os.getenv("KB_CREATION_CLEANUP_MAX_RETRIES", "8"))
 
@@ -551,7 +742,6 @@ class Settings(BaseSettings):
     SLACK_SOCKET_MODE_CONCURRENCY: int = 8
     SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS: int = 30
     SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS: int = 60
-    SLACK_FILE_MAX_BYTES: int = 5 * 1024 * 1024
     SLACK_BROAD_MENTION_POLICY: str = "block"
     SLACK_BOT_SCOPES: str = (
         "app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,"
@@ -566,11 +756,7 @@ class Settings(BaseSettings):
     # an exact member of this list. Empty (the default) disables the flow and the
     # start endpoint returns 422 telling the operator to configure it.
     MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
-
-    # Vapi Voice Calling
-    VAPI_API_KEY: str | None = None
-    VAPI_PHONE_NUMBER_ID: str | None = None
-    VAPI_WEBHOOK_BASE_URL: str | None = None
+    MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
 
     # Detached chat runs keep executing after the browser's SSE connection
     # closes so the answer persists for reconnect via the recovery stream.
@@ -681,11 +867,11 @@ def _validate_production_security_config() -> None:
         return
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
-    required = {
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES,
-        "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
-        "ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY"),
-    }
+    required: dict[str, object] = {"ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY")}
+    if AGENTFLOW_ADMIN_AUTH_PROVIDER in ("default", "noop"):
+        required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
+    if AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
+        required["AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES
     missing = [name for name, value in required.items() if not value]
     if missing:
         raise RuntimeError(
@@ -708,13 +894,20 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
+    "USAGE_METRICS_DEADLINE_SECONDS",
+    "USAGE_METRICS_SHARED_GATE",
+    "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
+    "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
+    "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
+    "AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS",
+    "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
+    "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
+    "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",
     "DEFAULT_AGENT_LLM_TEMPERATURE",
     "DEFAULT_AGENT_MAX_TOKENS",
-    # Chat reasoning defaults
-    "DEFAULT_CHAT_REASONING_EFFORT",
     # Capability configurations
     "DEFAULT_REFLECTION_LLM_CONFIG",
     "DEFAULT_REFLECTION_LLM_MODEL",
@@ -796,19 +989,29 @@ __all__ = [
     "AGENTFLOW_BASE_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
+    "AGENTFLOW_CONTROL_DATABASE_URL",
+    "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
+    "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
+    "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
+    "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
     "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
     "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
     "AGENTFLOW_TENANT_MAPPING_PROVIDER",
+    "RUNTIME_SCOPE_PARTITIONING_ENABLED",
+    "RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED",
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE",
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT",
     "AGENTFLOW_STRICT_DISCOVERY",
     "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
     "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",
     "KB_CREATION_OPERATIONS_ENABLED",
     "KB_CREATION_MAX_ACTIVE_PER_TENANT",
     "KB_CREATION_RETENTION_DAYS",
+    "KB_CREATION_STORAGE_RETENTION_GRACE_DAYS",
     "KB_CREATION_STALE_SECONDS",
     "KB_CREATION_CLEANUP_MAX_RETRIES",
     # Main agent name

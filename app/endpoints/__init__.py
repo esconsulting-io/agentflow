@@ -9,7 +9,7 @@ from app.endpoints import (  # noqa: F401
     internal_evals as _internal_evals,
 )
 from app.endpoints.admin import router as admin_router
-from app.endpoints.admin_scopes import router as admin_scopes_router
+from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
 from app.endpoints.agent_guardrails import router as agent_guardrails_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.artifact_types import router as artifact_types_router
@@ -20,6 +20,7 @@ from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
 from app.endpoints.context_blocks import router as context_blocks_router
+from app.endpoints.conversation_topics import router as conversation_topics_router
 from app.endpoints.conversations import (
     agent_conversations_router,
     router as conversations_router,
@@ -52,7 +53,6 @@ from app.endpoints.tenant_provisioning import router as tenant_provisioning_rout
 from app.endpoints.tenant_settings import router as tenant_settings_router
 from app.endpoints.toolkits import router as toolkits_router
 from app.endpoints.usage import router as usage_router
-from app.endpoints.vapi_webhook import router as vapi_webhook_router
 from app.endpoints.wiki import router as wiki_router
 
 # Export all routers
@@ -60,6 +60,7 @@ __all__ = [
     "budget_router",
     "admin_router",
     "admin_scopes_router",
+    "scopes_runtime_router",
     "agent_lab_router",
     "management_router",
     "manifests_router",
@@ -94,7 +95,6 @@ __all__ = [
     "files_router",
     "goal_continuations_internal_router",
     "integrations_router",
-    "vapi_webhook_router",
     "skills_router",
     "agent_guardrails_router",
     "artifact_types_router",
@@ -102,6 +102,7 @@ __all__ = [
     "document_viewer_router",
     "brand_profile_router",
     "tenant_settings_router",
+    "conversation_topics_router",
     "toolkits_router",
     "wiki_router",
 ]

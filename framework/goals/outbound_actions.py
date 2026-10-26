@@ -26,7 +26,6 @@ _ARTIFACT_REPLACEMENTS = MappingProxyType(
 _ASK_USER_REPLACEMENTS = frozenset(
     {
         "delete_meeting",
-        "make_call",
         "manage_recording_bot",
         "update_meeting",
     }

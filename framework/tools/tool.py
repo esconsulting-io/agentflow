@@ -108,7 +108,9 @@ RETIRED_TOOL_RUN_CONTEXT_PARAMS = frozenset(
         "top_p",
         "frequency_penalty",
         "presence_penalty",
+        "reasoning",
         "reasoning_effort",
+        "include_reasoning",
         "mcp_use_user_credential",
     }
 )
@@ -176,18 +178,22 @@ MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "
 class _ClientBoundedToolResult(dict):
     """Dict-shaped public preview that keeps the full value for internal cache/history paths.
 
-    Invariant: the full payload rides on the ``_unbounded_tool_result``
-    instance attribute, NOT in the dict body, and is recovered downstream
-    by ``result_summarizers._unbounded_result`` via ``getattr``. Because a
-    plain ``dict(...)`` / ``{**copy}`` of this object yields a real ``dict``
-    that silently drops the attribute, any code on the path between here and
-    ``cache_large_result`` must pass this object through by reference and
-    never shallow-copy it into a bare dict, or large results stop caching.
+    The complete value lives on ``_unbounded_tool_result`` until the executor
+    extracts it for model history and persistence. Public event serialization
+    sees only the bounded dictionary. Preserve this object until extraction;
+    a plain dict copy would discard the complete value.
     """
 
     def __init__(self, preview_payload: dict[str, Any], unbounded_result: Any) -> None:
         super().__init__(preview_payload)
         self._unbounded_tool_result = unbounded_result
+
+
+def get_full_tool_result(result: Any) -> Any:
+    """Extract a client preview's complete result for internal processing."""
+    if isinstance(result, _ClientBoundedToolResult):
+        return result._unbounded_tool_result
+    return result
 
 
 # Worst-case characters a single source character can expand to in a compact
@@ -423,6 +429,8 @@ class Tool(Executable):
         auth: ToolAuth | None = None,
         supports_async: bool = False,
         runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
+        # Whether the tool only acts on sub-agents the calling agent delegates to.
+        requires_sub_agents: bool = False,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -526,6 +534,7 @@ class Tool(Executable):
         self.supports_async = False
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
         self.configure_runtime_visibility(runtime_visibility)
+        self.requires_sub_agents = requires_sub_agents
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
@@ -988,6 +997,9 @@ class Tool(Executable):
             )
         if not isinstance(runtime, ToolRuntimeContext):
             raise TypeError("Tool.run requires runtime=ToolRuntimeContext")
+        from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+
+        require_tool_runtime_enabled(self.name, call_id=runtime.execution.call_id)
         supplied_execution_coordinates = {
             "call_id": call_id,
             "parent_call_id": parent_call_id,
@@ -1084,6 +1096,24 @@ class Tool(Executable):
     def id(self) -> str:
         """Get the unique identifier for this tool."""
         return self._id
+
+    def bind_catalog_id(self, tool_id: str) -> None:
+        """Adopt this tool's identity from the tool catalog.
+
+        A code-defined tool mints a process-local UUID at import, which is a
+        different value in every process and on every instantiation. Scoped
+        resource bindings reference the catalog row, so a tool that keeps its
+        generated id can never be matched by one: the override resolves and
+        travels in the signed session, then silently fails to apply.
+
+        Binding is by catalog id rather than by name because a name is a label,
+        not an identity - it can be reused or changed without the binding
+        following it.
+        """
+
+        if not tool_id:
+            raise ValueError("catalog tool id must be a non-empty string")
+        self._id = str(tool_id)
 
     @property
     def role(self) -> ExecutionType:
@@ -1455,7 +1485,11 @@ class Tool(Executable):
             )
 
         try:
+            # Host RPC returns from this worker to the request loop. Preserve
+            # its authenticated principal for scoped credential checks.
+            execution_context = contextvars.copy_context()
             result = await run_with_timeout(
+                execution_context.run,
                 execute_sync,
                 timeout=execution_timeout,
                 timeout_type="general",
@@ -1747,14 +1781,7 @@ class Tool(Executable):
             return
 
         def _validate_modified_arguments(modified_arguments: dict[str, Any]) -> dict[str, Any]:
-            updated_args = dict(modified_arguments)
-            for param_name in self._reserved_param_names:
-                updated_args.pop(param_name, None)
-            if self._has_public_params:
-                return self.validate_parameters(updated_args)
-            if self.func and self._has_params:
-                return {}
-            return updated_args
+            return self._parse_and_validate_input(modified_arguments)
 
         async for event in handle_executable_approval_workflow(
             tool_id=self.id,
@@ -2007,41 +2034,81 @@ class Tool(Executable):
         elif runtime.cancellation_token is not context.cancellation_token:
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
 
-        validated_args = self._parse_and_validate_input(
-            input,
-            eval_fixture_set=runtime.client.eval_fixture_set,
-        )
+        from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
 
-        enforce_unattended_goal_outbound_policy(
-            tool_name=self.name,
-            goal_mode_active=runtime.client.goal_mode_active,
-            goal_unattended=runtime.client.goal_unattended,
-            goal_autonomy_value=runtime.client.goal_autonomy,
-        )
+        prepare_phase = None
 
-        # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
-        # runtime bind, then exits before any approval wait.
-        pre_approval_check = self.pre_approval_check
-        if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
-            with tool_runtime_scope(runtime):
-                await pre_approval_check(validated_args, runtime)
-
-        # 2. Handle approval if required (per-agent override takes priority)
-        approval_terminal_payload = None
-        approval_terminal_metadata = None
-        if runtime.client.eval_fixture_set is None:
-            async for event in self._handle_approval_workflow(
-                validated_args,
+        def close_phase(
+            phase: TracePhase | None,
+            *,
+            success: bool = True,
+            exc: BaseException | None = None,
+        ) -> Event | None:
+            if phase is None:
+                return None
+            end_event = phase.end_event(
                 context,
-                runtime,
-                approval_config_override=approval_override,
-                on_approved=on_approved,
-            ):
-                yield event
-                approval_terminal_payload = approval_terminal_payload_from_event(event)
-                if approval_terminal_payload is not None:
-                    approval_terminal_metadata = event.metadata
-                    break
+                result={"tool_name": self.name},
+                success=success,
+                error_type=type(exc).__name__ if exc else None,
+                error_message=str(exc) if exc else None,
+            )
+            queue_trace_phase_persistence(context, end_event)
+            return end_event
+
+        try:
+            if context.persist_trace_phases:
+                prepare_phase = TracePhase.start(
+                    context,
+                    "prepare_tool_execution",
+                    "Prepare tool execution",
+                    input_data={"tool_name": self.name},
+                )
+                yield prepare_phase.start_event()
+
+            validated_args = self._parse_and_validate_input(
+                input,
+                eval_fixture_set=runtime.client.eval_fixture_set,
+            )
+
+            enforce_unattended_goal_outbound_policy(
+                tool_name=self.name,
+                goal_mode_active=runtime.client.goal_mode_active,
+                goal_unattended=runtime.client.goal_unattended,
+                goal_autonomy_value=runtime.client.goal_autonomy,
+            )
+
+            # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
+            # runtime bind, then exits before any approval wait.
+            pre_approval_check = self.pre_approval_check
+            if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
+                with tool_runtime_scope(runtime):
+                    await pre_approval_check(validated_args, runtime)
+
+            # 2. Handle approval if required (per-agent override takes priority)
+            approval_terminal_payload = None
+            approval_terminal_metadata = None
+            if runtime.client.eval_fixture_set is None:
+                async for event in self._handle_approval_workflow(
+                    validated_args,
+                    context,
+                    runtime,
+                    approval_config_override=approval_override,
+                    on_approved=on_approved,
+                ):
+                    yield event
+                    approval_terminal_payload = approval_terminal_payload_from_event(event)
+                    if approval_terminal_payload is not None:
+                        approval_terminal_metadata = event.metadata
+                        break
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
+            prepare_end = close_phase(prepare_phase, success=False, exc=exc)
+            if prepare_end is not None and not isinstance(exc, GeneratorExit):
+                yield prepare_end
+            raise
+        prepare_end = close_phase(prepare_phase)
+        if prepare_end is not None:
+            yield prepare_end
         if approval_terminal_payload is not None:
             yield Event.delta(
                 call_id=context.call_id,
@@ -2063,16 +2130,35 @@ class Tool(Executable):
         # synchronously from ``_execute_with_retry`` and only do work when
         # consumed — so the emitter must stay alive through that consumption,
         # not stop the moment the retry coroutine returns.
-        async with contextlib.AsyncExitStack() as execution_stack:
-            if execution_guard is not None and runtime.client.eval_fixture_set is None:
-                await execution_stack.enter_async_context(execution_guard)
-            async for event in self._drive_with_progress_emission(
-                validated_args,
-                context,
-                runtime,
-                execution_timeout_override=execution_timeout_override,
-            ):
-                yield event
+        execute_phase = None
+        try:
+            if context.persist_trace_phases:
+                execute_phase = TracePhase.start(
+                    context,
+                    "execute_tool",
+                    "Execute tool",
+                    input_data={"tool_name": self.name},
+                )
+                yield execute_phase.start_event()
+
+            async with contextlib.AsyncExitStack() as execution_stack:
+                if execution_guard is not None and runtime.client.eval_fixture_set is None:
+                    await execution_stack.enter_async_context(execution_guard)
+                async for event in self._drive_with_progress_emission(
+                    validated_args,
+                    context,
+                    runtime,
+                    execution_timeout_override=execution_timeout_override,
+                ):
+                    yield event
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
+            execute_end = close_phase(execute_phase, success=False, exc=exc)
+            if execute_end is not None and not isinstance(exc, GeneratorExit):
+                yield execute_end
+            raise
+        execute_end = close_phase(execute_phase)
+        if execute_end is not None:
+            yield execute_end
 
     async def _drive_with_progress_emission(
         self,

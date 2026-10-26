@@ -9,12 +9,13 @@ import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
+from framework.context.tool_context import clear_context, set_auth_principal
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.settings_service import DEFAULT_SETTINGS, SETTINGS_SECTION_MODELS
 from framework.tools.runtime_context import build_tool_runtime_context
-from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.settings import read_settings as read_settings_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -268,6 +269,39 @@ async def test_resource_section_loads_each_assignment_source_once(monkeypatch: p
     database.get_artifacts.assert_awaited_once_with(_AGENT_ID)
 
 
+async def test_resource_settings_hide_durable_kb_assignments_outside_signed_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = _database(_agent())
+    monkeypatch.setattr(read_settings_module, "get_database", AsyncMock(return_value=database))
+    set_auth_principal(
+        authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|settings-reader"),
+            tenant_name="tenant-a",
+            runtime_provider="external",
+            runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
+            runtime_effective_config={},
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "effectiveResourceBindings": [],
+                    "governedResourceTypes": ["knowledge_base"],
+                    "resourceDecisions": [],
+                }
+            },
+        )
+    )
+    try:
+        result = await read_settings_module.read_settings(
+            scope="agent",
+            paths=["resources.knowledgeBaseIds"],
+            runtime=_authenticated_runtime(agent_id=_AGENT_ID),
+        )
+    finally:
+        clear_context()
+
+    assert result.values[0].value == []
+
+
 async def test_exact_resource_path_does_not_load_other_assignment_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     database = _database(_agent())
     monkeypatch.setattr(read_settings_module, "get_database", AsyncMock(return_value=database))
@@ -371,6 +405,13 @@ async def test_inactive_agents_are_not_readable(
         ),
         ("user", None, None, ["general.unknown"], "Unknown user settings path: general.unknown"),
         ("agent", None, ["general"], None, "Unknown agent settings section: general"),
+        (
+            "agent",
+            None,
+            None,
+            ["model.maxConversationMessages"],
+            "Unknown agent settings path: model.maxConversationMessages",
+        ),
         ("agent", None, None, ["response.unknown"], "Unknown agent settings path: response.unknown"),
     ],
 )

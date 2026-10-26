@@ -7,6 +7,7 @@ with an empty list for unbound types.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -26,10 +27,17 @@ from framework.artifacts.defaults import (
     artifact_id_for,
     default_artifact_ids_for_new_agents,
 )
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _CATALOG_UPDATED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+@asynccontextmanager
+async def _catalog_session():
+    yield object()
 
 
 def _spec(
@@ -93,7 +101,9 @@ def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> 
     returns the supplied mapping (empty list for ids not present)."""
 
     class _FakeDB:
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+        async_session_factory = staticmethod(_catalog_session)
+
+        async def get_agent_names_by_artifact(self, ids: list[str], session=None) -> dict[str, list[str]]:
             return {tid: list(agents.get(tid, [])) for tid in ids}
 
     fake = _FakeDB()
@@ -110,7 +120,9 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
     unbound = _spec(id="22222222-3333-4444-5555-666666666666", name="email_draft")
     multi = _spec(id="33333333-4444-5555-6666-777777777777", name="meeting_recap")
 
-    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+    async def _list_artifacts(
+        *, db, include_unavailable: bool = False, session=None, include_body=None, include_archived=None
+    ) -> list[Artifact]:
         assert include_unavailable is False
         return [bound, unbound, multi]
 
@@ -135,10 +147,7 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
     expected_names = (
-        "draft_artifact_renderer",
         "draft_plan",
-        "draft_skill",
-        "draft_tool",
         "html_canvas",
         "magazine",
         "model_council",
@@ -313,10 +322,7 @@ async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pyt
     unavailable = _spec(id="44444444-5555-6666-7777-888888888888", name="custom_summary", available=False)
 
     async def _list_artifacts(
-        *,
-        db,
-        include_unavailable: bool = False,
-        include_archived: bool = False,
+        *, db, include_unavailable: bool = False, include_archived: bool = False, session=None, include_body=None
     ) -> list[Artifact]:
         assert include_unavailable is True
         assert include_archived is True
@@ -328,9 +334,59 @@ async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pyt
     monkeypatch.setattr(artifacts_endpoint, "_list_artifacts", _list_artifacts)
     monkeypatch.setattr(artifacts_endpoint, "get_database", _get_database)
 
-    response = await artifacts_endpoint.list_artifact_types()
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.history", hidden_artifacts={"custom_summary"})
+        response = await artifacts_endpoint.list_artifact_types()
+    finally:
+        extension_contribution_registry.restore(snapshot)
 
     assert [item["name"] for item in response] == ["custom_summary"]
+
+
+@pytest.mark.asyncio
+async def test_configuration_artifact_catalog_filters_policy_hidden_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    visible = _spec(id="44444444-5555-6666-7777-888888888888", name="visible_summary")
+    hidden = _spec(id="55555555-6666-7777-8888-999999999999", name="hidden_summary")
+
+    async def _list_artifacts(
+        *, db, include_unavailable: bool = False, session=None, include_body=None, include_archived=None
+    ) -> list[Artifact]:
+        assert include_unavailable is False
+        return [visible, hidden]
+
+    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    _patch_db(monkeypatch, {})
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_artifacts={hidden.name})
+
+        response = await artifact_types_endpoint.get_artifact_types()
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert [item["name"] for item in response] == [visible.name]
+
+
+@pytest.mark.asyncio
+async def test_artifact_schema_and_manifest_catalogs_filter_policy_hidden_types(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schemas = {"visible_summary": {"type": "object"}, "hidden_summary": {"type": "object"}}
+    manifests = [{"type": "visible_summary"}, {"type": "hidden_summary"}]
+    monkeypatch.setattr(artifact_types_endpoint, "get_all_schemas", lambda: schemas)
+    monkeypatch.setattr(artifact_types_endpoint, "artifact_manifests", lambda: manifests)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_artifacts={"hidden_summary"})
+
+        filtered_schemas = await artifact_types_endpoint.get_artifact_type_schemas()
+        filtered_manifests = await artifact_types_endpoint.get_artifact_type_manifests()
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert filtered_schemas == {"visible_summary": {"type": "object"}}
+    assert filtered_manifests == [{"type": "visible_summary"}]
 
 
 @pytest.mark.asyncio
@@ -341,7 +397,9 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
         name="podcast_episode",
     )
 
-    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+    async def _list_artifacts(
+        *, db, include_unavailable: bool = False, session=None, include_body=None, include_archived=None
+    ) -> list[Artifact]:
         assert include_unavailable is False
         return [event_only, backend_routed]
 
@@ -383,7 +441,9 @@ async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeyp
         name="podcast_episode",
     )
 
-    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+    async def _list_artifacts(
+        *, db, include_unavailable: bool = False, session=None, include_body=None, include_archived=None
+    ) -> list[Artifact]:
         assert include_unavailable is False
         return [backend_routed]
 
@@ -399,7 +459,9 @@ async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeyp
 
 @pytest.mark.asyncio
 async def test_list_endpoint_returns_empty_list_when_no_artifact_types(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+    async def _list_artifacts(
+        *, db, include_unavailable: bool = False, session=None, include_body=None, include_archived=None
+    ) -> list[Artifact]:
         assert include_unavailable is False
         return []
 
@@ -499,7 +561,9 @@ async def test_list_endpoint_passes_include_unavailable_after_admin_guard(monkey
         nonlocal admin_checks
         admin_checks += 1
 
-    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+    async def _list_artifacts(
+        *, db, include_unavailable: bool = False, session=None, include_body=None, include_archived=None
+    ) -> list[Artifact]:
         assert include_unavailable is True
         return [disabled]
 
@@ -530,7 +594,7 @@ async def test_list_endpoint_includes_unavailable_archived_rows(monkeypatch: pyt
         return None
 
     async def _list_artifacts(
-        *, db, include_unavailable: bool = False, include_archived: bool = False
+        *, db, include_unavailable: bool = False, include_archived: bool = False, session=None, include_body=None
     ) -> list[Artifact]:
         assert include_unavailable is True
         assert include_archived is True
@@ -591,13 +655,15 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
     set_calls: list[tuple[str, bool]] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def set_db_artifact_available(self, row_id: str, available: bool):
             nonlocal enabled_state
             set_calls.append((row_id, available))
             enabled_state = available
             return {"id": row_id, "available": available}
 
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_artifact(self, ids: list[str], session=None) -> dict[str, list[str]]:
             return {row_id: [] for row_id in ids}
 
     async def _get_database():
@@ -693,6 +759,8 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
     updated_payloads: list[dict] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def update_db_artifact(
             self,
             row_id: str,
@@ -715,7 +783,7 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
             assert projection.projector is None
             return {"id": row_id}
 
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_artifact(self, ids: list[str], session=None) -> dict[str, list[str]]:
             return {row_id: [] for row_id in ids}
 
     get_calls = 0
@@ -777,6 +845,8 @@ async def test_update_declarative_artifact_reprojects_review_markers_and_disable
     updates: list[dict] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def update_db_artifact(
             self,
             row_id: str,
@@ -798,7 +868,7 @@ async def test_update_declarative_artifact_reprojects_review_markers_and_disable
             reprojection_calls.append(artifact_type)
             return {"id": row_id}
 
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_artifact(self, ids: list[str], session=None) -> dict[str, list[str]]:
             return {row_id: [] for row_id in ids}
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -848,11 +918,13 @@ async def test_update_legacy_artifact_metadata_rebuilds_teaching_body(monkeypatc
     updates: list[dict] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def update_db_artifact(self, _row_id: str, _artifact_type: str, _projector_factory, **artifact_updates):
             updates.append(artifact_updates)
             return {"id": artifact_id}
 
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_artifact(self, ids: list[str], session=None) -> dict[str, list[str]]:
             return {row_id: [] for row_id in ids}
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -1169,11 +1241,13 @@ async def test_create_artifact_type_defaults_available_and_starts_unassigned(
     create_calls: list[dict[str, object]] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def create_db_artifact(self, **kwargs):
             create_calls.append(kwargs)
             return {"id": artifact_id}
 
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_artifact(self, ids: list[str], session=None) -> dict[str, list[str]]:
             return {row_id: [] for row_id in ids}
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -1224,6 +1298,8 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
     finalize_calls: list[tuple[str, str]] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def get_artifact(self, draft_id: str):
             assert draft_id == "draft-1"
             return SimpleNamespace(
@@ -1231,7 +1307,7 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
                 conversation_id="conversation-1",
             )
 
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_artifact(self, ids: list[str], session=None) -> dict[str, list[str]]:
             return {row_id: [] for row_id in ids}
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -1312,6 +1388,7 @@ async def test_attach_artifact_rejects_globally_unavailable_type(monkeypatch: py
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
 
@@ -1324,6 +1401,43 @@ async def test_attach_artifact_rejects_globally_unavailable_type(monkeypatch: py
 
     assert exc.value.status_code == 409
     assert "unavailable" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_attach_artifact_rejects_policy_hidden_type_before_assignment(monkeypatch: pytest.MonkeyPatch) -> None:
+    hidden = _spec(id="99999999-aaaa-bbbb-cccc-dddddddddddd", name="hidden_artifact")
+    transaction = AsyncMock()
+
+    async def _get_agent_by_id(_id: str):
+        return SimpleNamespace(_db_agent_id="agent-db-id")
+
+    async def _get_database():
+        return object()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        return hidden
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", AsyncMock(return_value=None))
+    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_artifacts={hidden.name})
+
+        with pytest.raises(HTTPException) as exc:
+            await artifact_types_endpoint.attach_artifact_to_agent(
+                id="agent-1",
+                artifact_id=hidden.id,
+                current_user=SimpleNamespace(),
+            )
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert exc.value.status_code == 404
+    transaction.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1347,6 +1461,7 @@ async def test_attach_artifact_allows_assignment_to_main_agent(monkeypatch: pyte
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     transaction = AsyncMock()
@@ -1395,6 +1510,7 @@ async def test_attach_artifact_409_leaves_assignment_unpersisted(monkeypatch: py
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(
@@ -1445,6 +1561,7 @@ async def test_detach_artifact_resolves_name_before_updating_junction(monkeypatc
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)

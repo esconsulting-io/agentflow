@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from framework.database.base import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT
 from framework.database.errors import DatabaseBusyError
 import framework.database.tenant_registry as tenant_registry_module
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
@@ -87,7 +88,7 @@ def test_registry_settings_preserve_defaults_until_explicitly_enabled(monkeypatc
 
     assert settings.enabled is False
     assert settings.idle_eviction_enabled is False
-    assert settings.tenant_admission_limit == 5
+    assert settings.tenant_admission_limit == 12
     assert settings.process_admission_limit == 50
 
 
@@ -96,6 +97,58 @@ def test_registry_settings_reject_invalid_admission_limit(monkeypatch) -> None:
 
     with pytest.raises(ValueError, match="DB_TENANT_ADMISSION_LIMIT"):
         TenantDatabaseRegistrySettings.from_env()
+
+
+def test_default_admission_limit_fits_default_pool_capacity(monkeypatch) -> None:
+    """The shipped defaults must satisfy the limit <= pool + overflow invariant."""
+    for name in ("DB_TENANT_ADMISSION_LIMIT", "DB_POOL_SIZE", "DB_MAX_OVERFLOW"):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = TenantDatabaseRegistrySettings.from_env()
+
+    assert settings.tenant_admission_limit == 12
+    assert settings.tenant_admission_limit <= DB_POOL_SIZE_DEFAULT + DB_MAX_OVERFLOW_DEFAULT
+
+
+def test_admission_limit_above_pool_capacity_fails_the_enabled_registry(monkeypatch) -> None:
+    """Admission past pool capacity queues on the pool for up to DB_POOL_TIMEOUT
+    instead of failing fast — a config that reintroduces that stall must not boot
+    the managed registry."""
+    monkeypatch.setenv("DB_TENANT_REGISTRY_ENABLED", "true")
+    monkeypatch.setenv("DB_POOL_SIZE", "5")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "0")
+    monkeypatch.setenv("DB_TENANT_ADMISSION_LIMIT", "6")
+
+    with pytest.raises(ValueError, match="exceeds pool capacity"):
+        _registry(settings=TenantDatabaseRegistrySettings.from_env())
+
+
+def test_stale_admission_limit_does_not_block_the_disabled_registry(monkeypatch) -> None:
+    """Rollback path: with the managed registry off, a stale over-capacity limit
+    must not raise. This is the exact expression the process runs at import
+    (framework/database/connection.py builds the registry from from_env()), so a
+    raise here is a bricked boot on the DB_TENANT_REGISTRY_ENABLED=false rollback
+    — a disabled registry opens no managed lease and cannot hit the pool stall."""
+    monkeypatch.setenv("DB_TENANT_REGISTRY_ENABLED", "false")
+    monkeypatch.setenv("DB_POOL_SIZE", "5")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "0")
+    monkeypatch.setenv("DB_TENANT_ADMISSION_LIMIT", "6")
+
+    registry, _ = _registry(settings=TenantDatabaseRegistrySettings.from_env())
+
+    assert registry.settings.enabled is False
+    assert registry.settings.tenant_admission_limit == 6
+
+
+def test_admission_limit_at_exact_pool_capacity_is_accepted(monkeypatch) -> None:
+    monkeypatch.setenv("DB_TENANT_REGISTRY_ENABLED", "true")
+    monkeypatch.setenv("DB_POOL_SIZE", "5")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "0")
+    monkeypatch.setenv("DB_TENANT_ADMISSION_LIMIT", "5")
+
+    registry, _ = _registry(settings=TenantDatabaseRegistrySettings.from_env())
+
+    assert registry.settings.tenant_admission_limit == 5
 
 
 @pytest.mark.asyncio
@@ -443,3 +496,39 @@ async def test_shutdown_cancels_tenant_initialization_after_drain_timeout() -> N
     assert created[0].close_calls == 1
     assert await registry.reset_after_shutdown() is True
     assert registry._draining is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "expected"), [(True, [1, 2, 1, 0]), (False, [])])
+async def test_managed_registry_keeps_reporting_the_checked_out_gauge(enabled, expected, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import QueuePool
+
+    reported: list[int] = []
+
+    def gauge(name, value, **kwargs):
+        if name == "database.pool.checked_out":
+            assert kwargs == {"include_tenant": False}
+            reported.append(value)
+
+    monkeypatch.setattr(tenant_registry_module, "safe_gauge", gauge)
+    sync_engine = create_engine("sqlite://", poolclass=QueuePool, pool_size=2, max_overflow=0)
+
+    def create_database(tenant_name: str) -> _FakeDatabase:
+        database = _FakeDatabase(tenant_name)
+        database.engine = SimpleNamespace(sync_engine=sync_engine)
+        return database
+
+    registry = TenantDatabaseRegistry(
+        create_database=create_database, max_instances=10, settings=_settings(enabled=enabled)
+    )
+    try:
+        await registry.get_or_create("gauge-tenant")
+        with sync_engine.connect(), sync_engine.connect():
+            assert registry._entries["gauge-tenant"].checked_out == 2
+        assert reported == expected
+    finally:
+        await registry.shutdown()
+        sync_engine.dispose()

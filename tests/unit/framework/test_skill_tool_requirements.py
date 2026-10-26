@@ -1,7 +1,6 @@
 """Tests for request-scoped skill capability filtering."""
 
 from framework.skills import Skill, filter_skills_for_available_tools
-from framework.skills.defaults import load_skill_defaults
 
 
 def test_filter_skills_keeps_unrestricted_and_satisfied_skills() -> None:
@@ -34,16 +33,3 @@ def test_filter_skills_hides_unsatisfied_skills() -> None:
     )
 
     assert filter_skills_for_available_tools([podcast], frozenset({"load_skill"})) == []
-
-
-def test_all_tool_dependent_framework_skills_declare_capability_requirements() -> None:
-    skills = {skill.name: skill for skill in load_skill_defaults(strict=True)}
-    expected = {
-        "goal-management",
-        "html-canvas",
-        "motion-html-canvas",
-        "podcast-production",
-    }
-
-    declared = {name for name, skill in skills.items() if skill.required_tools}
-    assert declared == expected

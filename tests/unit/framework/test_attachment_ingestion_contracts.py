@@ -1,13 +1,21 @@
 """Contract tests for strict attachment ingestion/retrieval behavior."""
 
+import asyncio
 import base64
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from framework.attachments import ingestion as ingestion_module
+from framework.attachments.policy import (
+    ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
+    MAX_ATTACHMENT_CONTEXT_TOKENS,
+)
 from framework.database.connection import get_current_tenant, set_current_tenant
+from framework.vision.types import MAX_IMAGE_SIZE
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -34,7 +42,11 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
             return {
                 "text": "Enterprise pricing and onboarding details. " * 20,
                 "summary": "Pricing details",
+                "content_preview_truncated": True,
             }
+
+        async def parse_full(self, _file_path: str):
+            return await self.parse(_file_path)
 
     class _FakeS3:
         async def upload_file(self, *_args, **_kwargs):
@@ -47,6 +59,10 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
         async def create_attachment(self, attachment_data):
             stored_rows.append(attachment_data)
             return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            stored_rows[-1].metadata = metadata
+            return True
 
     async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
         return 120
@@ -78,6 +94,553 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
     assert len(stored_rows) == 1
     assert stored_rows[0].metadata["text_excerpt"] == result["metadata"]["text_excerpt"]
     assert stored_rows[0].metadata["text_excerpt_truncated"] is True
+    assert result["metadata"]["content_preview_truncated"] is True
+    assert stored_rows[0].metadata["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_keeps_large_parsed_content_ready_for_bounded_prompt_use(monkeypatch, tmp_path):
+    source_path = tmp_path / "large.txt"
+    source_path.write_text("large original")
+    stored_rows = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "bounded parsed content", "summary": "Large document"}
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/universal/conv-1/large.txt"
+
+        async def delete_file(self, _key: str):
+            raise AssertionError("the durable original must remain after a context-limit outcome")
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            stored_rows[-1].metadata = metadata
+            return True
+
+    counted_text: list[str] = []
+
+    async def _count_tokens(text: str, model: str | None = None):  # noqa: ARG001
+        counted_text.append(text)
+        return MAX_ATTACHMENT_CONTEXT_TOKENS + 1
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.ingest_file(
+        file_path=str(source_path),
+        original_filename="large.txt",
+        agent_id="universal",
+        conversation_id="conv-1",
+        tenant="tenant-a",
+        uploaded_by_user_id="user-1",
+    )
+
+    assert result["metadata"]["processing_status"] == "ready"
+    assert result["metadata"]["processing_error_code"] is None
+    assert result["metadata"]["estimated_tokens"] == MAX_ATTACHMENT_CONTEXT_TOKENS + 1
+    assert result["metadata"]["content_preview_truncated"] is True
+    assert counted_text == ["bounded parsed content"]
+    assert result["metadata"]["s3_key"] == "attachments/universal/conv-1/large.txt"
+    assert len(stored_rows) == 1
+    assert stored_rows[0].metadata["processing_status"] == "ready"
+    assert stored_rows[0].metadata["content_preview_truncated"] is True
+    assert result["content"]["text"] == "bounded parsed content"
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_marks_large_image_unavailable_but_keeps_original(monkeypatch, tmp_path):
+    source_path = tmp_path / "large.png"
+    source_path.write_bytes(b"original")
+    stored_rows = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "Image: large.png", "summary": "Image metadata"}
+
+        async def parse_full(self, _file_path: str):
+            return {"text": "Image: large.png", "summary": "Image metadata"}
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/large.png"
+
+        async def delete_file(self, _key: str):
+            raise AssertionError("the durable original must remain after a vision-limit outcome")
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            stored_rows[-1].metadata = metadata
+            return True
+
+    async def _get_database():
+        return _FakeDb()
+
+    async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
+        return 4
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module.os.path, "getsize", lambda _path: MAX_IMAGE_SIZE + 1)
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.ingest_file(
+        file_path=str(source_path),
+        original_filename="large.png",
+        agent_id="universal",
+        conversation_id="conv-1",
+        tenant="tenant-a",
+        uploaded_by_user_id="user-1",
+    )
+
+    assert result["metadata"]["processing_status"] == "unavailable"
+    assert result["metadata"]["processing_error_code"] == ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION
+    assert "20MB vision limit" in result["metadata"]["processing_error"]
+    assert result["metadata"]["estimated_tokens"] == 4
+    assert stored_rows[0].metadata["processing_status"] == "unavailable"
+    assert result["content"]["text"] == "Image: large.png"
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_keeps_parsed_content_ready_when_token_counting_fails(monkeypatch, tmp_path):
+    source_path = tmp_path / "tokenizer-outage.txt"
+    source_path.write_text("original")
+    stored_rows = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "parsed content", "summary": "Parsed"}
+
+        async def parse_full(self, _file_path: str):
+            return await self.parse(_file_path)
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/tokenizer-outage.txt"
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            stored_rows[-1].metadata = metadata
+            return True
+
+    async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
+        raise RuntimeError("Token counting failed for model 'gpt-5.4': tokenizer unavailable")
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.ingest_file(
+        file_path=str(source_path),
+        original_filename="tokenizer-outage.txt",
+        agent_id="universal",
+        conversation_id="conv-1",
+        tenant="tenant-a",
+        uploaded_by_user_id="user-1",
+    )
+
+    assert result["metadata"]["processing_status"] == "ready"
+    assert result["metadata"]["estimated_tokens"] == len("parsed content")
+    assert result["content"]["text"] == "parsed content"
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_marks_cancelled_processing_unavailable(monkeypatch, tmp_path):
+    source_path = tmp_path / "cancelled.txt"
+    source_path.write_text("original")
+    stored_rows = []
+    update_calls = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            raise asyncio.CancelledError
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/cancelled.txt"
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            update_calls.append(metadata)
+            stored_rows[-1].metadata = metadata
+            return True
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    with pytest.raises(asyncio.CancelledError):
+        await ingestion_module.ingest_file(
+            file_path=str(source_path),
+            original_filename="cancelled.txt",
+            agent_id="universal",
+            conversation_id="conv-1",
+            tenant="tenant-a",
+            uploaded_by_user_id="user-1",
+        )
+
+    assert len(update_calls) == 1
+    assert update_calls[0]["processing_status"] == "unavailable"
+    assert update_calls[0]["processing_error_code"] == "processing_failed"
+    assert "original remains available" in update_calls[0]["processing_error"]
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_cancellation_rolls_back_before_metadata_is_durable(monkeypatch, tmp_path):
+    source_path = tmp_path / "cancelled-before-save.txt"
+    source_path.write_text("original")
+    deleted_keys = []
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/cancelled-before-save.txt"
+
+        async def delete_file(self, key: str):
+            deleted_keys.append(key)
+
+    class _FakeDb:
+        async def create_attachment(self, _attachment_data):
+            raise asyncio.CancelledError
+
+        async def get_attachment(self, _file_id):
+            return None
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    with pytest.raises(asyncio.CancelledError):
+        await ingestion_module.ingest_file(
+            file_path=str(source_path),
+            original_filename="cancelled-before-save.txt",
+            agent_id="universal",
+            conversation_id="conv-1",
+            tenant="tenant-a",
+            uploaded_by_user_id="user-1",
+        )
+
+    assert deleted_keys == ["attachments/cancelled-before-save.txt"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_metadata_write_preserves_s3_when_row_is_durable(monkeypatch):
+    deleted_keys = []
+
+    async def _save_metadata(_metadata, *, tenant):  # noqa: ARG001
+        raise asyncio.CancelledError
+
+    async def _get_metadata(_file_id, *, tenant):  # noqa: ARG001
+        return {"file_id": "file-1"}
+
+    class _FakeS3:
+        async def delete_file(self, key: str):
+            deleted_keys.append(key)
+
+    monkeypatch.setattr(ingestion_module, "save_attachment_metadata", _save_metadata)
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _get_metadata)
+
+    with pytest.raises(asyncio.CancelledError):
+        await ingestion_module._save_metadata_or_rollback_s3(
+            {"file_id": "file-1"},
+            s3_service=_FakeS3(),
+            s3_key="attachments/file-1.txt",
+            tenant="tenant-a",
+        )
+
+    assert deleted_keys == []
+
+
+def test_conservative_attachment_token_estimate_bounds_utf8_text():
+    text = "🙂" * 100
+
+    assert ingestion_module._conservative_attachment_token_estimate(text) == len(text.encode("utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_marks_attachment_unavailable_when_final_metadata_update_fails(monkeypatch, tmp_path):
+    source_path = tmp_path / "metadata-outage.txt"
+    source_path.write_text("original")
+    stored_rows = []
+    update_calls = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "parsed content", "summary": "Parsed"}
+
+        async def parse_full(self, _file_path: str):
+            return await self.parse(_file_path)
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/metadata-outage.txt"
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            update_calls.append(metadata)
+            if len(update_calls) == 1:
+                raise RuntimeError("metadata update unavailable")
+            stored_rows[-1].metadata = metadata
+            return True
+
+    async def _get_database():
+        return _FakeDb()
+
+    async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
+        return 1
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    with pytest.raises(RuntimeError, match="metadata update unavailable"):
+        await ingestion_module.ingest_file(
+            file_path=str(source_path),
+            original_filename="metadata-outage.txt",
+            agent_id="universal",
+            conversation_id="conv-1",
+            tenant="tenant-a",
+            uploaded_by_user_id="user-1",
+        )
+
+    assert [metadata["processing_status"] for metadata in update_calls] == ["ready", "unavailable"]
+    assert stored_rows[0].metadata["processing_error_code"] == "processing_failed"
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_cancellation_during_final_update_marks_unavailable(monkeypatch, tmp_path):
+    source_path = tmp_path / "cancelled-final-update.txt"
+    source_path.write_text("original")
+    stored_rows = []
+    update_calls = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "parsed content", "summary": "Parsed"}
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/cancelled-final-update.txt"
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            update_calls.append(metadata)
+            if len(update_calls) == 1:
+                raise asyncio.CancelledError
+            stored_rows[-1].metadata = metadata
+            return True
+
+    async def _get_database():
+        return _FakeDb()
+
+    async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
+        return 1
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    with pytest.raises(asyncio.CancelledError):
+        await ingestion_module.ingest_file(
+            file_path=str(source_path),
+            original_filename="cancelled-final-update.txt",
+            agent_id="universal",
+            conversation_id="conv-1",
+            tenant="tenant-a",
+            uploaded_by_user_id="user-1",
+        )
+
+    assert [metadata["processing_status"] for metadata in update_calls] == ["ready", "unavailable"]
+    assert stored_rows[0].metadata["processing_error_code"] == "processing_failed"
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_rolls_back_original_when_metadata_persistence_fails(monkeypatch, tmp_path):
+    source_path = tmp_path / "persistence-failure.txt"
+    source_path.write_text("original")
+    deleted_keys: list[str] = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "parsed", "summary": "Parsed"}
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/persistence-failure.txt"
+
+        async def delete_file(self, key: str):
+            deleted_keys.append(key)
+
+    class _FakeDb:
+        async def create_attachment(self, _attachment_data):
+            raise RuntimeError("database unavailable")
+
+    async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
+        return 1
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await ingestion_module.ingest_file(
+            file_path=str(source_path),
+            original_filename="persistence-failure.txt",
+            agent_id="universal",
+            conversation_id="conv-1",
+            tenant="tenant-a",
+            uploaded_by_user_id="user-1",
+        )
+
+    assert deleted_keys == ["attachments/persistence-failure.txt"]
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_preserves_database_error_when_s3_rollback_fails(monkeypatch, tmp_path):
+    source_path = tmp_path / "rollback-failure.txt"
+    source_path.write_text("original")
+
+    class _FakeParser:
+        async def parse_full(self, _file_path: str):
+            return {"text": "parsed", "summary": "Parsed"}
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/rollback-failure.txt"
+
+        async def delete_file(self, _key: str):
+            raise OSError("object store unavailable")
+
+    class _FakeDb:
+        async def create_attachment(self, _attachment_data):
+            raise RuntimeError("database unavailable")
+
+    async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
+        return 1
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await ingestion_module.ingest_file(
+            file_path=str(source_path),
+            original_filename="rollback-failure.txt",
+            agent_id="universal",
+            conversation_id=None,
+            tenant="tenant-a",
+            uploaded_by_user_id="user-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_ingest_bytes_rejects_zero_size_override(monkeypatch):
+    with pytest.raises(ValueError, match="max_size_bytes must be positive"):
+        await ingestion_module.ingest_bytes(
+            content_bytes=b"content",
+            filename="result.txt",
+            content_type="text/plain",
+            agent_id="universal",
+            conversation_id=None,
+            tenant="tenant-a",
+            source="test",
+            max_size_bytes=0,
+        )
 
 
 @pytest.mark.asyncio
@@ -274,6 +837,7 @@ async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch)
     temp_file_path = "/tmp/password-secret.txt"
     log_info = Mock()
     log_warning = Mock()
+    parser_calls: list[str] = []
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-password-secret")
 
     async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
@@ -285,7 +849,12 @@ async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch)
 
     class _FakeParser:
         async def parse(self, _file_path: str):
+            parser_calls.append("preview")
             return {"text": "hello", "summary": "ok"}
+
+        async def parse_full(self, _file_path: str):
+            parser_calls.append("full")
+            return {"text": "full", "summary": "ok"}
 
     monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
@@ -297,6 +866,7 @@ async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch)
     payload = await ingestion_module.get_attachment_content(file_id)
     assert payload is not None
     assert payload["content"]["text"] == "hello"
+    assert parser_calls == ["preview"]
     log_warning.assert_called_once_with(
         "Failed to clean up temporary attachment file",
         event="attachment.content.cleanup_failed",
@@ -311,6 +881,12 @@ async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch)
     assert file_id not in logged
     assert temp_file_path not in logged
     assert "password-secret" not in logged
+
+    log_info.reset_mock()
+    log_warning.reset_mock()
+    full_payload = await ingestion_module.get_attachment_content(file_id, full=True)
+    assert full_payload is not None
+    assert parser_calls == ["preview", "full"]
 
 
 @pytest.mark.asyncio
@@ -338,6 +914,9 @@ async def test_get_attachment_content_can_include_transient_vision_payload(monke
     class _FakeParser:
         async def parse(self, _file_path: str):
             return {"text": "[Image: file-1.png]"}
+
+        async def parse_full(self, _file_path: str):
+            return await self.parse(_file_path)
 
     monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
@@ -417,3 +996,94 @@ async def test_delete_attachment_raises_on_s3_delete_failure(monkeypatch):
 async def test_cleanup_old_attachments_requires_positive_days():
     with pytest.raises(ValueError, match="days must be a positive integer"):
         await ingestion_module.cleanup_old_attachments(days=0, tenant="tenant-a")
+
+
+@pytest.mark.asyncio
+async def test_find_existing_attachment_filters_before_limiting(monkeypatch):
+    queries: list[dict] = []
+    matching_row = SimpleNamespace(
+        id="550e8400-e29b-41d4-a716-446655440000",
+        filename="report.csv",
+        file_size=128,
+        content_type="text/csv",
+    )
+
+    class _FakeDb:
+        async def search_attachments(self, **kwargs):
+            queries.append(kwargs)
+            return [matching_row]
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.find_existing_attachment_by_hash(
+        conversation_id="conv-1",
+        source="report_csv",
+        content_hash="hash-1",
+        tenant="tenant-a",
+    )
+
+    assert result == {
+        "file_id": matching_row.id,
+        "name": matching_row.filename,
+        "size": matching_row.file_size,
+        "content_type": matching_row.content_type,
+    }
+    assert queries == [
+        {
+            "conversation_id": "conv-1",
+            "source": "report_csv",
+            "content_hash": "hash-1",
+            "limit": 1,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_old_attachments_deletes_all_matches_in_batches(monkeypatch):
+    cutoff_now = datetime(2026, 8, 29, 12, 0, 0)
+    rows = [
+        SimpleNamespace(id=f"file-{index}", file_path=None, metadata={"s3_key": f"key-{index}"}) for index in range(205)
+    ]
+    search_calls: list[dict] = []
+    deleted_ids: list[str] = []
+
+    class _FakeDb:
+        async def search_attachments(self, **kwargs):
+            search_calls.append(kwargs)
+            return rows[: kwargs["limit"]]
+
+        async def delete_attachment(self, file_id: str):
+            deleted_ids.append(file_id)
+            rows[:] = [row for row in rows if row.id != file_id]
+            return True
+
+    class _FakeS3:
+        async def delete_file(self, key: str):
+            assert key.startswith("key-")
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "utc_now_naive", lambda: cutoff_now)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    deleted_count = await ingestion_module.cleanup_old_attachments(days=30, tenant="tenant-a")
+
+    assert deleted_count == 205
+    assert deleted_ids == [f"file-{index}" for index in range(205)]
+    assert [call["limit"] for call in search_calls] == [100, 100, 100, 100]
+    assert all(call["uploaded_before"] == cutoff_now - timedelta(days=30) for call in search_calls)

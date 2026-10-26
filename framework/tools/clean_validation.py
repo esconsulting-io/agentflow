@@ -67,13 +67,6 @@ def _annotation_source(annotation: Any) -> str | None:
     return None
 
 
-def _annotation_display(annotation: Any) -> str | None:
-    source = _annotation_source(annotation)
-    if source:
-        return source
-    return getattr(annotation, "__name__", repr(annotation))
-
-
 def _annotation_references_name(annotation: Any, missing_name: str) -> bool:
     source = _annotation_source(annotation)
     if not source:
@@ -693,6 +686,9 @@ def _collapse_nullable_any_of(branches: list[Any]) -> dict[str, Any] | None:
         return None
     only = others[0]
     if not isinstance(only, dict) or not isinstance(only.get("type"), str):
+        return None
+    # Value constraints also apply to null; keep the separate branch that permits it.
+    if "enum" in only or "const" in only:
         return None
     return {**only, "type": [only["type"], "null"]}
 

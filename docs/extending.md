@@ -61,8 +61,7 @@ async def render() -> str:
     return f"<active_deals>{deals}</active_deals>"
 
 
-async def _fetch_top_deals(user_id: str) -> str:
-    ...
+async def _fetch_top_deals(user_id: str) -> str: ...
 ```
 
 Convention: the decorated function is named `render`, and `name=` matches the folder name. Naming the block explicitly means the decorator still works correctly when the module is imported directly (e.g. in a test) — there's no filesystem-discovery magic to rely on. `tier="session"` with `ttl=` means the result is cached per `{tenant, user, agent, block}` and rebuilt when stale.
@@ -86,7 +85,7 @@ def normalize_cached_result(result):
 
 
 @artifact(
-    type="schedule_followup",        # must match the folder name
+    type="schedule_followup",  # must match the folder name
     label="Follow-up",
     icon="clock",
     agent=["MainAgent"],
@@ -161,8 +160,7 @@ from framework import tool
 
 
 @tool(auth="service", supports_async=True)
-async def enrich_account(account_id: str) -> dict:
-    ...
+async def enrich_account(account_id: str) -> dict: ...
 ```
 
 `auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
@@ -176,14 +174,13 @@ how to search and resolve its entities:
 class SupportTicketMentionProvider(MentionSearchProvider):
     key = "support_ticket"
 
-    async def search(self, definition, *, query, limit=10, context=None):
-        ...  # options for the picker
+    async def search(self, definition, *, query, limit=10, context=None): ...  # options for the picker
 
-    async def hydrate(self, definition, *, ref_id, ref=None):
-        ...  # MentionHydrationResult(id=..., name=...) or None if it is gone
+    async def hydrate(
+        self, definition, *, ref_id, ref=None
+    ): ...  # MentionHydrationResult(id=..., name=...) or None if it is gone
 
-    async def hover(self, definition, *, ref_id):
-        ...  # optional MentionOptionHover, fetched only when someone hovers
+    async def hover(self, definition, *, ref_id): ...  # optional MentionOptionHover, fetched only when someone hovers
 ```
 
 `search` alone is not enough. Badges render from `POST /mentions/resolve`, which
@@ -363,6 +360,7 @@ from framework.extensions import (
     register_agent_artifact_defaults,
     register_agent_relationship_defaults,
     register_agent_tool_defaults,
+    register_catalog_exposure_policy,
     register_extension_api_router,
     register_extension_readiness_check,
     register_extension_scheduled_job,
@@ -382,20 +380,16 @@ api_router = APIRouter(prefix="/customer", tags=["customer"])
 
 
 @api_router.get("/accounts/{account_id}")
-async def get_customer_account(account_id: str) -> dict[str, str]:
-    ...
+async def get_customer_account(account_id: str) -> dict[str, str]: ...
 
 
-async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
-    ...
+async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult: ...
 
 
-async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]:
-    ...
+async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]: ...
 
 
-async def close_customer_connections() -> None:
-    ...
+async def close_customer_connections() -> None: ...
 
 
 async def load_request_user_profile() -> RequestUserProfile | None:
@@ -428,6 +422,11 @@ def register() -> None:
     register_new_agent_tool_recommendations(["customer_lookup"])
     register_agent_artifact_defaults("CustomerAgent", {"warehouse_query_result"})
     register_new_agent_skill_defaults(["customer-playbook"])
+    register_catalog_exposure_policy(
+        policy_id="customer.catalog",
+        hidden_tools={"internal_admin_probe"},
+        hidden_artifacts={"internal_audit_record"},
+    )
     register_extension_api_router(
         "customer.api",
         api_router,
@@ -510,6 +509,7 @@ Supported extension capabilities are:
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
 | Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
 | Default agent-tool and agent-relationship assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Client catalog exposure | `register_catalog_exposure_policy(...)` with exact tool and artifact names |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
@@ -658,6 +658,25 @@ creation UIs. They do not assign a tool or change its source/eligibility, and
 startup rejects recommendations for tools the composed runtime did not
 register.
 
+Catalog exposure policy is process-wide and additive across configured
+extensions. `register_catalog_exposure_policy(policy_id=..., hidden_tools=...,
+hidden_artifacts=...)` removes exact names from client configuration and
+discovery views without disabling their runtime registrations. Existing active
+assignments remain executable and are automatically carried through replacement
+updates that contain only the visible selections. A hidden name cannot be newly
+assigned through tool or artifact configuration endpoints; direct catalog reads
+and mutations treat it as absent. Runtime registries, execution schemas, and
+artifact parsing remain inclusive, and `/api/v1/artifacts/types` continues returning unavailable,
+archived, or catalog-hidden types needed to render historical content.
+
+Policy ids use stable lowercase dot/dash identifiers. Re-registering the exact
+same id and sets is idempotent; reusing an id with different sets fails startup.
+Different policy ids combine by set union, so overlap is harmless. Exact resource
+names are validated but need not exist in the current process: unknown names are
+inert by design, allowing an extension and core to roll forward or back in either
+order. A policy must hide at least one resource, and duplicate names within one
+registration are rejected.
+
 Extensions that own a client used by `@depends_on_client(...)` contribute its
 `BaseClientSingleton` through `register_extension_client(...)`. AgentFlow
 records that ownership during extension registration and applies it only after
@@ -780,3 +799,107 @@ Startup emits a one-line summary log:
 ```
 
 Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid descriptor content roots fail extension loading before discovery. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.
+
+
+### Installation-wide tool restrictions
+
+Register `register_tool_runtime_policy("installation-tools", disabled_tools={"tool_name"})`
+from `framework.extensions` in the extension registration callback to prevent exact tool names
+from being offered to models or executed throughout that installation. Policies are additive;
+an assignment or request-scoped allow cannot override a disabled tool. Other installations are
+unaffected. Names may refer to tools introduced by a future core release.
+
+The restriction is checked when preparing each model request, before chat dispatch, and at
+`Tool.run`, including queued execution. Cached agents and existing assignments remain subject
+to it. Rejected execution raises a non-retryable `ToolExecutionError` with
+`error_type="TOOL_DISABLED_BY_POLICY"` before tool side effects. No assignment migration is needed.
+This policy does not change catalog visibility, artifact history, or sub-agent availability.
+`register_catalog_exposure_policy` continues to control catalog presentation only.
+
+### Scoped machine runtime sessions
+
+After verifying a service credential and authorizing its tenant and full directory
+ancestry, an extension can call the supported in-process issuance API:
+
+```python
+from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
+
+session = await issue_machine_runtime_session(
+    MachineRuntimeSessionRequest(
+        identity=PrincipalRef(
+            provider=verified_identity_provider,
+            issuer=verified_issuer,
+            subject=verified_service_subject,
+            kind="service",
+        ),
+        tenant_name=authorized_tenant,
+        scope_path=validated_scope_path,
+        grants=("agentflow:conversations",),
+        lifetime_seconds=300,
+        client_id=verified_client_id,
+    )
+)
+# session.accessToken, session.expiresAt (actual epoch seconds), session.tenant
+client_response = session.model_dump(mode="json")  # filtered scopedContext; no server authority
+```
+
+This is a trusted extension boundary, not a credential verifier. The extension
+must derive the hierarchy from its authorized directory, never caller headers.
+The identity provider/issuer/subject must match the existing service credential
+identity to preserve conversation ownership; the scope directory may have a
+different provider. No delegation or conversation ownership updates occur.
+
+Grants must be explicit and nonempty. Deployment-wide session scope defaults do
+not apply to machines. Positive requested lifetimes are capped at 300 seconds.
+`RUNTIME_SCOPE_PARTITIONING_ENABLED` must be active. Core resolves the same scoped
+configuration, knowledge-base bindings and budget context used by runtime chat,
+then persists the existing generation-fenced snapshot before signing a token.
+Resolution or persistence failures raise `RuntimeSessionError` and issue no token.
+The result's `scopedContext` is the same filtered client projection used by the
+built-in exchange adapter. `session.model_dump(mode="json")` and
+`session.model_dump_json()` exclude `server_scoped_context`, which contains
+sensitive server-only principal, tenant mapping, budget and provider context.
+Use those serializers for responses; never serialize `__dict__` or return
+`server_scoped_context` to clients. The serialized response includes the bearer
+token and is intended only for its authorized recipient.
+
+Use the returned bearer token with existing runtime APIs. Authentication restores
+the client identity, scope path, effective settings and budget context. Generic
+`POST /api/v1/auth/runtime/refresh` returns 403 for machines; they must re-exchange
+through their external credential provider. User exchange/refresh and Bridge
+exchange retain their existing request and response contracts.
+
+Machine grants retain existing endpoint semantics. In particular,
+`agentflow:agent:chat` authorizes machine chat execution, where machine principals
+can set `tool_approval_policies`, including `"never"` to disable approval for
+all enabled tools in that turn. The approval override currently checks machine
+principal type, with no separate approval capability. Legacy machine tokens with
+the same chat grant already have this authority; scoped session issuance does not
+add a permission or change that gate. `agentflow:conversations` alone cannot
+enter chat and does not grant this execution authority. Extensions must treat
+machine chat grants as workflow-trust authority. Separating chat from approval
+overrides requires a product decision and a coordinated authorization change.
+
+The explicit-grant and active-partition requirements also apply to machine/service
+principals returned by runtime-auth providers through generic exchange. Empty
+grants are rejected with 403; disabled partition enforcement is rejected with 503.
+These are intentional fail-closed restrictions. User/admin exchange retains its
+existing defaults and does not require machine partition enforcement.
+
+Each machine issuance uses a fresh, core-generated session family. Reuse the
+issued token until near expiry instead of issuing one per API request. Expiry
+prevents authentication but does not itself remove stored rows. Each issuance
+adds a generation row, a snapshot, and one scope-member row per ancestry node;
+without cleanup, storage grows with cumulative issuance and ancestry depth.
+The existing `delete_expired_runtime_sessions_in_session` helper removes bounded
+pages of expired snapshots and unreferenced expired families (scope members
+cascade), but no production caller currently schedules it. Cleanup ownership,
+capacity monitoring and cadence need a separate operational decision before
+high-volume adoption; ES-384 adds no worker or schedule.
+
+A stable family is not a storage-only optimization: issuing into the same
+principal/family advances its generation and invalidates older sessions. Reusing
+one family across accounts would revoke unrelated account sessions for the same
+service. A future reuse contract must isolate tenant, service identity and account
+and define concurrent-session behavior. This API intentionally accepts no
+caller-selected family. Family reuse alone would not remove old snapshots.

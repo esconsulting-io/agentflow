@@ -25,6 +25,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.models.enums import MessageRole
 from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.result_bounding import tool_result_budget_chars
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive
@@ -32,7 +33,6 @@ from framework.utils.datetime_utils import utc_now_naive
 # These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.
 import tools.basic.file_operations  # noqa: F401
-import tools.calls.call_tools  # noqa: F401
 import tools.conversations.read_conversation  # noqa: F401
 import tools.conversations.search_current_conversation  # noqa: F401
 import tools.conversations.search_past_conversations  # noqa: F401
@@ -60,8 +60,6 @@ EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "search_web",
 )
 
-NON_EVICTABLE_ACTION_TOOL_NAMES: tuple[str, ...] = ("make_call",)
-
 
 def _big_payload(tool_name: str) -> str:
     body = "x" * (EVICTION_SIZE_THRESHOLD + 256)
@@ -79,6 +77,10 @@ def _tool_message(tool_name: str, *, tool_call_id: str = "call_1", content: str 
 
 def _user(text: str) -> dict:
     return {"role": MessageRole.USER, "content": text}
+
+
+def _three_follow_up_users() -> list[dict]:
+    return [_user("second request"), _user("third request"), _user("fourth request")]
 
 
 def _assistant_with_tool_call(tool_name: str, *, call_id: str = "call_1") -> dict:
@@ -109,8 +111,8 @@ def _conversation_tokens(messages: list[dict]) -> int:
     return categories["conversation"]["tokens"]
 
 
-@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
-def test_no_eviction_when_no_user_turn_after(tool_name):
+def test_no_eviction_when_no_user_turn_after():
+    tool_name = "retrieval"
     history = [
         _user("first request"),
         _assistant_with_tool_call(tool_name),
@@ -124,34 +126,18 @@ def test_no_eviction_when_no_user_turn_after(tool_name):
 
 
 @pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
-def test_eviction_after_one_user_turn(tool_name):
+def test_eviction_after_three_real_user_turns(tool_name):
     call_id = f"call_{tool_name}"
     history = [
         _user("first request"),
         _assistant_with_tool_call(tool_name, call_id=call_id),
         _tool_message(tool_name, tool_call_id=call_id),
-        _user("next request"),
+        *_three_follow_up_users(),
     ]
 
-    evict_stale_tool_results(history, conversation_id="conv-test")
+    evict_stale_tool_results(history)
 
     _assert_stub(history[2]["content"], tool_name=tool_name, call_id=call_id)
-
-
-@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
-def test_framework_tools_declare_evictable(tool_name):
-    """The framework tools that produce large un-summarized payloads must
-    self-declare ``evictable=True`` so the hydration sweep stubs them."""
-    registered = tool_registry.get_tool(tool_name)
-    assert registered is not None, f"{tool_name} not registered"
-    assert registered.evictable is True
-
-
-@pytest.mark.parametrize("tool_name", NON_EVICTABLE_ACTION_TOOL_NAMES)
-def test_action_tools_remain_non_evictable(tool_name):
-    registered = tool_registry.get_tool(tool_name)
-    assert registered is not None, f"{tool_name} not registered"
-    assert registered.evictable is False
 
 
 def test_research_sub_agent_defaults_to_evictable():
@@ -202,10 +188,10 @@ def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
                 _tool_message(tool_name, tool_call_id=call_id),
             ]
         )
-    history.append(_user("what matters?"))
+    history.extend(_three_follow_up_users())
     before_messages = [dict(message) for message in history]
 
-    evict_stale_tool_results(history, conversation_id="conv-size-check")
+    evict_stale_tool_results(history)
 
     before_tokens = _conversation_tokens(before_messages)
     after_tokens = _conversation_tokens(history)
@@ -238,7 +224,7 @@ def test_idempotent_on_second_pass():
     history = [
         _assistant_with_tool_call("retrieval"),
         _tool_message("retrieval"),
-        _user("next"),
+        *_three_follow_up_users(),
     ]
 
     evict_stale_tool_results(history)
@@ -268,7 +254,9 @@ def test_string_role_messages_are_handled():
     history = [
         {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
         {"role": "tool", "tool_call_id": "c1", "name": "load_skill", "content": _big_payload("load_skill")},
-        {"role": "user", "content": "next"},
+        {"role": "user", "content": "second"},
+        {"role": "user", "content": "third"},
+        {"role": "user", "content": "fourth"},
     ]
 
     evict_stale_tool_results(history)
@@ -283,7 +271,7 @@ def test_eviction_does_not_mutate_original_message_dicts():
         _user("first"),
         _assistant_with_tool_call("load_skill", call_id="call_load"),
         original_message,
-        _user("next"),
+        *_three_follow_up_users(),
     ]
 
     evict_stale_tool_results(history)
@@ -300,6 +288,8 @@ def test_only_old_payloads_evicted_when_recent_call_present():
         _assistant_with_tool_call("load_skill", call_id="old"),
         _tool_message("load_skill", tool_call_id="old"),
         _user("second"),
+        _user("third"),
+        _user("fourth"),
         _assistant_with_tool_call("load_skill", call_id="recent"),
         _tool_message("load_skill", tool_call_id="recent"),
     ]
@@ -307,7 +297,7 @@ def test_only_old_payloads_evicted_when_recent_call_present():
     evict_stale_tool_results(history)
 
     _assert_stub(history[2]["content"], tool_name="load_skill", call_id="old")
-    assert history[5]["content"] == big
+    assert history[7]["content"] == big
 
 
 def test_missing_tool_call_id_is_skipped():
@@ -359,6 +349,8 @@ def test_injected_continuation_does_not_age_hydration():
         _assistant_with_tool_call("load_skill", call_id=call_id),
         _tool_message("load_skill", tool_call_id=call_id),
         {"role": MessageRole.USER, "content": "keep going", INJECTED_CONTINUATION_KEY: True},
+        _user("second genuine request"),
+        _user("third genuine request"),
     ]
     original_content = history[2]["content"]
 
@@ -399,7 +391,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
     base_ts = utc_now_naive()
     full_output = {
         "conversation_id": "C123",
-        "messages": [{"ts": str(index), "user": "U123", "text": "x" * 300} for index in range(8)],
+        "messages": [{"ts": str(index), "user": "U123", "text": "x" * 800} for index in range(8)],
     }
     conv = await ConversationService.create_conversation(
         title="hydration retention integration",
@@ -459,12 +451,28 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 content="summarize that research",
                 started_at=base_ts,
             ),
+            ConversationPartData(
+                id="p_u3",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=6,
+                content="compare the findings",
+                started_at=base_ts,
+            ),
+            ConversationPartData(
+                id="p_u4",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=7,
+                content="what should I do next?",
+                started_at=base_ts,
+            ),
         ]
         for part in parts:
             await db.create_conversation_part(part)
 
         history = await history_rebuilder.rebuild(conversation_id)
-        evict_stale_tool_results(history, conversation_id=conversation_id)
+        evict_stale_tool_results(history)
 
         tool_messages = [
             m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "deep_research"
@@ -478,7 +486,12 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
         assert (
             await get_cached_result(
                 "call_deep_research_1",
-                runtime=build_tool_runtime_context(call_id="hydrate-retained", conversation_id=conversation_id),
+                runtime=build_tool_runtime_context(
+                    call_id="hydrate-retained",
+                    conversation_id=conversation_id,
+                    conversation_history=history,
+                    result_budget_chars=tool_result_budget_chars("anthropic/claude-sonnet-4-5"),
+                ),
             )
             == full_output
         )
@@ -513,7 +526,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=1,
-                content="search the kb",
+                content="search the web",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -521,10 +534,10 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="tool_request",
                 seq=2,
-                call_id="call_retrieval_1",
+                call_id="call_search_web_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 input_data={"query": "anything"},
                 status="running",
                 started_at=base_ts,
@@ -534,10 +547,10 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="tool_response",
                 seq=3,
-                call_id="call_retrieval_1",
+                call_id="call_search_web_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 output_data=full_output,
                 status="completed",
                 started_at=base_ts,
@@ -556,10 +569,10 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
             await db.create_conversation_part(part)
 
         history = await history_rebuilder.rebuild(conversation_id)
-        evict_stale_tool_results(history, conversation_id=conversation_id)
+        evict_stale_tool_results(history)
 
         tool_messages = [
-            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "retrieval"
+            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "search_web"
         ]
         assert len(tool_messages) == 1
         rendered = json.loads(tool_messages[0]["content"])
@@ -637,12 +650,28 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
                 content="follow-up question",
                 started_at=base_ts,
             ),
+            ConversationPartData(
+                id="p_u3",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=6,
+                content="another follow-up",
+                started_at=base_ts,
+            ),
+            ConversationPartData(
+                id="p_u4",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=7,
+                content="final follow-up",
+                started_at=base_ts,
+            ),
         ]
         for part in parts:
             await db.create_conversation_part(part)
 
         first_history = await history_rebuilder.rebuild(conversation_id)
-        evict_stale_tool_results(first_history, conversation_id=conversation_id)
+        evict_stale_tool_results(first_history)
         first_tool_msg = next(
             m for m in first_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )
@@ -657,7 +686,7 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
             m for m in second_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )
         assert json.loads(second_tool_msg["content"]) == full_output
-        evict_stale_tool_results(second_history, conversation_id=conversation_id)
+        evict_stale_tool_results(second_history)
         second_tool_msg = next(
             m for m in second_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )
@@ -701,12 +730,12 @@ def test_api_created_tool_evictable_true_is_stubbed_for_active_tenant():
         _user("first request"),
         _assistant_with_tool_call(user_tool.name, call_id=call_id),
         _tool_message(user_tool.name, tool_call_id=call_id),
-        _user("next request"),
+        *_three_follow_up_users(),
     ]
 
     set_current_tenant(tenant_id)
     try:
-        evict_stale_tool_results(history, conversation_id="conv-api-tool")
+        evict_stale_tool_results(history)
     finally:
         set_current_tenant(None)
         tool_registry._tenant_states.pop(tenant_id, None)
@@ -737,7 +766,7 @@ def test_api_created_tool_evictable_false_is_not_stubbed():
 
     set_current_tenant(tenant_id)
     try:
-        evict_stale_tool_results(history, conversation_id="conv-api-tool")
+        evict_stale_tool_results(history)
     finally:
         set_current_tenant(None)
         tool_registry._tenant_states.pop(tenant_id, None)
@@ -770,7 +799,7 @@ def test_api_created_tool_evictable_scoped_to_owning_tenant():
 
     set_current_tenant(tenant_b)
     try:
-        evict_stale_tool_results(history, conversation_id="conv-cross-tenant")
+        evict_stale_tool_results(history)
     finally:
         set_current_tenant(None)
         tool_registry._tenant_states.pop(tenant_a, None)

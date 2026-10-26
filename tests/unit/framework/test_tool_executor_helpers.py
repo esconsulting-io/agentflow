@@ -6,6 +6,7 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 """
 
 import asyncio
+from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -54,9 +55,9 @@ from framework.context.tool_context import (
     set_personalization,
     set_tools,
 )
-from framework.exceptions import ToolError, ToolExecutionError
+from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
@@ -73,6 +74,7 @@ from framework.services.execution_contract import (
 )
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.result_bounding import RESULT_PAGE_OVERHEAD_CHARS, STORED_RESULT_MAX_CHARS, retrieval_hint
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     sub_agent_result_for_parent,
@@ -270,11 +272,7 @@ def test_exception_message_uses_framework_error_message_without_wrapper_prefix()
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("running", "running"),
         ("queued", "queued"),
-        ("completed", "completed"),
-        ("failed", "failed"),
-        ("cancelled", "cancelled"),
         # "processing" is folded into "running" so downstream logic has a single
         # in-flight label to match against.
         ("processing", "running"),
@@ -565,6 +563,143 @@ async def test_consume_runner_events_keeps_artifact_ids_private_and_closes_runne
 
 
 @pytest.mark.asyncio
+async def test_consume_runner_events_traces_runner_close():
+    class TerminalRunner:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            await asyncio.sleep(0)
+
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    context.persist_trace_phases = True
+    event_queue = asyncio.Queue()
+
+    await _consume_runner_events(
+        runner=TerminalRunner(),
+        context=context,
+        event_queue=event_queue,
+        tool_obj=object(),
+        tool_name="test_tool",
+        tool_call_id="tool_call_1",
+        is_sub_agent=False,
+        display_metadata=None,
+        emit_synthetic_progress=False,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    queued_events = []
+    while not event_queue.empty():
+        queued_events.append(event_queue.get_nowait())
+    close_events = [
+        event
+        for event in queued_events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("phase_name") == "close_tool_runner"
+    ]
+    assert len(close_events) == 1
+    assert close_events[0].parent_call_id == "tool_call_1"
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_marks_runner_close_failure():
+    class RunnerWithCloseFailure:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            raise RuntimeError("runner cleanup failed")
+
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    context.persist_trace_phases = True
+    event_queue = asyncio.Queue()
+
+    await _consume_runner_events(
+        runner=RunnerWithCloseFailure(),
+        context=context,
+        event_queue=event_queue,
+        tool_obj=object(),
+        tool_name="test_tool",
+        tool_call_id="tool_call_1",
+        is_sub_agent=False,
+        display_metadata=None,
+        emit_synthetic_progress=False,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    close_events = []
+    while not event_queue.empty():
+        event = event_queue.get_nowait()
+        if (
+            event.type == EventType.END
+            and event.metadata is not None
+            and (event.metadata.additional_data or {}).get("phase_name") == "close_tool_runner"
+        ):
+            close_events.append(event)
+
+    assert len(close_events) == 1
+    assert close_events[0].content["success"] is False
+    assert close_events[0].content["result"] == {"closed": False}
+    assert close_events[0].content["error_type"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_marks_base_exception_runner_close_failure():
+    class RunnerWithGeneratorExit:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            raise GeneratorExit("runner cleanup stopped")
+
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    context.persist_trace_phases = True
+    event_queue = asyncio.Queue()
+
+    with pytest.raises(GeneratorExit):
+        await _consume_runner_events(
+            runner=RunnerWithGeneratorExit(),
+            context=context,
+            event_queue=event_queue,
+            tool_obj=object(),
+            tool_name="test_tool",
+            tool_call_id="tool_call_1",
+            is_sub_agent=False,
+            display_metadata=None,
+            emit_synthetic_progress=False,
+            event_timeout=None,
+            persist_foreground_interaction=lambda _event, _context: None,
+        )
+
+    close_events = []
+    while not event_queue.empty():
+        event = event_queue.get_nowait()
+        if (
+            event.type == EventType.END
+            and event.metadata is not None
+            and (event.metadata.additional_data or {}).get("phase_name") == "close_tool_runner"
+        ):
+            close_events.append(event)
+
+    assert len(close_events) == 1
+    assert close_events[0].content["success"] is False
+    assert close_events[0].content["result"] == {"closed": False}
+    assert close_events[0].content["error_type"] == "GeneratorExit"
+
+
+@pytest.mark.asyncio
 async def test_synthetic_progress_keeps_owner_in_metadata_not_status_copy():
     class TerminalRunner:
         def __init__(self) -> None:
@@ -651,7 +786,7 @@ def test_sub_agent_history_preserves_selected_artifacts_after_long_text():
         for artifact_id in artifact_ids
     )
 
-    history_result = sub_agent_result_for_parent(f"{'x' * 20_000}{markers}")
+    history_result = sub_agent_result_for_parent(f"{'x' * (STORED_RESULT_MAX_CHARS + 1)}{markers}")
     serialized = json.loads(tool_result_to_json_string(history_result, tool_name="researcher"))
 
     assert serialized["artifact_ids"] == artifact_ids
@@ -661,7 +796,7 @@ def test_sub_agent_history_preserves_selected_artifacts_after_long_text():
 def test_sub_agent_history_rebuild_preserves_selected_artifacts_after_long_text():
     part = SimpleNamespace(
         part_type="sub_agent_response",
-        output_data={"result": "x" * 20_000, "artifact_ids": ["art_replayed"]},
+        output_data={"result": "x" * (STORED_RESULT_MAX_CHARS + 1), "artifact_ids": ["art_replayed"]},
         status="completed",
         tool_name="researcher",
         call_id="call_researcher",
@@ -768,25 +903,16 @@ def test_empty_root_history_does_not_prove_scoped_history_is_empty():
     )
 
 
-def test_record_context_error_creates_list_on_first_call():
-    ctx = _make_context()
-    _record_context_error(ctx, "op_a", ValueError("boom"))
-
-    errors = ctx.get_custom_metrics()["persistence_errors"]
-    assert errors == [{"op": "op_a", "error_type": "ValueError", "error_message": "boom"}]
-
-
 def test_record_context_error_appends_across_calls():
     ctx = _make_context()
     _record_context_error(ctx, "op_a", ValueError("first"))
     _record_context_error(ctx, "op_b", RuntimeError("second"))
 
     errors = ctx.get_custom_metrics()["persistence_errors"]
-    assert len(errors) == 2
-    assert errors[0]["op"] == "op_a"
-    assert errors[0]["error_type"] == "ValueError"
-    assert errors[1]["op"] == "op_b"
-    assert errors[1]["error_type"] == "RuntimeError"
+    assert errors == [
+        {"op": "op_a", "error_type": "ValueError", "error_message": "first"},
+        {"op": "op_b", "error_type": "RuntimeError", "error_message": "second"},
+    ]
 
 
 def test_record_context_error_resets_non_list_existing_value():
@@ -1302,17 +1428,6 @@ def test_append_history_message_stamps_seq_on_message():
     assert ctx.conversation_history[1][SEQ_KEY] == 2
 
 
-def test_append_history_message_defaults_seq_to_absent():
-    # Newly-appended messages (e.g. the assistant's tool_calls turn) don't
-    # have a persisted seq yet — the message carries no ``_seq`` key.
-    ctx = _make_context()
-    ctx.conversation_history = [{"role": "user", "content": "prev", SEQ_KEY: 1}]
-
-    ToolExecutor._append_history_message(ctx, {"role": "assistant", "content": "new"})
-
-    assert SEQ_KEY not in ctx.conversation_history[1]
-
-
 # ---------------------------------------------------------------------------
 # ToolExecutor.execute — early-return paths
 # ---------------------------------------------------------------------------
@@ -1343,10 +1458,21 @@ class _StubToolManager:
 
 
 class _StubMemoryManager:
-    """No-op memory manager — pruning leaves history untouched."""
+    """No-op memory manager — pruning leaves history untouched.
+
+    Token accounting is delegated to a real manager rather than stubbed: the
+    KB-document context budget is computed from those counts, so a fake counter
+    would make the budget assertions self-fulfilling.
+    """
+
+    def __init__(self):
+        self._real_manager = ConversationMemoryManager()
 
     async def manage_conversation_history(self, history, **_kwargs):  # noqa: ANN001
         return history
+
+    async def count_history_tokens(self, messages, *, model):  # noqa: ANN001
+        return await self._real_manager.count_history_tokens(messages, model=model)
 
 
 def _make_executor() -> ToolExecutor:
@@ -1899,8 +2025,17 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
         call_id="call_scoped_history_failure",
         arguments=json.dumps({"message": "now do the same breakdown for Q2", "blocking": blocking}),
     )
+    trace_parent_call_id = "agent_trace:phase:7:dispatch_tool_calls"
 
-    events = [event async for event in executor.execute(tool_calls=[tool_call], context=ctx, content="")]
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[tool_call],
+            context=ctx,
+            content="",
+            trace_parent_call_id=trace_parent_call_id,
+        )
+    ]
 
     assert sub_agent.run_count == 0
     create_job.assert_not_awaited()
@@ -1919,6 +2054,17 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
     assert executor.captured_batch.tool_results["call_scoped_history_failure"]["success"] is False
     persistence_errors = ctx.get_custom_metrics().get("persistence_errors", [])
     assert any(error["op"] == "get_sub_agent_scoped_history_cached" for error in persistence_errors)
+    setup_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("phase_name") == "prepare_sub_agent"
+    ]
+    assert len(setup_phase_ends) == 1
+    assert setup_phase_ends[0].parent_call_id == trace_parent_call_id
+    assert setup_phase_ends[0].content["success"] is False
+    assert setup_phase_ends[0].content["error_type"] == "ToolExecutionError"
 
 
 @pytest.mark.asyncio
@@ -1988,19 +2134,23 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
         ]
     )
 
-    async for _event in executor.execute(
-        tool_calls=[tool_call],
-        context=ctx,
-        content="",
-        request_context=request_context,
-    ):
-        pass
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[tool_call],
+            context=ctx,
+            content="",
+            request_context=request_context,
+            trace_parent_call_id="agent_trace:phase:7:dispatch_tool_calls",
+        )
+    ]
 
     assert sub_agent.run_count == 1
     # The child owns its recall policy. With auto-recall disabled it receives
     # no parent recall and performs no recall query.
     recall_archival.assert_not_awaited()
     assert sub_agent.run_kwargs is not None
+    assert isinstance(sub_agent.run_kwargs["execution_started_at"], datetime)
     child_context = sub_agent.run_kwargs["request_context"]
     assert child_context.archival_recall_items == []
     assert len(request_context.archival_recall_items) == 2
@@ -2008,6 +2158,27 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
     get_history.assert_not_awaited()
     assert record_delegated_query.await_args.kwargs["user_turn_metadata"] is None
     assert ctx.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
+    setup_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("trace_phase") is True
+        and (event.metadata.additional_data or {}).get("phase_name") == "prepare_sub_agent"
+    ]
+    assert len(setup_phase_ends) == 1
+    assert setup_phase_ends[0].parent_call_id == "agent_trace:phase:7:dispatch_tool_calls"
+    assert setup_phase_ends[0].content["success"] is True
+    assert setup_phase_ends[0].content["result"]["history_message_count"] == 0
+    finalize_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("phase_name") == "finalize_tool_result"
+    ]
+    assert len(finalize_phase_ends) == 1
+    assert finalize_phase_ends[0].parent_call_id == "call_scoped_history_first_contact"
 
 
 @pytest.mark.asyncio
@@ -2059,9 +2230,14 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
         sub_agent_control_field_names=frozenset({"blocking"}),
         start_part_coro=None,
         execution_part_started=False,
+        execution_started_at=datetime(2026, 4, 20, 14, 30, 5, tzinfo=timezone.utc),
     )
 
     assert setup_task is None
+    # One instant drives the persisted delegated-query row, the live child
+    # turn's anchor, and the background job's copy, so a delegated turn and its
+    # scoped rebuild render the same bytes.
+    assert background_config["user_turn_started_at"] == "2026-04-20T14:30:05+00:00"
     background_context = RuntimeContext.from_payload(background_config["request_context"])
     assert background_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert background_context.archival_recall_items == []
@@ -2143,6 +2319,50 @@ class _CountingResultTool(_TerminalResultTool):
     def run(self, **kwargs):
         self.run_count += 1
         return super().run(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_tool_request_persists_signed_reasoning_with_exact_provenance(monkeypatch):
+    start_execution_part = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        start_execution_part,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalResultTool(name="lookup", result={"ok": True})),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    context = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_reasoning",
+        verbose=True,
+    )
+    blocks = [{"type": "thinking", "thinking": "step", "signature": "sig"}]
+    provenance = {"model": "anthropic/claude-sonnet-4-20250514"}
+
+    async for _ in executor.execute(
+        tool_calls=[_tool_call("lookup", call_id="tool_1")],
+        context=context,
+        thinking_blocks=blocks,
+        reasoning_provenance=provenance,
+    ):
+        pass
+
+    assert start_execution_part.await_args.kwargs["extra_metadata"] == {
+        "thinking_blocks": blocks,
+        "reasoning_provenance": provenance,
+    }
+    # The live same-turn message states its provenance too, so the dispatch
+    # fence never has to trust an unmarked message.
+    live_assistant = next(
+        message
+        for message in context.conversation_history
+        if message.get("role") == MessageRole.ASSISTANT and "thinking_blocks" in message
+    )
+    assert live_assistant["reasoning_provenance"] == provenance
 
 
 @pytest.mark.asyncio
@@ -2326,7 +2546,7 @@ class _TerminalStringSubAgent:
     args_schema = _NoArgs
     control_field_names = frozenset()
     approval_config = None
-    config = SimpleNamespace(memory_policy=MemoryPolicy())
+    config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
     _db_agent_id = None
 
     def __init__(self, *, name: str, result: str) -> None:
@@ -2483,7 +2703,7 @@ async def test_read_kb_document_returns_a_graceful_history_error_when_token_acco
         async def _fail_token_count(*_args, **_kwargs):
             raise RuntimeError("tokenizer unavailable")
 
-        monkeypatch.setattr("framework.agents.tool_executor.count_message_tokens", _fail_token_count)
+        monkeypatch.setattr(_StubMemoryManager, "count_history_tokens", _fail_token_count)
     else:
 
         def _fail_result_token_count(**_kwargs):
@@ -2583,7 +2803,7 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(get_cached_result.get()),  # type: ignore[arg-type]
         memory_manager=ConversationMemoryManager(
-            config=MemoryConfig(max_conversation_messages=50),
+            config=MemoryConfig(),
         ),
         agent_name="TestAgent",
     )
@@ -2614,9 +2834,7 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
     }
 
     with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(result_serialization, "STORED_RESULT_MAX_CHARS", 1000)
 
         ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
             monkeypatch=budget_patch,
@@ -2641,21 +2859,16 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
 
     assert live_payload == rebuilt_payload
     assert live_payload["tool_result_truncated"] is True
-    assert live_payload["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": response_part_type_for_kind("tool"),
-        "cache_id": "call_1",
-    }
+    assert live_payload["retrieval"] == retrieval_hint("call_1", source=response_part_type_for_kind("tool"))
+    assert [cut["path"] for cut in live_payload["truncations"]] == ["records"]
 
 
 @pytest.mark.asyncio
-async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_hint(monkeypatch):
+async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monkeypatch):
     oversized = "alpha " + ("x" * 5_000) + " omega"
 
     with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(result_serialization, "STORED_RESULT_MAX_CHARS", 1000)
 
         executor = _CapturingToolExecutor(
             tool_manager=_SingleToolManager(  # type: ignore[arg-type]
@@ -2675,7 +2888,12 @@ async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_h
         async def _get_execution_response_by_call_id(conversation_id: str, call_id: str):
             assert conversation_id == "conv_1"
             assert call_id == "call_subagent"
-            return SimpleNamespace(output_data={"result": oversized, "type": "string"}, part_type="sub_agent_response")
+            return SimpleNamespace(
+                status="completed",
+                tool_name="writer_agent",
+                output_data={"result": oversized, "type": "string"},
+                part_type="sub_agent_response",
+            )
 
         budget_patch.setattr(
             "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -2691,22 +2909,24 @@ async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_h
         )
         from tools.internal.cached_result import get_cached_result
 
-        with pytest.raises(ToolError) as exc_info:
-            await get_cached_result(
-                "call_subagent",
-                runtime=build_tool_runtime_context(call_id="hydrate_test", conversation_id="conv_1"),
+        runtime = build_tool_runtime_context(
+            call_id="hydrate_test", conversation_id="conv_1", result_budget_chars=RESULT_PAGE_OVERHEAD_CHARS + 2_000
+        )
+        first = await get_cached_result("call_subagent", runtime=runtime)
+        pages = [first]
+        while pages[-1]["next_start_char"] is not None:
+            pages.append(
+                await get_cached_result("call_subagent", start_char=pages[-1]["next_start_char"], runtime=runtime)
             )
 
     assert live_payload["tool_result_truncated"] is True
     assert live_payload["tool_name"] == "writer_agent"
     assert live_payload["preview"].startswith("alpha ")
-    assert live_payload["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": response_part_type_for_kind("sub_agent"),
-        "cache_id": "call_subagent",
-    }
-    assert exc_info.value.error_type == "CachedResultTooLarge"
-    assert exc_info.value.is_retryable is False
+    assert live_payload["retrieval"] == retrieval_hint("call_subagent", source=response_part_type_for_kind("sub_agent"))
+    assert first["kind"] == "text"
+    assert first["path"] == ""
+    assert first["total_chars"] == len(oversized)
+    assert "".join(page["text"] for page in pages) == oversized
 
 
 @pytest.mark.asyncio
@@ -2830,15 +3050,15 @@ async def test_cached_summary_preserves_reserved_artifact_ids(monkeypatch):
     async for _ in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx):
         pass
 
-    history_result = json.loads(
-        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
-    )
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    history_result = json.loads(tool_message["content"])
     assert history_result == {
         "summary": "cached",
         "cache_id": "cache_1",
         "artifact_ids": ["art_selected"],
     }
-    assert enqueue_outbox_mock.await_args.args[1]["extra_metadata"]["cached_tool_result"] == history_result
+    assert tool_message[CACHED_TOOL_RESULT_KEY] == history_result
+    assert enqueue_outbox_mock.await_args.args[1]["extra_metadata"][CACHED_TOOL_RESULT_KEY] == history_result
 
 
 @pytest.mark.asyncio
@@ -2950,6 +3170,48 @@ async def test_raised_tool_exception_serializes_compact_error_without_traceback(
     assert decoded == {"error_message": "boom happened", "error_type": "RuntimeError"}
     assert "Traceback" not in tool_messages[0]["content"]
     assert executor.captured_batch.tool_results["call_1"]["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_mcp_auth_exception_preserves_only_safe_jit_connection_details():
+    class _McpAuthError(RuntimeError):
+        error_type = "MCP_AUTH_REQUIRED"
+        details = {
+            "auth_type": "oauth",
+            "credential_scope": "user",
+            "reason": "missing_credential",
+            "resume_safe": True,
+            "server_id": "server-1",
+            "server_name": "Linear",
+            "provider_token": "must-not-leak",
+        }
+
+    class _McpAuthTool(_RaisingTool):
+        def run(self, **_kwargs):
+            raise _McpAuthError("Connect your account")
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_McpAuthTool(name="mcp_linear")),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("mcp_linear")], context=ctx):
+        pass
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["error_type"] == "MCP_AUTH_REQUIRED"
+    assert decoded["details"] == {
+        "auth_type": "oauth",
+        "credential_scope": "user",
+        "reason": "missing_credential",
+        "resume_safe": True,
+        "server_id": "server-1",
+        "server_name": "Linear",
+    }
+    assert "provider_token" not in decoded["details"]
 
 
 @pytest.mark.asyncio

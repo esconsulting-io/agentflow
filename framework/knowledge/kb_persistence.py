@@ -29,9 +29,19 @@ _WEBSITE_STATUS_SAVE_ATTEMPTS = 3
 WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL = "atomic-v1"
 
 
+def source_kb_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Remove control-plane metadata before chunk enrichment."""
+    return {
+        key: copy.deepcopy(value)
+        for key, value in (metadata or {}).items()
+        if key != "managed_by" and not key.startswith("ownership_")
+    }
+
+
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
     config = copy.deepcopy(source_config or {})
     config.pop("needs_reindex", None)
+    config.pop("website_crawl", None)
     website = config.get("website")
     if isinstance(website, dict):
         for volatile_key in (
@@ -50,14 +60,18 @@ def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any
 def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
     """Build a stable fingerprint for fields that affect indexed chunks."""
     embedder = getattr(kb, "embedder", None)
+    prepared_embedding_model = getattr(kb, "_prepared_embedding_model", None)
     payload = {
         "source_type": kb.source_type,
-        "source_paths": list(kb.source_paths or []),
+        # File membership does not change how an existing document is processed.
+        # Source completeness is checked separately against indexed identities.
+        "source_paths": list(kb.source_paths or []) if kb.source_type in {"website", "url"} else [],
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,
         "vector_db_type": kb.vector_db_type,
-        "embedder_model": getattr(embedder, "model", None),
+        "embedder_model": prepared_embedding_model
+        or getattr(embedder, "effective_model", getattr(embedder, "model", None)),
         "embedder_dimensions": getattr(embedder, "dimensions", None),
         "enrichment_schema": kb.enrichment_schema.model_dump() if kb.enrichment_schema else None,
         "contextual_model": kb.contextual_model,
@@ -69,6 +83,9 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
         "default_field_alphas": kb.default_field_alphas,
         "query_processor_config": kb.query_processor_config,
         "source_config": _stable_source_config(kb.source_config),
+        # Keep the historical raw-metadata input for cache compatibility.
+        # Code-managed KBs have long persisted ``managed_by`` here, so
+        # filtering it would invalidate every existing system-KB index.
         "kb_metadata": kb.kb_metadata,
     }
     # Chonkie implementation identity shapes chunks for semantic and token KBs;
@@ -99,9 +116,11 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "tenant": kb._tenant,
         "source_type": kb.source_type,
         "source_paths": list(kb.source_paths or []),
+        "chunkless_source_paths": sorted(kb._chunkless_source_paths),
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,
+        "embedding_model": kb.embedding_model,
         "vector_db_type": kb.vector_db_type,
         "tags": kb.tags,
         "group": kb.group,
@@ -333,9 +352,11 @@ async def publish_provisional_website_ingestion(
                             true
                         ),
                         is_active = true,
+                        source_index_empty = false,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = CAST(:kb_id AS uuid)
                       AND is_active = false
+                      AND source_index_empty = false
                       AND (
                           CAST(:expected_updated_at AS timestamptz) IS NULL
                           OR updated_at = CAST(:expected_updated_at AS timestamptz)

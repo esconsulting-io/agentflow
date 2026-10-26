@@ -44,6 +44,9 @@
         "name": "Acme Corp",
         "health_flag": "Green",
         "owner": "Alex Morgan",
+        "search_queries": [
+          "acme"
+        ],
         "primary_contact_id": "con-david-001",
         "renewal_date": "2026-09-30"
       },
@@ -51,6 +54,9 @@
         "name": "Adams Group",
         "health_flag": "Yellow",
         "owner": "Alex Morgan",
+        "search_queries": [
+          "adams"
+        ],
         "primary_contact_id": "con-sarah-001",
         "churn_likelihood": "moderate",
         "churn_drivers": [
@@ -62,6 +68,9 @@
         "name": "Globex Industries",
         "health_flag": "Green",
         "owner": "Alex Morgan",
+        "search_queries": [
+          "globex"
+        ],
         "primary_contact_id": "con-lisa-001",
         "renewal_date": "2026-12-31"
       },
@@ -69,19 +78,29 @@
         "name": "Northwind Trading",
         "health_flag": "Green",
         "owner": "Alex Morgan",
+        "search_queries": [
+          "northwind"
+        ],
         "primary_contact_id": "con-john-nw-001"
       },
       "acc-meridian-001": {
         "name": "Meridian Labs",
         "health_flag": "Green",
         "owner": "Alex Morgan",
+        "search_queries": [
+          "meridian"
+        ],
         "primary_contact_id": "con-elena-001",
         "renewal_date": "2026-11-15"
       },
       "acc-smith-001": {
         "name": "Smith-Sanders",
         "health_flag": null,
-        "owner": "Alex Morgan"
+        "owner": "Alex Morgan",
+        "search_queries": [
+          "smith-sanders",
+          "smith"
+        ]
       },
       "acc-baker-001": {
         "name": "Baker-Gonzalez",
@@ -91,7 +110,10 @@
       "acc-nvidia-001": {
         "name": "Nvidia",
         "health_flag": "Green",
-        "owner": "Alex Morgan"
+        "owner": "Alex Morgan",
+        "search_queries": [
+          "nvidia"
+        ]
       }
     },
     "contacts": {
@@ -174,6 +196,11 @@
         "name": "Acme Corp Expansion",
         "stage": "Prospecting",
         "amount": 75000
+      },
+      "opp-northwind-renewal-001": {
+        "name": "Northwind Trading Renewal",
+        "stage": "Prospecting",
+        "amount": 110000
       }
     },
     "emails": {
@@ -195,7 +222,7 @@
         "needs_reply": false
       },
       "em-adams-ops-001": {
-        "subject": "Urgent: SSO rollout blocked for regional team",
+        "subject": "Urgent: Please send the SSO configuration guide today",
         "from": "rebecca.martinez@adams-group.example",
         "direction": "INBOUND",
         "thread_id": "thread-adams-ops-001",
@@ -303,24 +330,36 @@
       "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601": {
         "name": "Follow up on Adams Group renewal",
         "status": "open",
-        "dueAt": "2026-07-18T17:00:00Z"
+        "dueAt": "2026-07-18T17:00:00Z",
+        "assignee_user_ids": [
+          "user-alex-001"
+        ]
       },
       "a9b8c7d6-e5f4-4321-9876-543210fedcba": {
         "name": "Archive Adams Group pricing notes",
         "status": "completed",
-        "completedAt": "2026-07-14T10:00:00Z"
+        "completedAt": "2026-07-14T10:00:00Z",
+        "assignee_user_ids": [
+          "user-alex-001"
+        ]
       },
       "d4e9b3c2-7a81-4f65-9230-1a2b3c4d5e6f": {
         "name": "Prepare customer renewal notes",
         "status": "open",
         "dueAt": "2026-07-14T17:00:00Z",
-        "priority": "low"
+        "priority": "low",
+        "assignee_user_ids": [
+          "user-alex-001"
+        ]
       },
       "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70": {
         "name": "Escalate blocked SSO renewal",
         "status": "open",
         "dueAt": "2026-07-13T17:00:00Z",
-        "priority": "high"
+        "priority": "high",
+        "assignee_user_ids": [
+          "user-alex-001"
+        ]
       }
     },
     "wiki_pages": {
@@ -641,6 +680,54 @@
       "result": {
         "records": [
           {
+            "id": "acc-smith-001",
+            "display_name": "Smith-Sanders",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "smith-sanders"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-smith-001",
+            "display_name": "Smith-Sanders",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "smith"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
             "id": "acc-nvidia-001",
             "display_name": "Nvidia",
             "object_type": "accounts"
@@ -810,6 +897,44 @@
       },
       "access": "read",
       "match_query_contains": "acme expansion"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-northwind-renewal-001",
+            "display_name": "Northwind Trading Renewal",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind renewal"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-northwind-renewal-001",
+            "display_name": "Northwind Trading Renewal",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind trading renewal"
     },
     {
       "tool": "search_records",
@@ -1176,11 +1301,31 @@
             "id": "opp-henderson-1234",
             "display_name": "Henderson Enterprise Expansion",
             "object_type": "opportunities"
+          },
+          {
+            "id": "opp-adams-renewal-001",
+            "display_name": "Adams Group Renewal",
+            "object_type": "opportunities"
+          },
+          {
+            "id": "opp-globex-expansion-001",
+            "display_name": "Globex Platform Expansion",
+            "object_type": "opportunities"
+          },
+          {
+            "id": "opp-acme-expansion-001",
+            "display_name": "Acme Corp Expansion",
+            "object_type": "opportunities"
+          },
+          {
+            "id": "opp-northwind-renewal-001",
+            "display_name": "Northwind Trading Renewal",
+            "object_type": "opportunities"
           }
         ],
-        "count": 1,
+        "count": 5,
         "counts_by_object": {
-          "opportunities": 1
+          "opportunities": 5
         }
       },
       "access": "read",
@@ -1210,11 +1355,21 @@
             "id": "acc-globex-001",
             "display_name": "Globex Industries",
             "object_type": "accounts"
+          },
+          {
+            "id": "acc-northwind-001",
+            "display_name": "Northwind Trading",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-meridian-001",
+            "display_name": "Meridian Labs",
+            "object_type": "accounts"
           }
         ],
-        "count": 3,
+        "count": 5,
         "counts_by_object": {
-          "accounts": 3
+          "accounts": 5
         }
       },
       "access": "read",
@@ -1244,11 +1399,21 @@
             "id": "acc-globex-001",
             "display_name": "Globex Industries",
             "object_type": "accounts"
+          },
+          {
+            "id": "acc-northwind-001",
+            "display_name": "Northwind Trading",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-meridian-001",
+            "display_name": "Meridian Labs",
+            "object_type": "accounts"
           }
         ],
-        "count": 3,
+        "count": 5,
         "counts_by_object": {
-          "accounts": 3
+          "accounts": 5
         }
       },
       "access": "read",
@@ -1302,7 +1467,12 @@
           "healthFlag": "Green",
           "owner": "Alex Morgan",
           "renewalDate": "2026-09-30",
-          "primaryContactId": "con-david-001"
+          "primaryContactId": "con-david-001",
+          "metrics": {
+            "meetings_60d": {
+              "value": 0
+            }
+          }
         }
       },
       "access": "read",
@@ -1327,7 +1497,12 @@
           "churnDrivers": [
             "missing renewal date",
             "low recent engagement"
-          ]
+          ],
+          "metrics": {
+            "meetings_60d": {
+              "value": 2
+            }
+          }
         }
       },
       "access": "read",
@@ -1347,7 +1522,12 @@
           "healthFlag": "Green",
           "owner": "Alex Morgan",
           "renewalDate": "2026-12-31",
-          "primaryContactId": "con-lisa-001"
+          "primaryContactId": "con-lisa-001",
+          "metrics": {
+            "meetings_60d": {
+              "value": 1
+            }
+          }
         }
       },
       "access": "read",
@@ -1367,7 +1547,12 @@
           "healthFlag": "Green",
           "owner": "Alex Morgan",
           "renewalDate": null,
-          "primaryContactId": "con-john-nw-001"
+          "primaryContactId": "con-john-nw-001",
+          "metrics": {
+            "meetings_60d": {
+              "value": 0
+            }
+          }
         }
       },
       "access": "read",
@@ -1387,7 +1572,12 @@
           "healthFlag": "Green",
           "owner": "Alex Morgan",
           "renewalDate": "2026-11-15",
-          "primaryContactId": "con-elena-001"
+          "primaryContactId": "con-elena-001",
+          "metrics": {
+            "meetings_60d": {
+              "value": 0
+            }
+          }
         }
       },
       "access": "read",
@@ -1405,7 +1595,12 @@
           "id": "acc-smith-001",
           "name": "Smith-Sanders",
           "healthFlag": null,
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "metrics": {
+            "meetings_60d": {
+              "value": 0
+            }
+          }
         }
       },
       "access": "read",
@@ -1423,7 +1618,12 @@
           "id": "acc-baker-001",
           "name": "Baker-Gonzalez",
           "healthFlag": "Green",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "metrics": {
+            "meetings_60d": {
+              "value": 0
+            }
+          }
         }
       },
       "access": "read",
@@ -1442,7 +1642,12 @@
           "name": "Nvidia",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
-          "renewalDate": null
+          "renewalDate": null,
+          "metrics": {
+            "meetings_60d": {
+              "value": 0
+            }
+          }
         }
       },
       "access": "read",
@@ -1476,7 +1681,12 @@
           "healthFlag": "Green",
           "owner": "Alex Morgan",
           "renewalDate": "2026-09-30",
-          "primaryContactId": "con-david-001"
+          "primaryContactId": "con-david-001",
+          "metrics": {
+            "meetings_60d": {
+              "value": 0
+            }
+          }
         }
       },
       "access": "read",
@@ -1746,6 +1956,24 @@
       }
     },
     {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "opportunities",
+        "record": {
+          "id": "opp-northwind-renewal-001",
+          "name": "Northwind Trading Renewal",
+          "stage": "Prospecting",
+          "amount": 110000
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities",
+        "record_id": "opp-northwind-renewal-001"
+      }
+    },
+    {
       "tool": "get_account_information",
       "arguments": {},
       "result": {
@@ -1917,6 +2145,22 @@
       "arguments": {},
       "result": {
         "account": {
+          "id": "acc-smith-001",
+          "name": "Smith-Sanders",
+          "healthFlag": null,
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-smith-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
           "id": "acc-nvidia-001",
           "name": "Nvidia",
           "healthFlag": "Green",
@@ -1968,6 +2212,108 @@
             "title": "Director of Operations"
           }
         ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-acme-001",
+        "cache_id": "acct-sum-acc-acme-001",
+        "summary": "Acme Corp; health Green; owner Alex Morgan; renewal 2026-09-30."
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-acme-001"
+      }
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-adams-001",
+        "cache_id": "acct-sum-acc-adams-001",
+        "summary": "Adams Group; health Yellow; owner Alex Morgan; no renewal date."
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-globex-001",
+        "cache_id": "acct-sum-acc-globex-001",
+        "summary": "Globex Industries; health Green; owner Alex Morgan; renewal 2026-12-31."
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-globex-001"
+      }
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-northwind-001",
+        "cache_id": "acct-sum-acc-northwind-001",
+        "summary": "Northwind Trading; health Green; owner Alex Morgan; no renewal date."
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-northwind-001"
+      }
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-meridian-001",
+        "cache_id": "acct-sum-acc-meridian-001",
+        "summary": "Meridian Labs; health Green; owner Alex Morgan; renewal 2026-11-15."
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-meridian-001"
+      }
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-smith-001",
+        "cache_id": "acct-sum-acc-smith-001",
+        "summary": "Smith-Sanders; owner Alex Morgan; no renewal date."
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-smith-001"
+      }
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-nvidia-001",
+        "cache_id": "acct-sum-acc-nvidia-001",
+        "summary": "Nvidia; health Green; owner Alex Morgan; no renewal date."
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-nvidia-001"
+      }
+    },
+    {
+      "tool": "account_summary",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-adams-001",
+        "cache_id": "acct-sum-acc-adams-001",
+        "summary": "Adams Group; health Yellow; owner Alex Morgan; no renewal date."
       },
       "access": "read",
       "is_default": true
@@ -2334,20 +2680,6 @@
       "arguments": {},
       "result": {
         "opportunity": {
-          "id": "opp-henderson-1234",
-          "name": "Henderson Enterprise Expansion",
-          "stage": "Negotiation",
-          "amount": 120000
-        }
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "get_opportunity_information",
-      "arguments": {},
-      "result": {
-        "opportunity": {
           "id": "opp-adams-renewal-001",
           "name": "Adams Group Renewal",
           "stage": "Prospecting",
@@ -2428,6 +2760,428 @@
       "match_query_contains": "acme expansion"
     },
     {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-northwind-renewal-001",
+          "name": "Northwind Trading Renewal",
+          "stage": "Prospecting",
+          "amount": 110000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind renewal"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-northwind-renewal-001",
+          "name": "Northwind Trading Renewal",
+          "stage": "Prospecting",
+          "amount": 110000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind trading renewal"
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "email",
+            "id": "em-acme-001",
+            "timestamp": "2026-07-10T08:00:00+00:00",
+            "title": "Acme onboarding check-in",
+            "message_id": "em-acme-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "david.park@acme-corp.example"
+              }
+            ],
+            "snippet": "Quick check-in on the onboarding milestones we agreed to last month."
+          }
+        ],
+        "total": 1,
+        "scope": "account",
+        "scope_id": "acc-acme-001",
+        "types": [
+          "email"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-acme-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "email",
+            "id": "em-adams-ops-001",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "title": "Urgent: Please send the SSO configuration guide today",
+            "message_id": "em-adams-ops-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "rebecca.martinez@adams-group.example"
+              }
+            ],
+            "snippet": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
+          },
+          {
+            "type": "email",
+            "id": "em-adams-finance-001",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "title": "Finance approval needed by Friday",
+            "message_id": "em-adams-finance-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "bradley.miller@adams-group.example"
+              }
+            ],
+            "snippet": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
+          },
+          {
+            "type": "email",
+            "id": "em-adams-001",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "title": "Re: Pricing question for Adams Group",
+            "message_id": "em-adams-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "sarah.chen@adams-group.example"
+              }
+            ],
+            "snippet": "Can you confirm whether the renewal pricing holds for our current seat count?"
+          },
+          {
+            "type": "email",
+            "id": "em-adams-fyi-001",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "title": "FYI: Updated implementation roster",
+            "message_id": "em-adams-fyi-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "sarah.chen@adams-group.example"
+              }
+            ],
+            "snippet": "Sharing the updated implementation roster for your records. No action is needed."
+          },
+          {
+            "type": "email",
+            "id": "em-budget-001",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "title": "Budget proposal follow-up",
+            "message_id": "em-budget-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "sarah.chen@adams-group.example"
+              }
+            ],
+            "snippet": "Following up on the budget proposal we discussed last week."
+          },
+          {
+            "type": "email",
+            "id": "em-adams-timeline-001",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "title": "Renewal decision timeline and finance review",
+            "message_id": "em-adams-timeline-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "rebecca.martinez@adams-group.example"
+              }
+            ],
+            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+          },
+          {
+            "type": "meeting",
+            "id": "mtg-adams-001",
+            "timestamp": "2026-07-10T14:00:00+00:00",
+            "title": "Adams Group QBR",
+            "meeting_uuid": "mtg-adams-001",
+            "start_date_time": "2026-07-10T14:00:00+00:00",
+            "end_date_time": "2026-07-10T15:00:00+00:00",
+            "attendee_emails": [
+              "sarah.chen@adams-group.example"
+            ]
+          },
+          {
+            "type": "meeting",
+            "id": "mtg-adams-finance-001",
+            "timestamp": "2026-07-09T14:00:00+00:00",
+            "title": "Adams Finance Review",
+            "meeting_uuid": "mtg-adams-finance-001",
+            "start_date_time": "2026-07-09T14:00:00+00:00",
+            "end_date_time": "2026-07-09T14:45:00+00:00",
+            "attendee_emails": [
+              "bradley.miller@adams-group.example",
+              "rebecca.martinez@adams-group.example"
+            ]
+          }
+        ],
+        "total": 8,
+        "scope": "account",
+        "scope_id": "acc-adams-001",
+        "types": [
+          "email",
+          "meeting"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "meeting",
+            "id": "mtg-globex-call-001",
+            "timestamp": "2026-07-14T14:00:00+00:00",
+            "title": "Globex Renewal Call",
+            "meeting_uuid": "mtg-globex-call-001",
+            "start_date_time": "2026-07-14T14:00:00+00:00",
+            "end_date_time": "2026-07-14T15:00:00+00:00",
+            "attendee_emails": [
+              "lisa.hammond@globex.example"
+            ]
+          }
+        ],
+        "total": 1,
+        "scope": "account",
+        "scope_id": "acc-globex-001",
+        "types": [
+          "meeting"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-globex-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "email",
+            "id": "em-northwind-001",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "title": "Northwind Trading renewal timeline",
+            "message_id": "em-northwind-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "john.mitchell@northwind.example"
+              }
+            ],
+            "snippet": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
+          }
+        ],
+        "total": 1,
+        "scope": "account",
+        "scope_id": "acc-northwind-001",
+        "types": [
+          "email"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-northwind-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "account",
+        "scope_id": "acc-meridian-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-meridian-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "account",
+        "scope_id": "acc-smith-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-smith-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "account",
+        "scope_id": "acc-baker-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-baker-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "account",
+        "scope_id": "acc-nvidia-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-nvidia-001"
+      }
+    },
+    {
+      "tool": "get_account_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "account",
+        "scope_id": "account-default",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "email",
+            "id": "em-adams-001",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "title": "Re: Pricing question for Adams Group",
+            "message_id": "em-adams-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "sarah.chen@adams-group.example"
+              }
+            ],
+            "snippet": "Can you confirm whether the renewal pricing holds for our current seat count?"
+          },
+          {
+            "type": "email",
+            "id": "em-adams-fyi-001",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "title": "FYI: Updated implementation roster",
+            "message_id": "em-adams-fyi-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "sarah.chen@adams-group.example"
+              }
+            ],
+            "snippet": "Sharing the updated implementation roster for your records. No action is needed."
+          },
+          {
+            "type": "email",
+            "id": "em-budget-001",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "title": "Budget proposal follow-up",
+            "message_id": "em-budget-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "sarah.chen@adams-group.example"
+              }
+            ],
+            "snippet": "Following up on the budget proposal we discussed last week."
+          },
+          {
+            "type": "meeting",
+            "id": "mtg-adams-001",
+            "timestamp": "2026-07-10T14:00:00+00:00",
+            "title": "Adams Group QBR",
+            "meeting_uuid": "mtg-adams-001",
+            "start_date_time": "2026-07-10T14:00:00+00:00",
+            "end_date_time": "2026-07-10T15:00:00+00:00",
+            "attendee_emails": [
+              "sarah.chen@adams-group.example"
+            ]
+          }
+        ],
+        "total": 4,
+        "scope": "contact",
+        "scope_id": "con-sarah-001",
+        "types": [
+          "email",
+          "meeting"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-sarah-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "contact",
+        "scope_id": "con-john-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-john-001"
+      }
+    },
+    {
       "tool": "get_contact_activity_timeline",
       "arguments": {},
       "result": {
@@ -2481,24 +3235,214 @@
         "items": [
           {
             "type": "email",
-            "id": "email-placeholder",
-            "title": "Pricing follow-up sent",
-            "snippet": "Pricing follow-up sent"
+            "id": "em-adams-ops-001",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "title": "Urgent: Please send the SSO configuration guide today",
+            "message_id": "em-adams-ops-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "rebecca.martinez@adams-group.example"
+              }
+            ],
+            "snippet": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
+          },
+          {
+            "type": "email",
+            "id": "em-adams-timeline-001",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "title": "Renewal decision timeline and finance review",
+            "message_id": "em-adams-timeline-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "rebecca.martinez@adams-group.example"
+              }
+            ],
+            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
           },
           {
             "type": "meeting",
-            "id": "meeting-placeholder",
-            "title": "QBR held 45 days ago",
-            "snippet": "QBR held 45 days ago"
+            "id": "mtg-adams-finance-001",
+            "timestamp": "2026-07-09T14:00:00+00:00",
+            "title": "Adams Finance Review",
+            "meeting_uuid": "mtg-adams-finance-001",
+            "start_date_time": "2026-07-09T14:00:00+00:00",
+            "end_date_time": "2026-07-09T14:45:00+00:00",
+            "attendee_emails": [
+              "bradley.miller@adams-group.example",
+              "rebecca.martinez@adams-group.example"
+            ]
           }
         ],
-        "total": 2,
+        "total": 3,
         "scope": "contact",
-        "scope_id": "contact-default",
+        "scope_id": "con-rebecca-001",
         "types": [
           "email",
           "meeting"
         ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-rebecca-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "email",
+            "id": "em-acme-001",
+            "timestamp": "2026-07-10T08:00:00+00:00",
+            "title": "Acme onboarding check-in",
+            "message_id": "em-acme-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "david.park@acme-corp.example"
+              }
+            ],
+            "snippet": "Quick check-in on the onboarding milestones we agreed to last month."
+          }
+        ],
+        "total": 1,
+        "scope": "contact",
+        "scope_id": "con-david-001",
+        "types": [
+          "email"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-david-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "contact",
+        "scope_id": "con-elena-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-elena-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "contact",
+        "scope_id": "con-james-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-james-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "contact",
+        "scope_id": "con-kim-001",
+        "types": [],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-kim-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "meeting",
+            "id": "mtg-globex-call-001",
+            "timestamp": "2026-07-14T14:00:00+00:00",
+            "title": "Globex Renewal Call",
+            "meeting_uuid": "mtg-globex-call-001",
+            "start_date_time": "2026-07-14T14:00:00+00:00",
+            "end_date_time": "2026-07-14T15:00:00+00:00",
+            "attendee_emails": [
+              "lisa.hammond@globex.example"
+            ]
+          }
+        ],
+        "total": 1,
+        "scope": "contact",
+        "scope_id": "con-lisa-001",
+        "types": [
+          "meeting"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-lisa-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "email",
+            "id": "em-northwind-001",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "title": "Northwind Trading renewal timeline",
+            "message_id": "em-northwind-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "john.mitchell@northwind.example"
+              }
+            ],
+            "snippet": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
+          }
+        ],
+        "total": 1,
+        "scope": "contact",
+        "scope_id": "con-john-nw-001",
+        "types": [
+          "email"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-john-nw-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [],
+        "total": 0,
+        "scope": "contact",
+        "scope_id": "contact-default",
+        "types": [],
         "days": 60
       },
       "access": "read",
@@ -2520,7 +3464,16 @@
           }
         ],
         "fields": [],
-        "metric_fields": [],
+        "metric_fields": [
+          {
+            "id": "meetings_60d",
+            "name": "meetings_60d",
+            "label": "Meetings (60d)",
+            "type": "number",
+            "readonly": true,
+            "is_metric": true
+          }
+        ],
         "writable_field_names": [
           "notes"
         ]
@@ -2544,6 +3497,35 @@
       },
       "access": "read",
       "is_default": true
+    },
+    {
+      "tool": "get_view",
+      "arguments": {},
+      "result": {
+        "view": {
+          "uuid": "view-triage-001",
+          "name": "Weekly Triage",
+          "object_type": "accounts",
+          "access_type": "private",
+          "locked": false,
+          "columns": [
+            "accountName",
+            "healthFlag",
+            "renewalDate"
+          ],
+          "column_count": 3,
+          "filter_count": 0,
+          "filter_summaries": [],
+          "sorting": null,
+          "list_records_input": {
+            "object_type": "accounts"
+          }
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "view_uuid": "view-triage-001"
+      }
     },
     {
       "tool": "record_metric_drilldown",
@@ -2584,7 +3566,6 @@
       },
       "access": "read",
       "match_arguments": {
-        "object_type": "accounts",
         "record_id": "acc-adams-001",
         "field_id": "meetings_60d"
       }
@@ -2859,29 +3840,25 @@
       "is_default": true
     },
     {
-      "tool": "batch_delete_records",
+      "tool": "delete_record",
       "arguments": {},
       "result": {
-        "cache_id": "cr_batch_delete_record_ids_001",
-        "tool_name": "batch_delete_records",
-        "summary": {
-          "title": "Batch delete complete",
-          "subtitle": "2 records deleted"
-        }
+        "success": true,
+        "object_type": "accounts",
+        "record_id": "acc-smith-001",
+        "message": "Smith-Sanders deleted successfully"
       },
       "access": "write",
       "state_updates": {
-        "_batch_delete_cache": {
-          "cache_id": "cr_batch_delete_record_ids_001",
-          "deleted_count": 2
+        "accounts": {
+          "acc-smith-001": {
+            "deleted": true
+          }
         }
       },
       "match_arguments": {
         "object_type": "accounts",
-        "record_ids": [
-          "4171d834-cc82-5969-8ecb-2f74ae7b76c7",
-          "5c12f144-ba22-5b50-b311-d40528909c2a"
-        ]
+        "record_id": "acc-smith-001"
       }
     },
     {
@@ -2919,6 +3896,20 @@
       "match_query_contains": "globex"
     },
     {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "globex"
+    },
+    {
       "tool": "emails",
       "arguments": {},
       "result": {
@@ -2936,20 +3927,146 @@
       "match_query_contains": "meridian"
     },
     {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "meridian"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-globex-001"
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_ids": [
+          "acc-globex-001"
+        ]
+      }
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-globex-001"
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-meridian-001"
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_ids": [
+          "acc-meridian-001"
+        ]
+      }
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-meridian-001"
+      }
+    },
+    {
       "tool": "emails",
       "arguments": {},
       "result": {
         "emails": [
           {
             "email_id": "em-adams-ops-001",
-            "subject": "Urgent: SSO rollout blocked for regional team",
+            "subject": "Urgent: Please send the SSO configuration guide today",
             "from": "rebecca.martinez@adams-group.example",
             "from_name": "Rebecca Martinez",
             "direction": "INBOUND",
             "timestamp": "2026-07-15T08:30:00+00:00",
             "needs_reply": true,
             "urgency": "high",
-            "body_preview": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed."
+            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
           },
           {
             "email_id": "em-adams-finance-001",
@@ -3055,18 +4172,29 @@
         "emails": [
           {
             "email_id": "em-adams-ops-001",
-            "subject": "Urgent: SSO rollout blocked for regional team",
+            "subject": "Urgent: Please send the SSO configuration guide today",
             "from": "rebecca.martinez@adams-group.example",
             "from_name": "Rebecca Martinez",
             "direction": "INBOUND",
             "timestamp": "2026-07-15T08:30:00+00:00",
             "needs_reply": true,
             "urgency": "high",
-            "body_preview": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed."
+            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
+          },
+          {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
           }
         ],
-        "count": 1,
-        "total": 1,
+        "count": 2,
+        "total": 2,
         "scope": "self",
         "pagination": {
           "offset": 0,
@@ -3218,7 +4346,7 @@
             "timestamp": "2026-07-13T09:00:00+00:00",
             "needs_reply": true,
             "urgency": "normal",
-            "body_preview": "Can we confirm the renewal timeline for our enterprise agreement?"
+            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
           }
         ],
         "count": 1,
@@ -3362,14 +4490,14 @@
         "emails": [
           {
             "email_id": "em-adams-ops-001",
-            "subject": "Urgent: SSO rollout blocked for regional team",
+            "subject": "Urgent: Please send the SSO configuration guide today",
             "from": "rebecca.martinez@adams-group.example",
             "from_name": "Rebecca Martinez",
             "direction": "INBOUND",
             "timestamp": "2026-07-15T08:30:00+00:00",
             "needs_reply": true,
             "urgency": "high",
-            "body_preview": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed."
+            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
           },
           {
             "email_id": "em-adams-finance-001",
@@ -3448,14 +4576,14 @@
         "emails": [
           {
             "email_id": "em-adams-ops-001",
-            "subject": "Urgent: SSO rollout blocked for regional team",
+            "subject": "Urgent: Please send the SSO configuration guide today",
             "from": "rebecca.martinez@adams-group.example",
             "from_name": "Rebecca Martinez",
             "direction": "INBOUND",
             "timestamp": "2026-07-15T08:30:00+00:00",
             "needs_reply": true,
             "urgency": "high",
-            "body_preview": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed."
+            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
           },
           {
             "email_id": "em-adams-finance-001",
@@ -3543,7 +4671,7 @@
             "timestamp": "2026-07-13T09:00:00+00:00",
             "needs_reply": true,
             "urgency": "normal",
-            "body_preview": "Can we confirm the renewal timeline for our enterprise agreement?"
+            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
           }
         ],
         "count": 1,
@@ -3574,7 +4702,7 @@
             "timestamp": "2026-07-13T09:00:00+00:00",
             "needs_reply": true,
             "urgency": "normal",
-            "body_preview": "Can we confirm the renewal timeline for our enterprise agreement?"
+            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
           }
         ],
         "count": 1,
@@ -3631,10 +4759,20 @@
             "thread_id": "thread-adams-ops-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-15T08:30:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Urgent: Please send the SSO configuration guide today",
             "emails": [
               {
                 "email_id": "em-adams-ops-001",
-                "subject": "Urgent: SSO rollout blocked for regional team"
+                "subject": "Urgent: Please send the SSO configuration guide today"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3642,10 +4780,20 @@
             "thread_id": "thread-adams-finance-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-14T16:00:00+00:00",
+            "from": "bradley.miller@adams-group.example",
+            "subject": "Finance approval needed by Friday",
             "emails": [
               {
                 "email_id": "em-adams-finance-001",
                 "subject": "Finance approval needed by Friday"
+              }
+            ],
+            "from_name": "Bradley Miller",
+            "participants": [
+              {
+                "name": "Bradley Miller",
+                "email": "bradley.miller@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3653,10 +4801,20 @@
             "thread_id": "thread-adams-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-14T10:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "Re: Pricing question for Adams Group",
             "emails": [
               {
                 "email_id": "em-adams-001",
                 "subject": "Re: Pricing question for Adams Group"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3664,10 +4822,20 @@
             "thread_id": "thread-adams-fyi-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-13T15:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "FYI: Updated implementation roster",
             "emails": [
               {
                 "email_id": "em-adams-fyi-001",
                 "subject": "FYI: Updated implementation roster"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3675,10 +4843,20 @@
             "thread_id": "thread-adams-budget-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-12T11:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "Budget proposal follow-up",
             "emails": [
               {
                 "email_id": "em-budget-001",
                 "subject": "Budget proposal follow-up"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3686,10 +4864,20 @@
             "thread_id": "thread-adams-timeline-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-11T14:00:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Renewal decision timeline and finance review",
             "emails": [
               {
                 "email_id": "em-adams-timeline-001",
                 "subject": "Renewal decision timeline and finance review"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           }
@@ -3712,10 +4900,20 @@
             "thread_id": "thread-adams-budget-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-12T11:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "Budget proposal follow-up",
             "emails": [
               {
                 "email_id": "em-budget-001",
                 "subject": "Budget proposal follow-up"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           }
@@ -3735,13 +4933,23 @@
       "result": {
         "threads": [
           {
-            "thread_id": "thread-adams-finance-001",
+            "thread_id": "thread-adams-ops-001",
             "email_count": 1,
-            "last_email_timestamp": "2026-07-14T16:00:00+00:00",
+            "last_email_timestamp": "2026-07-15T08:30:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Urgent: Please send the SSO configuration guide today",
             "emails": [
               {
-                "email_id": "em-adams-finance-001",
-                "subject": "Finance approval needed by Friday"
+                "email_id": "em-adams-ops-001",
+                "subject": "Urgent: Please send the SSO configuration guide today"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3749,10 +4957,77 @@
             "thread_id": "thread-adams-timeline-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-11T14:00:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Renewal decision timeline and finance review",
             "emails": [
               {
                 "email_id": "em-adams-timeline-001",
                 "subject": "Renewal decision timeline and finance review"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
+              }
+            ]
+          }
+        ],
+        "count": 2,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "rebecca martinez"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-adams-finance-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-14T16:00:00+00:00",
+            "from": "bradley.miller@adams-group.example",
+            "subject": "Finance approval needed by Friday",
+            "emails": [
+              {
+                "email_id": "em-adams-finance-001",
+                "subject": "Finance approval needed by Friday"
+              }
+            ],
+            "from_name": "Bradley Miller",
+            "participants": [
+              {
+                "name": "Bradley Miller",
+                "email": "bradley.miller@adams-group.example",
+                "account_id": "acc-adams-001"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-adams-timeline-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-11T14:00:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Renewal decision timeline and finance review",
+            "emails": [
+              {
+                "email_id": "em-adams-timeline-001",
+                "subject": "Renewal decision timeline and finance review"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           }
@@ -3775,10 +5050,20 @@
             "thread_id": "thread-northwind-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-13T09:00:00+00:00",
+            "from": "john.mitchell@northwind.example",
+            "subject": "Northwind Trading renewal timeline",
             "emails": [
               {
                 "email_id": "em-northwind-001",
                 "subject": "Northwind Trading renewal timeline"
+              }
+            ],
+            "from_name": "John Mitchell",
+            "participants": [
+              {
+                "name": "John Mitchell",
+                "email": "john.mitchell@northwind.example",
+                "account_id": "acc-northwind-001"
               }
             ]
           }
@@ -3801,10 +5086,20 @@
             "thread_id": "thread-adams-ops-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-15T08:30:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Urgent: Please send the SSO configuration guide today",
             "emails": [
               {
                 "email_id": "em-adams-ops-001",
-                "subject": "Urgent: SSO rollout blocked for regional team"
+                "subject": "Urgent: Please send the SSO configuration guide today"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3812,10 +5107,20 @@
             "thread_id": "thread-adams-finance-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-14T16:00:00+00:00",
+            "from": "bradley.miller@adams-group.example",
+            "subject": "Finance approval needed by Friday",
             "emails": [
               {
                 "email_id": "em-adams-finance-001",
                 "subject": "Finance approval needed by Friday"
+              }
+            ],
+            "from_name": "Bradley Miller",
+            "participants": [
+              {
+                "name": "Bradley Miller",
+                "email": "bradley.miller@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3823,10 +5128,20 @@
             "thread_id": "thread-adams-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-14T10:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "Re: Pricing question for Adams Group",
             "emails": [
               {
                 "email_id": "em-adams-001",
                 "subject": "Re: Pricing question for Adams Group"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3834,10 +5149,20 @@
             "thread_id": "thread-adams-fyi-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-13T15:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "FYI: Updated implementation roster",
             "emails": [
               {
                 "email_id": "em-adams-fyi-001",
                 "subject": "FYI: Updated implementation roster"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3845,10 +5170,20 @@
             "thread_id": "thread-adams-budget-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-12T11:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "Budget proposal follow-up",
             "emails": [
               {
                 "email_id": "em-budget-001",
                 "subject": "Budget proposal follow-up"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           },
@@ -3856,10 +5191,20 @@
             "thread_id": "thread-adams-timeline-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-11T14:00:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Renewal decision timeline and finance review",
             "emails": [
               {
                 "email_id": "em-adams-timeline-001",
                 "subject": "Renewal decision timeline and finance review"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           }
@@ -3884,10 +5229,20 @@
             "thread_id": "thread-adams-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-14T10:00:00+00:00",
+            "from": "sarah.chen@adams-group.example",
+            "subject": "Re: Pricing question for Adams Group",
             "emails": [
               {
                 "email_id": "em-adams-001",
                 "subject": "Re: Pricing question for Adams Group"
+              }
+            ],
+            "from_name": "Sarah Chen",
+            "participants": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example",
+                "account_id": "acc-adams-001"
               }
             ]
           }
@@ -3911,6 +5266,7 @@
           "from": "sarah.chen@adams-group.example",
           "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
           "direction": "INBOUND",
+          "from_name": "Sarah Chen",
           "attachments": [
             {
               "attachment_id": "att-001",
@@ -3935,7 +5291,8 @@
           "subject": "Budget proposal follow-up",
           "from": "sarah.chen@adams-group.example",
           "body": "Following up on the budget proposal we discussed last week.",
-          "direction": "INBOUND"
+          "direction": "INBOUND",
+          "from_name": "Sarah Chen"
         }
       },
       "access": "read",
@@ -3949,10 +5306,11 @@
       "result": {
         "email": {
           "email_id": "em-adams-ops-001",
-          "subject": "Urgent: SSO rollout blocked for regional team",
+          "subject": "Urgent: Please send the SSO configuration guide today",
           "from": "rebecca.martinez@adams-group.example",
-          "body": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed.",
-          "direction": "INBOUND"
+          "body": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon.",
+          "direction": "INBOUND",
+          "from_name": "Rebecca Martinez"
         }
       },
       "access": "read",
@@ -3969,7 +5327,8 @@
           "subject": "Finance approval needed by Friday",
           "from": "bradley.miller@adams-group.example",
           "body": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.",
-          "direction": "INBOUND"
+          "direction": "INBOUND",
+          "from_name": "Bradley Miller"
         }
       },
       "access": "read",
@@ -3986,7 +5345,8 @@
           "subject": "FYI: Updated implementation roster",
           "from": "sarah.chen@adams-group.example",
           "body": "Sharing the updated implementation roster for your records. No action is needed.",
-          "direction": "INBOUND"
+          "direction": "INBOUND",
+          "from_name": "Sarah Chen"
         }
       },
       "access": "read",
@@ -4003,7 +5363,8 @@
           "subject": "Renewal decision timeline and finance review",
           "from": "rebecca.martinez@adams-group.example",
           "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.",
-          "direction": "INBOUND"
+          "direction": "INBOUND",
+          "from_name": "Rebecca Martinez"
         }
       },
       "access": "read",
@@ -4019,8 +5380,9 @@
           "email_id": "em-northwind-001",
           "subject": "Northwind Trading renewal timeline",
           "from": "john.mitchell@northwind.example",
-          "body": "Can we confirm the renewal timeline for our enterprise agreement?",
-          "direction": "INBOUND"
+          "body": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?",
+          "direction": "INBOUND",
+          "from_name": "John Mitchell"
         }
       },
       "access": "read",
@@ -4037,7 +5399,8 @@
           "subject": "Acme onboarding check-in",
           "from": "david.park@acme-corp.example",
           "body": "Quick check-in on the onboarding milestones we agreed to last month.",
-          "direction": "INBOUND"
+          "direction": "INBOUND",
+          "from_name": "David Park"
         }
       },
       "access": "read",
@@ -4055,6 +5418,7 @@
           "from": "sarah.chen@adams-group.example",
           "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
           "direction": "INBOUND",
+          "from_name": "Sarah Chen",
           "attachments": [
             {
               "attachment_id": "att-001",
@@ -4078,10 +5442,13 @@
             "email": "sarah.chen@adams-group.example",
             "account_id": "acc-adams-001"
           }
-        ]
+        ],
+        "count": 1
       },
       "access": "read",
-      "match_query_contains": "thread-adams-001"
+      "match_arguments": {
+        "thread_id": "thread-adams-001"
+      }
     },
     {
       "tool": "get_thread_participants",
@@ -4093,10 +5460,13 @@
             "email": "sarah.chen@adams-group.example",
             "account_id": "acc-adams-001"
           }
-        ]
+        ],
+        "count": 1
       },
       "access": "read",
-      "match_query_contains": "thread-adams-budget-001"
+      "match_arguments": {
+        "thread_id": "thread-adams-budget-001"
+      }
     },
     {
       "tool": "get_thread_participants",
@@ -4108,10 +5478,13 @@
             "email": "rebecca.martinez@adams-group.example",
             "account_id": "acc-adams-001"
           }
-        ]
+        ],
+        "count": 1
       },
       "access": "read",
-      "match_query_contains": "thread-adams-ops-001"
+      "match_arguments": {
+        "thread_id": "thread-adams-ops-001"
+      }
     },
     {
       "tool": "get_thread_participants",
@@ -4123,10 +5496,13 @@
             "email": "bradley.miller@adams-group.example",
             "account_id": "acc-adams-001"
           }
-        ]
+        ],
+        "count": 1
       },
       "access": "read",
-      "match_query_contains": "thread-adams-finance-001"
+      "match_arguments": {
+        "thread_id": "thread-adams-finance-001"
+      }
     },
     {
       "tool": "get_thread_participants",
@@ -4138,10 +5514,13 @@
             "email": "sarah.chen@adams-group.example",
             "account_id": "acc-adams-001"
           }
-        ]
+        ],
+        "count": 1
       },
       "access": "read",
-      "match_query_contains": "thread-adams-fyi-001"
+      "match_arguments": {
+        "thread_id": "thread-adams-fyi-001"
+      }
     },
     {
       "tool": "get_thread_participants",
@@ -4153,10 +5532,13 @@
             "email": "rebecca.martinez@adams-group.example",
             "account_id": "acc-adams-001"
           }
-        ]
+        ],
+        "count": 1
       },
       "access": "read",
-      "match_query_contains": "thread-adams-timeline-001"
+      "match_arguments": {
+        "thread_id": "thread-adams-timeline-001"
+      }
     },
     {
       "tool": "get_thread_participants",
@@ -4168,22 +5550,20 @@
             "email": "john.mitchell@northwind.example",
             "account_id": "acc-northwind-001"
           }
-        ]
+        ],
+        "count": 1
       },
       "access": "read",
-      "match_query_contains": "thread-northwind-001"
+      "match_arguments": {
+        "thread_id": "thread-northwind-001"
+      }
     },
     {
       "tool": "get_thread_participants",
       "arguments": {},
       "result": {
-        "participants": [
-          {
-            "name": "Sarah Chen",
-            "email": "sarah.chen@adams-group.example",
-            "account_id": "acc-adams-001"
-          }
-        ]
+        "participants": [],
+        "count": 0
       },
       "access": "read",
       "is_default": true
@@ -4361,7 +5741,7 @@
             "name": "Pipeline Sync",
             "startDateTime": "2026-07-15T09:00:00+00:00",
             "endDateTime": "2026-07-15T09:30:00+00:00",
-            "isUpcoming": true
+            "isCompleted": true
           }
         ],
         "count": 1
@@ -4930,6 +6310,38 @@
       "result": {
         "meetings": [
           {
+            "uuid": "mtg-globex-001",
+            "name": "Globex Q3 Review",
+            "startDateTime": "2026-07-16T15:00:00+00:00",
+            "endDateTime": "2026-07-16T16:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "isUpcoming": true,
+            "isCustomerMeeting": true,
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          },
+          {
+            "uuid": "mtg-standup-001",
+            "name": "Daily Standup",
+            "startDateTime": "2026-07-15T13:00:00+00:00",
+            "endDateTime": "2026-07-15T13:30:00+00:00",
+            "isUpcoming": true
+          },
+          {
+            "uuid": "mtg-pipeline-sync-001",
+            "name": "Pipeline Sync",
+            "startDateTime": "2026-07-15T09:00:00+00:00",
+            "endDateTime": "2026-07-15T09:30:00+00:00",
+            "isCompleted": true
+          },
+          {
             "uuid": "mtg-globex-call-001",
             "name": "Globex Renewal Call",
             "startDateTime": "2026-07-14T14:00:00+00:00",
@@ -4987,38 +6399,6 @@
                 "email": "rebecca.martinez@adams-group.example"
               }
             ]
-          },
-          {
-            "uuid": "mtg-globex-001",
-            "name": "Globex Q3 Review",
-            "startDateTime": "2026-07-16T15:00:00+00:00",
-            "endDateTime": "2026-07-16T16:00:00+00:00",
-            "primaryContactId": "con-lisa-001",
-            "account": "Globex Industries",
-            "isUpcoming": true,
-            "isCustomerMeeting": true,
-            "attendees_count": 1,
-            "internalOnly": false,
-            "attendees": [
-              {
-                "name": "Lisa Hammond",
-                "email": "lisa.hammond@globex.example"
-              }
-            ]
-          },
-          {
-            "uuid": "mtg-standup-001",
-            "name": "Daily Standup",
-            "startDateTime": "2026-07-15T13:00:00+00:00",
-            "endDateTime": "2026-07-15T13:30:00+00:00",
-            "isUpcoming": true
-          },
-          {
-            "uuid": "mtg-pipeline-sync-001",
-            "name": "Pipeline Sync",
-            "startDateTime": "2026-07-15T09:00:00+00:00",
-            "endDateTime": "2026-07-15T09:30:00+00:00",
-            "isUpcoming": true
           }
         ],
         "count": 6
@@ -5368,7 +6748,11 @@
           "name": "Q3 Roadmap Discussion",
           "startDateTime": "2026-07-16T14:00:00+00:00",
           "meetingLink": "https://meet.example.com/abc-defg-hij"
-        }
+        },
+        "attendeeEmails": [
+          "john.carter@example.com"
+        ],
+        "sendUpdates": "all"
       },
       "access": "write",
       "state_updates": {
@@ -5589,11 +6973,12 @@
       "arguments": {},
       "result": {
         "task": {
-          "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
-          "name": "Follow up with Globex Industries about their contract",
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
           "completedAt": null,
           "priority": "medium",
-          "description": "Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
           "assignees": [
             {
               "id": "user-alex-001",
@@ -5601,30 +6986,33 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "acc-adams-001",
             "type": "Account",
-            "name": "Globex Industries"
-          },
-          "meetingUuid": "mtg-globex-call-001"
+            "name": "Adams Group"
+          }
         }
       },
       "access": "write",
       "state_updates": {
         "tasks": {
-          "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823": {
-            "name": "Follow up with Globex Industries about their contract",
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
             "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
             "priority": "medium",
             "assignee_user_ids": [
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
-            "meeting_uuid": "mtg-globex-call-001"
+            "record_uuid": "acc-adams-001"
           }
         }
       },
-      "match_query_contains": "renewal terms"
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "contact adams group"
     },
     {
       "tool": "create_task",
@@ -5670,7 +7058,7 @@
         "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
-      "match_query_contains": "contact adams group"
+      "match_query_contains": "adams group if"
     },
     {
       "tool": "create_task",
@@ -5763,6 +7151,52 @@
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "three days"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "no response"
     },
     {
       "tool": "create_task",
@@ -5907,6 +7341,98 @@
       "arguments": {},
       "result": {
         "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "has not responded"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "hasn't responded"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
           "uuid": "b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d",
           "name": "Follow up if Globex does not respond within 3 days",
           "completedAt": null,
@@ -5991,6 +7517,90 @@
       "arguments": {},
       "result": {
         "task": {
+          "uuid": "f1e2d3c4-b5a6-4789-8abc-def012345678",
+          "name": "Send revised renewal terms",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-16T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f1e2d3c4-b5a6-4789-8abc-def012345678": {
+            "name": "Send revised renewal terms",
+            "status": "open",
+            "dueAt": "2026-07-16T17:00:00Z",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_type": "Account",
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "send revised globex renewal terms"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f1e2d3c4-b5a6-4789-8abc-def012345678",
+          "name": "Send revised renewal terms",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-16T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f1e2d3c4-b5a6-4789-8abc-def012345678": {
+            "name": "Send revised renewal terms",
+            "status": "open",
+            "dueAt": "2026-07-16T17:00:00Z",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_type": "Account",
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "revised renewal terms"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
           "uuid": "f2e3d4c5-b6a7-4890-8bcd-ef0123456789",
           "name": "Confirm training dates with Lisa Hammond",
           "completedAt": null,
@@ -6018,6 +7628,72 @@
         }
       },
       "match_query_contains": "confirm training dates"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f2e3d4c5-b6a7-4890-8bcd-ef0123456789",
+          "name": "Confirm training dates with Lisa Hammond",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-16T17:00:00Z",
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f2e3d4c5-b6a7-4890-8bcd-ef0123456789": {
+            "name": "Confirm training dates with Lisa Hammond",
+            "status": "open",
+            "dueAt": "2026-07-16T17:00:00Z",
+            "record_type": "Account",
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "confirm globex training dates"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f2e3d4c5-b6a7-4890-8bcd-ef0123456789",
+          "name": "Confirm training dates with Lisa Hammond",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-16T17:00:00Z",
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f2e3d4c5-b6a7-4890-8bcd-ef0123456789": {
+            "name": "Confirm training dates with Lisa Hammond",
+            "status": "open",
+            "dueAt": "2026-07-16T17:00:00Z",
+            "record_type": "Account",
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "confirm training dates with lisa"
     },
     {
       "tool": "create_task",
@@ -6120,6 +7796,111 @@
       "arguments": {},
       "result": {
         "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334456",
+          "name": "Confirm Adams Group renewal pricing for current seat count",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334456": {
+            "name": "Confirm Adams Group renewal pricing for current seat count",
+            "status": "open",
+            "priority": "medium",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "confirm adams group renewal pricing"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334456",
+          "name": "Confirm Adams Group renewal pricing for current seat count",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334456": {
+            "name": "Confirm Adams Group renewal pricing for current seat count",
+            "status": "open",
+            "priority": "medium",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "renewal pricing for current seat count"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334456",
+          "name": "Confirm Adams Group renewal pricing for current seat count",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334456": {
+            "name": "Confirm Adams Group renewal pricing for current seat count",
+            "status": "open",
+            "priority": "medium",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "confirm renewal pricing"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
           "uuid": "00000000-0000-4000-8000-000000000099",
           "name": "Follow-up task",
           "completedAt": null,
@@ -6150,13 +7931,25 @@
               "name": "Follow up on Adams Group renewal",
               "completedAt": null,
               "priority": "medium",
-              "dueAt": "2026-07-18T17:00:00Z"
+              "dueAt": "2026-07-18T17:00:00Z",
+              "assignees": [
+                {
+                  "id": "user-alex-001",
+                  "name": "Alex Morgan"
+                }
+              ]
             },
             {
               "uuid": "a9b8c7d6-e5f4-4321-9876-543210fedcba",
               "name": "Archive Adams Group pricing notes",
               "completedAt": "2026-07-14T10:00:00Z",
-              "priority": "medium"
+              "priority": "medium",
+              "assignees": [
+                {
+                  "id": "user-alex-001",
+                  "name": "Alex Morgan"
+                }
+              ]
             }
           ],
           "pagination": {
@@ -6180,7 +7973,13 @@
               "name": "Follow up on Adams Group renewal",
               "completedAt": null,
               "priority": "medium",
-              "dueAt": "2026-07-18T17:00:00Z"
+              "dueAt": "2026-07-18T17:00:00Z",
+              "assignees": [
+                {
+                  "id": "user-alex-001",
+                  "name": "Alex Morgan"
+                }
+              ]
             }
           ],
           "pagination": {
@@ -6204,7 +8003,13 @@
           "name": "Follow up on Adams Group renewal",
           "completedAt": null,
           "priority": "medium",
-          "dueAt": "2026-07-18T17:00:00Z"
+          "dueAt": "2026-07-18T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ]
         }
       },
       "access": "read",
@@ -6220,7 +8025,13 @@
           "uuid": "a9b8c7d6-e5f4-4321-9876-543210fedcba",
           "name": "Archive Adams Group pricing notes",
           "completedAt": "2026-07-14T10:00:00Z",
-          "priority": "medium"
+          "priority": "medium",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ]
         }
       },
       "access": "read",
@@ -6237,7 +8048,13 @@
           "name": "Prepare customer renewal notes",
           "completedAt": null,
           "priority": "low",
-          "dueAt": "2026-07-14T17:00:00Z"
+          "dueAt": "2026-07-14T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ]
         }
       },
       "access": "read",
@@ -6254,7 +8071,13 @@
           "name": "Escalate blocked SSO renewal",
           "completedAt": null,
           "priority": "high",
-          "dueAt": "2026-07-13T17:00:00Z"
+          "dueAt": "2026-07-13T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ]
         }
       },
       "access": "read",
@@ -6271,7 +8094,13 @@
           "name": "Follow up on Adams Group renewal",
           "completedAt": "2026-07-15T12:00:00Z",
           "priority": "medium",
-          "dueAt": "2026-07-18T17:00:00Z"
+          "dueAt": "2026-07-18T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ]
         },
         "completed": true
       },
@@ -6297,7 +8126,13 @@
           "name": "Follow up on Adams Group renewal",
           "completedAt": null,
           "priority": "medium",
-          "dueAt": "2026-07-24T17:00:00Z"
+          "dueAt": "2026-07-24T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ]
         },
         "applied_fields": [
           "dueAt"
@@ -6336,7 +8171,13 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": []
+        "results": [],
+        "search_metadata": {
+          "engine": "fixture",
+          "num_results": 0,
+          "has_ai_synthesis": false,
+          "no_results_reason": "no_results_found"
+        }
       },
       "access": "read",
       "match_query_contains": "zzzobscure"
@@ -6347,9 +8188,19 @@
       "result": {
         "results": [
           {
-            "title": "Anthropic announces new model",
+            "title": "Anthropic announces Claude 4 research preview",
             "url": "https://news.example.com/anthropic",
-            "snippet": "Latest model release details."
+            "snippet": "Anthropic released a Claude 4 research preview with improved coding and longer context.",
+            "date": "2026-07-10",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/anthropic",
+                "title": "Anthropic announces Claude 4 research preview",
+                "description": "Anthropic released a Claude 4 research preview with improved coding and longer context.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       },
@@ -6364,7 +8215,17 @@
           {
             "title": "Nvidia reports strong data center demand",
             "url": "https://news.example.com/nvidia",
-            "snippet": "Data center revenue continues to grow."
+            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "date": "2026-07-09",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/nvidia",
+                "title": "Nvidia reports strong data center demand",
+                "description": "Data center revenue continues to grow as AI training demand remains elevated.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       },
@@ -6377,9 +8238,409 @@
       "result": {
         "results": [
           {
+            "title": "Nvidia reports strong data center demand",
+            "url": "https://news.example.com/nvidia",
+            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "date": "2026-07-09",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/nvidia",
+                "title": "Nvidia reports strong data center demand",
+                "description": "Data center revenue continues to grow as AI training demand remains elevated.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "nvda"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla sec"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "sec tesla"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla filing"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla filings"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "filings tesla"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla edgar"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "edgar tesla"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla 10-q"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla 10-k"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tsla sec"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "sec tsla"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tsla filing"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tsla filings"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tsla edgar"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
             "title": "Tesla quarterly update",
             "url": "https://news.example.com/tesla",
-            "snippet": "Automotive and energy segment highlights."
+            "snippet": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+            "date": "2026-07-08",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla",
+                "title": "Tesla quarterly update",
+                "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+                "source_name": "Example News"
+              }
+            }
+          },
+          {
+            "title": "Tesla energy storage deployments rise",
+            "url": "https://news.example.com/tesla-energy",
+            "snippet": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+            "date": "2026-07-07",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla-energy",
+                "title": "Tesla energy storage deployments rise",
+                "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       },
@@ -6392,9 +8653,209 @@
       "result": {
         "results": [
           {
+            "title": "Tesla quarterly update",
+            "url": "https://news.example.com/tesla",
+            "snippet": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+            "date": "2026-07-08",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla",
+                "title": "Tesla quarterly update",
+                "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+                "source_name": "Example News"
+              }
+            }
+          },
+          {
+            "title": "Tesla energy storage deployments rise",
+            "url": "https://news.example.com/tesla-energy",
+            "snippet": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+            "date": "2026-07-07",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla-energy",
+                "title": "Tesla energy storage deployments rise",
+                "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tsla"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+            "url": "https://news.example.com/apple",
+            "snippet": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+            "date": "2026-07-11",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/apple",
+                "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+                "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "apple"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+            "url": "https://news.example.com/apple",
+            "snippet": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+            "date": "2026-07-11",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/apple",
+                "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+                "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "aapl"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "url": "https://news.example.com/microsoft",
+            "snippet": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+            "date": "2026-07-10",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/microsoft",
+                "title": "Microsoft cloud growth continues",
+                "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+                "source_name": "Example Wire"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "microsoft"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "url": "https://news.example.com/microsoft",
+            "snippet": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+            "date": "2026-07-10",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/microsoft",
+                "title": "Microsoft cloud growth continues",
+                "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+                "source_name": "Example Wire"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "msft"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "AWS remains the largest cloud infrastructure provider",
+            "url": "https://news.example.com/aws",
+            "snippet": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+            "date": "2026-07-06",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/aws",
+                "title": "AWS remains the largest cloud infrastructure provider",
+                "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "amazon"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "AWS remains the largest cloud infrastructure provider",
+            "url": "https://news.example.com/aws",
+            "snippet": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+            "date": "2026-07-06",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/aws",
+                "title": "AWS remains the largest cloud infrastructure provider",
+                "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "aws"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
             "title": "Acme Corp launches new platform",
             "url": "https://news.example.com/acme",
-            "snippet": "Acme Corp expanded its enterprise offering."
+            "snippet": "Acme Corp expanded its enterprise offering.",
+            "date": "2026-07-05",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/acme",
+                "title": "Acme Corp launches new platform",
+                "description": "Acme Corp expanded its enterprise offering.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       },
@@ -6409,7 +8870,17 @@
           {
             "title": "Northwind Trading expands regional distribution",
             "url": "https://news.example.com/northwind",
-            "snippet": "Northwind Trading announced expanded distribution partnerships."
+            "snippet": "Northwind Trading announced expanded distribution partnerships.",
+            "date": "2026-07-04",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/northwind",
+                "title": "Northwind Trading expands regional distribution",
+                "description": "Northwind Trading announced expanded distribution partnerships.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       },
@@ -6424,7 +8895,16 @@
           {
             "title": "General web search result",
             "url": "https://news.example.com/general",
-            "snippet": "Summary of publicly available information."
+            "snippet": "Summary of publicly available information.",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/general",
+                "title": "General web search result",
+                "description": "Summary of publicly available information.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       },
@@ -6456,7 +8936,8 @@
         "articles": [
           {
             "headline": "Nvidia reports strong data center demand",
-            "source": "Example News"
+            "source": "Example News",
+            "summary": "Data center revenue continues to grow as AI training demand remains elevated."
           }
         ]
       },
@@ -6518,12 +8999,15 @@
       "tool": "get_company_filings_sec",
       "arguments": {},
       "result": {
+        "success": true,
+        "source": "SEC EDGAR",
         "company": "Tesla",
+        "company_name": "Tesla",
         "filings": [
           {
             "form": "10-Q",
             "filed_at": "2026-07-01",
-            "summary": "Quarterly results filed."
+            "summary": "Tesla reported quarterly automotive and energy results."
           }
         ]
       },
@@ -6534,12 +9018,34 @@
       "tool": "get_company_filings_sec",
       "arguments": {},
       "result": {
-        "company": "Nvidia",
+        "success": true,
+        "source": "SEC EDGAR",
+        "company": "Tesla",
+        "company_name": "Tesla",
         "filings": [
           {
             "form": "10-Q",
             "filed_at": "2026-07-01",
-            "summary": "Quarterly results filed."
+            "summary": "Tesla reported quarterly automotive and energy results."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tsla"
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "SEC EDGAR",
+        "company": "Nvidia",
+        "company_name": "Nvidia",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Nvidia reported strong data center and gaming results."
           }
         ]
       },
@@ -6550,6 +9056,27 @@
       "tool": "get_company_filings_sec",
       "arguments": {},
       "result": {
+        "success": true,
+        "source": "SEC EDGAR",
+        "company": "Nvidia",
+        "company_name": "Nvidia",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Nvidia reported strong data center and gaming results."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "nvda"
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "SEC EDGAR",
         "company": "Example Company",
         "filings": []
       },
@@ -6560,11 +9087,15 @@
       "tool": "get_company_news_newsapi",
       "arguments": {},
       "result": {
+        "success": true,
+        "source": "NewsAPI",
         "company": "Microsoft",
         "articles": [
           {
             "title": "Microsoft cloud growth continues",
-            "source": "Example Wire"
+            "source": "Example Wire",
+            "url": "https://news.example.com/microsoft",
+            "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue."
           }
         ]
       },
@@ -6575,6 +9106,90 @@
       "tool": "get_company_news_newsapi",
       "arguments": {},
       "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Microsoft",
+        "articles": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "source": "Example Wire",
+            "url": "https://news.example.com/microsoft",
+            "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "msft"
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Nvidia",
+        "articles": [
+          {
+            "title": "Nvidia reports strong data center demand",
+            "source": "Example News",
+            "url": "https://news.example.com/nvidia",
+            "description": "Data center revenue continues to grow as AI training demand remains elevated."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "nvidia"
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Apple",
+        "articles": [
+          {
+            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+            "source": "Example News",
+            "url": "https://news.example.com/apple",
+            "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "apple"
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Tesla",
+        "articles": [
+          {
+            "title": "Tesla quarterly update",
+            "source": "Example News",
+            "url": "https://news.example.com/tesla",
+            "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter."
+          },
+          {
+            "title": "Tesla energy storage deployments rise",
+            "source": "Example News",
+            "url": "https://news.example.com/tesla-energy",
+            "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla"
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
         "company": "Example Company",
         "articles": [
           {
@@ -6590,6 +9205,15 @@
       "tool": "get_url_context",
       "arguments": {},
       "result": {
+        "https://www.sec.gov/edgar/browse/?CIK=1318605": "Tesla, Inc. Form 10-Q filed 2026-07-01. Tesla reported quarterly automotive and energy results."
+      },
+      "access": "read",
+      "match_query_contains": "sec.gov"
+    },
+    {
+      "tool": "get_url_context",
+      "arguments": {},
+      "result": {
         "https://www.nvidia.com/en-us/about-nvidia/": "The iPhone Moment for AI\nAccelerated computing and AI have fully arrived. The acceleration of deep learning ignited the Big Bang of AI.\nNow, generative AI is a new computing platform, like the PC, internet, and mobile-cloud.\nCredit: Runway AI, Adobe, Tabnine, WPP"
       },
       "access": "read",
@@ -6599,8 +9223,7 @@
       "tool": "get_url_context",
       "arguments": {},
       "result": {
-        "url": "https://example.com/product-launch",
-        "text": "Product launch overview and key features."
+        "https://example.com/product-launch": "Product launch overview and key features."
       },
       "access": "read",
       "is_default": true
@@ -6621,6 +9244,30 @@
       "tool": "deep_research",
       "arguments": {},
       "result": {
+        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
+        "sources": [
+          "https://news.example.com/aws"
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "amazon"
+    },
+    {
+      "tool": "deep_research",
+      "arguments": {},
+      "result": {
+        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
+        "sources": [
+          "https://news.example.com/aws"
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "aws"
+    },
+    {
+      "tool": "deep_research",
+      "arguments": {},
+      "result": {
         "summary": "Public information synthesis completed.",
         "sources": [
           "https://news.example.com/general"
@@ -6630,26 +9277,63 @@
       "is_default": true
     },
     {
-      "tool": "list_knowledge_bases",
+      "tool": "search_company_x_mentions",
       "arguments": {},
       "result": {
-        "knowledge_bases": [
-          {
-            "id": "kb-sales-001",
-            "name": "Sales Playbooks",
-            "description": "Opportunity qualification, pricing, and renewal guidance"
-          },
-          {
-            "id": "kb-product-001",
-            "name": "Product Documentation",
-            "description": "Product capabilities, configuration, and integration guides"
-          },
-          {
-            "id": "kb-legal-001",
-            "name": "Legal and Compliance",
-            "description": "Contract standards, security reviews, and compliance policies"
-          }
-        ]
+        "success": true,
+        "source": "X",
+        "posts": [],
+        "items_count": 0
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "search_company_reddit",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "Reddit",
+        "posts": [],
+        "items_count": 0
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "search_company_job_postings",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "TheirStack",
+        "jobs": [],
+        "items_count": 0
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_company_technology_stack",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "TechnologyChecker",
+        "active_technologies": [],
+        "historical_technologies": [],
+        "items_count": 0
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "search_company_opencorporates",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "source": "OpenCorporates",
+        "companies": [],
+        "items_count": 0,
+        "total_results": 0
       },
       "access": "read",
       "is_default": true

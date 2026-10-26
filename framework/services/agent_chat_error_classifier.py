@@ -24,7 +24,25 @@ ERROR_CLASSIFICATION_KEYS = (
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
+# Every pricing-family failure a user can reach before or after dispatch. Each
+# one is a model-policy problem with an action the user can actually take, so
+# none of them may fall through to a bare ``internal_error``.
+_MODEL_PRICING_USER_MESSAGES = {
+    "ModelPricingMissingError": (
+        "This model has no active price list, so AgentFlow cannot bill the request and did not send it. "
+        "Choose another model, or ask an admin to publish its rate card."
+    ),
+    "ProviderCostReceiptMissingError": (
+        "The provider did not return an exact cost for this request, so AgentFlow stopped rather than "
+        "record unpriced spend. Retry, or choose another model if it keeps happening."
+    ),
+}
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
+# Every reasoning rejection the resolver and the dispatch-time clamp raise. The
+# message already names the model and the supported alternative, so it is shown
+# verbatim rather than replaced by canned wording — but it must never reach the
+# user as a bare ``internal_error``.
+REASONING_ERROR_TYPE = "ReasoningNotSupportedError"
 
 # Error types whose root cause is "the request no longer fits the model's
 # context window." ``HistoryBudgetExceeded`` is the agent's own pre-flight
@@ -86,6 +104,7 @@ _PROVIDER_AUTH_TYPES = {
 }
 _PROVIDER_REQUEST_TYPES = {
     "BadRequestError",
+    "NotFoundError",
     "ContextWindowExceededError",
     "provider_rejected_request",
 }
@@ -183,6 +202,7 @@ def _default_retryable(category: str) -> bool:
         "network",
         "stream_parse",
         "internal_error",
+        "response_format",
         "required_context",
     }
 
@@ -217,13 +237,21 @@ def _category_from_error(
     if prefer_status_code and (status_category := _category_from_status(status_code)):
         return status_category
 
-    if error_type in {"TenantBudgetExceeded", "tenant_budget_exceeded"}:
+    if error_type in {
+        "BudgetLimitReached",
+        "TenantBudgetExceeded",
+        "budget_limit_reached",
+        "tenant_budget_exceeded",
+    }:
         return "tenant_budget"
     if error_type in {"UserBudgetExceeded", "user_budget_exceeded"}:
         return "user_budget"
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
-    if error_type in {"TenantModelPolicyError", "tenant_model_policy_violation", "ModelPricingMissingError"}:
+    if (
+        error_type in {"TenantModelPolicyError", "tenant_model_policy_violation", REASONING_ERROR_TYPE}
+        or error_type in _MODEL_PRICING_USER_MESSAGES
+    ):
         return "model_policy"
     if error_type == "PromptConfigReadTimeout":
         return "required_context"
@@ -235,6 +263,8 @@ def _category_from_error(
         return "tool_approval"
     if error_type in {"VALIDATION_ERROR", "ToolValidationError"}:
         return "validation_error"
+    if error_type == "ResponseFormatValidationError":
+        return "response_format"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
@@ -336,12 +366,20 @@ def classify_agent_chat_error(
     }
     if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
+    elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
+        result["user_message"] = (
+            "The monthly AI budget has been reached. Contact an admin to request an increased budget."
+        )
     elif effective_error_type == "PromptConfigReadTimeout":
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:
             retry_after_seconds = PROMPT_CONFIG_RETRY_AFTER_SECONDS
     elif effective_error_type in _APPROVAL_USER_MESSAGES:
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
+    elif effective_error_type in _MODEL_PRICING_USER_MESSAGES:
+        result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
+    elif effective_error_type == REASONING_ERROR_TYPE and (reasoning_message := _clean_string(effective_error_message)):
+        result["user_message"] = reasoning_message
     if clean_provider:
         result["provider"] = clean_provider
     if clean_model:

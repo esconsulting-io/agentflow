@@ -21,6 +21,12 @@ _RUNTIME = build_tool_runtime_context(
     agent_id="agent_1",
     request_context=RuntimeContext(artifacts=["artifact_catalog_1"], goal_mode_active=True),
 )
+_EMPTY_ARTIFACT_RUNTIME = build_tool_runtime_context(
+    call_id="call_2",
+    conversation_id="conv_1",
+    agent_id="agent_1",
+    request_context=RuntimeContext(artifacts=[], goal_mode_active=True),
+)
 
 
 def _snapshot(status: str = "in_progress") -> GoalSnapshot:
@@ -93,6 +99,31 @@ async def test_create_artifact_for_review_rejects_outside_review_catalog(
             artifact_type="report",
             content={"title": "Renewal"},
             runtime=_RUNTIME,
+        )
+
+    create_artifact.assert_not_awaited()
+
+
+async def test_create_artifact_for_review_rejects_type_denied_by_empty_runtime_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_artifact = AsyncMock()
+
+    async def _list_artifacts(*, db, agent_id, scope=None):
+        assert agent_id == "agent_1"
+        assert scope == []
+        return []
+
+    monkeypatch.setattr(artifact_creation.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(artifact_creation, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(artifact_creation, "list_artifacts", _list_artifacts)
+    monkeypatch.setattr(artifact_creation.ArtifactService, "create_artifact_with_context", create_artifact)
+
+    with pytest.raises(ToolError, match="is not assigned to this agent"):
+        await create_artifact_for_review(
+            artifact_type="draft_email",
+            content={"subject": "Renewal"},
+            runtime=_EMPTY_ARTIFACT_RUNTIME,
         )
 
     create_artifact.assert_not_awaited()

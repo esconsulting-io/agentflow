@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import fields
 from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+import importlib.util
+import json
+from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 import pytest
@@ -8,34 +14,284 @@ import pytest
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
 import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
+    LLMGenerationConfig,
     ModelSpec,
+    ReasoningCapabilities,
+    ReasoningConfig,
+    ReasoningNotSupportedError,
     SupportedModelId,
     apply_llm_config_update,
     build_llm_config,
     clear_spec_overrides,
+    encode_openrouter_reasoning,
+    encode_openrouter_reasoning_visibility,
     get_agentflow_model_catalog_ids,
     get_canonical_model_id,
     get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
+    get_published_batch_rates,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     get_supported_model_ids_for_display,
     is_supported_model,
-    map_reasoning_effort_for_model,
     map_text_verbosity_for_model,
     normalize_supported_model_id,
+    resolve_reasoning,
     set_catalog_model_specs,
     set_model_catalog_ready,
     supports_json_schema_response_format,
     supports_tools,
+    supports_top_p,
+    validate_llm_config_update,
 )
 from framework.llm.response_formats import strict_json_schema
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def _rates(**rates: str | None) -> dict[str, Decimal | None]:
+    """Build an expected rate table; ``None`` states an unpublished bucket."""
+    return {name: None if value is None else Decimal(value) for name, value in rates.items()}
+
+
+def _legacy_effort(spec: ModelSpec | None, effort: str) -> str | None:
+    """The effort a legacy ``reasoning_effort`` value resolves to for one model.
+
+    ``"none"`` resolves to a disabled decision that carries no effort, which is
+    why these assertions expect ``None`` rather than the literal string.
+    """
+    return resolve_reasoning(ReasoningConfig.from_legacy(effort), spec).effective_effort
+
+
+def test_published_batch_rates_preserve_provider_specific_source_contracts() -> None:
+    openai_short, openai_long = get_published_batch_rates("openai/gpt-5.6-sol")
+    assert openai_short == _rates(input="0.002", output="0.01", cached="0.0002", cache_write=None)
+    assert openai_long == _rates(input="0.004", output="0.015", cached="0.0004", cache_write=None)
+
+    anthropic_short, anthropic_long = get_published_batch_rates("anthropic/claude-sonnet-5")
+    assert anthropic_short == _rates(input="0.001", output="0.005", cached="0.0001", cache_write="0.00125")
+    assert anthropic_long is None
+
+    # Google's Batch tables discount input/output while cache reads stay at the
+    # Standard rate. AgentFlow never creates Gemini cached-content resources, so
+    # there is no cache-creation operation to price at any tier.
+    google_short, google_long = get_published_batch_rates("gemini/gemini-2.5-pro")
+    assert google_short == _rates(input="0.000625", output="0.005", cached="0.000125", cache_write=None)
+    assert google_long == _rates(input="0.00125", output="0.0075", cached="0.00025", cache_write=None)
+
+    assert get_published_batch_rates("gemini/gemini-3.5-flash") == (None, None)
+
+
 def test_default_reasoning_effort_stays_latency_conservative() -> None:
     assert model_registry.DEFAULT_REASONING_EFFORT == "low"
+    assert supports_top_p("openai/model-not-in-registry") is False
+
+
+def test_reasoning_resolver_preserves_explicit_intent_and_fails_closed() -> None:
+    spec = ModelSpec(
+        name="OpenRouter reasoning model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "high"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    effort = resolve_reasoning(ReasoningConfig(mode="effort", effort="high"), spec)
+    assert effort.effective_effort == "high"
+    assert effort.config.mode == "effort"
+    assert encode_openrouter_reasoning(effort, spec) == {"effort": "high"}
+    assert encode_openrouter_reasoning(resolve_reasoning(ReasoningConfig(mode="enabled"), spec), spec) == {
+        "enabled": True
+    }
+    assert encode_openrouter_reasoning(resolve_reasoning(ReasoningConfig(mode="disabled"), spec), spec) == {
+        "enabled": False
+    }
+    assert encode_openrouter_reasoning(
+        resolve_reasoning(ReasoningConfig(mode="budget", reasoning_budget_tokens=4096), spec), spec
+    ) == {"max_tokens": 4096}
+
+    with pytest.raises(ValueError, match="reasoning effort 'medium' is not supported"):
+        resolve_reasoning(ReasoningConfig(mode="effort", effort="medium"), spec)
+
+
+def test_openrouter_reasoning_visibility_is_separate_from_reasoning_config() -> None:
+    spec = ModelSpec(
+        name="OpenRouter visibility test model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="none",
+            supports_max_tokens=False,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    assert encode_openrouter_reasoning_visibility(None, spec) == {}
+    assert encode_openrouter_reasoning_visibility(True, spec) == {"exclude": False}
+    assert encode_openrouter_reasoning_visibility(False, spec) == {"exclude": True}
+
+    with pytest.raises(ValidationError):
+        ReasoningConfig(mode="enabled", exclude=True)  # type: ignore[call-arg]
+
+    with pytest.raises(ValueError, match="non-OpenRouter"):
+        encode_openrouter_reasoning_visibility(False, get_model_spec("openai/gpt-5.4-mini"))
+
+
+def test_reasoning_enable_and_disable_follow_provider_capabilities() -> None:
+    direct_model = get_model_spec("openai/gpt-5.4-mini")
+    assert direct_model is not None
+    enabled = resolve_reasoning(ReasoningConfig(mode="enabled"), direct_model)
+    assert enabled.effective_effort == "low"
+
+    unsupported_model = get_model_spec("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    assert unsupported_model is not None
+    disabled = resolve_reasoning(ReasoningConfig(mode="disabled"), unsupported_model)
+    assert disabled.reason == "disabled_unsupported"
+    # A legacy "none" against a model with no reasoning controls is accepted and
+    # carries no effort to the provider — it must not become a rejection.
+    assert disabled.effective_effort is None
+    unknown = resolve_reasoning(ReasoningConfig.from_legacy("none"), get_model_spec("provider/unknown-model"))
+    assert unknown.reason == "disabled_unknown_model"
+    assert unknown.effective_effort is None
+
+
+def test_openrouter_boolean_reasoning_uses_enabled_disabled_without_fake_effort() -> None:
+    spec = ModelSpec(
+        name="OpenRouter boolean reasoning model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="none",
+            supports_max_tokens=False,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    enabled = resolve_reasoning(ReasoningConfig(mode="enabled"), spec)
+    disabled = resolve_reasoning(ReasoningConfig(mode="disabled"), spec)
+    assert enabled.effective_effort is None
+    assert encode_openrouter_reasoning(enabled, spec) == {"enabled": True}
+    assert encode_openrouter_reasoning(disabled, spec) == {"enabled": False}
+
+    with pytest.raises(ValueError, match="does not expose an effort selector"):
+        resolve_reasoning(ReasoningConfig(mode="effort", effort="low"), spec)
+
+
+def test_openrouter_reasoning_capabilities_do_not_require_a_gateway_default_effort() -> None:
+    model_id = "openrouter/openai/gpt-5.4"
+    spec = ModelSpec(
+        name="OpenRouter catalog reasoning model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="all",
+            supports_max_tokens=True,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    try:
+        set_catalog_model_specs(overrides={model_id: spec}, discovered={}, snapshot_id="test:openrouter-no-default")
+        effective = get_model_spec(model_id)
+        assert effective is not None
+        assert effective.reasoning is not None
+        assert effective.reasoning.default_effort is None
+    finally:
+        clear_spec_overrides()
+
+
+def test_curated_qwen_thinking_route_exposes_canonical_reasoning_controls() -> None:
+    spec = model_registry.get_code_model_spec("openrouter/qwen/qwen3-235b-a22b-thinking-2507")
+    assert spec.reasoning is not None
+    assert spec.reasoning.effort_support == "all"
+    assert spec.reasoning.supports_max_tokens is True
+
+
+def test_reasoning_config_rejects_ambiguous_and_legacy_shapes() -> None:
+    with pytest.raises(ValidationError):
+        ReasoningConfig(mode="effort", effort="none")
+    with pytest.raises(ValidationError):
+        LLMGenerationConfig(
+            model="openai/gpt-5.4-mini",
+            reasoning=ReasoningConfig(mode="effort", effort="low"),
+            reasoning_effort="low",
+        )
+    with pytest.raises(ValueError, match="include_reasoning must be a boolean"):
+        build_llm_config({"model": "openai/gpt-5.4-mini", "include_reasoning": "false"})
+
+
+def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
+    expected_without_sampling = {
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+        "anthropic/claude-fable-5-1",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-5-5",
+        "gemini/gemini-3.8-flash",
+        "anthropic/claude-fable-5",
+        "anthropic/claude-mythos-5",
+        "anthropic/claude-opus-5",
+        "anthropic/claude-opus-4-7",
+        "anthropic/claude-opus-4-8",
+        "anthropic/claude-sonnet-5",
+        "openrouter/anthropic/claude-opus-4.8",
+    }
+    actual_without_sampling = {
+        model_id for model_id, spec in model_registry._CANONICAL_REGISTRY.items() if not spec.supported_sampling_params
+    }
+
+    assert actual_without_sampling == expected_without_sampling
+
+    expected_without_top_p = {
+        "openai/gpt-5.6-sol",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-luna",
+        "openai/gpt-5.5",
+        "openai/gpt-5.5-pro",
+        "openai/gpt-5.4",
+        "openai/gpt-5.4-mini",
+    }
+    actual_without_top_p = {
+        model_id
+        for model_id, spec in model_registry._CANONICAL_REGISTRY.items()
+        if spec.supported_sampling_params == model_registry.SAMPLING_PARAMS_WITHOUT_TOP_P
+    }
+
+    assert actual_without_top_p == expected_without_top_p
+    nano = get_model_spec("openai/gpt-5.4-nano")
+    assert nano is not None
+    assert nano.supported_sampling_params == model_registry.ALL_SAMPLING_PARAMS
+
+
+def test_model_spec_rejects_unknown_sampling_parameters() -> None:
+    with pytest.raises(ValueError, match="Unsupported sampling parameter names"):
+        ModelSpec(
+            "Untrusted model",
+            128_000,
+            "openai",
+            supported_sampling_params=frozenset({"unknown_parameter"}),
+            released_at="2026-08-20",
+        )
 
 
 def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
@@ -45,20 +301,21 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
     assert spec.name == "GPT-5.5 Thinking"
     assert spec.context_window == 1_050_000
     assert spec.max_tokens == 128_000
-    assert spec.cost_per_1k_tokens == {
-        "input": 0.005,
-        "output": 0.03,
-        "cached": 0.0005,
-        "cache_write": 0.005,
-    }
+    assert spec.cost_per_1k_tokens == _rates(
+        input="0.005",
+        output="0.03",
+        cached="0.0005",
+        cache_write=None,
+    )
     assert spec.long_context_token_threshold == 272_000
-    assert spec.long_context_cost_per_1k_tokens == {
-        "input": 0.01,
-        "output": 0.045,
-        "cached": 0.001,
-        "cache_write": 0.01,
-    }
+    assert spec.long_context_cost_per_1k_tokens == _rates(
+        input="0.01",
+        output="0.045",
+        cached="0.001",
+        cache_write=None,
+    )
     assert spec.supported_text_verbosity == ("low", "medium", "high")
+    assert spec.supports_top_p is False
 
 
 def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
@@ -77,22 +334,83 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     with pytest.raises(ValueError, match="Unsupported model"):
         normalize_supported_model_id("openai/chat-latest")
 
+
+def test_supported_embedding_models_have_specs_without_polluting_chat_model_ids() -> None:
+    embedding_ids = get_supported_embedding_model_ids()
+
+    assert embedding_ids == (
+        "openai/text-embedding-3-small",
+        "openai/text-embedding-3-large",
+        "openai/text-embedding-ada-002",
+        "bedrock/amazon.titan-embed-text-v2:0",
+        "openrouter/openai/text-embedding-3-small",
+    )
+    assert set(embedding_ids).isdisjoint(get_supported_model_ids())
+
+    small = get_model_spec("openai/text-embedding-3-small")
+    assert small is not None
+    assert small.provider == "openai"
+    assert small.cost_per_1k_tokens == _rates(input="0.00002", output="0", cached=None, cache_write=None)
+
+
+def test_current_claude_5_models_are_registered_but_not_silently_tenant_enabled() -> None:
+    expected_rates = {
+        "anthropic/claude-sonnet-5": _rates(input="0.002", output="0.01", cached="0.0002", cache_write="0.0025"),
+        "anthropic/claude-opus-5": _rates(input="0.005", output="0.025", cached="0.0005", cache_write="0.00625"),
+        "anthropic/claude-fable-5": _rates(input="0.01", output="0.05", cached="0.001", cache_write="0.0125"),
+        "anthropic/claude-mythos-5": _rates(input="0.01", output="0.05", cached="0.001", cache_write="0.0125"),
+    }
+
+    for model_id, rates in expected_rates.items():
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        assert spec.cost_per_1k_tokens == rates
+        assert spec.context_window == 1_000_000
+        assert spec.max_tokens == 128_000
+        assert model_id not in model_registry.DEFAULT_ENABLED_MODEL_IDS
+
+
+def test_current_gpt_56_models_use_live_first_party_rates_without_silent_tenant_enablement() -> None:
+    expected_rates = {
+        "openai/gpt-5.6-sol": (
+            _rates(input="0.004", output="0.02", cached="0.0004", cache_write=None),
+            _rates(input="0.008", output="0.03", cached="0.0008", cache_write=None),
+        ),
+        "openai/gpt-5.6-terra": (
+            _rates(input="0.002", output="0.012", cached="0.0002", cache_write=None),
+            _rates(input="0.004", output="0.018", cached="0.0004", cache_write=None),
+        ),
+        "openai/gpt-5.6-luna": (
+            _rates(input="0.0002", output="0.0012", cached="0.00002", cache_write=None),
+            _rates(input="0.0004", output="0.0018", cached="0.00004", cache_write=None),
+        ),
+    }
+
+    for model_id, (standard, long_context) in expected_rates.items():
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        assert spec.cost_per_1k_tokens == standard
+        assert spec.long_context_token_threshold == 272_000
+        assert spec.long_context_cost_per_1k_tokens == long_context
+        assert model_id not in model_registry.DEFAULT_ENABLED_MODEL_IDS
+
     pro = get_model_spec("openai/gpt-5.5-pro")
     assert pro is not None
     assert pro.context_window == 1_050_000
     assert pro.max_tokens == 128_000
-    assert pro.cost_per_1k_tokens == {
-        "input": 0.03,
-        "output": 0.18,
-        "cached": 0.003,
-        "cache_write": 0.03,
-    }
-    assert pro.long_context_cost_per_1k_tokens == {
-        "input": 0.06,
-        "output": 0.27,
-        "cached": 0.006,
-        "cache_write": 0.06,
-    }
+    assert pro.cost_per_1k_tokens == _rates(
+        input="0.03",
+        output="0.18",
+        cached=None,
+        cache_write=None,
+    )
+    assert pro.long_context_cost_per_1k_tokens == _rates(
+        input="0.06",
+        output="0.27",
+        cached=None,
+        cache_write=None,
+    )
+    assert pro.supports_top_p is False
 
 
 def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None:
@@ -102,21 +420,63 @@ def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None
     assert DEFAULT_TOOL_LLM_MODEL == "openai/gpt-5.4-mini"
     assert spec.context_window == 272_000
     assert spec.max_tokens == 128_000
-    assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]
+    assert spec.reasoning.supported_efforts == ("none", "low", "medium", "high", "xhigh")
 
 
-@pytest.mark.parametrize("model", ["openai/gpt-5.4", "openai/gpt-5.4-mini"])
-def test_build_llm_config_preserves_legacy_top_p_for_provider_boundary_compatibility(model: str) -> None:
-    config = build_llm_config({"model": model, "top_p": 0.8})
+def test_llm_config_mutations_reject_unsupported_top_p_in_existing_and_new_configs() -> None:
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        build_llm_config({"model": "openai/gpt-5.5", "top_p": 0.8})
 
-    assert config == {"model": model, "top_p": 0.8}
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        validate_llm_config_update({"model": "openai/gpt-5.5", "top_p": 0.8})
+
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        apply_llm_config_update({"model": "openai/gpt-5.5"}, {"top_p": 0.8})
+
+    for model in ("openai/gpt-5.4", "openai/gpt-5.4-mini", "openai/gpt-5.5"):
+        with pytest.raises(ValueError, match="does not support Top P overrides"):
+            apply_llm_config_update(
+                {"model": model, "top_p": 0.8},
+                {"max_tokens": 2048},
+            )
+
+    assert apply_llm_config_update(
+        {"model": "openai/gpt-5.4-nano", "top_p": 0.8},
+        {"max_tokens": 2048},
+    ) == {"model": "openai/gpt-5.4-nano", "top_p": 0.8, "max_tokens": 2048}
+    assert apply_llm_config_update(
+        {"model": "openai/gpt-5.5", "top_p": 0.8},
+        {"top_p": None},
+    ) == {"model": "openai/gpt-5.5"}
 
 
-def test_build_llm_config_preserves_top_p_for_fixed_temperature_model_that_supports_it() -> None:
-    config = build_llm_config({"model": "openai/gpt-5.5", "temperature": 1.0, "top_p": 0.8})
+def test_patching_reasoning_drops_a_stored_legacy_reasoning_effort() -> None:
+    """A config persisted before ``reasoning`` existed must stay patchable.
 
-    assert config["temperature"] == 1.0
-    assert config["top_p"] == 0.8
+    Without this, ``build_llm_config`` rejected the merge as "both supplied" and
+    the stored config could never be moved onto the canonical field — a real,
+    finite migration boundary, not an open-ended compatibility alias.
+    """
+    stored = {"model": "openai/gpt-5.5", "reasoning_effort": "low", "max_tokens": 2048}
+
+    merged = apply_llm_config_update(stored, {"reasoning": {"mode": "effort", "effort": "high"}})
+
+    assert "reasoning_effort" not in merged
+    assert merged["reasoning"] == {"mode": "effort", "effort": "high"}
+    assert merged["max_tokens"] == 2048
+
+
+def test_supplying_both_reasoning_shapes_in_one_patch_is_still_rejected() -> None:
+    with pytest.raises(ValueError, match="cannot both be supplied"):
+        apply_llm_config_update(
+            {"model": "openai/gpt-5.5"},
+            {"reasoning": {"mode": "effort", "effort": "high"}, "reasoning_effort": "low"},
+        )
+
+
+def test_generation_config_rejects_new_unsupported_top_p() -> None:
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        LLMGenerationConfig(model="openai/gpt-5.5", top_p=0.8)
 
 
 def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
@@ -139,15 +499,224 @@ def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
 
 
-def test_agentflow_catalog_fails_closed_until_live_catalog_is_ready() -> None:
+def test_static_catalog_remains_ready_without_dynamic_overlay() -> None:
     set_model_catalog_ready(False)
     try:
-        assert get_agentflow_model_catalog_ids() == []
+        assert get_agentflow_model_catalog_ids()
+        assert model_registry.is_model_catalog_candidate(DEFAULT_AGENT_LLM_MODEL) is True
     finally:
-        set_model_catalog_ready(True)
+        clear_spec_overrides()
 
 
-def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(monkeypatch) -> None:
+def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
+    """A cold process serves validated code candidates without a catalog refresh."""
+    module_spec = importlib.util.spec_from_file_location(
+        "model_registry_fresh_default",
+        Path(model_registry.__file__),
+    )
+    assert module_spec is not None and module_spec.loader is not None
+    fresh = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(fresh)
+
+    assert fresh._CATALOG_READY is False
+    assert fresh.is_model_catalog_ready() is True
+    assert fresh.get_agentflow_model_catalog_ids()
+    assert fresh.get_model_access_catalog_ids()
+    assert fresh.is_model_catalog_candidate(DEFAULT_AGENT_LLM_MODEL) is True
+    assert fresh.is_catalog_model(DEFAULT_AGENT_LLM_MODEL) is False
+
+    # Clearing dynamic enrichment cannot erase the code-owned catalog.
+    fresh.set_model_catalog_ready(True)
+    fresh.clear_spec_overrides()
+    assert fresh._CATALOG_READY is False
+    assert fresh.is_model_catalog_ready() is True
+    assert fresh.get_agentflow_model_catalog_ids()
+
+
+def test_static_catalog_is_the_runtime_candidate_registry() -> None:
+    assert get_supported_model_ids() == list(model_registry._CANONICAL_REGISTRY)
+    assert get_model_spec(DEFAULT_AGENT_LLM_MODEL) == model_registry._CANONICAL_REGISTRY[DEFAULT_AGENT_LLM_MODEL]
+
+
+def test_static_catalog_digest_and_pi_provenance_are_verifiable() -> None:
+    catalog_path = Path(model_registry.__file__).with_name("catalog") / "models.json"
+    payload = json.loads(catalog_path.read_text(encoding="utf-8"))
+    normalized_models = json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+
+    assert sha256(normalized_models).hexdigest() == payload["content_sha256"]
+    assert model_registry.get_code_catalog_digest() == payload["content_sha256"]
+    assert payload["source"]["git_revision"] == "781152fc24841dc54b22284514604048ebe5e2c9"
+    assert payload["source"]["package_sha256"] == "511a16f004f6431d79ea4c153fa0ea5d1b56e852c2b52f0fb5dbcb9a53aab7bc"
+    assert payload["source"]["license"] == "MIT"
+    license_bytes = catalog_path.with_name(payload["source"]["attribution_file"]).read_bytes()
+    assert sha256(license_bytes).hexdigest() == payload["source"]["license_sha256"]
+    assert license_bytes.startswith(b"MIT License")
+
+
+def _assert_json_field_survives_model_spec(field_name: str, raw_value: object, actual_value: object) -> None:
+    if field_name == "reasoning":
+        assert isinstance(raw_value, dict)
+        assert isinstance(actual_value, ReasoningCapabilities)
+        for reasoning_field in fields(ReasoningCapabilities):
+            expected = raw_value[reasoning_field.name]
+            actual = getattr(actual_value, reasoning_field.name)
+            if reasoning_field.name == "supported_efforts":
+                assert tuple(expected) == actual
+            else:
+                assert expected == actual
+        return
+    if field_name in {"cost_per_1k_tokens", "long_context_cost_per_1k_tokens"}:
+        if raw_value is None:
+            assert actual_value is None
+        else:
+            assert isinstance(raw_value, dict)
+            assert isinstance(actual_value, dict)
+            assert actual_value == {
+                key: None if value is None else Decimal(str(value)) for key, value in raw_value.items()
+            }
+        return
+    if field_name in {
+        "service_tier_cost_per_1k_tokens",
+        "long_context_service_tier_cost_per_1k_tokens",
+    }:
+        if raw_value is None:
+            assert actual_value is None
+        else:
+            assert isinstance(raw_value, dict)
+            assert isinstance(actual_value, dict)
+            assert actual_value == {
+                tier: {key: None if value is None else Decimal(str(value)) for key, value in rates.items()}
+                for tier, rates in raw_value.items()
+            }
+        return
+    if field_name in {"supported_sampling_params", "supported_prompt_cache_ttls"}:
+        assert frozenset(raw_value) == actual_value
+        return
+    if field_name == "supported_text_verbosity" and raw_value is not None:
+        assert tuple(raw_value) == actual_value
+        return
+    assert raw_value == actual_value
+
+
+def test_static_catalog_explicitly_round_trips_every_model_spec_execution_field() -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    expected_fields = {item.name for item in fields(ModelSpec)}
+
+    for model_id, entry in payload["models"].items():
+        raw_spec = entry["spec"]
+        assert set(raw_spec) == expected_fields, model_id
+        loaded_spec = model_registry.get_code_model_spec(model_id)
+        for field_name, raw_value in raw_spec.items():
+            _assert_json_field_survives_model_spec(field_name, raw_value, getattr(loaded_spec, field_name))
+
+
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    [
+        (lambda spec: spec.pop("default_temperature"), "missing ModelSpec fields: default_temperature"),
+        (lambda spec: spec.__setitem__("default_temperature", 99), "temperature bounds must contain"),
+        (lambda spec: spec["supported_sampling_params"].append(7), "supported_sampling_params.*string list"),
+        (lambda spec: spec["reasoning"].pop("supports_enabled"), "every reasoning capability field"),
+        (lambda spec: spec.__setitem__("supports_tools", "yes"), "supports_tools.*boolean or null"),
+        (
+            lambda spec: spec.__setitem__("supports_json_object_response_format", "yes"),
+            "supports_json_object_response_format.*boolean",
+        ),
+        (lambda spec: spec.__setitem__("top_p_max", True), "top_p_max.*number or null"),
+        (lambda spec: spec.__setitem__("thinking_mechanism", "magic"), "thinking_mechanism.*budget, adaptive"),
+        (lambda spec: spec.__setitem__("supported_text_verbosity", ["extreme"]), "unsupported values"),
+        (lambda spec: spec["cost_per_1k_tokens"].pop("cached"), "cost_per_1k_tokens.*exactly"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("discount", "0.1"), "cost_per_1k_tokens.*exactly"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("input", None), "cost_per_1k_tokens.*input.*non-null"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("cached", "NaN"), "cost_per_1k_tokens.*cached"),
+        (lambda spec: spec.__setitem__("context_window", -1), "context_window.*positive integer"),
+        (
+            lambda spec: spec.__setitem__("long_context_token_threshold", 0),
+            "long_context_token_threshold.*positive integer",
+        ),
+        (lambda spec: spec.__setitem__("max_tokens", -1), "max_tokens.*positive integer"),
+        (lambda spec: spec.__setitem__("name", 123), "name.*non-empty.*string"),
+        (lambda spec: spec.__setitem__("provider", " openai"), "provider.*non-empty trimmed string"),
+        (lambda spec: spec.__setitem__("description", 123), "description.*string"),
+        (lambda spec: spec.__setitem__("catalog_source", 123), "catalog_source.*string or null"),
+        (lambda spec: spec.__setitem__("released_at", 123), "released_at.*ISO date"),
+        (lambda spec: spec.__setitem__("released_at", "2026-02-30"), "released_at.*ISO date"),
+        (
+            lambda spec: spec.__setitem__(
+                "long_context_cost_per_1k_tokens",
+                {"input": "0.1", "output": "0.2", "cached": None},
+            ),
+            "long_context_cost_per_1k_tokens.*exactly",
+        ),
+        (
+            lambda spec: spec.__setitem__(
+                "service_tier_cost_per_1k_tokens",
+                {"batch": {"input": "0.1", "output": None, "cached": None, "cache_write": None}},
+            ),
+            "service_tier_cost_per_1k_tokens.*batch.*output.*non-null",
+        ),
+        (
+            lambda spec: spec.__setitem__(
+                "long_context_service_tier_cost_per_1k_tokens",
+                {" batch": {"input": "0.1", "output": "0.2", "cached": None, "cache_write": None}},
+            ),
+            "long_context_service_tier_cost_per_1k_tokens.*tier names",
+        ),
+        (
+            lambda spec: spec.__setitem__(
+                "long_context_service_tier_cost_per_1k_tokens",
+                {"priority": {"input": "0.1", "output": "0.2", "cached": None}},
+            ),
+            "long_context_service_tier_cost_per_1k_tokens.priority.*exactly",
+        ),
+    ],
+)
+def test_static_catalog_fails_closed_for_missing_or_malformed_execution_metadata(
+    tmp_path: Path,
+    mutation,
+    error: str,
+) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    spec = payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]
+    mutation(spec)
+    payload["content_sha256"] = sha256(
+        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    invalid_path = tmp_path / "models.json"
+    invalid_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=error):
+        model_registry._load_static_code_catalog(invalid_path)
+
+
+def test_static_catalog_digest_changes_with_a_financial_fact(tmp_path: Path) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]["cost_per_1k_tokens"]["input"] = "999"
+    payload["content_sha256"] = sha256(
+        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    changed_path = tmp_path / "models.json"
+    changed_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    _specs, _metadata, changed_digest = model_registry._load_static_code_catalog(changed_path)
+
+    assert changed_digest != model_registry.get_code_catalog_digest()
+
+
+def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    del payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]["cost_per_1k_tokens"]["input"]
+    payload["content_sha256"] = sha256(
+        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    invalid_path = tmp_path / "models.json"
+    invalid_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="incomplete required pricing"):
+        model_registry._load_static_code_catalog(invalid_path)
+
+
+def test_static_replacement_targets_do_not_depend_on_live_catalog_membership(monkeypatch) -> None:
     source_id = "openai/gpt-5.5"
     replacement_id = "openai/gpt-5.5-pro"
     monkeypatch.setattr(model_registry, "_platform_model_replacements", lambda: {source_id: replacement_id})
@@ -157,51 +726,37 @@ def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(m
         available_model_ids={source_id},
         snapshot_id="catalog:test",
     )
-    try:
-        assert get_agentflow_model_catalog_ids() == []
-    finally:
-        clear_spec_overrides()
+    assert replacement_id in get_agentflow_model_catalog_ids()
 
 
 def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
     for model_id in get_supported_model_ids():
         spec = get_model_spec(model_id)
         assert spec is not None
-        if spec.supported_reasoning_efforts is not None:
+        if spec.reasoning is not None and spec.reasoning.state in {"supported", "mandatory"}:
             default_effort = get_default_reasoning_effort(model_id)
-            assert default_effort in spec.supported_reasoning_efforts, model_id
+            if spec.reasoning.effort_support == "allowlist":
+                assert default_effort in spec.reasoning.supported_efforts, model_id
         else:
             assert get_default_reasoning_effort(model_id) is None
 
 
-def test_gpt_55_pro_clamps_low_reasoning_effort_to_medium() -> None:
+def test_gpt_55_pro_rejects_unsupported_lower_reasoning_effort() -> None:
     assert get_default_reasoning_effort("openai/gpt-5.5-pro") == "medium"
-    assert map_reasoning_effort_for_model("low", "openai/gpt-5.5-pro") == "medium"
-    assert map_reasoning_effort_for_model("none", "openai/gpt-5.5-pro") == "medium"
+    spec = get_model_spec("openai/gpt-5.5-pro")
+    with pytest.raises(ReasoningNotSupportedError, match="reasoning effort 'low' is not supported"):
+        resolve_reasoning(ReasoningConfig.from_legacy("low"), spec)
+    with pytest.raises(ReasoningNotSupportedError, match="cannot be disabled"):
+        resolve_reasoning(ReasoningConfig.from_legacy("none"), spec)
 
 
-def test_discovered_reasoning_model_rejects_missing_default_effort() -> None:
-    try:
-        set_catalog_model_specs(
-            overrides={},
-            discovered={
-                "openrouter/reasoning-without-default": ModelSpec(
-                    provider="openrouter",
-                    name="Invalid reasoning model",
-                    context_window=128000,
-                    supported_reasoning_efforts=[],
-                    supports_tools=True,
-                    released_at="2026-07-16",
-                    catalog_source="test",
-                )
-            },
-            snapshot_id="test:missing-default-reasoning-effort",
-        )
-        pytest.fail("expected empty supported_reasoning_efforts to fail validation")
-    except ValueError as exc:
-        assert "must declare at least one supported reasoning effort" in str(exc)
-    finally:
-        clear_spec_overrides()
+def test_reasoning_capabilities_reject_an_empty_effort_allowlist() -> None:
+    """An empty allowlist is not "no controls" — it is malformed metadata."""
+    with pytest.raises(ValueError, match="must declare at least one supported reasoning effort"):
+        ReasoningCapabilities.from_supported_efforts([])
+
+    with pytest.raises(ValueError, match="allowlists must not be empty"):
+        ReasoningCapabilities(state="supported", effort_support="allowlist", supported_efforts=())
 
 
 def test_supported_models_have_iso_release_dates() -> None:
@@ -236,9 +791,9 @@ def test_text_verbosity_maps_only_for_supported_models() -> None:
         map_text_verbosity_for_model("max", "openai/gpt-5.4-mini")
 
 
-def test_unknown_reasoning_effort_is_not_mapped_for_supported_models() -> None:
-    with pytest.raises(ValueError, match="reasoning_effort='turbo' is not supported"):
-        map_reasoning_effort_for_model("turbo", "openai/gpt-5.4-mini")
+def test_unknown_reasoning_effort_is_rejected_at_the_config_boundary() -> None:
+    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
+        ReasoningConfig.from_legacy("turbo")
 
 
 def test_gpt_54_keeps_current_long_context_pricing() -> None:
@@ -246,12 +801,12 @@ def test_gpt_54_keeps_current_long_context_pricing() -> None:
 
     assert spec is not None
     assert spec.long_context_token_threshold == 272_000
-    assert spec.long_context_cost_per_1k_tokens == {
-        "input": 0.005,
-        "output": 0.0225,
-        "cached": 0.0005,
-        "cache_write": 0.005,
-    }
+    assert spec.long_context_cost_per_1k_tokens == _rates(
+        input="0.005",
+        output="0.0225",
+        cached="0.0005",
+        cache_write=None,
+    )
 
 
 def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
@@ -269,12 +824,12 @@ def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
 
     gemini_35 = get_model_spec("gemini/gemini-3.5-flash")
     assert gemini_35 is not None
-    assert gemini_35.cost_per_1k_tokens == {
-        "input": 0.0015,
-        "output": 0.009,
-        "cached": 0.00015,
-        "cache_write": 0.0015,
-    }
+    assert gemini_35.cost_per_1k_tokens == _rates(
+        input="0.0015",
+        output="0.009",
+        cached="0.00015",
+        cache_write=None,
+    )
 
 
 def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None:
@@ -293,23 +848,24 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
     assert grok_43.provider == "xai"
     assert grok_43.context_window == 1_000_000
     assert grok_43.supports_vision is True
-    assert grok_43.cost_per_1k_tokens == {
-        "input": 0.00125,
-        "output": 0.0025,
-        "cached": 0.0002,
-        "cache_write": 0.00125,
-    }
-    assert map_reasoning_effort_for_model("none", "xai/grok-4.3") == "none"
-    assert map_reasoning_effort_for_model("high", "xai/grok-4.3") == "high"
+    assert grok_43.cost_per_1k_tokens == _rates(
+        input="0.00125",
+        output="0.0025",
+        cached="0.0002",
+        cache_write=None,
+    )
+    assert _legacy_effort(grok_43, "none") is None
+    assert _legacy_effort(grok_43, "high") == "high"
 
     grok_multi_agent = get_model_spec("xai/grok-4.20-multi-agent")
     assert grok_multi_agent is not None
     assert grok_multi_agent.context_window == 2_000_000
-    assert map_reasoning_effort_for_model("xhigh", "xai/grok-4.20-multi-agent") == "xhigh"
-    assert map_reasoning_effort_for_model("xhigh", "xai/grok-4.20-multi-agent-0309") == "xhigh"
+    assert _legacy_effort(grok_multi_agent, "xhigh") == "xhigh"
+    assert _legacy_effort(get_model_spec("xai/grok-4.20-multi-agent-0309"), "xhigh") == "xhigh"
 
-    assert map_reasoning_effort_for_model("high", "xai/grok-4.20-non-reasoning") is None
-    assert map_reasoning_effort_for_model("high", "xai/grok-4.20-0309-non-reasoning") is None
+    for non_reasoning in ("xai/grok-4.20-non-reasoning", "xai/grok-4.20-0309-non-reasoning"):
+        with pytest.raises(ReasoningNotSupportedError, match="cannot prove support"):
+            resolve_reasoning(ReasoningConfig.from_legacy("high"), get_model_spec(non_reasoning))
     assert "xai/grok-4.3-beta" not in supported
 
 
@@ -323,24 +879,19 @@ def test_current_anthropic_sonnet_is_registered_with_exact_id() -> None:
     assert spec is not None
     assert spec.context_window == 1_000_000
     assert spec.max_tokens == 64_000
-    assert spec.cost_per_1k_tokens == {
-        "input": 0.003,
-        "output": 0.015,
-        "cached": 0.0003,
-        "cache_write": 0.00375,
-    }
+    assert spec.cost_per_1k_tokens == _rates(input="0.003", output="0.015", cached="0.0003", cache_write="0.00375")
     assert spec.released_at == "2026-02-17"
 
 
-def test_anthropic_and_gemini_reasoning_effort_maps_for_declared_models() -> None:
-    assert map_reasoning_effort_for_model("medium", "anthropic/claude-sonnet-4-5-20250929") == "medium"
-    assert map_reasoning_effort_for_model("high", "bedrock/anthropic.claude-sonnet-4-20250514-v1:0") == "high"
-    assert map_reasoning_effort_for_model("medium", "anthropic/claude-opus-4-8") == "medium"
-    assert map_reasoning_effort_for_model("xhigh", "anthropic/claude-opus-4-8") == "xhigh"
-    assert map_reasoning_effort_for_model("none", "gemini/gemini-3.5-flash") == "none"
-    assert map_reasoning_effort_for_model("low", "gemini/gemini-3.5-flash") == "low"
-    with pytest.raises(ValueError, match="reasoning_effort='xhigh' is not supported"):
-        map_reasoning_effort_for_model("xhigh", "gemini/gemini-3.5-flash")
+def test_anthropic_and_gemini_resolve_their_declared_reasoning_efforts() -> None:
+    assert _legacy_effort(get_model_spec("anthropic/claude-sonnet-4-5-20250929"), "medium") == "medium"
+    assert _legacy_effort(get_model_spec("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"), "high") == "high"
+    assert _legacy_effort(get_model_spec("anthropic/claude-opus-4-8"), "medium") == "medium"
+    assert _legacy_effort(get_model_spec("anthropic/claude-opus-4-8"), "xhigh") == "xhigh"
+    assert _legacy_effort(get_model_spec("gemini/gemini-3.5-flash"), "none") is None
+    assert _legacy_effort(get_model_spec("gemini/gemini-3.5-flash"), "low") == "low"
+    with pytest.raises(ReasoningNotSupportedError, match="reasoning effort 'xhigh' is not supported"):
+        resolve_reasoning(ReasoningConfig.from_legacy("xhigh"), get_model_spec("gemini/gemini-3.5-flash"))
 
 
 def test_model_registry_declares_strict_json_schema_support() -> None:
@@ -361,7 +912,7 @@ def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
     assert spec is not None
     assert spec.provider == "openrouter"
     assert spec.thinking_mechanism is None
-    assert spec.supported_reasoning_efforts is None
+    assert spec.reasoning.state == "unsupported"
     assert supports_json_schema_response_format("openrouter/openai/gpt-5.4-nano") is True
     assert get_model_provider("openrouter/openai/gpt-5.4-nano") == "openrouter"
     assert get_canonical_model_id("openrouter/openai/gpt-5.4-nano") == "openrouter/openai/gpt-5.4-nano"
@@ -374,6 +925,14 @@ def test_display_model_ids_sort_anthropic_newest_first() -> None:
     ]
 
     assert anthropic_models == [
+        "anthropic/claude-haiku-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-fable-5-1",
+        "anthropic/claude-opus-5",
+        "anthropic/claude-sonnet-5",
+        "anthropic/claude-fable-5",
+        "anthropic/claude-mythos-5",
         "anthropic/claude-opus-4-8",
         "anthropic/claude-opus-4-7",
         "anthropic/claude-sonnet-4-6",
@@ -430,6 +989,7 @@ def test_discovered_catalog_models_reject_internal_whitespace() -> None:
                     context_window=128000,
                     max_tokens=4096,
                     cost_per_1k_tokens={"input": 0.001, "output": 0.001},
+                    supported_sampling_params=frozenset(),
                     released_at="2026-07-04",
                     catalog_source="openrouter",
                 )
@@ -510,6 +1070,38 @@ def test_build_llm_config_validates_generation_knobs() -> None:
     for config, match in invalid_configs:
         with pytest.raises(ValueError, match=match):
             build_llm_config(config)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "anthropic/claude-sonnet-4-6",
+        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        "gemini/gemini-2.5-flash",
+        "openrouter/meta-llama/llama-3.3-70b-instruct",
+        "openrouter/deepseek/deepseek-v4-flash",
+        "openrouter/deepseek/deepseek-v4-pro",
+        "openrouter/minimax/minimax-m3",
+        "openrouter/moonshotai/kimi-k3",
+        "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+        "openrouter/z-ai/glm-5.2",
+        "xai/grok-4-1-fast-non-reasoning",
+        "openrouter/x-ai/grok-4.3",
+    ],
+)
+def test_agent_json_object_settings_reject_incompatible_models_and_partial_updates(model: str) -> None:
+    response_format = {"type": "json_object"}
+    supported = {"model": "openai/gpt-5.4-mini", "response_format": response_format}
+    with pytest.raises(ValueError, match="does not support JSON object"):
+        build_llm_config({"model": model, "response_format": response_format})
+    with pytest.raises(ValueError, match="does not support JSON object"):
+        apply_llm_config_update(supported, {"model": model})
+    with pytest.raises(ValueError, match="does not support JSON object"):
+        apply_llm_config_update({"model": model}, {"response_format": response_format})
+    assert apply_llm_config_update(supported, {"model": model, "response_format": None}) == {"model": model}
+    assert apply_llm_config_update({"model": model, "response_format": response_format}, {"response_format": None}) == {
+        "model": model
+    }
 
 
 def test_build_llm_config_validates_agent_response_format(
@@ -598,21 +1190,19 @@ def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
 
 
 def test_catalog_model_specs_reject_malformed_provider_prefix() -> None:
-    try:
-        with pytest.raises(ValueError, match="provider-qualified ids"):
-            set_catalog_model_specs(
-                overrides={},
-                discovered={
-                    "/model": ModelSpec(
-                        "Bad Model",
-                        1024,
-                        "openrouter",
-                        cost_per_1k_tokens={"input": 0.001, "output": 0.001, "cached": 0.001, "cache_write": 0.001},
-                        released_at="2026-07-04",
-                        catalog_source="test",
-                    )
-                },
-                snapshot_id="test:bad",
-            )
-    finally:
-        clear_spec_overrides()
+    with pytest.raises(ValueError, match="provider-qualified ids"):
+        set_catalog_model_specs(
+            overrides={},
+            discovered={
+                "/model": ModelSpec(
+                    "Bad Model",
+                    1024,
+                    "openrouter",
+                    cost_per_1k_tokens={"input": 0.001, "output": 0.001, "cached": 0.001, "cache_write": 0.001},
+                    supported_sampling_params=frozenset(),
+                    released_at="2026-07-04",
+                    catalog_source="test",
+                )
+            },
+            snapshot_id="test:bad",
+        )

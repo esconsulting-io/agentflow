@@ -15,6 +15,7 @@ import json
 import threading
 import time
 from typing import Any
+from weakref import WeakValueDictionary
 
 from litellm.exceptions import ContextWindowExceededError as _LitellmContextWindowExceeded
 from pydantic import BaseModel, Field
@@ -28,8 +29,10 @@ from config.settings import (
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
 from framework.agents.message_seq import message_seq
-from framework.llm.litellm_service import _litellm_token_counter
-from framework.llm.model_registry import get_model_context_window
+from framework.artifacts.json_contract import canonical_json_hash
+from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
+from framework.llm.model_registry import ReasoningConfig, get_model_context_window
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
@@ -40,13 +43,21 @@ from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
-TokenCountMemoKey = tuple[str, int] | tuple[str, int, int]
+# ``(model, digest-of-counted-form)``. See ``_token_count_memo_key``.
+TokenCountMemoKey = tuple[str, str]
+# ``(kind, model, digest-of-payload)``. See ``_envelope_token_count``.
+EnvelopeTokenMemoKey = tuple[str, str, str]
 
 HISTORY_GAP_RETRIEVAL_DIRECTIVE = (
     "If the user references something outside your context, use search_current_conversation "
     "or a relevant domain tool to retrieve it before answering; only mention the gap "
     "if retrieval returns nothing relevant."
 )
+
+# A missing model-registry entry is a configuration failure. Keep history
+# bounded until the registry is repaired instead of allowing an uncapped tail
+# to reach an unknown provider context window.
+UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS = 16_000
 
 
 class HistoryBudgetExceeded(RuntimeError):
@@ -80,6 +91,130 @@ class HistoryBudgetExceeded(RuntimeError):
         super().__init__(msg)
 
 
+class _ContextPolicyError(HistoryBudgetExceeded):
+    def __init__(
+        self,
+        *,
+        context_tokens: int,
+        output_reserve_tokens: int,
+        policy_limit_tokens: int,
+        model: str,
+        message: str,
+    ):
+        self.context_tokens = context_tokens
+        self.output_reserve_tokens = output_reserve_tokens
+        self.policy_limit_tokens = policy_limit_tokens
+        self.budget_tokens = policy_limit_tokens - output_reserve_tokens
+        self.model = model
+        self.message_tokens = context_tokens
+        RuntimeError.__init__(self, message)
+
+
+class OutboundContextBudgetExceeded(_ContextPolicyError):
+    """The fully assembled provider request exceeds the compaction policy."""
+
+    def __init__(
+        self,
+        *,
+        context_tokens: int,
+        output_reserve_tokens: int,
+        policy_limit_tokens: int,
+        context_window_tokens: int,
+        model: str,
+    ):
+        self.context_window_tokens = context_window_tokens
+        super().__init__(
+            context_tokens=context_tokens,
+            output_reserve_tokens=output_reserve_tokens,
+            policy_limit_tokens=policy_limit_tokens,
+            model=model,
+            message=(
+                f"Assembled LLM request ({context_tokens:,} input + {output_reserve_tokens:,} reserved output tokens) "
+                f"exceeds the {policy_limit_tokens:,}-token compaction limit within the "
+                f"{context_window_tokens:,}-token window for model {model!r}. "
+                "Shorten the conversation or use a model with a larger context window."
+            ),
+        )
+
+
+class ChainedContextCompactionUnsupported(_ContextPolicyError):
+    """A provider-owned response chain crossed the local compaction threshold."""
+
+    def __init__(
+        self,
+        *,
+        context_tokens: int,
+        output_reserve_tokens: int,
+        policy_limit_tokens: int,
+        model: str,
+    ):
+        super().__init__(
+            context_tokens=context_tokens,
+            output_reserve_tokens=output_reserve_tokens,
+            policy_limit_tokens=policy_limit_tokens,
+            model=model,
+            message=(
+                f"Chained context for model {model!r} is projected at {context_tokens:,} input + "
+                f"{output_reserve_tokens:,} reserved output tokens, above the {policy_limit_tokens:,}-token "
+                "compaction limit. AgentFlow cannot measure or locally compact provider-owned chain state; "
+                "start a new conversation or use a route with native compaction."
+            ),
+        )
+
+
+def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, Any]:
+    """Render provider-visible reasoning payloads for LiteLLM's token counter.
+
+    Invariant: the counted copy prices exactly the provider-visible payload —
+    no more, no less. Reasoning that dispatch replays as content is rendered
+    here as countable blocks, and the raw ``reasoning_content`` string is
+    dropped in the same pass because dispatch drops it too
+    (``_strip_internal_message_keys``). The one case that keeps the raw field on
+    the wire is decided by ``_preserve_reasoning_content_for_dispatch``, the
+    same predicate dispatch itself calls — so the branch that renders it as a
+    countable block cannot drift out of step with the branch that sends it, and
+    its reasoning is priced exactly once.
+    """
+    provider = extract_provider(model, default=None)
+    reasoning_blocks: list[dict[str, Any]] = []
+    if provider == "anthropic":
+        for block in message.get("thinking_blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "thinking":
+                reasoning_blocks.append(block)
+            elif block.get("type") == "redacted_thinking":
+                reasoning_blocks.append({"type": "thinking", "thinking": str(block.get("data") or "")})
+    elif provider == "openai":
+        payload = message.get("reasoning_items")
+        if isinstance(payload, dict) and payload.get("model") == model:
+            for item in payload.get("items") or []:
+                if isinstance(item, dict) and isinstance(item.get("encrypted_content"), str):
+                    reasoning_blocks.append({"type": "text", "text": item["encrypted_content"]})
+    elif _preserve_reasoning_content_for_dispatch(message, model):
+        reasoning_blocks.append({"type": "text", "text": message["reasoning_content"]})
+    if not reasoning_blocks:
+        if isinstance(message.get("reasoning_content"), str):
+            stripped = dict(message)
+            stripped.pop("reasoning_content", None)
+            return stripped
+        return message
+
+    counted = dict(message)
+    counted.pop("thinking_blocks", None)
+    counted.pop("reasoning_items", None)
+    counted.pop("reasoning_content", None)
+    content = message.get("content")
+    if isinstance(content, list):
+        content_parts = list(content)
+    elif content in (None, ""):
+        content_parts = []
+    else:
+        content_parts = [{"type": "text", "text": str(content)}]
+    counted["content"] = content_parts + reasoning_blocks
+    return counted
+
+
 def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     """Estimate token count for ``messages`` using LiteLLM's token counter.
 
@@ -87,7 +222,10 @@ def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     via ``asyncio.to_thread`` — see ``count_message_tokens`` and
     ``fit_recent_tail_to_budget``.
     """
-    return _litellm_token_counter(model=model, messages=messages)
+    return _litellm_token_counter(
+        model=model,
+        messages=[_message_for_token_count(message, model) for message in messages],
+    )
 
 
 async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
@@ -99,25 +237,37 @@ async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> in
     return await asyncio.to_thread(_count_message_tokens, messages, model)
 
 
-def _message_content_length(message: dict[str, Any]) -> int:
-    content = message.get("content")
-    try:
-        return len(content)
-    except TypeError:
-        return 0
+def _token_count_memo_key(message: dict[str, Any], model: str) -> TokenCountMemoKey:
+    """Key a per-message token count by model and the digest of its COUNTED form.
 
+    The digest covers ``_message_for_token_count(message, model)`` — the exact
+    dict handed to the tokenizer — not the raw message. Two consequences make
+    this the right key:
 
-def _token_count_memo_key(message: dict[str, Any]) -> TokenCountMemoKey:
-    seq = message_seq(message)
-    if seq is not None:
-        return ("seq", seq, _message_content_length(message))
-    return ("identity", id(message))
+    - Provider-specific reasoning rendering is folded in, so an Anthropic
+      thinking turn and the same turn priced for another provider cannot share
+      an entry even though the raw dicts match.
+    - Any change to what gets counted (decay, an eviction stub replacing a tool
+      result, an edited turn) yields a different digest and naturally recounts,
+      with no invalidation bookkeeping to keep in sync.
+
+    Every message shape memoizes. The superseded key-set allowlist admitted
+    only ``{role, content, _seq}`` messages, so tool results
+    (``tool_call_id``/``name``) and assistant tool-call turns (``tool_calls``,
+    ``thinking_blocks``, ``reasoning_content``) — the bulk of an agentic
+    history's bytes — re-tokenized on every single call.
+
+    ``_seq`` is not a separate key component: when present it is part of the
+    counted dict and therefore already inside the digest, and when absent
+    (fresh user turns, synthesized summaries) content alone still memoizes.
+    """
+    return (model, canonical_json_hash(_message_for_token_count(message, model), coerce_unserializable=True))
 
 
 def _per_message_token_counts(
     messages: list[dict[str, Any]],
     model: str,
-    memo: "OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]]",
+    memo: "OrderedDict[TokenCountMemoKey, int]",
     memo_max_entries: int,
     memo_lock: "threading.Lock",
 ) -> list[int]:
@@ -127,20 +277,17 @@ def _per_message_token_counts(
     other touch points — ``fit_recent_tail_to_budget`` and the
     ``_token_count_memo`` / ``_token_memo_lock`` fields — point here):
 
-    - Runs the whole loop synchronously in one shot; the single caller offloads
-      it via a single ``asyncio.to_thread`` hop so a long history is not
-      tokenized N times on the event loop.
-    - Persisted messages are keyed by their source conversation-part ``_seq``
-      and current content length. Rebuilt history dicts are fresh objects every
-      turn, but the DB part seq is stable and the content for a part is
-      immutable once written, so long tails are not re-tokenized across turns.
-    - In-flight messages without ``_seq`` fall back to ``id(msg)``. To stop
-      ``id()`` reuse from returning a stale count for a recycled object, each
-      entry holds a strong reference to its message and identity-key hits still
-      verify object identity. The memo is an LRU bounded to
-      ``memo_max_entries``. No TTL/reset is needed: cleanup is LRU eviction
-      plus manager teardown when the owning agent cache entry/process goes
-      away.
+    - Runs the whole loop synchronously in one shot; callers offload it via a
+      single ``asyncio.to_thread`` hop so a long history is not tokenized N
+      times on the event loop.
+    - EVERY message memoizes, keyed by the digest of its counted form (see
+      ``_token_count_memo_key``). Rebuilt history dicts are fresh objects every
+      turn but hash identically, so a long agentic tail — tool results and
+      assistant tool-call turns included — is tokenized once per distinct
+      content, not once per call.
+    - Only ``digest -> int`` is retained. No message payload is held by the
+      memo, so a large in-flight tool result costs 96 bytes of key, not its
+      bytes.
     - The memo is shared across the manager instance and this runs on
       ``asyncio.to_thread`` worker threads; the sub-agent history path does
       not serialize on the per-conversation ``asyncio.Lock``, so concurrent
@@ -153,23 +300,19 @@ def _per_message_token_counts(
     """
     counts: list[int] = []
     for msg in messages:
-        key = _token_count_memo_key(msg)
+        key = _token_count_memo_key(msg, model)
         with memo_lock:
             cached = memo.get(key)
-            # Seq-keyed hits rely on the conversation-part contract: persisted
-            # part content is immutable for a given DB seq. The content length
-            # in the key is a cheap drift guard, avoiding O(n) content equality
-            # checks on the hot turn-start path.
-            if cached is not None and (key[0] == "seq" or cached[0] is msg):
+            if cached is not None:
                 memo.move_to_end(key)
-                counts.append(cached[1])
+                counts.append(cached)
                 continue
         tokens = _count_message_tokens([msg], model)
         counts.append(tokens)
         with memo_lock:
             while len(memo) >= memo_max_entries:
                 memo.popitem(last=False)
-            memo[key] = (msg, tokens)
+            memo[key] = tokens
     return counts
 
 
@@ -178,7 +321,7 @@ async def fit_recent_tail_to_budget(
     *,
     max_tokens: int | None,
     model: str,
-    token_memo: "OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] | None" = None,
+    token_memo: "OrderedDict[TokenCountMemoKey, int] | None" = None,
     token_memo_max_entries: int = 0,
     token_memo_lock: "threading.Lock | None" = None,
 ) -> list[dict[str, Any]]:
@@ -205,9 +348,7 @@ async def fit_recent_tail_to_budget(
     """
     if max_tokens is None or not messages:
         return messages
-    memo: OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] = (
-        token_memo if token_memo is not None else OrderedDict()
-    )
+    memo: OrderedDict[TokenCountMemoKey, int] = token_memo if token_memo is not None else OrderedDict()
     # ``token_memo_max_entries`` sizes the caller-owned cross-turn memo; a
     # one-shot local memo only needs to hold this single call.
     memo_max_entries = token_memo_max_entries if token_memo is not None else len(messages)
@@ -248,7 +389,6 @@ async def fit_recent_tail_to_budget(
 class MemoryConfig(BaseModel):
     """Configuration for conversation memory management."""
 
-    max_conversation_messages: int = 50
     keep_messages: int = HISTORY_KEEP_MESSAGES
     enable_summarization: bool = True
     summary_max_tokens: int = HISTORY_SUMMARY_MAX_TOKENS
@@ -261,20 +401,17 @@ class MemoryConfig(BaseModel):
         """Create MemoryConfig from an Agent's configuration."""
         cfg = agent.config
         return cls(
-            max_conversation_messages=cfg.max_conversation_messages,
             keep_messages=cfg.keep_messages,
             enable_summarization=getattr(cfg, "enable_summarization", True),
             summary_max_tokens=getattr(cfg, "summary_max_tokens", HISTORY_SUMMARY_MAX_TOKENS),
         )
 
-    def max_history_tokens_for(
-        self, model: str, *, prefix_tokens: int = 0, summary_reserve_tokens: int = 0
-    ) -> int | None:
+    def max_history_tokens_for(self, model: str, *, prefix_tokens: int = 0, summary_reserve_tokens: int = 0) -> int:
         """Compute per-call max tokens for the recent tail given the active model.
 
-        Returns ``None`` when the model has no registered context window — the
-        caller (``fit_recent_tail_to_budget``) treats ``None`` as "no ceiling"
-        so models outside the registry continue to work on count alone.
+        An unregistered model is a configuration/registry failure, not a reason
+        to send an uncapped history. It uses a conservative bounded window and
+        emits a warning so the missing model metadata is visible to operators.
 
         The assembled history the recent tail joins is
         ``front (system) + [summary message] + recent tail``. All three share
@@ -295,14 +432,45 @@ class MemoryConfig(BaseModel):
         ``front + summary + tail`` fits the window. The single source of truth
         for the tail budget lives here.
         """
-        window = get_model_context_window(model)
-        if window is None:
-            return None
+        window = self.context_window_for(model)
         budget = min(
             int(window * self.recent_tail_pct),
             window - prefix_tokens - summary_reserve_tokens,
         )
         return max(0, budget)
+
+    def compaction_limit_for(self, model: str) -> tuple[int, int]:
+        """Return the active context window and configured compaction limit."""
+        window = self.context_window_for(model)
+        return window, int(window * self.compaction_threshold_pct / 100)
+
+    @staticmethod
+    def context_window_for(model: str) -> int:
+        """Resolve a model window, failing toward the conservative local cap."""
+        window = get_model_context_window(model)
+        if window is None:
+            window = UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS
+            logger.warning(
+                "Model context window is not registered; applying conservative history cap",
+                event="conversation_memory.context_window_unknown",
+                data={"model": model, "fallback_context_window": window},
+            )
+        return window
+
+
+class MemoryCheckpointFingerprint(BaseModel):
+    """Policy identity for a persisted local summary checkpoint.
+
+    Only inputs that can actually differ between two checkpoints belong here:
+    the model that wrote the summary, the prompt that shaped it, and the
+    retention policy that decided what it covers. A field with one possible
+    value can never make two fingerprints differ, so it cannot invalidate
+    anything — it only makes the identity look richer than it is.
+    """
+
+    summary_model: str
+    prompt_version: str
+    retention_policy: str
 
 
 class MemoryCheckpoint(BaseModel):
@@ -310,10 +478,29 @@ class MemoryCheckpoint(BaseModel):
 
     summary_text: str = ""
     covered_until_seq: int = 0
-    max_conversation_messages: int
-    keep_messages: int
-    summary_model: str = DEFAULT_AGENT_LLM_MODEL
+    fingerprint: MemoryCheckpointFingerprint | None = None
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+# Bump when the summarization prompt changes in a way that makes existing
+# summaries no longer represent what the current prompt would produce — which
+# includes a change to the persisted checkpoint shape, since that is what a
+# stored summary means.
+SUMMARY_PROMPT_VERSION = "conversation-summary-v2"
+
+
+def build_memory_checkpoint_fingerprint(*, keep_messages: int) -> MemoryCheckpointFingerprint:
+    """Build the canonical identity for a local summary checkpoint."""
+    return MemoryCheckpointFingerprint(
+        summary_model=DEFAULT_AGENT_LLM_MODEL,
+        prompt_version=SUMMARY_PROMPT_VERSION,
+        retention_policy=f"keep_messages:{keep_messages}",
+    )
+
+
+def is_memory_checkpoint_compatible(checkpoint: MemoryCheckpoint, *, keep_messages: int) -> bool:
+    """Return whether a persisted checkpoint belongs to the current policy."""
+    return checkpoint.fingerprint == build_memory_checkpoint_fingerprint(keep_messages=keep_messages)
 
 
 class ConversationMemoryManager:
@@ -328,8 +515,10 @@ class ConversationMemoryManager:
 
     MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
-    MAX_CONVERSATION_LOCKS = 5_000
-    MAX_TOKEN_MEMO_ENTRIES = 5_000
+    MAX_TOKEN_MEMO_ENTRIES = 4_096
+    # Envelope entries are one per model (the template base charge) plus one
+    # per distinct tool schema array per model. A handful in practice.
+    MAX_ENVELOPE_MEMO_ENTRIES = 64
 
     def __init__(
         self,
@@ -338,16 +527,20 @@ class ConversationMemoryManager:
     ):
         self.config = config or MemoryConfig()
         self.llm_service = llm_service
-        # Per-conversation LRU of asyncio.Locks. Bounded so it cannot grow
-        # unbounded under sustained high concurrency. See _get_conversation_lock.
-        self._conversation_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
-        # LRU memo of per-message token counts keyed by persisted part seq
-        # where available, falling back to identity for in-flight messages.
+        # Live operations retain their lock; idle conversations disappear.
+        self._conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        # LRU memo of per-message token counts, keyed by model and the digest
+        # of the message's counted form.
         # Concurrency contract: see ``_per_message_token_counts``.
-        self._token_count_memo: OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] = OrderedDict()
+        self._token_count_memo: OrderedDict[TokenCountMemoKey, int] = OrderedDict()
         # Guards ``_token_count_memo`` bookkeeping.
         # Concurrency contract: see ``_per_message_token_counts``.
         self._token_memo_lock = threading.Lock()
+        # LRU memo of the non-message parts of an outbound request: the
+        # per-call chat-template base charge and the tools-schema delta.
+        # See ``_envelope_token_count``.
+        self._envelope_token_memo: OrderedDict[EnvelopeTokenMemoKey, int] = OrderedDict()
+        self._envelope_memo_lock = threading.Lock()
         # In-flight background summarization registry keyed by
         # ``(conversation_id, checkpoint_scope_key)`` mapping to the highest
         # ``target_covered_seq`` a pending task already targets. Dedups repeat
@@ -356,6 +549,84 @@ class ConversationMemoryManager:
         # summarizer LLM call. Per-manager-instance only; the CAS in
         # ``_persist_checkpoint`` remains the cross-surface write guard.
         self._inflight_summaries: dict[tuple[str, str | None], int] = {}
+
+    def _envelope_token_count(self, kind: str, model: str, digest: str, compute: Callable[[], int]) -> int:
+        """Memoize a non-message component of an outbound request.
+
+        Both components are pure functions of ``(model, payload)`` that the
+        guard recomputed on every stream open: the chat-template base charge
+        (payload-free) and the tools-schema delta (~1.2ms for a 25-tool array).
+        Keyed by content digest rather than ``id(tools)`` — the tools list is
+        rebuilt per turn, so identity would never hit.
+        """
+        key: EnvelopeTokenMemoKey = (kind, model, digest)
+        with self._envelope_memo_lock:
+            cached = self._envelope_token_memo.get(key)
+            if cached is not None:
+                self._envelope_token_memo.move_to_end(key)
+                return cached
+        value = compute()
+        with self._envelope_memo_lock:
+            while len(self._envelope_token_memo) >= self.MAX_ENVELOPE_MEMO_ENTRIES:
+                self._envelope_token_memo.popitem(last=False)
+            self._envelope_token_memo[key] = value
+        return value
+
+    def _base_template_tokens(self, model: str) -> int:
+        """The per-call chat-template charge LiteLLM adds to any message list."""
+        return self._envelope_token_count("base", model, "", lambda: _count_message_tokens([], model))
+
+    def _tools_schema_delta_tokens(self, tools: list[dict[str, Any]] | None, model: str) -> int:
+        """Tokens the tool schemas add on top of a message-free request."""
+        if not tools:
+            return 0
+        return self._envelope_token_count(
+            "tools",
+            model,
+            canonical_json_hash(tools, coerce_unserializable=True),
+            lambda: _litellm_token_counter(model=model, messages=[], tools=tools) - self._base_template_tokens(model),
+        )
+
+    def _history_tokens(self, messages: list[dict[str, Any]], model: str) -> int:
+        """Bulk-equivalent history count, served from the per-message memo.
+
+        Every one-message count carries the chat-template base charge, so a
+        naive sum charges it N times. Subtracting ``base * (n - 1)`` reproduces
+        LiteLLM's own single-call total exactly — verified bit-identical across
+        Anthropic, OpenAI, and DeepSeek routes at n = 1/2/5/10/25 — so a count
+        served from the memo and a count taken fresh drive the same compaction
+        decision.
+        """
+        base = self._base_template_tokens(model)
+        if not messages:
+            return base
+        counts = _per_message_token_counts(
+            messages, model, self._token_count_memo, self.MAX_TOKEN_MEMO_ENTRIES, self._token_memo_lock
+        )
+        return sum(counts) - base * (len(messages) - 1)
+
+    async def count_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
+        """Count ``messages`` as LiteLLM would in one call, reusing the memo.
+
+        Drop-in for ``count_message_tokens`` on the manager's hot paths (the
+        turn-start system-prefix measurement, the final pre-dispatch guard).
+        One thread hop for the whole list.
+        """
+        return await asyncio.to_thread(self._history_tokens, messages, model)
+
+    async def count_outbound_context_tokens(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None,
+        model: str,
+    ) -> int:
+        """Count assembled provider input while reusing stable message counts."""
+        message_tokens, tools_delta = await asyncio.gather(
+            self.count_history_tokens(messages, model=model),
+            asyncio.to_thread(self._tools_schema_delta_tokens, tools, model),
+        )
+        return message_tokens + tools_delta
 
     @staticmethod
     def _trace_capture(
@@ -371,26 +642,11 @@ class ConversationMemoryManager:
         return trace_recorder.capture(name, label, result=result, parent_call_id=parent_call_id)
 
     def _get_conversation_lock(self, conversation_id: str) -> asyncio.Lock:
-        """Get or create a per-conversation lock (LRU-bounded).
-
-        When the lock map is at ``MAX_CONVERSATION_LOCKS``, the oldest entry is
-        evicted regardless of held state. In-flight holders still have a strong
-        reference to the evicted Lock via their await frame, so their ongoing
-        operation completes correctly. The eviction only affects *new* requests
-        for that conversation — they get a fresh Lock, which briefly sacrifices
-        the serialization invariant for that conversation. Under normal load
-        this path is unreachable; under spike load it prevents unbounded memory
-        growth at the cost of a short serialization window for cold-evicted
-        conversations.
-        """
+        """Get the live lock for a conversation without retaining idle locks."""
         lock = self._conversation_locks.get(conversation_id)
-        if lock is not None:
-            self._conversation_locks.move_to_end(conversation_id)
-            return lock
-        while len(self._conversation_locks) >= self.MAX_CONVERSATION_LOCKS:
-            self._conversation_locks.popitem(last=False)
-        lock = asyncio.Lock()
-        self._conversation_locks[conversation_id] = lock
+        if lock is None:
+            lock = asyncio.Lock()
+            self._conversation_locks[conversation_id] = lock
         return lock
 
     async def manage_conversation_history(
@@ -436,8 +692,8 @@ class ConversationMemoryManager:
                 the checkpoint fast path. Defaults to False so existing call
                 sites keep their synchronous semantics.
             summarize_even_if_under_limit: Build or refresh the summary even
-                when the raw message count is still under the automatic
-                compaction threshold. Useful for explicit user actions such as
+                when the projected history is still under the automatic
+                compaction window. Useful for explicit user actions such as
                 "Summarize Chat History" without forcing a full checkpoint
                 rebuild when a reusable checkpoint already exists.
             allow_background_checkpoint_refresh: When an existing checkpoint is
@@ -451,12 +707,13 @@ class ConversationMemoryManager:
             root_call_id: Root call_id for the execution chain that owns this
                 compaction. Stored on the visibility event for replay.
             active_model: Model identifier used to size the per-call token
-                ceiling on the recent tail. When ``None``, only the count-based
-                budget applies. Pass the same model that will receive the
-                returned history.
+                ceiling on the recent tail. When ``None``, the default
+                summarizer model sizes the local compaction trigger, while no
+                provider-specific tail ceiling is applied. Pass the same model
+                that will receive the returned history when available.
             trigger_reason: Optional label stored on the visibility event so
                 operators can distinguish proactive/reactive/manual compaction
-                paths in the timeline. Defaults to the count-based path.
+                paths in the timeline. Defaults to the local window path.
             on_background_summarization_scheduled: Optional callback invoked
                 only after a detached summary task is successfully scheduled.
                 Runtime callers use this to emit user-facing progress after
@@ -569,15 +826,25 @@ class ConversationMemoryManager:
         # Recovery mode (post-``ContextWindowExceededError``) always shrinks
         # aggressively to the last ``keep_messages`` and never touches the
         # checkpoint — the proactive trigger owns durable checkpoint state.
-        # Outside recovery, skip work entirely while the raw count is still
-        # under the threshold (and no explicit refresh was requested).
-        if (
-            not recovery_mode
-            and len(history) <= self.config.max_conversation_messages
-            and not force_refresh_summary
-            and not summarize_even_if_under_limit
-        ):
-            return history
+        # Outside recovery, skip work while the projected history is still
+        # below the active model's compaction window (and no explicit refresh
+        # was requested). Direct callers that omit ``active_model`` use the
+        # default summarizer model for this local trigger; message count is not
+        # a compaction gate in Phase A.
+        if not recovery_mode and not force_refresh_summary and not summarize_even_if_under_limit:
+            trigger_model = active_model or DEFAULT_AGENT_LLM_MODEL
+            _context_window, trigger_tokens = self.config.compaction_limit_for(trigger_model)
+            projected_token_counts = await asyncio.to_thread(
+                _per_message_token_counts,
+                history,
+                trigger_model,
+                self._token_count_memo,
+                self.MAX_TOKEN_MEMO_ENTRIES,
+                self._token_memo_lock,
+            )
+            projected_tokens = sum(projected_token_counts)
+            if projected_tokens <= trigger_tokens:
+                return history
 
         # Anchor the FIRST system message (the agent's role/instructions) at
         # index 0. Any other system-role messages — including refinements
@@ -660,7 +927,7 @@ class ConversationMemoryManager:
                     result=prefix_result,
                     parent_call_id=trace_parent_call_id,
                 ):
-                    prefix_tokens = await count_message_tokens(front, active_model)
+                    prefix_tokens = await self.count_history_tokens(front, model=active_model)
                     prefix_result["token_count"] = prefix_tokens
             summary_reserve = self.config.summary_max_tokens if will_prepend_summary else 0
             max_history_tokens = self.config.max_history_tokens_for(
@@ -712,7 +979,7 @@ class ConversationMemoryManager:
                         result=tail_result,
                         parent_call_id=trace_parent_call_id,
                     ):
-                        tokens = await count_message_tokens(recent_msgs, active_model)
+                        tokens = await self.count_history_tokens(recent_msgs, model=active_model)
                         tail_result["token_count"] = tokens
                     if tokens > max_history_tokens:
                         raise HistoryBudgetExceeded(
@@ -839,7 +1106,7 @@ class ConversationMemoryManager:
         # opted in, and we have a conversation to persist against. Return tail
         # + notice immediately and build the first summary in the background so
         # TTFT stays flat the first time this conversation crosses
-        # ``max_conversation_messages``. The next turn will hit the checkpoint
+        # compaction window. The next turn will hit the checkpoint
         # fast path. When the caller has not opted in (default), fall through
         # to the synchronous summarization path below.
         if allow_background_cold_start and can_persist and not force_refresh_summary and existing_checkpoint is None:
@@ -887,6 +1154,11 @@ class ConversationMemoryManager:
                     force_refresh_summary=force_refresh_summary,
                 )
                 summary_result["summary_chars"] = len(summary_text)
+        except HistoryBudgetExceeded:
+            # A complete turn that cannot fit the summarizer's own request
+            # budget is terminal. Do not replace this sizing error with a
+            # misleading dropped-history notice.
+            raise
         except (RuntimeError, ValueError, OSError, _LitellmContextWindowExceeded) as e:
             logger.warning(
                 "Conversation summarization failed; using recent messages only",
@@ -1019,7 +1291,7 @@ class ConversationMemoryManager:
         - ``existing_checkpoint`` given → incremental update over the delta.
         - ``existing_checkpoint`` None → fresh full summary (cold start). This
           runs off the critical path so TTFT stays flat the first time a
-          conversation crosses ``max_conversation_messages``.
+          conversation crosses the local compaction window.
 
         Dedups against the in-flight registry: if a pending task already targets
         ``target_covered_seq`` or later, this is a no-op. The event loop is
@@ -1227,18 +1499,13 @@ class ConversationMemoryManager:
         return await self._summarize_messages(delta_msgs, prior_summary=base_summary, usage_context=usage_context)
 
     def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
-        return (
-            checkpoint.max_conversation_messages == self.config.max_conversation_messages
-            and checkpoint.keep_messages == self.config.keep_messages
-        )
+        return is_memory_checkpoint_compatible(checkpoint, keep_messages=self.config.keep_messages)
 
     def _build_checkpoint(self, *, summary_text: str, covered_until_seq: int) -> MemoryCheckpoint:
         return MemoryCheckpoint(
             summary_text=summary_text.strip(),
             covered_until_seq=covered_until_seq,
-            max_conversation_messages=self.config.max_conversation_messages,
-            keep_messages=self.config.keep_messages,
-            summary_model=DEFAULT_AGENT_LLM_MODEL,
+            fingerprint=build_memory_checkpoint_fingerprint(keep_messages=self.config.keep_messages),
         )
 
     async def _load_checkpoint(
@@ -1328,6 +1595,10 @@ class ConversationMemoryManager:
         an exhausted retry budget, or an error all return ``False`` so the
         caller can suppress duplicate timeline/context events for a checkpoint
         it did not actually write.
+
+        ``checkpoint`` always comes from ``_build_checkpoint``, which stamps the
+        current fingerprint, so it is compatible by construction. Only
+        ``previous`` — read back from storage — can carry a stale policy.
         """
         if previous and (
             previous.covered_until_seq == checkpoint.covered_until_seq
@@ -1364,7 +1635,11 @@ class ConversationMemoryManager:
                     return True
 
                 latest = await self._load_checkpoint(conversation_id, checkpoint_scope_key=checkpoint_scope_key)
-                if latest and latest.covered_until_seq >= checkpoint.covered_until_seq:
+                if (
+                    latest
+                    and latest.covered_until_seq >= checkpoint.covered_until_seq
+                    and self._is_checkpoint_compatible(latest)
+                ):
                     # Lost the CAS to a concurrent writer that already advanced
                     # coverage to/past this boundary. Log it so the suppressed
                     # compaction event leaves a trace when debugging races.
@@ -1448,7 +1723,7 @@ class ConversationMemoryManager:
 
         ``trigger_reason`` distinguishes the path that caused this compaction
         (proactive ``context_usage_threshold``, ``reactive_context_exceeded``,
-        manual user request, or ``None`` for the count-based default).
+        manual user request, or ``None`` for the local window default).
         """
         try:
             scope = parent_call_id or "root"
@@ -1623,26 +1898,140 @@ class ConversationMemoryManager:
         prior_summary: str | None = None,
         usage_context: LLMUsageContext | None = None,
     ) -> str:
-        formatted = self._format_messages(messages)
-        conversation_text = "\n".join(formatted)
+        model = DEFAULT_AGENT_LLM_MODEL
+        turns = self._complete_turns(messages)
+        prompts: list[tuple[str, int]] = []
+        start = 0
+        while start < len(turns):
+            low = start + 1
+            high = len(turns)
+            best: tuple[int, str, int] | None = None
+            while low <= high:
+                end = (low + high) // 2
+                candidate = [message for turn in turns[start:end] for message in turn]
+                prompt = self._build_summary_prompt(
+                    conversation_text="\n".join(self._format_messages(candidate)),
+                    prior_summary=prior_summary if start == 0 else None,
+                )
+                prompt_tokens = await self._summary_prompt_tokens(prompt, model)
+                if prompt_tokens <= self._summary_prompt_budget(model):
+                    best = end, prompt, prompt_tokens
+                    low = end + 1
+                else:
+                    high = end - 1
+            if best is None:
+                turn = turns[start]
+                prompt = self._build_summary_prompt(
+                    conversation_text="\n".join(self._format_messages(turn)),
+                    prior_summary=prior_summary if start == 0 else None,
+                )
+                raise HistoryBudgetExceeded(
+                    message_tokens=await self._summary_prompt_tokens(prompt, model),
+                    budget_tokens=self._summary_prompt_budget(model),
+                    model=model,
+                )
+            start, prompt, prompt_tokens = best
+            prompts.append((prompt, prompt_tokens))
 
-        prompt = self._build_summary_prompt(
-            conversation_text=conversation_text,
-            prior_summary=prior_summary,
-        )
+        summaries = [
+            await self._run_summary_prompt(
+                prompt,
+                usage_context=usage_context,
+                preflight_tokens=prompt_tokens,
+            )
+            for prompt, prompt_tokens in prompts
+        ]
+        if len(summaries) == 1:
+            return summaries[0]
+        return await self._reduce_summaries(summaries, usage_context=usage_context)
 
+    async def _reduce_summaries(
+        self,
+        summaries: list[str],
+        *,
+        usage_context: LLMUsageContext | None,
+    ) -> str:
+        """Fold chunk summaries into one, in batches the summarizer can read.
+
+        The map step binary-searches every chunk prompt to fit the summarizer's
+        window, but each chunk may emit up to ``summary_max_tokens`` of summary,
+        so joining all of them into a single reduce prompt is unbounded in the
+        number of chunks — a long enough conversation made compaction itself
+        raise ``HistoryBudgetExceeded``. Reducing in budget-sized batches, and
+        repeating until one summary remains, keeps every reduce prompt inside
+        the same budget the map step respects.
+
+        Each pass merges at least two summaries into one, so the list strictly
+        shrinks and the loop terminates.
+        """
+        model = DEFAULT_AGENT_LLM_MODEL
+        budget = self._summary_prompt_budget(model, output_tokens=self._compact_output_tokens())
+        while len(summaries) > 1:
+            sizes = [await self._summary_prompt_tokens(summary, model) for summary in summaries]
+            batches: list[list[str]] = []
+            batch: list[str] = []
+            batch_tokens = 0
+            for summary, size in zip(summaries, sizes, strict=True):
+                # A batch of one cannot make progress, so it is never flushed
+                # early even if the pair overruns: a single summary is capped at
+                # ``summary_max_tokens``, far below the window.
+                if len(batch) >= 2 and batch_tokens + size > budget:
+                    batches.append(batch)
+                    batch = []
+                    batch_tokens = 0
+                batch.append(summary)
+                batch_tokens += size
+            batches.append(batch)
+            summaries = [
+                batch[0]
+                if len(batch) == 1
+                else await self._compact_summary_text("\n\n".join(batch), usage_context=usage_context)
+                for batch in batches
+            ]
+        return summaries[0]
+
+    def _compact_output_tokens(self) -> int:
+        return min(self.config.summary_max_tokens, 2_000)
+
+    def _summary_prompt_budget(self, model: str, *, output_tokens: int | None = None) -> int:
+        window = self.config.context_window_for(model)
+        reserve = self.config.summary_max_tokens if output_tokens is None else output_tokens
+        return max(0, window - reserve)
+
+    @staticmethod
+    async def _summary_prompt_tokens(prompt: str, model: str) -> int:
+        return await count_message_tokens([{"role": "user", "content": prompt}], model)
+
+    async def _run_summary_prompt(
+        self,
+        prompt: str,
+        *,
+        usage_context: LLMUsageContext | None,
+        output_tokens: int | None = None,
+        preflight_tokens: int | None = None,
+    ) -> str:
+        model = DEFAULT_AGENT_LLM_MODEL
+        max_tokens = self.config.summary_max_tokens if output_tokens is None else output_tokens
+        prompt_tokens = preflight_tokens
+        if prompt_tokens is None:
+            prompt_tokens = await self._summary_prompt_tokens(prompt, model)
+        if prompt_tokens > self._summary_prompt_budget(model, output_tokens=max_tokens):
+            raise HistoryBudgetExceeded(
+                message_tokens=prompt_tokens,
+                budget_tokens=self._summary_prompt_budget(model, output_tokens=max_tokens),
+                model=model,
+            )
         response = await asyncio.wait_for(
             self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model=DEFAULT_AGENT_LLM_MODEL,
+                model=model,
                 temperature=0.0,
                 stream=False,
-                max_tokens=self.config.summary_max_tokens,
-                # Pin reasoning_effort explicitly so a future change to
-                # DEFAULT_CHAT_REASONING_EFFORT can't silently raise the
-                # summary latency budget. Summarization is background
-                # work — fastest reasoning wins.
-                reasoning_effort="low",
+                max_tokens=max_tokens,
+                # Pin reasoning explicitly so a service default cannot silently
+                # raise the summary latency budget. Summarization is background
+                # work - fastest reasoning wins.
+                reasoning=ReasoningConfig(mode="effort", effort="low"),
                 context=usage_context,
             ),
             timeout=self.config.summary_timeout_seconds,
@@ -1668,22 +2057,32 @@ Summary to condense:
 
 Condensed summary:"""
 
-        response = await asyncio.wait_for(
-            self.llm_service.create_chat_completion(
-                messages=[{"role": "user", "content": prompt}],
-                model=DEFAULT_AGENT_LLM_MODEL,
-                temperature=0.0,
-                stream=False,
-                max_tokens=min(self.config.summary_max_tokens, 2_000),
-                # See _build_summary: pin low reasoning for the
-                # background compaction path for the same reason.
-                reasoning_effort="low",
-                context=usage_context,
-            ),
-            timeout=self.config.summary_timeout_seconds,
+        compacted = await self._run_summary_prompt(
+            prompt,
+            usage_context=usage_context,
+            output_tokens=self._compact_output_tokens(),
         )
-        compacted = self._extract_summary_text(response)
         return compacted if compacted.strip() else summary_text
+
+    @staticmethod
+    def _complete_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """Group messages without splitting assistant tool calls from results."""
+        turns: list[list[dict[str, Any]]] = []
+        current: list[dict[str, Any]] = []
+        waiting_for_tools = False
+        for message in messages:
+            role = normalize_role(message.get("role"))
+            if role == "user" and current and not waiting_for_tools:
+                turns.append(current)
+                current = []
+            current.append(message)
+            if role == "assistant":
+                waiting_for_tools = bool(message.get("tool_calls"))
+            elif role == "tool":
+                waiting_for_tools = False
+        if current:
+            turns.append(current)
+        return turns
 
     def _build_summary_prompt(self, *, conversation_text: str, prior_summary: str | None) -> str:
         if prior_summary and prior_summary.strip():

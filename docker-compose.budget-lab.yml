@@ -1,0 +1,173 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: budget_lab
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    command:
+      - postgres
+      - -c
+      - max_connections=40
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - track_io_timing=on
+      # The provider-boundary journal is intentionally synchronous. Give
+      # concurrent commits a 1 ms group-commit window so one WAL flush can
+      # durably acknowledge several independent chat attempts.
+      - -c
+      - commit_delay=1000
+      - -c
+      - commit_siblings=1
+    volumes:
+      - budget_lab_postgres:/var/lib/postgresql/data
+    networks: [budget-lab]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d budget_lab"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: budget_lab
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 600
+      DEFAULT_POOL_SIZE: 20
+      RESERVE_POOL_SIZE: 5
+      SERVER_RESET_QUERY: DISCARD ALL
+      AUTH_TYPE: scram-sha-256
+    ports:
+      - "55432:5432"
+    networks: [budget-lab]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d budget_lab"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    # Redis is recoverable admission escrow; PostgreSQL is the durable authority.
+    # Disk persistence only adds periodic fsync tail latency to the hot path.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "56379:6379"
+    networks: [budget-lab]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    environment:
+      ENVIRONMENT: development
+      LOCAL_DEVELOPMENT: "true"
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/budget_lab
+      AGENTFLOW_EXTENSION_MODULES: ""
+    command: ["/opt/venv/bin/alembic", "upgrade", "head"]
+    volumes:
+      - .:/app
+    working_dir: /app
+    networks: [budget-lab]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  fake-provider:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    command:
+      - /opt/venv/bin/python
+      - -m
+      - uvicorn
+      - tests.fixtures.budget_lab.fake_provider:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    volumes:
+      - .:/app
+    working_dir: /app
+    networks: [budget-lab]
+    healthcheck:
+      test:
+        - CMD
+        - /opt/venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=1)"
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    environment:
+      ENVIRONMENT: development
+      LOCAL_DEVELOPMENT: "true"
+      BUDGET_SCALE_PROFILE: ${BUDGET_SCALE_PROFILE:-local}
+      BUDGET_SCALE_PHASE: ${BUDGET_SCALE_PHASE:-local}
+      BUDGET_SCALE_LAUNCH_RATE: ${BUDGET_SCALE_LAUNCH_RATE:-}
+      # Match the versioned PgBouncer server-pool envelope. A smaller client
+      # pool makes pool queueing dominate the 500-attempt gate and does not
+      # represent the supported transaction-pooling configuration.
+      BUDGET_SCALE_POSTGRES_POOL_SIZE: ${BUDGET_SCALE_POSTGRES_POOL_SIZE:-20}
+      BUDGET_TEST_DATABASE_URL: postgresql://postgres:postgres@pgbouncer:5432/budget_lab
+      RUNTIME_SESSION_TEST_DATABASE_URL: postgresql://postgres:postgres@pgbouncer:5432/budget_lab
+      BUDGET_TEST_REDIS_URL: redis://redis:6379/15
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@pgbouncer:5432/budget_lab
+      DB_PGBOUNCER_MODE: "true"
+      TENANT: budget_lab
+      BUDGET_FAKE_PROVIDER_URL: http://fake-provider:8080
+      BUDGET_REQUIRE_EGRESS_DENIED: "1"
+      AGENTFLOW_EXTENSION_MODULES: ""
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      NO_PROXY: "*"
+    command:
+      - /opt/venv/bin/pytest
+      - -q
+      - -s
+      - tests/performance/test_budget_local_scale.py
+    volumes:
+      - .:/app
+      - budget_lab_evidence:/evidence
+    working_dir: /app
+    networks: [budget-lab]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      fake-provider:
+        condition: service_healthy
+
+volumes:
+  budget_lab_postgres:
+  budget_lab_evidence:
+
+networks:
+  budget-lab:
+    internal: true

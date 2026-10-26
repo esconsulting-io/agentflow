@@ -18,6 +18,7 @@ MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE = "agentflow:goals:continuations:reques
 MACHINE_RECOMMENDATIONS_GENERATE_SCOPE = "agentflow:recommendations:generate"
 MACHINE_SCHEDULED_JOBS_SCOPE = "agentflow:scheduled-jobs"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
+MODEL_CATALOG_MANAGE_SCOPE = "agentflow:model-catalog:manage"
 BRANDING_WRITE_SCOPE = "agentflow:branding:write"
 AGENT_IDENTITY_WRITE_SCOPE = "agentflow:agent-identity:write"
 
@@ -29,6 +30,8 @@ AGENT_IDENTITY_WRITE_SCOPE = "agentflow:agent-identity:write"
 # coincidentally ``dev|local-dev-user`` (e.g. via a custom database
 # connection) would inherit tenant-admin in production.
 _DEV_BYPASS_USER_ID = "dev|local-dev-user"
+_DEV_BYPASS_PROVIDER = "agentflow-dev"
+_DEV_BYPASS_ISSUER = "agentflow://local-development"
 
 
 def scope_values_include_scope(scopes: tuple[str, ...] | list[str], required_scope: str) -> bool:
@@ -62,7 +65,13 @@ def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope
 
 
 def is_dev_bypass_principal(current_principal: AuthenticatedPrincipal) -> bool:
-    return current_principal.identity.subject == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS
+    if not settings.DEV_AUTH_BYPASS:
+        return False
+    identity = current_principal.identity
+    if identity.subject == _DEV_BYPASS_USER_ID:
+        return True
+    # ``snc-userid`` can replace the subject while the local-dev issuer stays put.
+    return identity.provider == _DEV_BYPASS_PROVIDER and identity.issuer == _DEV_BYPASS_ISSUER
 
 
 def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
@@ -167,6 +176,21 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     if _user_has_tenant_admin_scope(current_principal) or is_dev_bypass_principal(current_principal):
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def require_model_catalog_manager_principal(
+    current_principal: AuthenticatedPrincipal,
+    *,
+    detail: str,
+) -> None:
+    """Require installation-level authority to mutate the shared model catalog."""
+    if is_dev_bypass_principal(current_principal):
+        return
+    if getattr(current_principal, "principal_type", None) not in {"user", "machine"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    if principal_has_scope(current_principal, MODEL_CATALOG_MANAGE_SCOPE):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 

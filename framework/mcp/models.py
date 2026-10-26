@@ -26,7 +26,7 @@ AuthType: TypeAlias = Literal["none", "static_headers", "oauth"]
 CredentialScopePolicy: TypeAlias = Literal["tenant_required", "user_required", "tenant_default_user_override"]
 CatalogStatus: TypeAlias = Literal["active", "unavailable", "needs_review"]
 McpServerStatus: TypeAlias = Literal["active", "disabled"]
-McpCredentialStatus: TypeAlias = Literal["active", "disabled", "needs_reauth"]
+McpCredentialStatus: TypeAlias = Literal["active", "disabled", "needs_reauth", "pending_projection"]
 
 CREDENTIAL_SCOPES: frozenset[str] = frozenset(("tenant", "user"))
 AUTH_TYPES: frozenset[str] = frozenset(("none", "static_headers", "oauth"))
@@ -35,7 +35,19 @@ CREDENTIAL_SCOPE_POLICIES: frozenset[str] = frozenset(
 )
 CATALOG_STATUSES: frozenset[str] = frozenset(("active", "unavailable", "needs_review"))
 MCP_SERVER_STATUSES: frozenset[str] = frozenset(("active", "disabled"))
-MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled", "needs_reauth"))
+MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled", "needs_reauth", "pending_projection"))
+
+
+def credential_scope_for_auth_type(auth_type: AuthType) -> CredentialScope | None:
+    """Return the only credential owner allowed by an MCP auth method."""
+    if auth_type == "oauth":
+        return "user"
+    if auth_type == "static_headers":
+        return "tenant"
+    if auth_type == "none":
+        return None
+    raise ValueError(f"Unsupported MCP auth_type: {auth_type!r}")
+
 
 _TOOL_NAME_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
@@ -401,6 +413,7 @@ def validate_oauth_credential_payload(payload: Any) -> None:
           "authorization_server": https URL str | None,
           "resource": str | None,
           "token_endpoint": https URL str | None,
+          "grant_types_supported": list[str] | None,  # optional legacy capability snapshot
         }
 
     ``token_endpoint`` is optional and persisted at exchange time so the runtime
@@ -408,7 +421,14 @@ def validate_oauth_credential_payload(payload: Any) -> None:
     """
     if not isinstance(payload, dict):
         raise ValueError("oauth payload must be an object")
-    allowed_keys = {"tokens", "client_info", "authorization_server", "resource", "token_endpoint"}
+    allowed_keys = {
+        "tokens",
+        "client_info",
+        "authorization_server",
+        "resource",
+        "token_endpoint",
+        "grant_types_supported",
+    }
     extras = sorted(set(payload) - allowed_keys)
     if extras:
         raise ValueError(f"oauth payload has unsupported keys: {extras}")
@@ -417,6 +437,11 @@ def validate_oauth_credential_payload(payload: Any) -> None:
 
     _validate_oauth_tokens(payload["tokens"])
     _validate_oauth_client_info(payload.get("client_info"))
+    grants = payload.get("grant_types_supported")
+    if grants is not None and (
+        not isinstance(grants, list) or any(not isinstance(value, str) or not value for value in grants)
+    ):
+        raise ValueError("oauth payload grant_types_supported must be a list of non-empty strings or null")
 
     authorization_server = payload.get("authorization_server")
     if authorization_server is not None:
@@ -461,6 +486,7 @@ class McpServerRecord:
     status: McpServerStatus
     allowed_credential_scopes: tuple[CredentialScope, ...]
     default_credential_scope: CredentialScope
+    auth_type: AuthType = "none"
     tenant_context_header: str | None = None
     icon: str | None = None
     oauth_issuer: str | None = None
@@ -489,6 +515,11 @@ class McpServerRecord:
                 _require_literal(self.status, field_name="server.status", allowed=MCP_SERVER_STATUSES),
             ),
         )
+        auth_type = cast(
+            AuthType,
+            _require_literal(self.auth_type, field_name="server.auth_type", allowed=AUTH_TYPES),
+        )
+        object.__setattr__(self, "auth_type", auth_type)
         scopes = validate_allowed_credential_scopes(list(self.allowed_credential_scopes))
         object.__setattr__(self, "allowed_credential_scopes", scopes)
         default_scope = cast(
@@ -528,12 +559,23 @@ class McpServerRecord:
             )
         if (self.oauth_issuer is None) != (self.oauth_client_id is None):
             raise ValueError("server.oauth_issuer and server.oauth_client_id must be configured together")
+        if auth_type != "oauth" and any(
+            value is not None for value in (self.oauth_issuer, self.oauth_client_id, self.oauth_scopes)
+        ):
+            raise ValueError("server OAuth client configuration requires auth_type='oauth'")
         if self.oauth_scopes is not None and self.oauth_issuer is None:
             raise ValueError("server.oauth_scopes requires server.oauth_issuer and server.oauth_client_id")
         if not isinstance(self.has_oauth_client_secret, bool):
             raise ValueError("server.has_oauth_client_secret must be a boolean")
         if self.has_oauth_client_secret and self.oauth_issuer is None:
             raise ValueError("server.has_oauth_client_secret requires OAuth issuer/client configuration")
+
+
+@dataclass(frozen=True)
+class McpServerSummaryRecord(McpServerRecord):
+    """Management metadata; cached tool schemas are not loaded."""
+
+    catalog_tool_count: int | None = None  # None means the connection-only projection omitted the count.
 
 
 @dataclass(frozen=True)
@@ -596,15 +638,29 @@ class ImportedMcpTool:
     configuration: dict[str, Any]
     mcp: McpToolConfiguration
 
-    def configuration_with_catalog_status(self, catalog_status: CatalogStatus) -> dict[str, Any]:
+    def configuration_with_catalog_metadata(
+        self,
+        catalog_status: CatalogStatus,
+        *,
+        title: str | None = None,
+        discovered_schema: McpToolConfiguration | None = None,
+    ) -> dict[str, Any]:
         next_status = cast(
             CatalogStatus,
             _require_literal(catalog_status, field_name="mcp.catalog_status", allowed=CATALOG_STATUSES),
         )
         updated_mcp_configuration = dict(self.configuration[MCP_CONFIG_KEY])
+        if discovered_schema is not None:
+            updated_mcp_configuration.update(
+                input_schema=discovered_schema.input_schema,
+                output_schema=discovered_schema.output_schema,
+                tool_digest=discovered_schema.tool_digest,
+            )
         updated_mcp_configuration["catalog_status"] = next_status
         updated_configuration = dict(self.configuration)
         updated_configuration[MCP_CONFIG_KEY] = updated_mcp_configuration
+        if title and updated_configuration.get("display_name") in (None, ""):
+            updated_configuration["display_name"] = title
         return updated_configuration
 
 

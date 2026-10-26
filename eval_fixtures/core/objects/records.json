@@ -47,7 +47,8 @@
       "renewal_date": null,
       "primary_contact_id": "con-john-nw-001",
       "search_queries": ["northwind"],
-      "include_in_list_records": true
+      "include_in_list_records": true,
+      "include_in_default_account_search": true
     },
     "acc-meridian-001": {
       "eval_description": "Meridian Labs; green health; 3 contacts for re-engagement scenario; primary contact is Elena Torres",
@@ -57,13 +58,15 @@
       "renewal_date": "2026-11-15",
       "primary_contact_id": "con-elena-001",
       "search_queries": ["meridian"],
-      "include_in_list_records": true
+      "include_in_list_records": true,
+      "include_in_default_account_search": true
     },
     "acc-smith-001": {
-      "eval_description": "Smith-Sanders; filler account (not referenced by CORE-100 scenarios)",
+      "eval_description": "Smith-Sanders; filler account used for delete_record eval scenario",
       "name": "Smith-Sanders",
       "health_flag": null,
-      "owner": "Alex Morgan"
+      "owner": "Alex Morgan",
+      "search_queries": ["smith-sanders", "smith"]
     },
     "acc-baker-001": {
       "eval_description": "Baker-Gonzalez; filler account (not referenced by CORE-100 scenarios)",
@@ -177,8 +180,7 @@
       "name": "Henderson Enterprise Expansion",
       "stage": "Negotiation",
       "amount": 120000,
-      "search_queries": ["henderson", "1234"],
-      "is_default_opportunity": true
+      "search_queries": ["henderson", "1234"]
     },
     "opp-adams-renewal-001": {
       "eval_description": "Adams Group Renewal; open Prospecting deal used in batch-update scenario",
@@ -200,13 +202,17 @@
       "stage": "Prospecting",
       "amount": 75000,
       "search_queries": ["acme corp expansion", "acme expansion"]
+    },
+    "opp-northwind-renewal-001": {
+      "eval_description": "Northwind Trading Renewal; open Prospecting deal for clarify-deal ambiguity",
+      "name": "Northwind Trading Renewal",
+      "stage": "Prospecting",
+      "amount": 110000,
+      "search_queries": ["northwind renewal", "northwind trading renewal"]
     }
   },
   "crm_config": {
-    "default_contact_timeline": [
-      {"type": "email", "title": "Pricing follow-up sent", "snippet": "Pricing follow-up sent"},
-      {"type": "meeting", "title": "QBR held 45 days ago", "snippet": "QBR held 45 days ago"}
-    ],
+    "default_contact_timeline": [],
     "list_views": [
       {
         "uuid": "view-triage-001",

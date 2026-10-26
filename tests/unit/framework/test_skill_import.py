@@ -113,10 +113,6 @@ def test_parse_standalone_skill_md_accepts_explicit_frontmatter_name() -> None:
             "Field 'name' must be a string",
         ),
         (
-            {"skill/SKILL.md": "---\ndescription: Valid.\nagents: [MainAgent]\n---\nBody"},
-            "Unsupported uploaded frontmatter fields",
-        ),
-        (
             {"broken.md": "---\n[]\n---\nBody"},
             "frontmatter must be a YAML mapping",
         ),
@@ -154,3 +150,56 @@ def test_skill_draft_reuses_exact_tag_and_file_contracts() -> None:
             tags=[],
             files={"references/SKILL.md": "nested duplicate"},
         )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "license: 12",
+        "compatibility: null",
+        "compatibility: " + "x" * 501,
+        "metadata: {version: 1}",
+        "metadata: [author]",
+    ],
+)
+def test_import_rejects_malformed_supported_metadata(field: str) -> None:
+    with pytest.raises(ValueError):
+        parse_skill_import({"portable.md": f"---\ndescription: Portable workflow.\n{field}\n---\nBody"})
+
+
+def test_import_preserves_standard_and_vendor_metadata_without_granting_tools() -> None:
+    draft = parse_skill_import(
+        {
+            "portable/SKILL.md": """---
+name: portable
+description: Portable workflow.
+license: MIT
+compatibility: Requires git
+metadata: {author: example, version: "1"}
+required_tools: [load_skill]
+allowed-tools: Bash(git:*) Read
+argument-hint: "[query]"
+argument-hints: [query, format]
+vendor-options: {enabled: true, limit: 2, nested: [null, value]}
+---
+Instructions only.
+""",
+        }
+    )
+    assert draft.frontmatter == {
+        "license": "MIT",
+        "compatibility": "Requires git",
+        "metadata": {"author": "example", "version": "1"},
+        "allowed-tools": "Bash(git:*) Read",
+        "argument-hint": "[query]",
+        "argument-hints": ["query", "format"],
+        "vendor-options": {"enabled": True, "limit": 2, "nested": [None, "value"]},
+    }
+    assert draft.required_tools == ["load_skill"]
+    assert draft.body == "Instructions only."
+
+
+def test_skill_frontmatter_cannot_override_owned_fields_or_coerce_values() -> None:
+    for frontmatter in ({"required_tools": ["Read"]}, {"metadata": {"version": 1}}, {"license": None}):
+        with pytest.raises(ValidationError):
+            SkillDraftContent(name="portable", description="Portable workflow.", frontmatter=frontmatter)

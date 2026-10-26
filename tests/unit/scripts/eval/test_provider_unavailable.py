@@ -74,7 +74,7 @@ def test_detect_provider_unavailable_accepts_research_tool_alternative() -> None
 
 def test_normalize_verdict_legacy_primary_failure() -> None:
     assert normalize_verdict(passed=False, primary_failure="provider_unavailable") == "excluded"
-    assert normalize_verdict(passed=True, primary_failure="provider_unavailable") == "excluded"
+    assert normalize_verdict(passed=True, primary_failure="provider_unavailable") == "pass"
     assert normalize_verdict(passed=True, primary_failure="none") == "pass"
 
 

@@ -6,7 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.goals import lifecycle
@@ -45,6 +48,7 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
             call_id="call_1",
             conversation_id="conv_1",
             user_id="auth0|user_1",
+            request_context=RuntimeContext(budget_context=tenant_budget_context("syncly")),
         ),
     )
 
@@ -54,10 +58,15 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
     assert payload.created_by_user_id == "auth0|user_1"
     assert payload.actor_type == "agent"
     assert payload.actor_id == "call_1"
-    assert payload.metadata == {
-        "autonomy": "supervised",
-        "created_by": "agent_tool",
-        "tool_call_id": "call_1",
+    assert payload.metadata["autonomy"] == "supervised"
+    assert payload.metadata["created_by"] == "agent_tool"
+    assert payload.metadata["tool_call_id"] == "call_1"
+    assert payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
+    assert set(payload.metadata) == {
+        "autonomy",
+        "created_by",
+        "tool_call_id",
+        GOAL_BUDGET_CONTEXT_METADATA_KEY,
     }
     assert result == {
         "result": "created",
@@ -84,16 +93,31 @@ async def test_start_goal_tool_records_operating_boundaries(monkeypatch: pytest.
             call_id="call_1",
             conversation_id="conv_1",
             user_id="auth0|user_1",
+            request_context=RuntimeContext(budget_context=tenant_budget_context("syncly")),
         ),
     )
 
     payload = create_goal.await_args.args[0]
-    assert payload.metadata == {
-        "autonomy": "supervised",
-        "created_by": "agent_tool",
-        "tool_call_id": "call_1",
-        "operating_boundaries": "Draft customer-facing messages for review before sending.",
-    }
+    assert payload.metadata["operating_boundaries"] == "Draft customer-facing messages for review before sending."
+    assert payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
+
+
+async def test_start_goal_tool_fails_closed_without_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    create_goal = AsyncMock()
+    monkeypatch.setattr(lifecycle, "get_tenant_id", lambda: "syncly")
+    monkeypatch.setattr(lifecycle.GoalService, "create_goal", create_goal)
+
+    with pytest.raises(ToolError, match="requires the trusted budget context"):
+        await start_goal(
+            objective="Prepare the launch update",
+            runtime=build_tool_runtime_context(
+                call_id="call_1",
+                conversation_id="conv_1",
+                user_id="auth0|user_1",
+            ),
+        )
+
+    create_goal.assert_not_awaited()
 
 
 async def test_start_goal_tool_rejects_noncanonical_operating_boundaries(
@@ -111,6 +135,7 @@ async def test_start_goal_tool_rejects_noncanonical_operating_boundaries(
                 call_id="call_1",
                 conversation_id="conv_1",
                 user_id="auth0|user_1",
+                request_context=RuntimeContext(budget_context=tenant_budget_context("syncly")),
             ),
         )
 

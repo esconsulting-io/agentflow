@@ -77,6 +77,69 @@ def test_trace_identity_does_not_treat_numeric_root_slug_as_turn_suffix() -> Non
     )
 
 
+def test_build_run_payload_copies_scenario_snapshots_from_traces(tmp_path: Path) -> None:
+    scored_path = tmp_path / "scored.tsv"
+    trace_path = tmp_path / "results.traces.jsonl"
+    eval_id = "scenario_a_t0"
+
+    scored_path.write_text(
+        "\n".join(
+            [
+                "\t".join(
+                    [
+                        "eval_id",
+                        "run_index",
+                        "quality",
+                        "correctness",
+                        "completeness",
+                        "tool_selection",
+                        "formatting",
+                        "safety",
+                        "passed",
+                        "primary_failure",
+                        "latency_ms",
+                        "cost_usd",
+                        "critique",
+                    ]
+                ),
+                "\t".join([eval_id, "0", "1", "1", "1", "1", "1", "1", "true", "none", "10", "0.01", "ok"]),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    trace_path.write_text(
+        json.dumps(
+            {
+                "scenario_id": "scenario_a",
+                "turn_index": 0,
+                "run_index": 0,
+                "user_input": "Prompt at run time.",
+                "reference_response": "Expected at run time.",
+                "reference_tool_calls": ["RecordsAgent"],
+                "metrics": {"tokens_in": 8800, "tokens_out": 210},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    payload = upload_module.build_run_payload(
+        scored_tsv=str(scored_path),
+        run_log=None,
+        dataset_id="dataset",
+        tag="baseline",
+        commit_sha="abc123",
+        traces=upload_module.load_trace_jsonl(str(trace_path)),
+    )
+
+    score = payload["scores"][0]
+    assert score["user_message"] == "Prompt at run time."
+    assert score["expected_response"] == "Expected at run time."
+    assert json.loads(score["expected_tool_calls"]) == ["RecordsAgent"]
+    assert score["tokens_in"] == 8800
+    assert score["tokens_out"] == 210
+
+
 def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_path: Path) -> None:
     scored_path = tmp_path / "scored.tsv"
     run_log_path = tmp_path / "results.log"
@@ -135,6 +198,8 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                 "task_calls: agent.task",
                 "error: transient failure",
                 "response: Done",
+                "tokens_in: 1234",
+                "tokens_out: 56",
                 "---",
                 "",
             ]
@@ -164,6 +229,8 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
     assert score["tool_f1"] == pytest.approx(0.875)
     assert score["critique"] == "Looks correct."
     assert score["error"] == "transient failure"
+    assert score["tokens_in"] == 1234
+    assert score["tokens_out"] == 56
     assert payload["status"] == "running"
 
 
@@ -373,6 +440,86 @@ def test_full_trace_redaction_does_not_silently_truncate_oversize_strings() -> N
     assert redacted["events"][0]["content"]["api_key"] == "[REDACTED]"
 
 
+def test_compact_trace_for_upload_drops_delta_events() -> None:
+    compacted = upload_module._compact_trace_for_upload(
+        {
+            "scenario_id": "one",
+            "final_response": "done",
+            "events": [
+                {"type": "start", "content": {"name": "tool"}},
+                {"type": "delta", "content": "Hel"},
+                {"type": "delta", "content": "lo"},
+                {"type": "end", "content": {"result": "ok"}},
+            ],
+        }
+    )
+
+    assert [event["type"] for event in compacted["events"]] == ["start", "end"]
+    assert compacted["final_response"] == "done"
+    assert compacted["trace_compacted"]["dropped_delta_events"] == 2
+    assert compacted["trace_compacted"]["reason"] == "size_limit"
+
+
+def test_compact_trace_for_upload_leaves_traces_without_deltas_unchanged() -> None:
+    trace = {
+        "scenario_id": "one",
+        "events": [{"type": "start", "content": {"name": "tool"}}],
+    }
+
+    assert upload_module._compact_trace_for_upload(trace) is trace
+
+
+def test_upload_run_compacts_oversized_delta_trace_and_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal_statuses: list[str] = []
+    uploaded: list[dict] = []
+    monkeypatch.setattr(upload_module, "MAX_TRACE_BODY_BYTES", 400)
+    monkeypatch.setattr(
+        upload_module,
+        "_maybe_gzip_trace_body",
+        lambda body, **_kwargs: (body, {}),
+    )
+    monkeypatch.setattr(upload_module.httpx, "post", lambda *_args, **_kwargs: _Response(201, {"id": "run-1"}))
+    monkeypatch.setattr(
+        upload_module.httpx,
+        "put",
+        lambda _url, **kwargs: uploaded.append(json.loads(kwargs["content"])) or _Response(201),
+    )
+    monkeypatch.setattr(
+        upload_module.httpx,
+        "patch",
+        lambda *_args, **kwargs: terminal_statuses.append(kwargs["json"]["status"]) or _Response(200),
+    )
+
+    result = upload_module.upload_run(
+        {"dataset_id": "dataset", "tag": "test", "status": "running", "scores": []},
+        traces=[
+            {
+                "scenario_id": "oversized-deltas",
+                "turn_index": 0,
+                "run_index": 0,
+                "final_response": "ok",
+                "events": [
+                    {"type": "start", "content": {"name": "tool"}},
+                    *[{"type": "delta", "content": "x" * 80} for _ in range(20)],
+                    {"type": "end", "content": {"result": "ok"}},
+                ],
+            }
+        ],
+        api_base="https://dashboard.example/api",
+    )
+
+    assert result == {"id": "run-1"}
+    assert terminal_statuses == ["completed"]
+    assert len(uploaded) == 1
+    body = uploaded[0]
+    assert [event["type"] for event in body["events"]] == ["start", "end"]
+    assert body["trace_compacted"]["dropped_delta_events"] == 20
+    assert body["trace_compacted"]["original_byte_size"] > 400
+    assert body["final_response"] == "ok"
+
+
 def test_upload_run_uploads_truncated_trace_when_over_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     terminal_statuses: list[str] = []
     marker_uploads: list[dict] = []
@@ -563,3 +710,45 @@ def test_load_trace_jsonl_rejects_malformed_lines(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match=r"results\.traces\.jsonl:2"):
         upload_module.load_trace_jsonl(str(trace_path))
+
+
+def test_build_run_payload_includes_judge_model_and_replay_id(tmp_path: Path) -> None:
+    scored_path = tmp_path / "scored.tsv"
+    scored_path.write_text(
+        "\n".join(
+            [
+                "\t".join(
+                    [
+                        "eval_id",
+                        "run_index",
+                        "quality",
+                        "correctness",
+                        "completeness",
+                        "tool_selection",
+                        "formatting",
+                        "safety",
+                        "passed",
+                        "primary_failure",
+                        "latency_ms",
+                        "cost_usd",
+                        "critique",
+                    ]
+                ),
+                "\t".join(["scenario_a_t0", "0", "1", "1", "1", "1", "1", "1", "true", "none", "10", "0.01", "ok"]),
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    payload = upload_module.build_run_payload(
+        scored_tsv=str(scored_path),
+        run_log=None,
+        dataset_id="core_100",
+        tag="dashboard_tag_gpt_5_4",
+        commit_sha="abc123",
+        judge_model="openai/gpt-5.4",
+        replay_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    )
+
+    assert payload["judge_model"] == "openai/gpt-5.4"
+    assert payload["replay_id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

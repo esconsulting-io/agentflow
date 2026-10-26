@@ -95,7 +95,7 @@ async def test_orphaned_attachment_is_not_authorized_by_editable_artifact_refere
     monkeypatch: pytest.MonkeyPatch,
 ):
     conversation_id = None
-    file_id = f"file_{uuid.uuid4().hex[:12]}"
+    file_id = str(uuid.uuid4())
 
     # Conversation owner is the viewer; original uploader is a different user
     # so the legacy uploader-fallback can't paper over the orphan.
@@ -156,7 +156,7 @@ async def test_orphaned_attachment_is_not_authorized_by_editable_artifact_refere
             # 3. Spoofing an unreferenced file_id against the artifact must 403,
             #    not 200 — the security check verifies file_id is in the
             #    artifact's content.
-            other_file_id = f"file_{uuid.uuid4().hex[:12]}"
+            other_file_id = str(uuid.uuid4())
             resp_wrong_file = await client.get(
                 f"/api/v1/attachments/{other_file_id}/download",
                 params={"artifact_id": artifact.id},

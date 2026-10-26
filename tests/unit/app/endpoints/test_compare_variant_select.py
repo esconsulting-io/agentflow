@@ -12,8 +12,10 @@ runs without ``DATABASE_URL``.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
 import pytest
 
 from app.endpoints import conversations
@@ -158,6 +160,11 @@ def _install_compare_variant_world(
     monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_type=None, metadata={})),
+    )
+    monkeypatch.setattr(
+        conversations.ConversationService,
         "list_compare_variant_root_call_ids",
         AsyncMock(return_value=list(group)),
     )
@@ -168,6 +175,29 @@ def _install_compare_variant_world(
         "mark_parts_replaced_by_root_call_ids",
         runs.mark_parts_replaced_by_root_call_ids,
     )
+
+
+@pytest.mark.asyncio
+async def test_selection_stops_if_authorized_conversation_disappears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not select variants after the access check loses the conversation row."""
+    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    get_conversation = AsyncMock(return_value=None)
+    monkeypatch.setattr(conversations.ConversationService, "get_conversation", get_conversation)
+    list_variants = AsyncMock()
+    monkeypatch.setattr(conversations.ConversationService, "list_compare_variant_root_call_ids", list_variants)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await conversations.select_compare_variant(
+            payload=conversations.CompareVariantSelectRequest(root_call_id=BASE_ROOT_CALL_ID),
+            conversation_id=CONVERSATION_ID,
+            current_user=_user(),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == f"Conversation {CONVERSATION_ID} not found"
+    list_variants.assert_not_awaited()
 
 
 async def test_selecting_mid_stream_cancels_losers_before_replacing_their_parts(

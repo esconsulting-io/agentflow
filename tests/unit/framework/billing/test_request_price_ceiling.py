@@ -1,0 +1,181 @@
+"""Admission estimates price the request, not the model's unused capacity."""
+
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+
+from framework.billing.attempt_price_snapshot import AttemptPriceRate
+from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(
+    "query,documents,expected",
+    [
+        ("a" * 50, ["d" * 100] * 100, "0.002"),
+        ("a" * 50, ["d" * 100] * 101, "0.004"),
+        ("a" * 50, ["d" * 50000], "0.004"),
+        ("a" * 50, ["é" * 500] * 50, "0.004"),
+        ("a" * 500, ["d" * 8000], "0.16"),
+    ],
+)
+def test_rerank_admission_bounds_automatic_chunks_and_repeated_query(query, documents, expected):
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.billing.code_pricing import code_catalog_rate_card
+    from framework.billing.request_price_ceiling import price_request_reservation
+
+    model = "cohere/rerank-v4.0-fast"
+    snapshot = snapshot_provider_rate_card(
+        rate_card=code_catalog_rate_card(model=model, provider="cohere", operation="rerank"),
+        model_name=model,
+        operation="rerank",
+        request_dimensions={},
+        ceiling_usd=Decimal(0),
+        conservative=False,
+    )
+    estimate = price_request_reservation(
+        snapshot, context_window=None, request_params={"query": query, "documents": documents}
+    )
+    assert estimate.ceiling_usd == Decimal(expected)
+    assert estimate.conservative is True
+    assert estimate.rates == snapshot.rates
+
+
+@pytest.mark.parametrize("documents", [[], [""], [{"text": "unbounded format"}], ["d"] * 1001])
+def test_rerank_admission_rejects_unbounded_document_shapes(documents):
+    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    snapshot = replace(_price_snapshot(), provider="cohere", operation="rerank")
+    with pytest.raises(AuthorityUnavailable, match="Rerank admission"):
+        price_request_reservation(snapshot, context_window=None, request_params={"query": "q", "documents": documents})
+
+
+@pytest.mark.parametrize("input_tokens,expected", [(1000, "0.00225"), (200000, "0.052"), (200001, "0.602003")])
+def test_chat_estimate_uses_request_input_tier_and_explicit_wire_output_limit(input_tokens, expected):
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+
+    snapshot = _price_snapshot()
+    long_input = AttemptPriceRate(
+        meter="input_tokens",
+        unit="token",
+        unit_size=Decimal(1000000),
+        unit_price=Decimal(3),
+        rate_entry_id="long-input",
+        dimensions={"long_context_tier": "above_200000_tokens"},
+    )
+    snapshot = replace(snapshot, rates=(*snapshot.rates, long_input), conservative=False)
+    certified = estimate_chat_reservation(
+        snapshot, input_tokens=input_tokens, request_params={"max_completion_tokens": 1000}
+    )
+    assert certified.ceiling_usd == Decimal(expected)
+    assert certified.conservative is False
+    assert certified.rates == snapshot.rates
+    assert certified.model_name == snapshot.model_name
+    assert certified.digest != snapshot.digest
+
+
+@pytest.mark.parametrize("model,provider", [("gemini/gemini-3.5-flash", "google"), ("xai/grok-4", "xai")])
+def test_chat_estimate_covers_every_catalog_priced_provider(model, provider):
+    """An unestimated chat dispatches unbound and forces the funder authority into rebuild."""
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.billing.code_pricing import code_catalog_rate_card
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+
+    snapshot = snapshot_provider_rate_card(
+        rate_card=code_catalog_rate_card(model=model, provider=provider),
+        model_name=model,
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal(0),
+        conservative=False,
+    )
+    prices = {
+        rate.meter: rate.unit_price / rate.unit_size
+        for rate in snapshot.rates
+        if rate.dimensions.get("long_context_tier") == "standard"
+    }
+
+    estimate = estimate_chat_reservation(snapshot, input_tokens=1000, request_params={"max_tokens": 100})
+
+    assert estimate.ceiling_usd == 1000 * prices["input_tokens"] + 100 * prices["output_tokens"]
+    assert estimate.conservative is False
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"max_tokens": None},
+        {"max_tokens": True},
+        {"max_tokens": -1},
+        {"max_tokens": 100, "n": 2},
+        {"max_tokens": 100, "tools": [{"type": "web_search_preview"}]},
+    ],
+)
+def test_chat_ceiling_refuses_unbounded_or_separately_billed_requests(params):
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    with pytest.raises(AuthorityUnavailable):
+        estimate_chat_reservation(_price_snapshot(), input_tokens=1000, request_params=params)
+
+
+def test_chat_ceiling_rounds_up_not_down_and_refuses_unknown_meters():
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    snapshot = _price_snapshot()
+    snapshot = replace(
+        snapshot,
+        rates=tuple(
+            replace(rate, unit_price=Decimal("0.251")) if rate.meter == "input_tokens" else rate
+            for rate in snapshot.rates
+        ),
+    )
+    certified = estimate_chat_reservation(snapshot, input_tokens=1, request_params={"max_tokens": 1})
+    assert certified.ceiling_usd == Decimal("0.00000226")
+    extra = AttemptPriceRate(
+        meter="search_calls", unit="request", unit_size=Decimal(1), unit_price=Decimal("0.01"), rate_entry_id="search"
+    )
+    with pytest.raises(AuthorityUnavailable):
+        estimate_chat_reservation(
+            replace(snapshot, rates=(*snapshot.rates, extra)), input_tokens=1000, request_params={"max_tokens": 100}
+        )
+
+
+@pytest.mark.parametrize("input_tokens", [None, 0, -1, True, 1.5, "100"])
+def test_chat_estimate_rejects_missing_or_invalid_token_counts(input_tokens):
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    with pytest.raises(AuthorityUnavailable, match="positive input token estimate"):
+        estimate_chat_reservation(_price_snapshot(), input_tokens=input_tokens, request_params={"max_tokens": 100})
+
+
+def test_cache_write_prices_do_not_inflate_estimate_but_remain_captured_for_settlement():
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+
+    snapshot = _price_snapshot()
+    cache_rate = replace(snapshot.rates[0], meter="cache_write_input_tokens", unit_price=Decimal("100"))
+    snapshot = replace(snapshot, rates=(*snapshot.rates, cache_rate))
+    estimate = estimate_chat_reservation(snapshot, input_tokens=1000, request_params={"max_tokens": 100})
+    assert estimate.ceiling_usd == Decimal("0.00045")
+    assert estimate.rates == snapshot.rates
+
+
+@pytest.mark.parametrize("inputs,count", [("hello", 1), (["hello", "world"], 2), ([1, 2, 3], 1), ([[1, 2], [3]], 2)])
+def test_embedding_bound_covers_each_input_at_model_context_capacity(inputs, count):
+    from framework.billing.request_price_ceiling import price_request_reservation
+
+    snapshot = replace(
+        _price_snapshot(),
+        operation="embedding",
+        conservative=False,
+        rates=tuple(rate for rate in _price_snapshot().rates if rate.meter == "input_tokens"),
+    )
+    result = price_request_reservation(snapshot, context_window=8192, request_params={"input": inputs})
+    assert result.ceiling_usd == Decimal("0.002048") * count
+    assert result.conservative is True

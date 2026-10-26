@@ -33,7 +33,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.trace_phase_payloads import TracePhasePayloadWrite
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, as_utc_naive, utc_now_naive
 
 logger = get_logger()
 
@@ -650,6 +650,7 @@ class ExecutionService:
             updates,
             bump_conversation_activity=True,
             bump_replay_version=stream_state != "streaming",
+            bump_structural_version=False,
         )
 
     @staticmethod
@@ -926,9 +927,16 @@ class ExecutionService:
         root_call_id: str | None,
         content: str,
         seq: int,
+        started_at: datetime,
         user_turn_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
-        """Write the delegated query as a user part inside a sub-agent scope."""
+        """Write the delegated query as a user part inside a sub-agent scope.
+
+        ``started_at`` is supplied by the caller rather than read from the clock
+        here so the dispatching run can stamp its live message from the very
+        same instant this row records. Any divergence would make the live
+        delegated turn and its scoped rebuild render different bytes.
+        """
         part_id = f"dq_{uuid.uuid4().hex[:12]}"
         return await _create_conversation_part_with_seq_recovery(
             ConversationPartData(
@@ -940,7 +948,7 @@ class ExecutionService:
                 enrichment_data=user_turn_metadata,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                started_at=utc_now_naive(),
+                started_at=as_utc_naive(started_at),
             ),
             operation="record_delegated_query",
         )

@@ -28,4 +28,5 @@ def test_eval_fixture_operation_reminder_for_core() -> None:
     assert "update_record" in reminder
     assert "2026-07-15" in reminder
     assert "morning, afternoon" in reminder
+    assert "get_company_filings_sec" in reminder
     assert eval_fixture_operation_reminder("demo") is None

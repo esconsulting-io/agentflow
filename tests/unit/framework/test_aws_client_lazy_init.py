@@ -2,10 +2,67 @@ import asyncio
 import hashlib
 import threading
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "environment_name"),
+    [
+        ("openai", "OPENAI_API_KEY"),
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("google", "GEMINI_API_KEY"),
+        ("xai", "XAI_API_KEY"),
+        ("openrouter", "OPENROUTER_API_KEY"),
+    ],
+)
+async def test_platform_provider_key_resolution_prefers_secrets_manager(
+    monkeypatch,
+    provider,
+    environment_name,
+):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv(environment_name, "environment-key")
+    manager = AsyncMock()
+    manager.get_api_key.return_value = "secret-key"
+
+    resolved = await module.resolve_platform_provider_api_key(provider, secrets_manager=manager)
+
+    assert resolved == "secret-key"
+    manager.get_api_key.assert_awaited_once_with(provider)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "environment_name"),
+    [
+        ("openai", "OPENAI_API_KEY"),
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("google", "GEMINI_API_KEY"),
+        ("xai", "XAI_API_KEY"),
+        ("openrouter", "OPENROUTER_API_KEY"),
+    ],
+)
+async def test_platform_provider_key_resolution_falls_back_to_environment(
+    monkeypatch,
+    provider,
+    environment_name,
+):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv(environment_name, "environment-key")
+    manager = AsyncMock()
+    manager.get_api_key.return_value = None
+
+    resolved = await module.resolve_platform_provider_api_key(provider, secrets_manager=manager)
+
+    assert resolved == "environment-key"
+    manager.get_api_key.assert_awaited_once_with(provider)
 
 
 class _FakeSecretsClient:
@@ -502,3 +559,48 @@ def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
     assert service.endpoint_url == "http://localhost:4569"
     assert service._get_s3_client() is fake_client
     assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://localhost:4569"}]
+
+
+@pytest.mark.asyncio
+async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeypatch):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.delenv("BEDROCK_API_KEY_SECRET_ID", raising=False)
+    service = module.SecretsManagerService()
+    client = _FakeSecretsClient()
+    monkeypatch.setattr(service, "_get_client", lambda: client)
+
+    assert await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service) is None
+    assert client.secret_ids == []
+
+
+@pytest.mark.asyncio
+async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv("BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
+    service = module.SecretsManagerService()
+    client = _FakeSecretsClient()
+    monkeypatch.setattr(service, "_get_client", lambda: client)
+
+    assert await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service) == "sk-test"
+    assert client.secret_ids == ["installation/bedrock-api-key"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch, caplog):
+    from botocore.exceptions import ClientError
+
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv("BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
+    service = module.SecretsManagerService()
+
+    class DeniedClient:
+        def get_secret_value(self, *, SecretId):
+            raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetSecretValue")
+
+    monkeypatch.setattr(service, "_get_client", DeniedClient)
+
+    assert await module.resolve_platform_provider_api_key("bedrock", secrets_manager=service) is None
+    assert "Access denied to configured secret" in caplog.text

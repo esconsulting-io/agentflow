@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import get_args
+from unittest.mock import AsyncMock
+from uuid import UUID
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -19,7 +22,7 @@ from app.endpoints.mention_types import (
     _guard_editable_definition,
     _guard_unreferenced_definition,
     _guard_user_created_definition,
-    _list_agent_mention_types,
+    _select_agent_mention_types,
     _validate_definition_payload,
     get_agent_mention_manifest,
     get_mention_data_object_catalog,
@@ -30,7 +33,13 @@ from app.endpoints.mention_types import (
 from app.endpoints.shared import AgentConfigUpdate
 from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention_entities
 from framework.mentions import defaults as mention_defaults
-from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
+from framework.mentions.catalog import (
+    get_mention_type,
+    list_mention_types,
+    mention_type_to_dict,
+    mention_types_from_rows,
+    resolve_mention_type,
+)
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import (
     MENTION_TRIGGER_OPTIONS,
@@ -50,14 +59,15 @@ from framework.mentions.providers import (
     hydrate_mention_context,
     search_mentions,
 )
+from tests.utils.real_data_factory import RealTestDataFactory
 
 
 def _fake_get_database():
     class _Db:
-        async def list_db_mention_types(self):
+        async def list_db_mention_types(self, *, session=None):
             return []
 
-        async def list_db_mention_type_availability(self):
+        async def list_db_mention_type_availability(self, *, session=None):
             return {}
 
         async def get_db_mention_type_availability(self, _key):
@@ -154,10 +164,10 @@ class _ListMentionDb:
     def __init__(self, availability: dict[str, bool] | None = None):
         self.availability = availability or {}
 
-    async def list_db_mention_type_availability(self):
+    async def list_db_mention_type_availability(self, *, session=None):
         return self.availability
 
-    async def list_db_mention_types(self):
+    async def list_db_mention_types(self, *, session=None):
         return [
             {
                 "id": "9f07e681-ae50-4719-96bc-92ddc08723e8",
@@ -219,7 +229,7 @@ def test_mention_write_requests_reject_triggers_outside_editor_catalog(request_t
 @pytest.mark.asyncio
 async def test_custom_slash_mention_coexists_with_builtin_slash_mentions():
     class _SlashMentionDb(_ListMentionDb):
-        async def list_db_mention_types(self):
+        async def list_db_mention_types(self, *, session=None):
             rows = await super().list_db_mention_types()
             return [{**row, "trigger": "/"} for row in rows]
 
@@ -1280,24 +1290,22 @@ async def test_preview_data_object_mention_requires_tenant_admin(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_agent_mention_manifest_uses_configured_keys_in_order():
-    agent = SimpleNamespace(
-        config=SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
-    )
+    agent = SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
 
-    definitions = await _list_agent_mention_types(_ListMentionDb(), agent)
+    definitions = await _select_agent_mention_types(
+        await list_mention_types(_ListMentionDb()), agent.metadata["mention_type_keys"]
+    )
 
     assert [definition.key for definition in definitions] == ["knowledge_base", "support_ticket"]
 
 
 @pytest.mark.asyncio
 async def test_agent_mention_manifest_filters_tenant_disabled_system_and_custom_mentions():
-    agent = SimpleNamespace(
-        config=SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
-    )
+    agent = SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
 
-    definitions = await _list_agent_mention_types(
-        _ListMentionDb({"knowledge_base": False, "support_ticket": False}),
-        agent,
+    definitions = await _select_agent_mention_types(
+        await list_mention_types(_ListMentionDb({"knowledge_base": False, "support_ticket": False})),
+        agent.metadata["mention_type_keys"],
     )
 
     assert definitions == []
@@ -1312,17 +1320,25 @@ async def test_agent_mention_manifest_binds_request_context_before_availability_
     async def set_context(**kwargs):
         context_calls.append(kwargs)
 
-    async def return_object(*_args):
-        return object()
+    async def return_agent(*_args, **_kwargs):
+        return SimpleNamespace(is_active=True, metadata={"mention_type_keys": []})
 
-    async def list_agent_mention_types(*_args):
+    async def return_database():
+        return SimpleNamespace(
+            get_agent=return_agent, async_session_factory=lambda: nullcontext(SimpleNamespace(connection=AsyncMock()))
+        )
+
+    async def read_rows(*_args, **_kwargs):
+        return [], {}
+
+    async def filter_available(definitions):
         assert context_calls == [{"current_user": current_user, "credentials": credentials}]
-        return []
+        return definitions
 
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
-    monkeypatch.setattr("app.endpoints.mention_types.get_agent_by_id", return_object)
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", return_object)
-    monkeypatch.setattr("app.endpoints.mention_types._list_agent_mention_types", list_agent_mention_types)
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", return_database)
+    monkeypatch.setattr("app.endpoints.mention_types.read_mention_type_rows", read_rows)
+    monkeypatch.setattr("app.endpoints.mention_types.filter_available_mention_definitions", filter_available)
 
     response = await get_agent_mention_manifest("agent-1", current_user, credentials)
 
@@ -1534,6 +1550,51 @@ async def test_http_provider_hydrate_rejects_malformed_hydrate_url_template():
         await hydrate_mention_context(definition, ref_id="TICK-1")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{}, {"name": None}, {"name": "   "}])
+async def test_http_provider_hydrate_rejects_missing_or_blank_names(monkeypatch, payload):
+    from framework.mentions import http_provider
+
+    async def fake_assert_url_fetch_allowed(url: str) -> str:
+        return url
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return payload
+
+    class _Client:
+        def __init__(self, *args, **kwargs):  # noqa: ARG002
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def request(self, method, url, **kwargs):  # noqa: ARG002
+            return _Response()
+
+    monkeypatch.setattr(http_provider, "assert_url_fetch_allowed", fake_assert_url_fetch_allowed)
+    monkeypatch.setattr(http_provider.httpx, "AsyncClient", _Client)
+
+    definition = MentionDefinition(
+        id="9f07e681-ae50-4719-96bc-92ddc08723e8",
+        key="support_ticket",
+        label="Support ticket",
+        provider_key="http",
+        source_config={
+            "search_url_template": "https://tickets.example/search",
+            "hydrate_url_template": "https://tickets.example/{ref_id}",
+        },
+    )
+
+    with pytest.raises(MentionProviderError, match="name"):
+        await get_provider("http").hydrate(definition, ref_id="TICK-1")
+
+
 def test_builtin_mention_display_and_drawer_configs_are_structured():
     for definition in get_builtin_mention_definitions():
         assert definition.display_config["badge_style"]
@@ -1685,8 +1746,19 @@ def test_strict_mention_discovery_rejects_unregistered_required_provider(monkeyp
 
 @pytest.mark.asyncio
 async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(monkeypatch):
-    """Badge resolution is identity-only and never echoes an id back as a name."""
+    """Badge resolution retains request IDs and never echoes an id back as a name."""
     from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    requested_id = RealTestDataFactory.create_unique_id("knowledge-base")
+    provider_id = RealTestDataFactory.create_unique_id("provider-knowledge-base")
+    missing_id = RealTestDataFactory.create_unique_id("deleted-knowledge-base")
+    empty_name_id = RealTestDataFactory.create_unique_id("nameless-knowledge-base")
+    whitespace_name_id = RealTestDataFactory.create_unique_id("whitespace-knowledge-base")
+    unavailable_diagnostics = []
+
+    def capture_unavailable_diagnostic(message, *_args, event=None, data=None, **_kwargs):
+        if event == "mention.resolve.unavailable":
+            unavailable_diagnostics.append((message, event, data))
 
     class _Provider(MentionSearchProvider):
         key = "knowledge_base"
@@ -1695,20 +1767,31 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
 
         async def hydrate(self, definition, *, ref_id, ref=None):
             _ = (definition, ref)
-            if ref_id == "kb-live":
-                return MentionHydrationResult(id=ref_id, name="Renamed Playbook")
+            if ref_id == requested_id:
+                return MentionHydrationResult(id=provider_id, name="Renamed Playbook")
+            if ref_id == empty_name_id:
+                return MentionHydrationResult(id=ref_id, name="")
+            if ref_id == whitespace_name_id:
+                return MentionHydrationResult(id=ref_id, name="   ")
             return None
 
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr(
+        mention_types_endpoint.logger,
+        "info",
+        capture_unavailable_diagnostic,
+    )
 
     response = await resolve_mentions(
         MentionResolveRequest(
             refs=[
-                MentionResolveRef(type="knowledge_base", id="kb-live"),
-                MentionResolveRef(type="knowledge_base", id="kb-deleted"),
-                MentionResolveRef(type="knowledge_base", id="kb-live"),
+                MentionResolveRef(type="system:knowledge_base", id=requested_id),
+                MentionResolveRef(type="system:knowledge_base", id=missing_id),
+                MentionResolveRef(type="system:knowledge_base", id=empty_name_id),
+                MentionResolveRef(type="system:knowledge_base", id=whitespace_name_id),
+                MentionResolveRef(type="system:knowledge_base", id=requested_id),
             ]
         ),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
@@ -1716,9 +1799,36 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
     )
 
     # Duplicate refs collapse to one lookup.
-    assert [(r.id, r.status, r.name) for r in response.results] == [
-        ("kb-live", "resolved", "Renamed Playbook"),
-        ("kb-deleted", "unavailable", None),
+    assert [(r.type, r.id, r.status, r.name) for r in response.results] == [
+        ("system:knowledge_base", requested_id, "resolved", "Renamed Playbook"),
+        ("system:knowledge_base", missing_id, "unavailable", None),
+        ("system:knowledge_base", empty_name_id, "unavailable", None),
+        ("system:knowledge_base", whitespace_name_id, "unavailable", None),
+    ]
+    assert unavailable_diagnostics == [
+        (
+            "Mention resolve returned unavailable",
+            "mention.resolve.unavailable",
+            {"type": "system:knowledge_base", "id": missing_id, "reason": "provider returned no identity"},
+        ),
+        (
+            "Mention resolve returned unavailable",
+            "mention.resolve.unavailable",
+            {
+                "type": "system:knowledge_base",
+                "id": empty_name_id,
+                "reason": "provider returned no display name",
+            },
+        ),
+        (
+            "Mention resolve returned unavailable",
+            "mention.resolve.unavailable",
+            {
+                "type": "system:knowledge_base",
+                "id": whitespace_name_id,
+                "reason": "provider returned no display name",
+            },
+        ),
     ]
 
 
@@ -1726,6 +1836,9 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
 async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydrate(monkeypatch):
     """A provider without hydration must not fail the whole batch or invent a name."""
     from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    requested_id = RealTestDataFactory.create_unique_id("knowledge-base")
+    diagnostics = []
 
     class _NoHydrate(MentionSearchProvider):
         key = "knowledge_base"
@@ -1735,15 +1848,31 @@ async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydra
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _NoHydrate())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr(
+        mention_types_endpoint.logger,
+        "warning",
+        lambda message, *, event=None, data=None: diagnostics.append((message, event, data)),
+    )
 
     response = await resolve_mentions(
-        MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-1")]),
+        MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id=requested_id)]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
     )
 
     assert response.results[0].status == "unavailable"
     assert response.results[0].name is None
+    assert diagnostics == [
+        (
+            "Mention resolve failed",
+            "mention.resolve.failed",
+            {
+                "type": "knowledge_base",
+                "id": requested_id,
+                "error": "_NoHydrate does not implement mention hydration",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -1839,11 +1968,11 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
             self.custom_list_calls = 0
             self.availability_list_calls = 0
 
-        async def list_db_mention_types(self):
+        async def list_db_mention_types(self, *, session=None):
             self.custom_list_calls += 1
             return []
 
-        async def list_db_mention_type_availability(self):
+        async def list_db_mention_type_availability(self, *, session=None):
             self.availability_list_calls += 1
             return {}
 
@@ -1949,6 +2078,46 @@ async def test_file_mention_stays_unresolved_when_the_caller_cannot_see_it(monke
 
 
 @pytest.mark.asyncio
+async def test_file_mention_search_uses_database_scoped_visibility_before_limiting(monkeypatch):
+    """Search must page over visible rows, rather than fetch and re-authorize a larger set."""
+    from framework.mentions.core_providers import FileMentionProvider
+
+    definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
+    current_user = SimpleNamespace(user_id="u1", tenant_name="t1")
+    observed: dict[str, object] = {}
+
+    async def _search(**kwargs):
+        observed.update(kwargs)
+        return [
+            {"file_id": "file-1", "original_name": "Visible.pdf", "file_type": ".pdf"},
+            {"file_id": "file-2", "original_name": "Also visible.pdf", "file_type": ".pdf"},
+        ]
+
+    async def _unexpected_authorization(*_args, **_kwargs):
+        raise AssertionError("search results must already be visibility-filtered")
+
+    monkeypatch.setattr("framework.mentions.core_providers.search_attachment_files", _search)
+    monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: False)
+    monkeypatch.setattr("framework.mentions.core_providers.require_conversation_access", _unexpected_authorization)
+
+    options = await FileMentionProvider().search(
+        definition,
+        query="visible",
+        limit=2,
+        context=SimpleNamespace(current_user=current_user, agent_id="agent-1"),
+    )
+
+    assert [option.id for option in options] == ["file-1", "file-2"]
+    assert observed == {
+        "query": "visible",
+        "agent_id": "agent-1",
+        "limit": 2,
+        "viewer_user_id": "u1",
+        "tenant": "t1",
+    }
+
+
+@pytest.mark.asyncio
 async def test_every_builtin_mention_type_can_hydrate():
     """A type whose provider cannot hydrate renders every one of its badges unavailable."""
     from framework.mentions.defaults import get_builtin_mention_definitions
@@ -2022,3 +2191,90 @@ async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
     )
 
     assert response.fields == []
+
+
+class _MentionLookupDb:
+    """Single-row lookups as the database serves them to ``get_mention_type``."""
+
+    def __init__(self, rows: list[dict[str, object]]):
+        self.rows = rows
+
+    async def get_db_mention_type(self, *, id=None, key=None):
+        row_id = str(UUID(id)) if id is not None else None  # the uuid column normalises its input
+        return next((row for row in self.rows if row["id"] == row_id or row["key"] == key), None)
+
+    async def get_db_mention_type_availability(self, _key):
+        return None
+
+
+def _custom_mention_row(*, id: str, key: str, label: str) -> dict[str, object]:
+    return {
+        "id": id,
+        "key": key,
+        "label": label,
+        "description": "",
+        "trigger": "@",
+        "icon": "task",
+        "icon_color": "gray",
+        "provider_key": "static",
+        "source_config": {},
+        "display_config": {},
+        "drawer_config": {},
+        "hover_config": {},
+        "enrichment_config": {},
+        "created_by_user_id": "auth0|user",
+        "created_at": None,
+        "updated_at": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_in_memory_mention_resolution_keeps_the_single_row_lookup_precedence(monkeypatch):
+    """Agent mention search resolves like ``get_mention_type``, whatever the list order."""
+    builtin = get_builtin_mention_definitions()[0]
+    row_id = "abcd1234-abcd-1234-abcd-1234abcd1234"
+    rows = [
+        # A tenant row that shares a system key and sorts before the system definition.
+        _custom_mention_row(id="9f07e681-ae50-4719-96bc-92ddc08723e8", key=builtin.key, label="\x01 first")
+        | {"trigger": builtin.trigger},
+        _custom_mention_row(id=row_id, key="type_a", label="zzz last"),
+        # A tenant row whose key spells another row's id and sorts before it.
+        _custom_mention_row(id="5c1d2f0e-0000-4000-8000-000000000001", key=row_id.replace("-", ""), label="aaa"),
+    ]
+    definitions = mention_types_from_rows(rows, {})
+    assert [item.is_system for item in definitions if item.key == builtin.key] == [False, True]
+    db = _MentionLookupDb(rows)
+
+    for lookup in (builtin.key, builtin.id, row_id, row_id.upper(), row_id.replace("-", ""), "type_a", "missing"):
+        expected = await get_mention_type(db, lookup)
+        assert resolve_mention_type(rows, {}, lookup) == expected, lookup
+    assert resolve_mention_type(rows, {}, builtin.key).is_system is True
+    assert resolve_mention_type(rows, {}, row_id.replace("-", "")).key == "type_a"
+
+    searched: list[object] = []
+
+    async def read_rows(_db, _agent_id):
+        return SimpleNamespace(metadata={"mention_type_keys": [builtin.key]}), rows, {}
+
+    async def available(items):
+        return items
+
+    async def search(definition, **_kwargs):
+        searched.append(definition)
+        return []
+
+    async def no_context(**_kwargs):
+        return None
+
+    async def database():
+        return object()
+
+    monkeypatch.setattr(mention_types_endpoint, "get_database", database)
+    monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", no_context)
+    monkeypatch.setattr(mention_types_endpoint, "_read_agent_mention_rows", read_rows)
+    monkeypatch.setattr(mention_types_endpoint, "filter_available_mention_definitions", available)
+    monkeypatch.setattr(mention_types_endpoint, "search_mentions", search)
+    await mention_types_endpoint.search_agent_mention_type_options(
+        id="agent-db-id", id_or_key=builtin.key, q="", limit=10, current_user=None, credentials=None
+    )
+    assert [item.id for item in searched] == [builtin.id]

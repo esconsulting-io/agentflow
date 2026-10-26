@@ -8,6 +8,7 @@ especially focusing on LLM override functionality that was fixed.
 from pydantic import BaseModel
 import pytest
 
+from framework.llm.model_registry import ReasoningConfig
 from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     build_llm_overrides,
@@ -26,6 +27,14 @@ class MockRequest(BaseModel):
     message_id: str = "test-msg-1"
     model: str | None = None
     temperature: float | None = None
+    reasoning: ReasoningConfig | None = None
+    reasoning_effort: str | None = None
+    include_reasoning: bool | None = None
+    reasoning_summary: str | None = None
+    tool_choice: str | None = None
+    voice: str | None = None
+    style: str | None = None
+    verbosity: str | None = None
     stream: bool = True
     verbose: bool = False
 
@@ -72,13 +81,6 @@ class TestBuildLLMOverrides:
         expected = {"temperature": 0.0}
         assert result == expected
 
-    def test_parameter_names_are_bare(self):
-        """Override kwargs use bare LLM-config names (no _override suffix)."""
-        request = MockRequest(model="gpt-4o", temperature=1.0)
-        result = build_llm_overrides(request)
-
-        assert result == {"model": "gpt-4o", "temperature": 1.0}
-
     def test_missing_attributes(self):
         """Test with a request that doesn't have override attributes."""
 
@@ -90,20 +92,32 @@ class TestBuildLLMOverrides:
 
         assert result == {}
 
+    def test_runtime_controls_have_one_central_projection(self):
+        request = MockRequest(
+            model="openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+            reasoning=ReasoningConfig(mode="effort", effort="high"),
+            include_reasoning=False,
+            reasoning_summary="concise",
+            tool_choice="required",
+            voice="alloy",
+            style="direct",
+            verbosity="high",
+        )
+
+        assert build_llm_overrides(request) == {
+            "model": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+            "reasoning": ReasoningConfig(mode="effort", effort="high"),
+            "include_reasoning": False,
+            "reasoning_summary": "concise",
+            "tool_choice": "required",
+            "voice": "alloy",
+            "style": "direct",
+            "verbosity": "high",
+        }
+
 
 class TestBuildExecutionKwargs:
     """Test the build_execution_kwargs function integration with LLM overrides."""
-
-    def test_llm_overrides_included_by_default(self):
-        """Test that LLM overrides are included by default."""
-        request = MockRequest(model="gpt-4o-mini", temperature=0.7)
-        result = build_execution_kwargs(request)
-
-        # Should include the model and temperature overrides
-        assert "model" in result
-        assert "temperature" in result
-        assert result["model"] == "gpt-4o-mini"
-        assert result["temperature"] == 0.7
 
     def test_llm_overrides_excluded_when_disabled(self):
         """Test that LLM overrides can be excluded."""

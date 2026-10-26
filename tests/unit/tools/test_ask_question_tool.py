@@ -56,15 +56,6 @@ def _result_payload(events) -> dict:
     )
 
 
-async def test_ask_question_description_matches_interactive_and_headless_result_variants():
-    description = ask_question_module.ask_question.get().description
-
-    assert "{request_id, answers, responder, status, timed_out, skipped, terminal_outcome}" in description
-    assert "status answered, timeout, or skipped" in description
-    assert "{request_id, questions, status, timed_out, message}" in description
-    assert "status needs_user_response" in description
-
-
 async def _run_ask_question(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -131,7 +122,7 @@ async def test_ask_question_answered_status_carries_answers(monkeypatch: pytest.
 
 
 async def test_ask_question_timeout_is_not_answered(monkeypatch: pytest.MonkeyPatch):
-    """Prod: 300s waits complete as timeout — must not look like answered."""
+    """Explicitly configured timeouts must not look like answered questions."""
     events = await _run_ask_question(
         monkeypatch,
         response=QuestionResponse(

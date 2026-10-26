@@ -1,11 +1,117 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_company_context_cache_key_separates_sibling_runtime_policy_snapshots():
+    from framework.prompts.block_registry import prompt_block_registry
+    from prompts.dynamic.company_context import PROMPT as company_context_prompt  # noqa: F401
+
+    registration = prompt_block_registry.get_block("company_context")
+    assert registration is not None
+    assert registration.scope_key is not None
+
+    athens = SimpleNamespace(token_claims={"policy_snapshot_digest": "athens-policy"})
+    tokyo = SimpleNamespace(token_claims={"policy_snapshot_digest": "tokyo-policy"})
+    with patch("framework.prompts.catalog_block.get_auth_principal", return_value=athens):
+        athens_key = registration.scope_key()
+    with patch("framework.prompts.catalog_block.get_auth_principal", return_value=tokyo):
+        tokyo_key = registration.scope_key()
+
+    assert athens_key != tokyo_key
+
+
+def test_runtime_brand_profile_overlays_known_fields_without_exposing_unknown_values():
+    from framework.services.brand_profile_service import apply_runtime_brand_profile
+
+    principal = SimpleNamespace(
+        runtime_provider="external",
+        runtime_scope_path=({"scopeType": "account", "scopeId": "athens"},),
+        runtime_effective_config={
+            "branding": {
+                "company_name": "Athens Cycle",
+                "colors": [{"role": "key", "hex": "#123456"}],
+                "asset_storage_secret": "must-not-escape",
+            }
+        },
+    )
+
+    result = apply_runtime_brand_profile(
+        {"company_name": "Tenant", "overview": "Tenant overview", "colors": []},
+        principal,
+    )
+
+    assert result == {
+        "company_name": "Athens Cycle",
+        "overview": "Tenant overview",
+        "colors": [{"role": "key", "hex": "#123456"}],
+    }
+
+
+def test_runtime_brand_profile_is_noop_without_authenticated_scope_path():
+    from framework.services.brand_profile_service import apply_runtime_brand_profile
+
+    profile = {"company_name": "Tenant"}
+    principal = SimpleNamespace(
+        runtime_provider="external",
+        runtime_scope_path=(),
+        runtime_effective_config={"branding": {"company_name": "Scoped"}},
+    )
+
+    assert apply_runtime_brand_profile(profile, principal) is profile
+
+
+def test_runtime_brand_assets_overlay_only_public_asset_urls():
+    from framework.services.tenant_config_service import apply_runtime_brand_assets
+
+    principal = SimpleNamespace(
+        runtime_provider="external",
+        runtime_scope_path=({"scopeType": "account", "scopeId": "athens"},),
+        runtime_effective_config={
+            "branding": {
+                "assets": {
+                    "website_url": "https://athens.example.com",
+                    "logo_url": "https://cdn.example.com/athens-logo.svg",
+                    "storage_secret": "must-not-escape",
+                }
+            }
+        },
+    )
+
+    result = apply_runtime_brand_assets(
+        {
+            "website_url": "https://tenant.example.com",
+            "favicon_url": "https://tenant.example.com/favicon.ico",
+            "logo_url": None,
+            "icon_url": None,
+        },
+        principal,
+    )
+
+    assert result == {
+        "website_url": "https://athens.example.com",
+        "favicon_url": "https://tenant.example.com/favicon.ico",
+        "logo_url": "https://cdn.example.com/athens-logo.svg",
+        "icon_url": None,
+    }
+
+
+def test_runtime_brand_assets_are_noop_without_authenticated_scope_path():
+    from framework.services.tenant_config_service import apply_runtime_brand_assets
+
+    assets = {"logo_url": "https://tenant.example.com/logo.svg"}
+    principal = SimpleNamespace(
+        runtime_provider="external",
+        runtime_scope_path=(),
+        runtime_effective_config={"branding": {"assets": {"logo_url": "https://account.example.com/logo.svg"}}},
+    )
+
+    assert apply_runtime_brand_assets(assets, principal) is assets
 
 
 @pytest.mark.asyncio
@@ -54,6 +160,8 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
         name="brand",
         description="Brand skill",
         tags=["brand"],
+        required_tools=["load_skill"],
+        frontmatter={"license": "MIT", "metadata": {"author": "example"}},
         is_templated=True,
     )
     invalidate_cache = Mock()
@@ -61,7 +169,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
     monkeypatch.setattr(brand_profile_service, "load_skill_defaults", lambda: [brand_default])
     monkeypatch.setattr(brand_profile_service, "get_brand_profile", AsyncMock(return_value={"company_name": "Acme"}))
     monkeypatch.setattr(
-        "framework.services.tenant_config_service.get_brand_assets",
+        "framework.services.tenant_config_service.get_persisted_brand_assets",
         AsyncMock(return_value={"logo_url": "https://example.com/logo.png"}),
     )
     monkeypatch.setattr(
@@ -82,6 +190,8 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
             "description": "Brand skill",
             "body": "Rendered brand",
             "tags": ["brand"],
+            "required_tools": ["load_skill"],
+            "frontmatter": {"license": "MIT", "metadata": {"author": "example"}},
             "files": {"SKILL.md": "Rendered brand"},
             "is_system_skill": True,
         }

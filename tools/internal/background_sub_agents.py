@@ -41,6 +41,7 @@ from framework.cancellation import cancel_call
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
@@ -418,6 +419,7 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
 @tool(
     name="get_sub_agent_progress",
     label="Get Sub-agent Progress",
+    requires_sub_agents=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="progress-circle-3-of-4",
@@ -543,6 +545,10 @@ async def get_sub_agent_progress(
             model=_PROGRESS_MODEL,
             temperature=_PROGRESS_TEMPERATURE,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(_PROGRESS_MODEL),
             tenant_id=get_tenant_id(),
         )
         summary = ""
@@ -567,6 +573,7 @@ async def get_sub_agent_progress(
 
 @tool(
     label="Message Sub-agent",
+    requires_sub_agents=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="chat_bubble_left_right",
@@ -1019,6 +1026,7 @@ async def message_parent(
 
 @tool(
     label="Stop Sub-agent",
+    requires_sub_agents=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="x_circle",

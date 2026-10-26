@@ -10,12 +10,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Annotated, Any, Literal, TypeVar, cast
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Security
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
@@ -24,6 +24,8 @@ from app.endpoints.conversation_title_generation import (
     log_title_generation_error as _log_title_generation_error,
     title_service,
 )
+from app.endpoints.decimal_response import canonical_decimal
+from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -66,6 +68,7 @@ from app.schemas.goals import (
     goal_overview_response,
 )
 from framework.agents.agent import Agent
+from framework.budget.context import budget_context_scope
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
@@ -79,6 +82,7 @@ from framework.database.base import (
     CONVERSATION_RUN_OPEN_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+    ConversationData,
     ConversationGrantData,
     ConversationMarkerData,
     ConversationMarkerKind,
@@ -93,6 +97,8 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import fixture_scope
+from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.metadata import (
@@ -107,9 +113,11 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
+from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
@@ -233,6 +241,17 @@ def _validate_context_ref_filter_value(
     if len(value) > max_chars:
         raise HTTPException(status_code=400, detail=f"{query_param_name} is too long.")
     return value
+
+
+async def _reject_unknown_agent_filter_first(agent_id: str | None) -> None:
+    """Keep the agent filter's error ahead of a later filter-validation error.
+
+    The agent filter is validated on the read lease, after the lease-free checks. A request
+    that also fails one of those checks still reports its unknown agent first, as it did when
+    the agent was validated up front; only that already-failing request pays this lookup.
+    """
+    if agent_id is not None:
+        await get_active_agent_catalog_entry(agent_id)
 
 
 def _conversation_context_ref_filter(
@@ -817,6 +836,7 @@ class ConversationSummary(BaseModel):
     id: str
     title: str | None
     agent_id: str | None
+    owner_user_id: str | None = None
     created_at: str
     updated_at: str
     is_active: bool
@@ -827,6 +847,7 @@ class ConversationSummary(BaseModel):
     last_message_at: str | None = Field(default=None, description=_LAST_MESSAGE_AT_DESCRIPTION)
     has_active_generation: bool = False
     message_count: int | None = None
+    feedback_summary: dict[str, bool] = Field(default_factory=lambda: {"positive": False, "negative": False})
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
     has_active_goal: bool = False
     active_goal_id: str | None = None
@@ -966,13 +987,12 @@ def _build_timeline_from_parts(
 
     Delegates to TimelineBuilder (see framework/services/timeline_service.py).
     """
-    runs_by_message_id = index_runs_by_message_id(runs) if runs else None
     return TimelineBuilder(
         parts,
         metrics,
         attachments,
         conversation_metadata,
-        runs_by_message_id,
+        runs,
         memory_recall_viewer_user_id=memory_recall_viewer_user_id,
     ).build()
 
@@ -1027,7 +1047,59 @@ def _conversation_summary_payload(conversation: Any) -> dict[str, Any]:
     """Return the list-summary variant of the shared conversation metadata shape."""
     payload = _conversation_metadata_payload(conversation)
     payload["title"] = payload["title"] or "New Conversation"
+    payload["feedback_summary"] = {
+        "positive": bool(getattr(conversation, "has_positive_feedback", False)),
+        "negative": bool(getattr(conversation, "has_negative_feedback", False)),
+    }
     return payload
+
+
+async def _require_conversation_mutation_access(
+    conversation_id: str,
+    user_id: str,
+    *,
+    required_access_level: Literal["editor", "owner"],
+) -> ConversationData | None:
+    await require_conversation_access(
+        conversation_id,
+        user_id,
+        required_access_level=required_access_level,
+    )
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is None:
+        return None
+    # Keep the Agent Lab policy owned by its endpoint/service boundary while
+    # applying it to generic conversation mutation routes too.
+    from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+    await _require_writable_agent_lab_conversation(conversation)
+    return conversation
+
+
+def _validate_owner_user_id_filter(owner_user_id: str | None) -> str | None:
+    if owner_user_id is None:
+        return None
+    try:
+        return parse_canonical_principal_id(owner_user_id).user_id
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="owner_user_id must be a canonical principal ID") from exc
+
+
+def _validate_owner_user_ids_filter(owner_user_ids: str | None) -> list[str] | None:
+    if owner_user_ids is None:
+        return None
+    values = [value.strip() for value in owner_user_ids.split(",")]
+    if not values or any(not value for value in values):
+        raise HTTPException(status_code=400, detail="owner_user_ids must contain canonical principal IDs")
+    try:
+        for value in values:
+            parse_canonical_principal_id(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="owner_user_ids must contain canonical principal IDs",
+        ) from exc
+    return values
 
 
 def _conversation_grant_response(grant: ConversationGrantData) -> ConversationGrantResponse:
@@ -1452,12 +1524,14 @@ async def _build_conversation_stream_snapshot(
         parts_result,
         run_result_value,
         markers_result,
+        timeline_runs_result,
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
         run_result_source,
         marker_source,
+        ConversationService.list_runs(conversation_id, limit=None),
         return_exceptions=True,
     )
     metrics = _unwrap_gathered_result(metrics_result)
@@ -1473,7 +1547,7 @@ async def _build_conversation_stream_snapshot(
         metrics=metrics,
         attachments=attachments,
         conversation_metadata=conversation.metadata,
-        runs=runs,
+        runs=_unwrap_gathered_result(timeline_runs_result),
         memory_recall_viewer_user_id=user_id,
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
@@ -1894,6 +1968,7 @@ def _conversation_stream_has_open_goal(snapshot: dict[str, Any]) -> bool:
 router = APIRouter(
     prefix="/conversations",
     tags=["conversations"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -2056,7 +2131,21 @@ async def list_all_conversations(
     ),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
+    owner_user_id: str | None = None,
+    owner_user_ids: Annotated[
+        str | None,
+        Query(description="Comma-separated canonical principal IDs to filter by conversation owner"),
+    ] = None,
     agent_id: str | None = Query(None, description="Filter by agent ID"),
+    created_from: Annotated[date | None, Query(description="Inclusive UTC creation date")] = None,
+    created_before: Annotated[date | None, Query(description="Exclusive UTC creation date")] = None,
+    topic_id: Annotated[
+        str | None, Query(min_length=1, max_length=100, description="Filter by topic (tenant scope only)")
+    ] = None,
+    feedback: Literal["positive", "negative", "none"] | None = Query(
+        None,
+        description="Filter conversations by positive, negative, or absent feedback.",
+    ),
     scope: Literal["visible", "tenant"] = Query(
         "visible",
         description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
@@ -2111,48 +2200,67 @@ async def list_all_conversations(
         await _require_tenant_scope_conversation_access(current_user)
     else:
         _require_conversation_api_access(current_user)
+    if topic_id is not None and scope != "tenant":
+        raise HTTPException(status_code=400, detail="Topic filters require tenant scope")
     try:
+        owner_user_id = _validate_owner_user_id_filter(owner_user_id)
+        validated_owner_user_ids = _validate_owner_user_ids_filter(owner_user_ids)
+        if owner_user_id is not None and validated_owner_user_ids is not None:
+            raise HTTPException(status_code=400, detail="Use either owner_user_id or owner_user_ids, not both")
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if agent_id is not None:
-        await get_agent_by_id(agent_id)
-    context_ref_filter = _conversation_context_ref_filter(
-        ref_system=context_ref_system,
-        ref_type=context_ref_type,
-        ref_id=context_ref_id,
-        relationship=context_ref_relationship,
-    )
+    try:
+        context_ref_filter = _conversation_context_ref_filter(
+            ref_system=context_ref_system,
+            ref_type=context_ref_type,
+            ref_id=context_ref_id,
+            relationship=context_ref_relationship,
+        )
+        if created_from is not None and created_before is not None and created_from >= created_before:
+            raise HTTPException(422, detail="created_before must be after created_from")
+    except HTTPException:
+        await _reject_unknown_agent_filter_first(agent_id)
+        raise
     user_filter = None if scope == "tenant" else current_user.user_id
-    conversations, total = await asyncio.gather(
-        ConversationService.list_conversations(
-            user_id=user_filter,
-            limit=limit,
-            offset=offset,
-            agent_id=agent_id,
-            origin_type=origin_type,
-            context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
-            attention_status=attention_status,
-            attention_user_id=current_user.user_id,
-            access_level=access_level,
-            unread=unread,
-            viewer_user_id=current_user.user_id,
-        ),
-        ConversationService.count_conversations(
-            user_id=user_filter,
-            agent_id=agent_id,
-            origin_type=origin_type,
-            context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
-            attention_status=attention_status,
-            attention_user_id=current_user.user_id,
-            access_level=access_level,
-            unread=unread,
-            viewer_user_id=current_user.user_id,
-        ),
+    list_kwargs: dict[str, Any] = {
+        "user_id": user_filter,
+        "owner_user_id": owner_user_id,
+        "limit": limit,
+        "offset": offset,
+        "agent_id": agent_id,
+        "feedback": feedback,
+        "origin_type": origin_type,
+        "context_ref_filter": context_ref_filter,
+        "exclude_origin_type": exclude_origin_type,
+        "attention_status": attention_status,
+        "attention_user_id": current_user.user_id,
+        "access_level": access_level,
+        "unread": unread,
+        "viewer_user_id": current_user.user_id,
+    }
+    if created_from is not None:
+        list_kwargs["created_from"] = created_from
+    if created_before is not None:
+        list_kwargs["created_before"] = created_before
+    if topic_id is not None:
+        list_kwargs["topic_id"] = topic_id
+    count_kwargs: dict[str, Any] = {key: value for key, value in list_kwargs.items() if key not in {"limit", "offset"}}
+    if validated_owner_user_ids is not None:
+        list_kwargs["owner_user_ids"] = validated_owner_user_ids
+        count_kwargs["owner_user_ids"] = validated_owner_user_ids
+    db = await get_database()
+    read_session = (
+        agent_metadata_read_session(db, agent_id=agent_id) if agent_id is not None else db.async_session_factory()
     )
+    async with read_session as session:
+        if agent_id is not None:
+            await get_active_agent_catalog_entry(agent_id, session=session)
+        else:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        conversations = await ConversationService.list_conversations(**list_kwargs, session=session)
+        total = await ConversationService.count_conversations(**count_kwargs, session=session)
 
     return ConversationListResponse(
         conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
@@ -2218,26 +2326,36 @@ async def count_conversation_inbox(
     try:
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
-        if agent_id is not None:
-            await get_agent_by_id(agent_id)
-        context_ref_filter = _conversation_context_ref_filter(
-            ref_system=context_ref_system,
-            ref_type=context_ref_type,
-            ref_id=context_ref_id,
-            relationship=context_ref_relationship,
-        )
+        try:
+            context_ref_filter = _conversation_context_ref_filter(
+                ref_system=context_ref_system,
+                ref_type=context_ref_type,
+                ref_id=context_ref_id,
+                relationship=context_ref_relationship,
+            )
+        except HTTPException:
+            await _reject_unknown_agent_filter_first(agent_id)
+            raise
         user_filter = None if scope == "tenant" else current_user.user_id
-        counts = await ConversationService.count_conversation_inbox(
-            user_id=user_filter,
-            agent_id=agent_id,
-            origin_type=origin_type,
-            context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
-            attention_user_id=current_user.user_id,
-            access_level=access_level,
-            unread=unread,
-            viewer_user_id=current_user.user_id,
+        db = await get_database()
+        read_session = (
+            agent_metadata_read_session(db, agent_id=agent_id) if agent_id is not None else db.async_session_factory()
         )
+        async with read_session as session:
+            if agent_id is not None:
+                await get_active_agent_catalog_entry(agent_id, session=session)
+            counts = await ConversationService.count_conversation_inbox(
+                user_id=user_filter,
+                agent_id=agent_id,
+                origin_type=origin_type,
+                context_ref_filter=context_ref_filter,
+                exclude_origin_type=exclude_origin_type,
+                attention_user_id=current_user.user_id,
+                access_level=access_level,
+                unread=unread,
+                viewer_user_id=current_user.user_id,
+                session=session,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2277,20 +2395,27 @@ async def search_conversations(
 async def get_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    scope: Literal["visible", "tenant"] = Query(
+        "visible",
+        description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
+    ),
 ):
     """Get conversation metadata only (no messages or timeline).
 
     Cheap lookup for polling whether a conversation has been updated. For the
     full message history use ``/timeline``.
     """
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
+    else:
+        await require_conversation_access(
+            conversation_id,
+            current_user.user_id,
+        )
 
     conversation = await ConversationService.get_conversation(
         conversation_id,
-        user_id=current_user.user_id,
+        user_id=None if scope == "tenant" else current_user.user_id,
     )
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
@@ -2307,20 +2432,22 @@ async def get_conversation(
 async def get_conversation_info_view(
     conversation_id: Annotated[str, Path(description="The conversation ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
+    scope: Literal["visible", "tenant"] = Query("visible"),
 ) -> ConversationInfoResponse:
     """Return compact admin-only conversation diagnostics."""
     await require_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required for conversation info.",
     )
-    await require_conversation_access(conversation_id, current_user.user_id)
+    if scope == "visible":
+        await require_conversation_access(conversation_id, current_user.user_id)
     info = await get_conversation_info(conversation_id)
     if info is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return ConversationInfoResponse(
         conversation_id=info.conversation_id,
         owner_user_id=info.owner_user_id,
-        total_cost_usd=f"{info.total_cost_usd:.8f}",
+        total_cost_usd=canonical_decimal(info.total_cost_usd),
         message_count=info.message_count,
         tool_call_count=info.tool_call_count,
         artifact_count=info.artifact_count,
@@ -2336,13 +2463,12 @@ async def _run_conversation_goal_action(
     action: Callable[..., Awaitable[GoalSnapshot]],
 ) -> GoalOverviewResponse:
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
 
-    conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
@@ -2454,11 +2580,13 @@ async def select_compare_variant(
     that reappear on reload.
     """
     # Selecting discards the sibling variants, so this is a write.
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     sibling_root_call_ids = await ConversationService.list_compare_variant_root_call_ids(
         conversation_id=conversation_id,
@@ -2522,13 +2650,12 @@ async def start_conversation_goal(
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
 
-    conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
     if not conversation.agent_id:
@@ -2541,10 +2668,14 @@ async def start_conversation_goal(
         )
 
     try:
+        budget_context = current_user.runtime_budget_context
+        if budget_context is None:
+            raise HTTPException(status_code=503, detail="Goal budget context is unavailable.")
         snapshot = await GoalService.create_goal(
             payload.to_goal_create(
                 conversation_id=conversation_id,
                 created_by_user_id=current_user.user_id,
+                metadata={GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(budget_context)},
             )
         )
     except ActiveGoalConflictError as exc:
@@ -2554,7 +2685,9 @@ async def start_conversation_goal(
 
     if eval_fixture_set is None:
         fire_and_forget(
-            _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
+            _generate_title_background(
+                conversation_id, _goal_title_seed(snapshot), budget_context=current_user.runtime_budget_context
+            ),
             description="generate conversation title",
             on_error=_log_title_generation_error(conversation_id),
         )
@@ -2688,11 +2821,13 @@ async def update_conversation_goal(
 ) -> GoalOverviewResponse:
     """Update objective, deadline, or operating boundaries for the latest visible goal."""
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
     if snapshot is None:
@@ -2760,13 +2895,12 @@ async def check_conversation_goal_now(
 ) -> GoalOverviewResponse:
     """Request an immediate reassessment of the current open goal."""
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
 
-    conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
@@ -2932,7 +3066,7 @@ async def add_conversation_message(
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationMessageResponse:
     """Append a manual user message to a conversation."""
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
@@ -2960,6 +3094,10 @@ async def add_conversation_message(
 async def get_conversation_timeline(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    scope: Literal["visible", "tenant"] = Query(
+        "visible",
+        description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
+    ),
 ):
     """
     Get a canonical UI-ready conversation timeline.
@@ -2968,44 +3106,37 @@ async def get_conversation_timeline(
     - user-visible messages ordered by seq
     - timeline events (tool/sub-agent containers) attached per assistant message, ordered by seq
     """
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
-
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
 
     db = await get_database()
-    metrics, attachments, conv_parts, markers, runs = await asyncio.gather(
-        db.get_conversation_metrics(conversation_id),
-        db.get_conversation_attachments(conversation_id),
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
-        ConversationService.list_markers(
-            conversation_id,
-            user_id=current_user.user_id,
-            state="active",
-            limit=None,
-        ),
-        ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
+    timeline = await db.get_conversation_timeline_data(
+        conversation_id,
+        user_id=current_user.user_id,
+        run_limit=None,
+        require_user_grant=scope == "visible",
+        scope_partition_key=current_runtime_scope_partition(),
     )
+    if timeline is None:
+        detail = "Conversation not found" if scope == "visible" else f"Conversation {conversation_id} not found"
+        raise HTTPException(status_code=404, detail=detail)
+    conversation = timeline.conversation
     ui_messages = _build_timeline_from_parts(
-        parts=conv_parts,
-        metrics=metrics,
-        attachments=attachments,
+        parts=timeline.parts,
+        metrics=timeline.metrics,
+        attachments=timeline.attachments,
         conversation_metadata=conversation.metadata,
-        runs=runs,
+        runs=timeline.runs,
         memory_recall_viewer_user_id=current_user.user_id,
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)
-    conversation_payload["attention_status"] = _attention_status_from_active_markers(markers)
+    conversation_payload["attention_status"] = _attention_status_from_active_markers(timeline.markers)
 
     return {
         "conversation": conversation_payload,
         "messages": ui_messages,
-        "markers": [_conversation_marker_to_response(marker) for marker in markers],
+        "markers": [_conversation_marker_to_response(marker) for marker in timeline.markers],
     }
 
 
@@ -3097,15 +3228,31 @@ async def update_conversation_part_feedback(
     payload: ConversationPartFeedbackRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     part_id: str = Path(..., description="The conversation part ID"),
+    scope: Literal["visible", "tenant"] = Query(
+        "visible",
+        description="visible updates conversations the caller can edit; tenant requires admin or tenant-scope access",
+    ),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationPartFeedbackResponse:
     """Set or clear thumbs feedback for an assistant message."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-        required_access_level="editor",
-    )
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
+        conversation = await ConversationService.get_conversation(conversation_id)
+    else:
+        conversation = await _require_conversation_mutation_access(
+            conversation_id,
+            current_user.user_id,
+            required_access_level="editor",
+        )
 
+    if conversation is not None and scope == "tenant":
+        # Import lazily to keep the generic conversations module independent
+        # during router initialization while reusing Agent Lab's catalog policy.
+        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+        await _require_writable_agent_lab_conversation(conversation)
+
+    db = await get_database()
     conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
     part = next((p for p in conv_parts if p.id == part_id), None)
     if part is None:
@@ -3116,7 +3263,6 @@ async def update_conversation_part_feedback(
         raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
 
     feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
-    db = await get_database()
     # ``bump_conversation_activity=False`` so a thumbs-up on an already-read
     # assistant message does not bump ``last_message_at`` and re-flag the
     # conversation as unread. ``replay_version`` still ticks under the
@@ -3151,7 +3297,7 @@ async def delete_conversation_messages_from_part(
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> None:
     """Remove a user message and every later message from the active timeline."""
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
@@ -3166,6 +3312,7 @@ async def delete_conversation_messages_from_part(
         conversation_id,
         tenant=current_user.tenant_name,
         user_id=current_user.user_id,
+        require_settled=True,
     )
 
     replaced_count = await ConversationService.mark_parts_replaced_from_seq(conversation_id, part.seq)
@@ -3562,7 +3709,7 @@ async def delete_conversation(
     Returns:
         Success confirmation
     """
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",
@@ -3590,7 +3737,7 @@ async def update_conversation(
     with a non-null value; ``ConversationService.update_conversation`` skips
     every field left as ``None``.
     """
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",
@@ -3660,6 +3807,7 @@ def _goal_title_seed(snapshot: GoalSnapshot) -> str:
 agent_conversations_router = APIRouter(
     prefix="/agent/conversations",
     tags=["agent-conversations"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -3714,8 +3862,6 @@ async def list_conversations(
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
-    if agent_id is not None:
-        await get_agent_by_id(agent_id)
     # When the caller asks for an exact total we issue a separate COUNT
     # and only need `limit` rows; without one we over-fetch by 1 to
     # detect more pages without a second query. The two paths derive
@@ -3723,28 +3869,39 @@ async def list_conversations(
     # impossible (we only fetched `limit`), so it would always evaluate
     # to False and the field would be meaningless.
     fetch_limit = limit if include_total else limit + 1
-    conversations = await ConversationService.list_conversations(
-        user_id=current_user.user_id,
-        limit=fetch_limit,
-        offset=offset,
-        agent_id=agent_id,
-        attention_status=attention_status,
-        attention_user_id=current_user.user_id,
+    db = await get_database()
+    read_session = (
+        agent_metadata_read_session(db, agent_id=agent_id) if agent_id is not None else db.async_session_factory()
     )
-    sentinel_has_more = len(conversations) > limit
-    conversations = conversations[:limit]
-
-    total = None
-    if include_total:
-        total = await ConversationService.count_conversations(
+    async with read_session as session:
+        if agent_id is not None:
+            await get_active_agent_catalog_entry(agent_id, session=session)
+        else:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        conversations = await ConversationService.list_conversations(
             user_id=current_user.user_id,
+            limit=fetch_limit,
+            offset=offset,
             agent_id=agent_id,
             attention_status=attention_status,
             attention_user_id=current_user.user_id,
+            session=session,
         )
-        has_more = (offset + limit) < total
-    else:
-        has_more = sentinel_has_more
+        sentinel_has_more = len(conversations) > limit
+        conversations = conversations[:limit]
+
+        total = None
+        if include_total:
+            total = await ConversationService.count_conversations(
+                user_id=current_user.user_id,
+                agent_id=agent_id,
+                attention_status=attention_status,
+                attention_user_id=current_user.user_id,
+                session=session,
+            )
+            has_more = (offset + limit) < total
+        else:
+            has_more = sentinel_has_more
 
     # Convert to response format
     conversation_summaries = [ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations]
@@ -3813,7 +3970,7 @@ async def update_conversation_title(
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Update the title for a specific conversation."""
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",
@@ -3831,6 +3988,7 @@ async def update_conversation_title(
 @agent_conversations_router.post("/{conversation_id}/title/generate", response_model=ConversationTitleResponse)
 async def generate_conversation_title(
     payload: ConversationTitleGenerateRequest,
+    http_request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
@@ -3838,7 +3996,8 @@ async def generate_conversation_title(
 
     See :class:`ConversationTitleGenerateRequest` for the request body contract.
     """
-    await require_conversation_access(
+    current_user = await get_execution_principal(http_request, current_user)
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",
@@ -3849,7 +4008,8 @@ async def generate_conversation_title(
         if existing is not None:
             return {"conversation_id": conversation_id, "title": existing}
 
-    title = await title_service.generate_title(payload.seed_message, conversation_id)
+    with budget_context_scope(current_user.runtime_budget_context):
+        title = await title_service.generate_title(payload.seed_message, conversation_id, force=payload.force)
     if not title:
         raise HTTPException(status_code=500, detail="Title generation failed")
 

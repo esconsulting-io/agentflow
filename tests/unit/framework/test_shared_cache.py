@@ -7,7 +7,6 @@ Covers:
 - Redis miss + local hit (fallback protection during transient outages)
 - Redis error tolerance on both reads and writes
 - TTL expiry on both backends
-- LRU eviction on the local fallback
 - JSON serialization failures fall through to local-only without
   crashing the caller
 - Metric emission for every hit/miss + backend combination
@@ -23,11 +22,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.utils import shared_cache as shared_cache_module
+from framework.utils import local_ttl_cache as local_ttl_cache_module
 from framework.utils.shared_cache import (
     SharedCache,
     _emit_metric,
-    _InProcessTTLLRU,
     close_shared_cache_clients,
 )
 
@@ -61,45 +59,8 @@ def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]
         nonlocal now
         now += seconds
 
-    monkeypatch.setattr(shared_cache_module, "time", SimpleNamespace(monotonic=monotonic))
+    monkeypatch.setattr(local_ttl_cache_module, "time", SimpleNamespace(monotonic=monotonic))
     return advance
-
-
-# ---------------------------------------------------------------------------
-# _InProcessTTLLRU
-# ---------------------------------------------------------------------------
-
-
-def test_in_process_cache_ttl_expiry(_monotonic_clock: Callable[[float], None]):
-    cache = _InProcessTTLLRU(max_size=3, ttl_sec=0.05)
-    cache.set("a", 1)
-    assert cache.get("a") == 1
-    _monotonic_clock(0.08)
-    assert cache.get("a") is None
-
-
-def test_in_process_cache_lru_eviction():
-    cache = _InProcessTTLLRU(max_size=3, ttl_sec=60)
-    cache.set("a", 1)
-    cache.set("b", 2)
-    cache.set("c", 3)
-    cache.get("a")  # bump 'a' to most-recent
-    cache.set("d", 4)  # evicts oldest → 'b'
-    assert cache.get("a") == 1
-    assert cache.get("b") is None
-    assert cache.get("c") == 3
-    assert cache.get("d") == 4
-
-
-def test_in_process_cache_overwrite_updates_value_and_position():
-    cache = _InProcessTTLLRU(max_size=3, ttl_sec=60)
-    cache.set("a", 1)
-    cache.set("b", 2)
-    cache.set("c", 3)
-    cache.set("a", 99)
-    cache.set("d", 4)
-    assert cache.get("a") == 99
-    assert cache.get("b") is None
 
 
 # ---------------------------------------------------------------------------
@@ -345,8 +306,8 @@ async def test_shared_cache_stalled_redis_operations_preserve_local_contract(mon
     await cache.delete("tenant-a")
     await cache.delete_prefix("tenant-a:")
 
-    assert cache._local.get("tenant-a") is None
-    assert cache._local.get("tenant-a:user-1") is None
+    assert "tenant-a" not in cache._local
+    assert "tenant-a:user-1" not in cache._local
 
 
 @pytest.mark.asyncio

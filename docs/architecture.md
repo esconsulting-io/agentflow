@@ -74,8 +74,8 @@ check `context.cancellation_token`.
 - `app/` — HTTP surface. `app/asgi.py` builds the FastAPI app, mounts
   middleware (CORS, GZip, tracing), wires `app/lifespan.py`, and
   mounts customer-facing routers under `/api/v1/*`. Fixed internal
-  exceptions remain outside `/api/v1` (`/internal/*`, Vapi paths, and
-  health probes). `app/endpoints/*.py` parse inputs, check
+  exceptions remain outside `/api/v1` (`/internal/*` and health probes).
+  `app/endpoints/*.py` parse inputs, check
   authZ, then delegate to framework services. `app/endpoints/shared.py`
   holds cross-endpoint helpers. `app/middleware/` owns ASGI/auth
   middleware. `app/endpoints/principal_guards.py` applies endpoint-specific
@@ -113,6 +113,20 @@ See `.cursor/rules/00-project-overview.mdc` for the full directory map.
 
 AgentFlow is **database-per-tenant** PostgreSQL. There is no tenant
 column inside tenant DBs — the tenant *is* the database.
+
+The installation-control database is the deliberate exception. It owns the
+installation-global provider catalog, billing scopes, credential versions, immutable rate
+cards, dispatch attempts, and exact execution charges shared by every API and worker replica.
+Tenant databases continue to own tenant provider configuration and policy. A tenant
+configuration is not dispatchable until its corresponding control-database billing scope is
+registered. Deleted or failed tenant configurations do not cause billing evidence to be
+deleted; immutable control records are retained for audit.
+
+`AGENTFLOW_INSTALLATION_ID` identifies the control data's owner, not a process or replica. All
+replicas for one installation use the same UUID and control database. Backup and restore must
+move those two facts together. An environment clone must receive a new control database and a
+new installation UUID; re-keying an existing control database is unsupported because it would
+change the owner encoded in existing accounting evidence.
 
 - **ContextVar propagation.** `framework/database/connection.py`
   defines `_current_tenant: ContextVar[str | None]`.

@@ -12,12 +12,13 @@ from pydantic import Field
 
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.progress import ArtifactProgress
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.progress import ArtifactProgress
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
@@ -304,6 +305,10 @@ async def _cast_vote_with_model(
         model=model,
         temperature=0.1,
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(model),
         response_format=build_vote_response_format(ballot_type, options),
         max_tokens=300,
         tenant_id=tenant_id,

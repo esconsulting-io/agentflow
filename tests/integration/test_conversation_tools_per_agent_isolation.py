@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import os
+import re
 from types import SimpleNamespace
 import uuid
 
@@ -28,7 +29,8 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
-from framework.services.conversation_service import ConversationService
+from framework.models.executable import EventType
+from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -63,6 +65,7 @@ def _runtime(agent_id: str) -> ToolRuntimeContext:
     return build_tool_runtime_context(
         call_id=f"isolation-search-{agent_id}",
         conversation_id=f"isolation-current-{_TEST_RUN_ID}",
+        tenant_id=os.environ["TENANT"],
         user_id=_USER_ID,
         agent_id=agent_id,
     )
@@ -362,12 +365,13 @@ async def test_search_current_conversation_recovers_a_turn_removed_from_live_his
 
         full_history = await rebuild(main_id, conversation=await ConversationService.get_conversation(main_id))
         compacted_history = await ConversationMemoryManager(
-            config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+            config=MemoryConfig(keep_messages=2),
             llm_service=_SummaryLLM(),
         ).manage_conversation_history(
             full_history,
             conversation_id=main_id,
             allow_background_checkpoint_refresh=False,
+            summarize_even_if_under_limit=True,
         )
 
         assert all("When does Acme renewal close?" not in str(message.get("content")) for message in compacted_history)
@@ -398,13 +402,13 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
     _set_tool_context(_MAIN_AGENT)
     try:
         own_result = await read_conversation(main_id)
-        assert "[seq:" in own_result or own_result == "[end_of_conversation]"
+        assert "When does Acme renewal close?" in own_result
 
         # The main test agent attempting to read the second agent's conversation: rejected with
         # the same opaque error a missing conversation would produce.
-        with pytest.raises(ToolError) as exc_info:
-            await read_conversation(sub_id)
-        assert "Conversation not found" in str(exc_info.value)
+        for blocked_id in (sub_id, seeded_two_agent_conversations["foreign"]):
+            with pytest.raises(ToolError, match="Conversation not found"):
+                await read_conversation(blocked_id)
     finally:
         clear_context()
 
@@ -418,20 +422,24 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
         clear_context()
 
 
-async def test_auto_recall_conversations_respects_agent_scope(seeded_two_agent_conversations):
-    """Auto-recall must preserve per-agent conversation scoping.
+async def test_auto_recall_conversations_with_default_policy_respects_agent_scope(seeded_two_agent_conversations):
+    """Enabling recall must retrieve keyword matches with the default policy.
 
     ``auto_recall_conversations`` wraps the same
     ``ConversationService.search_conversations_for_recall`` the tool uses, so
     a sub-agent's auto-recall can only see conversations it ran — even though
-    both agents store conversations under the same user.
+    both agents store conversations under the same user. Current and system
+    conversations stay excluded, and opting out prevents recall. A surfaced
+    source ID supports authorized drill-in beyond the recalled excerpt.
     """
     from framework.memory.auto_recall import auto_recall_conversations
     from framework.models.memory_policy import MemoryPolicy
+    from tools.conversations._render import format_conversation_recall
+    from tools.conversations.read_conversation import read_conversation
 
     main_id = seeded_two_agent_conversations["main"]
     sub_id = seeded_two_agent_conversations["sub"]
-    policy = MemoryPolicy(conversation_auto_recall=True, conversation_limit=5, min_score=0.0)
+    policy = MemoryPolicy(conversation_auto_recall=True)
 
     main_matches = await auto_recall_conversations(
         memory_policy=policy,
@@ -439,9 +447,37 @@ async def test_auto_recall_conversations_respects_agent_scope(seeded_two_agent_c
         agent_id=_MAIN_AGENT,
         query="Acme renewal",
     )
-    main_ids = {match.conversation.id for match in (main_matches or [])}
-    assert main_id in main_ids
-    assert sub_id not in main_ids
+    assert main_matches is not None
+    assert [match.conversation.id for match in main_matches] == [main_id]
+
+    # The excerpt carries the source ID; drill-in must recover facts outside its window.
+    for seq in range(1, 8):
+        await ConversationService.add_user_message_part(
+            conversation_id=main_id, content=f"Unrelated planning turn {seq}", seq=seq
+        )
+    await ConversationService.add_user_message_part(
+        conversation_id=main_id, content="The final approver is Mira.", seq=8
+    )
+    excerpt = await format_conversation_recall(main_matches, max_total_chars=500, max_matches=1)
+    assert excerpt is not None
+    source_ids = re.findall(r'\[Conversation\] id="([^"]+)"', excerpt)
+    assert source_ids == [main_id]
+    assert "The final approver is Mira." not in excerpt
+    _set_tool_context(_MAIN_AGENT)
+    try:
+        events = [
+            event
+            async for event in read_conversation.get().run(
+                input={"target_conversation_id": source_ids[0]}, runtime=_runtime(_MAIN_AGENT), stream=False
+            )
+        ]
+    finally:
+        clear_context()
+    results = [event.content["result"] for event in events if event.type == EventType.END]
+    assert len(results) == 1, [(event.type, event.content) for event in events]
+    result = results[0]
+    assert "The final approver is Mira." in result
+    assert "[end_of_conversation]" in result
 
     sub_matches = await auto_recall_conversations(
         memory_policy=policy,
@@ -449,6 +485,28 @@ async def test_auto_recall_conversations_respects_agent_scope(seeded_two_agent_c
         agent_id=_SUB_AGENT,
         query="Acme renewal",
     )
-    sub_ids = {match.conversation.id for match in (sub_matches or [])}
-    assert sub_id in sub_ids
-    assert main_id not in sub_ids
+    assert sub_matches is not None
+    assert [match.conversation.id for match in sub_matches] == [sub_id]
+
+    system_conversation = await ConversationService.create_conversation(
+        owner_user_id=_USER_ID, agent_id=_MAIN_AGENT, origin_type=SYSTEM_CHAT_ORIGIN_TYPE
+    )
+    try:
+        await ConversationService.add_user_message_part(
+            conversation_id=system_conversation.id, content="Acme renewal", seq=0
+        )
+        excluded_matches = await auto_recall_conversations(
+            memory_policy=policy,
+            user_id=_USER_ID,
+            agent_id=_MAIN_AGENT,
+            query="Acme renewal",
+            exclude_conversation_id=main_id,
+        )
+        assert excluded_matches == []
+    finally:
+        await ConversationService.delete_conversation(system_conversation.id)
+
+    disabled_matches = await auto_recall_conversations(
+        memory_policy=MemoryPolicy(), user_id=_USER_ID, agent_id=_MAIN_AGENT, query="Acme renewal"
+    )
+    assert disabled_matches is None

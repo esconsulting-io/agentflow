@@ -43,6 +43,7 @@ class _ConversationSearchMixin:
         attention_user_id: str | None = None,
         exclude_origin_type: str | None = None,
         min_score: float = 0.0,
+        scope_partition_key: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content using Postgres full-text search.
 
@@ -74,6 +75,7 @@ class _ConversationSearchMixin:
                     agent_id=scoped_agent_id,
                     min_score=min_score,
                     exclude_origin_type=exclude_origin_type,
+                    scope_partition_key=scope_partition_key,
                 )
                 ranked_ids = [row["conversation_id"] for row in ranked]
 
@@ -81,6 +83,7 @@ class _ConversationSearchMixin:
                     user_id=scoped_user_id,
                     agent_id=scoped_agent_id,
                     exclude_origin_type=exclude_origin_type,
+                    scope_partition_key=scope_partition_key,
                 )
 
                 escaped_title = search_text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -153,6 +156,7 @@ class _ConversationSearchMixin:
         parent_call_id: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
+        scope_partition_key: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank persisted parts into recall anchors.
 
@@ -194,6 +198,7 @@ class _ConversationSearchMixin:
                     parent_call_id=scoped_parent_call_id,
                     started_after=started_after,
                     started_before=started_before,
+                    scope_partition_key=scope_partition_key,
                 )
                 if not ranked:
                     return []
@@ -204,6 +209,7 @@ class _ConversationSearchMixin:
                         user_id=scoped_user_id,
                         agent_id=scoped_agent_id,
                         exclude_origin_type=exclude_origin_type,
+                        scope_partition_key=scope_partition_key,
                     ),
                     Conversation.id.in_(ranked_ids),
                 ]
@@ -248,6 +254,7 @@ class _ConversationSearchMixin:
         parent_call_id: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
+        scope_partition_key: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return ranked (conversation_id, anchor_seq, score) rows.
 
@@ -315,6 +322,10 @@ class _ConversationSearchMixin:
                       AND ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
                       AND c.is_active = TRUE
                       AND (
+                          CAST(:scope_partition_key AS TEXT) IS NULL
+                          OR c.scope_partition_key = :scope_partition_key
+                      )
+                      AND (
                           CAST(:user_id AS TEXT) IS NULL
                           OR EXISTS (
                               SELECT 1
@@ -363,6 +374,7 @@ class _ConversationSearchMixin:
                 "started_before": started_before,
                 "excluded_origin_types": excluded_origin_types or None,
                 "limit": limit,
+                "scope_partition_key": scope_partition_key,
             },
         )
         return [dict(r) for r in result.mappings().all()]
@@ -400,25 +412,46 @@ class _ConversationSearchMixin:
         result = await session.execute(stmt)
         return {row[0] for row in result.all()}
 
-    async def _conversation_message_counts(
+    async def _conversation_message_stats(
         self,
         session: AsyncSession,
         conversation_ids: list[str],
-    ) -> dict[str, int]:
-        """Visible flat user/assistant message counts for a page of conversations."""
+        *,
+        include_message_counts: bool,
+    ) -> tuple[dict[str, int], dict[str, tuple[bool, bool]]]:
+        """Aggregate visible message counts and feedback once per conversation."""
         if not conversation_ids:
-            return {}
-        message_filter = and_(
-            ConversationPart.conversation_id.in_(conversation_ids),
-            *visible_root_message_part_filter(),
-        )
-        stmt = (
-            select(ConversationPart.conversation_id, func.count().label("count"))
-            .where(message_filter)
-            .group_by(ConversationPart.conversation_id)
-        )
-        result = await session.execute(stmt)
-        return {str(conversation_id): int(count) for conversation_id, count in result.all()}
+            return {}, {}
+        columns = [
+            ConversationPart.conversation_id,
+            func.bool_or(
+                and_(ConversationPart.part_type == AGENT_TEXT_PART_TYPE, ConversationPart.feedback == "thumbs_up")
+            ),
+            func.bool_or(
+                and_(ConversationPart.part_type == AGENT_TEXT_PART_TYPE, ConversationPart.feedback == "thumbs_down")
+            ),
+        ]
+        filters = [ConversationPart.conversation_id.in_(conversation_ids), *visible_root_message_part_filter()]
+        if include_message_counts:
+            columns.append(func.count())
+        else:
+            # Search needs feedback badges, not history counts. Keep this path
+            # eligible for the sparse feedback index as unreviewed history grows.
+            filters.extend(
+                (
+                    ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                    ConversationPart.feedback.in_(("thumbs_up", "thumbs_down")),
+                )
+            )
+        result = await session.execute(select(*columns).where(*filters).group_by(ConversationPart.conversation_id))
+        counts: dict[str, int] = {}
+        feedback: dict[str, tuple[bool, bool]] = {}
+        for row in result.all():
+            key = str(row[0])
+            feedback[key] = (bool(row[1]), bool(row[2]))
+            if include_message_counts:
+                counts[key] = int(row[3])
+        return counts, feedback
 
     async def _conversation_attention_statuses(
         self,
@@ -483,7 +516,9 @@ class _ConversationSearchMixin:
     ) -> list[ConversationData]:
         conv_ids = [c.id for c in conversations]
         busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
-        message_counts = await self._conversation_message_counts(session, conv_ids) if include_message_counts else {}
+        message_counts, feedback_summary = await self._conversation_message_stats(
+            session, conv_ids, include_message_counts=include_message_counts
+        )
         read_states = await self._conversation_read_states(session, conv_ids, user_id=attention_user_id)
         access_levels = await self._conversation_access_levels(session, conv_ids, user_id=attention_user_id)
         attention_statuses = await self._conversation_attention_statuses(
@@ -499,6 +534,8 @@ class _ConversationSearchMixin:
                 attention_status=attention_statuses.get(conv.id),
                 last_read_at=read_states.get(conv.id),
                 access_level=access_levels.get(conv.id),
+                has_positive_feedback=feedback_summary.get(conv.id, (False, False))[0],
+                has_negative_feedback=feedback_summary.get(conv.id, (False, False))[1],
             )
             for conv in conversations
         ]

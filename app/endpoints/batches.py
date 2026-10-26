@@ -20,6 +20,7 @@ from app.endpoints.files import submit_uploaded_batch_file
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
+    count_kb_ingest_outcomes,
     count_results,
     delete_job,
     get_failed_items,
@@ -126,6 +127,7 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
 
     public = dict(metadata_dict)
     public.pop("webhook_secret", None)
+    public.pop("budget_context", None)
     config = public.get("config")
     if isinstance(config, dict):
         public_config = dict(config)
@@ -149,6 +151,7 @@ def _to_status_response(job: dict) -> JobStatusResponse:
         started_at=job["started_at"].isoformat() if job.get("started_at") else None,
         completed_at=job["completed_at"].isoformat() if job.get("completed_at") else None,
         error=job.get("error"),
+        failed_items=None,
         metadata=_public_metadata(job.get("metadata")),
     )
 
@@ -485,7 +488,13 @@ async def get_batch_status(
                     data={"job_id": batch_id, "error_type": type(exc).__name__},
                 )
 
-    return _to_status_response(job)
+    response = _to_status_response(job)
+    if metadata.get("operation") == "kb_ingest":
+        outcomes = await count_kb_ingest_outcomes(batch_id)
+        response.failed_items = outcomes["failed_items"]
+        response.empty_items = outcomes["empty_items"]
+        response.indexed_items = outcomes["indexed_items"]
+    return response
 
 
 async def _batch_status_events(batch_id: str, *, current_user: AuthenticatedPrincipal, poll_interval: float):
@@ -665,7 +674,7 @@ async def cancel_batch(
             "status": "cancelled",
             "message": "Batch job already cancelled",
         }
-    if current_status in {"completed", "failed"}:
+    if current_status in {"completed", "failed", "submission_unknown"}:
         raise HTTPException(
             status_code=409,
             detail=f"Cannot cancel batch job in terminal state '{current_status}'",
@@ -736,6 +745,12 @@ async def retry_failed_batch_items(
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
 
+    if str(job.get("status") or "") == "submission_unknown":
+        raise HTTPException(
+            status_code=409,
+            detail="Provider submission outcome is unknown and must be resolved by a tenant admin before retrying",
+        )
+
     metadata = parse_metadata_dict(job.get("metadata"))
     config = metadata.get("config") if isinstance(metadata, dict) else None
     if not isinstance(config, dict):
@@ -771,7 +786,7 @@ async def delete_batch(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
-    if str(job.get("status") or "") in {"queued", "processing", "submitted"}:
+    if str(job.get("status") or "") in {"queued", "processing", "submitted", "submission_unknown"}:
         raise HTTPException(status_code=409, detail="Cancel the batch before deleting it")
     deleted = await delete_job(batch_id)
     if not deleted:

@@ -21,6 +21,7 @@ from framework.knowledge.document_source import (
     document_viewer_is_addressable,
 )
 from framework.knowledge.kb_lookup import list_knowledge_bases
+from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
@@ -231,6 +232,8 @@ async def search_multiple_kbs(
                 return kb.name, results, duration_ms
 
             except asyncio.TimeoutError:
+                if len(knowledge_bases) == 1:
+                    raise asyncio.TimeoutError(f"Search timed out after {kb_timeout}s") from None
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 per_kb_errors.append(
                     {
@@ -244,6 +247,8 @@ async def search_multiple_kbs(
                 return kb.name, [], duration_ms
 
             except Exception as e:  # noqa: BLE001 — per-KB search isolation; one KB failure shouldn't fail all
+                if len(knowledge_bases) == 1:
+                    raise
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 per_kb_errors.append(
                     {
@@ -493,3 +498,57 @@ def _format_search_results(
     # Deterministic sort: score desc, chunk id asc
     formatted.sort(key=lambda x: (-x["score"], x["chunk"]["id"]))
     return formatted
+
+
+_CONTEXT_CHUNK_FIELDS = ("id", "content", "chunk_index", "citation_id", "source", "document_id", "kb_id")
+
+
+def _context_chunk_record(chunk: dict[str, Any]) -> dict[str, Any]:
+    """The part of a neighbour its readers use: text, identity, citation and section path.
+
+    Document-level metadata already rides on the hit it is nested under, and a
+    flat record keeps the nested neighbour within the depth tool outputs are
+    serialized to.
+    """
+    record = {field: chunk[field] for field in _CONTEXT_CHUNK_FIELDS if field in chunk}
+    section = chunk_section(chunk["metadata"])
+    if section is not None:
+        record["section"] = section
+    return record
+
+
+def nest_context_chunks(search_result: dict[str, Any], *, window: int) -> dict[str, Any]:
+    """Return ``search_result`` with each expanded neighbour nested under its hit.
+
+    Surrounding-chunk expansion appends neighbours to the result list as
+    separate entries marked ``is_context_chunk``. A caller whose readers list
+    only the chunks the search matched -- the retrieval tool's result card and
+    citation lookups -- nests each neighbour under the nearest hit of the same
+    document, as ``chunk.context_chunks`` in document order, so ``results``
+    and ``total_results`` keep describing the hits.
+    """
+    hits: list[dict[str, Any]] = []
+    neighbours: list[dict[str, Any]] = []
+    for result in search_result["results"]:
+        chunk = result["chunk"]
+        if chunk["metadata"].get("is_context_chunk") is True:
+            neighbours.append(chunk)
+        else:
+            hits.append({**result, "chunk": {**chunk}})
+    for neighbour in neighbours:
+        record = _context_chunk_record(neighbour)
+        owners = [
+            hit
+            for hit in hits
+            if hit["kb_id"] == neighbour["kb_id"]
+            and hit["chunk"].get("document_id") == neighbour.get("document_id")
+            and abs(hit["chunk"]["chunk_index"] - neighbour["chunk_index"]) <= window
+        ]
+        if not owners:
+            raise ValueError(f"Context chunk {neighbour['id']!r} has no hit within {window} chunks of it")
+        owner = min(owners, key=lambda hit: abs(hit["chunk"]["chunk_index"] - neighbour["chunk_index"]))
+        owner["chunk"].setdefault("context_chunks", []).append(record)
+    for hit in hits:
+        if "context_chunks" in hit["chunk"]:
+            hit["chunk"]["context_chunks"].sort(key=lambda chunk: chunk["chunk_index"])
+    return {**search_result, "results": hits, "total_results": len(hits)}

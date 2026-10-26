@@ -46,6 +46,7 @@ class EvalDataset(BaseModel):
     source_conversation_id: str
     agent: str | None = "MainAgent"
     tags: list[str] = Field(default_factory=list)
+    guardrails_enabled: bool = False
     turns: list[EvalTurn] = Field(default_factory=list)
 
 
@@ -103,6 +104,8 @@ class EvalRunResult(BaseModel):
     events: list[dict] = Field(default_factory=list)
     root_agent_name: str | None = None
     turn_target_agent_name: str | None = None
+    reference_response: str = ""
+    reference_tool_calls: list[str] = Field(default_factory=list)
 
     # Multi-dimensional scores (populated by judge)
     scores: DimensionScores = Field(default_factory=DimensionScores)

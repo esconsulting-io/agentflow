@@ -8,6 +8,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.bootstrap import tenant_bootstrap
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
@@ -36,6 +37,86 @@ pytestmark = [
 
 
 @pytest.mark.asyncio
+async def test_tenant_disable_suspends_custom_agent_instances_without_rewriting_assignments() -> None:
+    async with disposable_guardrail_tenant("tenant-disable") as (_tenant, db):
+        agent = await db.upsert_agent({"name": f"Guardrail Tenant Gate {uuid.uuid4().hex}"})
+        unassigned_agent = await db.upsert_agent({"name": f"Guardrail Unassigned {uuid.uuid4().hex}"})
+        catalog = await db.get_db_guardrail(slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        assert catalog is not None
+        assert await db.assign_guardrail(agent.id, catalog["id"]) is True
+        await set_agent_guardrail_setting(
+            agent.id,
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message="Agent-specific limit.",
+            config={"max_characters": 19},
+            cadence="first_message",
+            updated_by="tenant-disable-test",
+        )
+        before = await db.get_agent_guardrail_instance(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        warm_plan = await resolve_guardrail_execution_plan(agent.id)
+        assert MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID in {item.slug for item in warm_plan.response_blocking}
+
+        disabled = await set_guardrail_setting(
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message=catalog["replacement_message"],
+            config=catalog["config"],
+            cadence=catalog["cadence"],
+            enabled=False,
+            updated_by="tenant-disable-test",
+        )
+        assert disabled["enabled"] is False
+        disabled_plan = await resolve_guardrail_execution_plan(agent.id)
+        assert MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID not in {item.slug for item in disabled_plan.response_blocking}
+        assert await db.get_agent_guardrail_instance(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID) == before
+        assert await db.assign_guardrail(unassigned_agent.id, catalog["id"]) is False
+        edited_while_disabled = await set_agent_guardrail_setting(
+            agent.id,
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message="Agent-specific limit.",
+            config={"max_characters": 19},
+            cadence="first_message",
+            updated_by="tenant-disable-test",
+        )
+        assert edited_while_disabled["enabled"] is False
+        assert edited_while_disabled["available_in_catalog"] is False
+        assert edited_while_disabled["assigned"] is True
+
+        # Saving other agent settings must retain the disabled assignment and its snapshot.
+        await db.update_agent_configuration(
+            agent.id, {"description": "Edited while disabled"}, guardrail_ids=[catalog["id"]]
+        )
+        await tenant_bootstrap._sync_guardrail_catalog(db)
+        still_disabled = {item["id"]: item for item in await get_guardrail_settings()}
+        assert still_disabled[MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID]["enabled"] is False
+
+        await set_guardrail_setting(
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            policy=None,
+            model=None,
+            replacement_message=catalog["replacement_message"],
+            config=catalog["config"],
+            cadence=catalog["cadence"],
+            enabled=True,
+            updated_by="tenant-disable-test",
+        )
+        resumed = await resolve_guardrail_execution_plan(agent.id)
+        runtime = next(item for item in resumed.response_blocking if item.slug == MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        assert runtime.config == {"max_characters": 19}
+        assert runtime.replacement_message == "Agent-specific limit."
+        assert runtime.cadence == "first_message"
+        after = await db.get_agent_guardrail_instance(agent.id, MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        assert after is not None and before is not None
+        for field in ("instance_id", "policy", "model", "config", "replacement_message", "cadence", "is_active"):
+            assert after[field] == before[field]
+
+
+@pytest.mark.asyncio
 async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -55,6 +136,9 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
         }
         default = settings[PII_GUARDRAIL_ID]
+        assert default["model"] in default["available_models"]
+        assert default["allowed_models"] == default["available_models"]
+        assert settings[MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID]["available_models"] == []
         async with db.async_session_factory() as session:
             agent_id, guardrail_id = (
                 await session.execute(
@@ -73,7 +157,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             ).one()
         assert await db.assign_guardrail(agent_id, str(guardrail_id)) is True
 
-        initial_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        initial_plan = await resolve_guardrail_execution_plan(agent_id)
         initial_runtime = next(item for item in initial_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
         assert initial_runtime.policy == default["policy"]
         assert initial_runtime.replacement_message == default["replacement_message"]
@@ -93,7 +177,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         assert agent_custom["replacement_message"] == "Agent-only replacement."
         assert agent_custom["cadence"] == "first_message"
 
-        agent_custom_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        agent_custom_plan = await resolve_guardrail_execution_plan(agent_id)
         agent_custom_runtime = next(
             item for item in agent_custom_plan.prompt_background if item.slug == PII_GUARDRAIL_ID
         )
@@ -114,7 +198,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         assert custom["cadence"] == "first_message"
         assert custom["available_in_catalog"] is True
 
-        unchanged_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        unchanged_plan = await resolve_guardrail_execution_plan(agent_id)
         unchanged_runtime = next(item for item in unchanged_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
         assert unchanged_runtime.policy == "Agent-only policy."
         assert unchanged_runtime.replacement_message == "Agent-only replacement."
@@ -126,7 +210,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             updated_by="guardrail-disposable-test",
         )
         assert hidden["available_in_catalog"] is False
-        hidden_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        hidden_plan = await resolve_guardrail_execution_plan(agent_id)
         assert PII_GUARDRAIL_ID in {item.slug for item in hidden_plan.prompt_background}
 
         restored = await set_guardrail_setting(
@@ -140,7 +224,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         )
         assert restored["is_custom"] is False
 
-        default_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        default_plan = await resolve_guardrail_execution_plan(agent_id)
         default_runtime = next(item for item in default_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
         assert default_runtime.policy == "Agent-only policy."
         assert default_runtime.replacement_message == "Agent-only replacement."
@@ -180,6 +264,74 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         assert instance.replacement_message == "Agent-only replacement."
         assert instance.cadence == "first_message"
         assert instance.updated_by_user_id == "guardrail-agent-test"
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_refreshes_untouched_system_default_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with disposable_guardrail_tenant("bootstrap-refresh") as (_tenant, db):
+        settings = {item["id"]: item for item in await get_guardrail_settings()}
+        catalog_before = settings[PII_GUARDRAIL_ID]
+        old_model = next(model for model in catalog_before["available_models"] if model != catalog_before["model"])
+
+        async with db.async_session_factory() as session:
+            agent_id, guardrail_id = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT agent.id, guardrail.id
+                        FROM agents AS agent CROSS JOIN guardrails AS guardrail
+                        WHERE agent.is_active IS TRUE AND guardrail.slug = :slug
+                        LIMIT 1
+                        """
+                    ),
+                    {"slug": PII_GUARDRAIL_ID},
+                )
+            ).one()
+            await db.assign_guardrail_if_absent_in_session(
+                session,
+                str(agent_id),
+                str(guardrail_id),
+                assignment_source="system_default",
+            )
+            await session.flush()
+            await session.execute(
+                text(
+                    """
+                    UPDATE guardrails
+                    SET model = :model, default_model = :model, is_custom = false
+                    WHERE slug = :slug
+                    """
+                ),
+                {"slug": PII_GUARDRAIL_ID, "model": old_model},
+            )
+            await session.execute(
+                text(
+                    """
+                    UPDATE agent_guardrails
+                    SET model = :model
+                    WHERE agent_id = :agent_id AND guardrail_slug = :slug
+                    """
+                ),
+                {"agent_id": agent_id, "slug": PII_GUARDRAIL_ID, "model": old_model},
+            )
+            await session.commit()
+
+        await tenant_bootstrap._sync_guardrail_catalog(db)
+
+        catalog_after = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
+        instance = await db.get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)
+        assert catalog_after is not None
+        assert instance is not None
+        assert catalog_after["model"] == catalog_before["model"]
+        assert instance["model"] == catalog_after["model"]
+        payload = tenant_config_service._agent_guardrail_setting_payload(
+            instance,
+            available_in_catalog=True,
+            default_model=catalog_after["default_model"],
+        )
+        assert payload["is_custom"] is False
 
 
 @pytest.mark.asyncio
@@ -244,7 +396,7 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
         )
 
         async def runtime(agent_id: str):
-            plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+            plan = await resolve_guardrail_execution_plan(agent_id)
             return next(item for item in plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
 
         runtime_a = await runtime(agent_a)

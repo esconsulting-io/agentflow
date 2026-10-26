@@ -1,0 +1,317 @@
+"""Immutable budget policy versions with optimistic active-pointer switching."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+import hashlib
+import json
+from typing import Any
+
+import sqlalchemy as sa
+
+from framework.budget.audit import audit_budget_change
+from framework.budget.policy import BudgetPolicyDocument
+
+
+class BudgetPolicyConflictError(RuntimeError):
+    """The active policy changed after an editor loaded it."""
+
+
+class BudgetPolicyNotProvisionedError(RuntimeError):
+    """The requested registered policy has not been provisioned yet."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveBudgetPolicy:
+    policy_id: str
+    version: int
+    lock_version: int
+    digest: str
+    document: BudgetPolicyDocument
+
+
+def _serialize_budget_policy(document: BudgetPolicyDocument) -> str:
+    return json.dumps(
+        document.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def budget_policy_digest(document: BudgetPolicyDocument) -> str:
+    return hashlib.sha256(_serialize_budget_policy(document).encode()).hexdigest()
+
+
+async def get_active_budget_policy_in_session(
+    session: Any,
+    *,
+    policy_id: str,
+) -> ActiveBudgetPolicy:
+    """Read the current policy without mutating the chat hot path."""
+
+    result = await session.execute(
+        sa.text(
+            """
+            SELECT active.active_version, active.lock_version,
+                   version.policy_digest, version.policy_document
+            FROM budget_policy_active active
+            JOIN budget_policy_versions version
+              ON version.policy_id = active.policy_id
+             AND version.version = active.active_version
+            WHERE active.policy_id = :policy_id
+            """
+        ),
+        {"policy_id": policy_id},
+    )
+    row = result.mappings().one_or_none()
+    if row is None:
+        raise BudgetPolicyNotProvisionedError(f"Active budget policy {policy_id!r} is not provisioned")
+    return ActiveBudgetPolicy(
+        policy_id=policy_id,
+        version=int(row["active_version"]),
+        lock_version=int(row["lock_version"]),
+        digest=str(row["policy_digest"]),
+        document=BudgetPolicyDocument.model_validate(row["policy_document"]),
+    )
+
+
+async def ensure_budget_policy_in_session(
+    session: Any,
+    *,
+    policy_id: str,
+    default_document: BudgetPolicyDocument,
+    created_by_user_id: str = "agentflow-system",
+) -> ActiveBudgetPolicy:
+    """Provision a registered template once during bootstrap or admin access."""
+
+    if policy_id == "default":
+        saved_cap = await session.scalar(
+            sa.text("SELECT monthly_budget_usd FROM tenant_config WHERE id='00000000-0000-0000-0000-000000000001'")
+        )
+        if saved_cap is not None:
+            default_document = BudgetPolicyDocument.model_validate(
+                {**default_document.model_dump(), "monthly_cap_usd": saved_cap}
+            )
+    serialized = _serialize_budget_policy(default_document)
+    digest = hashlib.sha256(serialized.encode()).hexdigest()
+    await session.execute(
+        sa.text(
+            """
+            INSERT INTO budget_policy_versions (
+                policy_id, version, policy_document, policy_digest, created_by_user_id
+            ) VALUES (:policy_id, 1, CAST(:document AS jsonb), :digest, :updated_by)
+            ON CONFLICT (policy_id, version) DO NOTHING
+            """
+        ),
+        {
+            "policy_id": policy_id,
+            "document": serialized,
+            "digest": digest,
+            "updated_by": created_by_user_id,
+        },
+    )
+    await session.execute(
+        sa.text(
+            """
+            INSERT INTO budget_policy_active (policy_id, active_version, updated_by_user_id)
+            VALUES (:policy_id, 1, :updated_by)
+            ON CONFLICT (policy_id) DO NOTHING
+            """
+        ),
+        {"policy_id": policy_id, "updated_by": created_by_user_id},
+    )
+    return await get_active_budget_policy_in_session(session, policy_id=policy_id)
+
+
+async def append_budget_policy_version_in_session(
+    session: Any,
+    *,
+    policy_id: str,
+    document: BudgetPolicyDocument,
+    expected_lock_version: int,
+    updated_by_user_id: str,
+    request_id: str | None = None,
+    reason: str = "Administrative budget policy update",
+) -> ActiveBudgetPolicy:
+    """Append and activate one version while rejecting stale editors."""
+
+    if not policy_id or policy_id != policy_id.strip():
+        raise ValueError("policy_id must be a normalized non-empty string")
+    if expected_lock_version <= 0:
+        raise ValueError("expected_lock_version must be positive")
+    from framework.budget.policy import require_single_funder_policy
+
+    try:
+        require_single_funder_policy(document)
+    except ValueError as exc:
+        raise BudgetPolicyConflictError(str(exc)) from exc
+    current = (
+        (
+            await session.execute(
+                sa.text(
+                    """
+                    SELECT active.active_version, active.lock_version
+                    FROM budget_policy_active active
+                    WHERE active.policy_id = :policy_id
+                    FOR UPDATE OF active
+                    """
+                ),
+                {"policy_id": policy_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if current is None:
+        raise BudgetPolicyNotProvisionedError(f"Active budget policy {policy_id!r} is not provisioned")
+    if int(current["lock_version"]) != expected_lock_version:
+        raise BudgetPolicyConflictError("Budget policy changed; reload before saving")
+    # Read the version only after the pointer lock. A joined FOR UPDATE can
+    # lose its row during PostgreSQL's concurrent-update recheck when the
+    # competing editor changes active_version while this statement waits.
+    locked = await get_active_budget_policy_in_session(session, policy_id=policy_id)
+    current = {
+        **current,
+        "policy_digest": locked.digest,
+        "policy_document": locked.document.model_dump(mode="json"),
+    }
+    digest = budget_policy_digest(document)
+    if str(current["policy_digest"]) == digest:
+        return ActiveBudgetPolicy(
+            policy_id=policy_id,
+            version=int(current["active_version"]),
+            lock_version=int(current["lock_version"]),
+            digest=digest,
+            document=BudgetPolicyDocument.model_validate(current["policy_document"]),
+        )
+    next_version = int(current["active_version"]) + 1
+    await session.execute(
+        sa.text(
+            """
+            INSERT INTO budget_policy_versions (
+                policy_id, version, policy_document, policy_digest, created_by_user_id
+            ) VALUES (:policy_id, :version, CAST(:document AS jsonb), :digest, :updated_by)
+            """
+        ),
+        {
+            "policy_id": policy_id,
+            "version": next_version,
+            "document": _serialize_budget_policy(document),
+            "digest": digest,
+            "updated_by": updated_by_user_id,
+        },
+    )
+    next_lock = await session.scalar(
+        sa.text(
+            """
+            UPDATE budget_policy_active
+            SET active_version = :version,
+                lock_version = lock_version + 1,
+                updated_by_user_id = :updated_by,
+                updated_at = now()
+            WHERE policy_id = :policy_id AND lock_version = :expected_lock_version
+            RETURNING lock_version
+            """
+        ),
+        {
+            "policy_id": policy_id,
+            "version": next_version,
+            "updated_by": updated_by_user_id,
+            "expected_lock_version": expected_lock_version,
+        },
+    )
+    if next_lock is None:
+        raise BudgetPolicyConflictError("Budget policy changed; reload before saving")
+    if locked.document.monthly_cap_usd != document.monthly_cap_usd:
+        from framework.budget.funder_authority import AuthorityUnavailable
+        from framework.budget.funder_policy_changes import prepare_template_cap_changes_in_session
+
+        try:
+            await prepare_template_cap_changes_in_session(
+                session,
+                policy_id=policy_id,
+                cap_usd=document.monthly_cap_usd,
+                actor=updated_by_user_id,
+                reason=reason,
+            )
+        except AuthorityUnavailable as exc:
+            raise BudgetPolicyConflictError(str(exc)) from exc
+    await audit_budget_change(
+        session,
+        resource_type="policy_template",
+        resource_id=policy_id,
+        actor_id=updated_by_user_id,
+        request_id=request_id,
+        reason=reason,
+        old_value=current["policy_document"],
+        new_value=document.model_dump(mode="json"),
+    )
+    return ActiveBudgetPolicy(
+        policy_id=policy_id,
+        version=next_version,
+        lock_version=int(next_lock),
+        digest=digest,
+        document=document,
+    )
+
+
+async def merge_budget_policy_in_session(
+    session: Any,
+    *,
+    policy_id: str,
+    update: Callable[[BudgetPolicyDocument], BudgetPolicyDocument],
+    updated_by_user_id: str,
+    request_id: str | None = None,
+    reason: str = "Administrative budget policy update",
+) -> ActiveBudgetPolicy:
+    """Serialize a field-level merge so unrelated settings cannot be lost."""
+
+    active = await get_active_budget_policy_in_session(session, policy_id=policy_id)
+    document = update(active.document)
+    if not isinstance(document, BudgetPolicyDocument):
+        raise TypeError("budget policy merge must return BudgetPolicyDocument")
+    return await append_budget_policy_version_in_session(
+        session,
+        policy_id=policy_id,
+        document=document,
+        expected_lock_version=active.lock_version,
+        updated_by_user_id=updated_by_user_id,
+        request_id=request_id,
+        reason=reason,
+    )
+
+
+def registered_budget_policy_default(policy_id: str) -> BudgetPolicyDocument:
+    """Resolve a core or extension template without customer-specific logic."""
+
+    from config.settings import (
+        LLM_BUDGET_PER_TENANT,
+        LLM_BUDGET_PER_USER,
+        LLM_BUDGET_PER_USER_ENABLED_DEFAULT,
+    )
+    from framework.extensions.budget_context import get_budget_policy_template_default
+
+    registered = get_budget_policy_template_default(policy_id)
+    if registered is not None:
+        return registered
+    if policy_id != "default":
+        raise ValueError(f"Budget policy template {policy_id!r} is not registered")
+    return BudgetPolicyDocument(
+        monthly_cap_usd=LLM_BUDGET_PER_TENANT,
+        user_budget_enabled=LLM_BUDGET_PER_USER_ENABLED_DEFAULT,
+        user_monthly_cap_usd=(LLM_BUDGET_PER_USER if LLM_BUDGET_PER_USER_ENABLED_DEFAULT else None),
+    )
+
+
+__all__ = [
+    "ActiveBudgetPolicy",
+    "BudgetPolicyConflictError",
+    "BudgetPolicyNotProvisionedError",
+    "append_budget_policy_version_in_session",
+    "budget_policy_digest",
+    "ensure_budget_policy_in_session",
+    "get_active_budget_policy_in_session",
+    "merge_budget_policy_in_session",
+    "registered_budget_policy_default",
+]

@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -6,13 +7,26 @@ from framework.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_effective_resources_to_request,
     apply_runtime_model_policy_overlay,
+    constrain_runtime_memory_policy,
+    executable_is_enabled_by_runtime_decisions,
     merge_runtime_effective_model_policy,
     merge_runtime_effective_settings,
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
     runtime_effective_resources,
+    runtime_managed_file_is_enabled,
     runtime_model_policy_overlay,
+    runtime_resource_decisions,
+    runtime_resource_is_enabled,
     validate_runtime_effective_config,
 )
+from framework.extensions.registry import extension_registry
+from framework.models.memory_policy import MemoryPolicy
+from framework.plugins.contracts import ScopeRef
+from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
+from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from framework.services.tenant_llm_service import TenantModelPolicy
+from framework.tools.integration_dependencies import ToolIntegrationDependency
 
 _UNSET = object()
 
@@ -24,11 +38,13 @@ def _principal(
     resource_bindings: list[dict] | None = None,
     effective_resource_bindings: list[dict] | None | object = _UNSET,
     governed_resource_types: list[str] | None | object = _UNSET,
+    resource_decisions: list[dict] | None = None,
 ):
     raw_bindings = list(resource_bindings or [])
     effective_config_detail = {
         "provider": "external",
         "resourceBindings": raw_bindings,
+        "resourceDecisions": list(resource_decisions or []),
     }
     if effective_resource_bindings is _UNSET:
         effective_resource_bindings = raw_bindings if raw_bindings else None
@@ -77,6 +93,42 @@ def test_runtime_scoped_config_is_noop_without_scope_path() -> None:
     assert request.artifacts is None
 
 
+def test_legacy_managed_file_aliases_are_available_for_pre_ranking_filters() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "registered": True,
+                "strategy": "catalog",
+                "resource_type": "managed_file",
+                "resource_id": "legacy-file.md",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq_account",
+                "scope_id": "hq-1",
+            },
+            {
+                "version": "v1",
+                "registered": True,
+                "strategy": "catalog",
+                "resource_type": "managed_file",
+                "resource_id": "kb-1/doc-canonical",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq_account",
+                "scope_id": "hq-1",
+            },
+        ],
+    )
+
+    assert runtime_denied_managed_file_document_ids(principal, kb_id="kb-1") == [
+        "legacy-file.md",
+        "doc-canonical",
+    ]
+    assert runtime_denied_managed_file_names(principal) == ["legacy-file.md"]
+
+
 def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
     principal = _principal(
         scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "product-1"}],
@@ -98,7 +150,7 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
             {"resource_type": "knowledge_base", "resource_id": "kb-bound"},
         ],
     )
-    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=["explicit-artifact"])
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=["artifact-from-config"])
     user_settings = {
         "appearance": {"chatBackgroundCss": "base"},
         "general": {"followUpEnabled": True},
@@ -112,11 +164,657 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
         "general": {"followUpEnabled": True, "showReasoning": False},
     }
     assert resources.knowledge_bases == ["kb-bound"]
-    assert resources.skills == ["skill-bound"]
-    assert resources.artifacts == ["artifact-bound"]
+    assert resources.skills == ["skill-from-config"]
+    assert resources.artifacts == ["artifact-from-config"]
     assert request.knowledge_bases == ["kb-bound"]
-    assert request.skills == ["skill-bound"]
-    assert request.artifacts == ["explicit-artifact"]
+    assert request.skills == ["skill-from-config"]
+    assert request.artifacts == ["artifact-from-config"]
+
+
+def test_runtime_scoped_catalog_rejects_explicit_widening_and_preserves_explicit_empty() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-allowed",
+                "strategy": "catalog",
+                "binding_action": "add",
+                "enabled": True,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            },
+            {
+                "version": "v1",
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-denied",
+                "strategy": "catalog",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            },
+        ],
+    )
+
+    empty_request = SimpleNamespace(knowledge_bases=[], skills=None, artifacts=None)
+    apply_runtime_effective_resources_to_request(empty_request, principal)
+    assert empty_request.knowledge_bases == []
+
+    widened_request = SimpleNamespace(
+        knowledge_bases=["kb-allowed", "kb-denied"],
+        skills=None,
+        artifacts=None,
+    )
+    with pytest.raises(ValueError, match="kb-denied"):
+        apply_runtime_effective_resources_to_request(widened_request, principal)
+
+
+def test_runtime_sparse_catalog_remove_does_not_replace_omitted_baseline_with_empty_maximum() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "skill",
+                "resource_id": "skill-denied",
+                "strategy": "catalog",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+
+    resources = apply_runtime_effective_resources_to_request(request, principal)
+
+    assert resources.skills is None
+    assert request.skills is None
+
+
+@pytest.mark.parametrize("field, resource_type", [("skills", "skill"), ("artifacts", "artifact_type")])
+@pytest.mark.parametrize("action, enabled", [("add", True), ("override", False), ("remove", False)])
+@pytest.mark.parametrize("requested", [None, [], ["tenant-default-resource"]])
+def test_hq_catalog_binding_preserves_tenant_defaults_and_explicit_selection(
+    field, resource_type, action, enabled, requested
+) -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq_account", "scopeId": "hq-1"}],
+        effective_resource_bindings=(
+            [{"resource_type": resource_type, "resource_id": "hq-resource"}] if action != "remove" else []
+        ),
+        governed_resource_types=[resource_type],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": resource_type,
+                "resource_id": "hq-resource",
+                "strategy": "catalog",
+                "binding_action": action,
+                "enabled": enabled,
+                "scope_type": "hq_account",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+    setattr(request, field, requested)
+
+    apply_runtime_effective_resources_to_request(request, principal)
+
+    assert getattr(request, field) == requested
+    assert runtime_resource_is_enabled(
+        principal, resource_type=resource_type, resource_name="tenant-default", resource_id="tenant-default-resource"
+    )
+    assert (
+        runtime_resource_is_enabled(
+            principal, resource_type=resource_type, resource_name="hq-custom", resource_id="hq-resource"
+        )
+        is enabled
+    )
+    if not enabled:
+        denied = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+        setattr(denied, field, ["hq-resource"])
+        with pytest.raises(ValueError, match="hq-resource"):
+            apply_runtime_effective_resources_to_request(denied, principal)
+
+
+@pytest.mark.parametrize("field, resource_type", [("skills", "skill"), ("artifacts", "artifact_type")])
+@pytest.mark.parametrize("configured", [[], ["tenant-default-resource"]])
+def test_hq_catalog_addition_cannot_widen_explicit_configured_maximum(field, resource_type, configured) -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq_account", "scopeId": "hq-1"}],
+        effective_config={"resources": {field: configured}},
+        effective_resource_bindings=[{"resource_type": resource_type, "resource_id": "hq-resource"}],
+        governed_resource_types=[resource_type],
+    )
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+
+    apply_runtime_effective_resources_to_request(request, principal)
+
+    assert getattr(request, field) == configured
+    denied = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+    setattr(denied, field, ["hq-resource"])
+    with pytest.raises(ValueError, match="hq-resource"):
+        apply_runtime_effective_resources_to_request(denied, principal)
+
+
+def test_runtime_memory_policy_can_narrow_but_never_widen_request_policy() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        effective_config={
+            "memoryPolicy": {
+                "archival_auto_recall": False,
+                "conversation_auto_recall": True,
+                "min_score": 0.5,
+                "archival_limit": 5,
+                "conversation_limit": 3,
+                "conversation_max_chars": 2000,
+                "include_user_core": False,
+                "include_agent_core": True,
+            }
+        },
+    )
+    request_policy = MemoryPolicy(
+        archival_auto_recall=True,
+        conversation_auto_recall=False,
+        min_score=0.25,
+        archival_limit=10,
+        conversation_limit=1,
+        conversation_max_chars=3000,
+        include_user_core=True,
+        include_agent_core=False,
+    )
+
+    constrained = constrain_runtime_memory_policy(request_policy, principal)
+
+    assert constrained == MemoryPolicy(
+        archival_auto_recall=False,
+        conversation_auto_recall=False,
+        min_score=0.5,
+        archival_limit=5,
+        conversation_limit=1,
+        conversation_max_chars=2000,
+        include_user_core=False,
+        include_agent_core=False,
+    )
+
+
+def test_partial_memory_configuration_preserves_unspecified_inherited_policy_fields() -> None:
+    partial_binding = ScopedResourceBinding(
+        id="memory-athens",
+        provider="external",
+        scope_type="account",
+        scope_id="athens",
+        resource_type="memory_policy",
+        resource_id="default",
+        binding_action="override",
+        binding_document={"archival_limit": 3},
+        inheritance_policy="inherit",
+        included_external_scope_ids=[],
+        excluded_external_scope_ids=[],
+        created_at=None,
+        updated_at=None,
+    )
+    decision = compute_effective_resource_decisions(
+        [partial_binding],
+        leaf_scope=ScopeRef(provider="external", scope_type="account", scope_id="athens"),
+    )[0]
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "athens"}],
+        resource_decisions=[asdict(decision) | {"registered": decision.registered}],
+    )
+    inherited_policy = MemoryPolicy(
+        archival_auto_recall=True,
+        conversation_auto_recall=True,
+        min_score=0.45,
+        archival_limit=7,
+        conversation_limit=4,
+        conversation_max_chars=2400,
+        include_user_core=True,
+        include_agent_core=True,
+    )
+
+    assert constrain_runtime_memory_policy(inherited_policy, principal) == MemoryPolicy(
+        archival_auto_recall=True,
+        conversation_auto_recall=True,
+        min_score=0.45,
+        archival_limit=3,
+        conversation_limit=4,
+        conversation_max_chars=2400,
+        include_user_core=True,
+        include_agent_core=True,
+    )
+
+
+def test_configuration_decisions_project_effective_documents_into_runtime_consumers() -> None:
+    bindings = [
+        ScopedResourceBinding(
+            id="brand-athens",
+            provider="external",
+            scope_type="account",
+            scope_id="athens",
+            resource_type="branding",
+            resource_id="default",
+            binding_action="override",
+            binding_document={
+                "company_name": "Athens Cycle",
+                "overview": "Athens account",
+                "assets": {"logo_url": "https://cdn.example/athens.svg"},
+            },
+            inheritance_policy="inherit",
+            included_external_scope_ids=[],
+            excluded_external_scope_ids=[],
+            created_at=None,
+            updated_at=None,
+        ),
+        ScopedResourceBinding(
+            id="memory-athens",
+            provider="external",
+            scope_type="account",
+            scope_id="athens",
+            resource_type="memory_policy",
+            resource_id="default",
+            binding_action="override",
+            binding_document={
+                "archival_auto_recall": False,
+                "conversation_auto_recall": True,
+                "min_score": 0.6,
+                "archival_limit": 4,
+                "conversation_limit": 2,
+                "conversation_max_chars": 1800,
+                "include_user_core": False,
+                "include_agent_core": True,
+            },
+            inheritance_policy="inherit",
+            included_external_scope_ids=[],
+            excluded_external_scope_ids=[],
+            created_at=None,
+            updated_at=None,
+        ),
+    ]
+    decisions = compute_effective_resource_decisions(
+        bindings,
+        leaf_scope=ScopeRef(provider="external", scope_type="account", scope_id="athens"),
+    )
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "athens"}],
+        resource_decisions=[asdict(decision) | {"registered": decision.registered} for decision in decisions],
+    )
+
+    from framework.services.brand_profile_service import apply_runtime_brand_profile
+    from framework.services.tenant_config_service import apply_runtime_brand_assets
+
+    assert apply_runtime_brand_profile({"company_name": "Tenant", "overview": "Tenant overview"}, principal) == {
+        "company_name": "Athens Cycle",
+        "overview": "Athens account",
+    }
+    assert constrain_runtime_memory_policy(MemoryPolicy(), principal) == MemoryPolicy(
+        archival_auto_recall=False,
+        conversation_auto_recall=False,
+        min_score=0.6,
+        archival_limit=4,
+        conversation_limit=1,
+        conversation_max_chars=1800,
+        include_user_core=False,
+        include_agent_core=True,
+    )
+    assert apply_runtime_brand_assets({"logo_url": "https://cdn.example/tenant.svg"}, principal) == {
+        "logo_url": "https://cdn.example/athens.svg"
+    }
+    assert runtime_resource_decisions(principal)[("branding", "default")].binding_document == {
+        "company_name": "Athens Cycle",
+        "overview": "Athens account",
+        "assets": {"logo_url": "https://cdn.example/athens.svg"},
+    }
+
+
+def test_removed_configuration_decision_resets_to_canonical_tenant_config() -> None:
+    removed = compute_effective_resource_decisions(
+        [
+            ScopedResourceBinding(
+                id="brand-reset",
+                provider="external",
+                scope_type="account",
+                scope_id="athens",
+                resource_type="branding",
+                resource_id="default",
+                binding_action="remove",
+                binding_document={},
+                inheritance_policy="inherit",
+                included_external_scope_ids=[],
+                excluded_external_scope_ids=[],
+                created_at=None,
+                updated_at=None,
+            ),
+            ScopedResourceBinding(
+                id="memory-reset",
+                provider="external",
+                scope_type="account",
+                scope_id="athens",
+                resource_type="memory_policy",
+                resource_id="default",
+                binding_action="remove",
+                binding_document={},
+                inheritance_policy="inherit",
+                included_external_scope_ids=[],
+                excluded_external_scope_ids=[],
+                created_at=None,
+                updated_at=None,
+            ),
+        ],
+        leaf_scope=ScopeRef(provider="external", scope_type="account", scope_id="athens"),
+    )
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "athens"}],
+        effective_config={
+            "branding": {"company_name": "Scoped legacy"},
+            "memoryPolicy": {"archival_auto_recall": False},
+        },
+        resource_decisions=[asdict(decision) | {"registered": decision.registered} for decision in removed],
+    )
+
+    from framework.services.brand_profile_service import apply_runtime_brand_profile
+
+    assert apply_runtime_brand_profile({"company_name": "Database tenant"}, principal) == {
+        "company_name": "Database tenant"
+    }
+    baseline_policy = MemoryPolicy(archival_auto_recall=True)
+    assert constrain_runtime_memory_policy(baseline_policy, principal) is baseline_policy
+
+
+def test_empty_branding_configuration_resets_assets_without_legacy_config_fallback() -> None:
+    empty_branding = compute_effective_resource_decisions(
+        [
+            ScopedResourceBinding(
+                id="brand-empty",
+                provider="external",
+                scope_type="account",
+                scope_id="athens",
+                resource_type="branding",
+                resource_id="default",
+                binding_action="override",
+                binding_document={},
+                inheritance_policy="inherit",
+                included_external_scope_ids=[],
+                excluded_external_scope_ids=[],
+                created_at=None,
+                updated_at=None,
+            )
+        ],
+        leaf_scope=ScopeRef(provider="external", scope_type="account", scope_id="athens"),
+    )[0]
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "athens"}],
+        effective_config={"brandAssets": {"logo_url": "https://cdn.example/legacy-scoped.svg"}},
+        resource_decisions=[asdict(empty_branding) | {"registered": empty_branding.registered}],
+    )
+
+    from framework.services.tenant_config_service import apply_runtime_brand_assets
+
+    assert apply_runtime_brand_assets({"logo_url": "https://cdn.example/tenant.svg"}, principal) == {
+        "logo_url": "https://cdn.example/tenant.svg"
+    }
+
+
+def test_runtime_resource_decisions_preserve_negative_catalog_policy_and_reject_unknown_strategy() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-1",
+                "strategy": "catalog",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+
+    decisions = runtime_resource_decisions(principal)
+    assert decisions[("knowledge_base", "kb-1")].enabled is False
+    assert decisions[("knowledge_base", "kb-1")].scope_id == "hq-1"
+
+    unknown = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "future_resource",
+                "resource_id": "future-1",
+                "strategy": None,
+                "binding_action": "add",
+                "enabled": True,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": False,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="unregistered scoped runtime resource strategy"):
+        runtime_resource_decisions(unknown)
+
+
+def test_runtime_resource_decisions_are_maximum_authority_for_explicit_ids() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "tool",
+                "resource_id": "slack-tool-id",
+                "strategy": "enablement",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="tool",
+        resource_name="add_slack_reaction",
+        resource_id="slack-tool-id",
+    )
+    assert runtime_resource_is_enabled(
+        principal,
+        resource_type="tool",
+        resource_name="unaffected_baseline_tool",
+    )
+
+
+def test_governed_knowledge_base_catalog_is_exact_even_without_decisions() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[{"resource_type": "knowledge_base", "resource_id": "kb-legacy"}],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Legacy",
+        resource_id="kb-legacy",
+    )
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Sibling local",
+        resource_id="kb-sibling",
+    )
+
+
+def test_runtime_managed_file_decision_accepts_kb_qualified_resource_id() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "managed_file",
+                "resource_id": "kb-1/doc-1",
+                "strategy": "partitioned",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "account",
+                "scope_id": "account-1",
+                "registered": True,
+            }
+        ],
+    )
+
+    assert not runtime_managed_file_is_enabled(
+        principal,
+        kb_id="kb-1",
+        document_id="doc-1",
+        resource_name="report.md",
+    )
+    assert runtime_managed_file_is_enabled(
+        principal,
+        kb_id="kb-1",
+        document_id="doc-2",
+        resource_name="untouched.md",
+    )
+
+
+def test_runtime_catalog_decisions_overlay_without_hiding_untouched_defaults() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        effective_config={"resources": {"knowledge_bases": ["kb-disabled", "kb-untouched"]}},
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-disabled",
+                "strategy": "catalog",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+
+    assert runtime_effective_resources(principal).knowledge_bases == ["kb-untouched"]
+
+
+def test_runtime_sparse_catalog_decision_preserves_omitted_server_baseline() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-unbound",
+                "strategy": "catalog",
+                "binding_action": "add",
+                "enabled": True,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+
+    assert runtime_effective_resources(principal).knowledge_bases is None
+
+
+def test_runtime_sparse_catalog_decision_constrains_explicit_request_without_hiding_untouched_defaults() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-disabled",
+                "strategy": "catalog",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+    untouched = SimpleNamespace(knowledge_bases=["kb-untouched"], skills=None, artifacts=None)
+    denied = SimpleNamespace(
+        knowledge_bases=["kb-untouched", "kb-disabled"],
+        skills=None,
+        artifacts=None,
+    )
+
+    apply_runtime_effective_resources_to_request(untouched, principal)
+    assert untouched.knowledge_bases == ["kb-untouched"]
+    with pytest.raises(ValueError, match="kb-disabled"):
+        apply_runtime_effective_resources_to_request(denied, principal)
+
+
+def test_runtime_integration_decision_uses_production_provider_id() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "integration",
+                "resource_id": "reddit",
+                "strategy": "enablement",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "hq",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+    executable = SimpleNamespace(
+        id="tool-1",
+        name="reddit_tool",
+        role="tool",
+        mcp_config=None,
+        integration_dependencies=(ToolIntegrationDependency(provider_id="reddit"),),
+    )
+
+    assert not executable_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(principal),
+        executable=executable,
+        resource_name=executable.name,
+    )
+
+
+def test_artifact_type_decisions_constrain_artifact_catalog() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_config={"resources": {"artifacts": ["report", "chart"]}},
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "artifact_type",
+                "resource_id": "chart",
+                "strategy": "catalog",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "account",
+                "scope_id": "account-1",
+                "registered": True,
+            }
+        ],
+    )
+
+    assert runtime_effective_resources(principal).artifacts == ["report"]
 
 
 @pytest.mark.parametrize(
@@ -135,6 +833,37 @@ def test_runtime_effective_config_rejects_invalid_settings(settings: dict) -> No
 def test_runtime_effective_config_rejects_legacy_top_level_settings() -> None:
     with pytest.raises(ValueError, match="must be nested under settings: model"):
         validate_runtime_effective_config({"model": {"selectedChatAgentId": None}})
+
+
+def test_runtime_effective_config_migrates_legacy_root_show_reasoning_override() -> None:
+    effective_config = {
+        "features": {"runtimeScoped": True},
+        "general": {"show_reasoning": False},
+        "settings": {"general": {"followUpEnabled": False}},
+    }
+
+    assert validate_runtime_effective_config(effective_config) == {
+        "features": {"runtimeScoped": True},
+        "settings": {
+            "general": {
+                "followUpEnabled": False,
+                "showReasoning": False,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "effective_config",
+    [
+        {"general": {"showReasoning": False}},
+        {"general": {"show_reasoning": "false"}},
+        {"general": {"show_reasoning": False, "streaming_enabled": True}},
+    ],
+)
+def test_runtime_effective_config_rejects_unrecognized_root_general_shapes(effective_config: dict) -> None:
+    with pytest.raises(ValueError, match="must be nested under settings: general"):
+        validate_runtime_effective_config(effective_config)
 
 
 def test_runtime_scoped_config_applies_model_policy_availability() -> None:
@@ -235,8 +964,49 @@ def test_runtime_scoped_resources_preserve_empty_policy_by_type_and_leave_other_
     resources = runtime_effective_resources(principal)
 
     assert resources.knowledge_bases == []
-    assert resources.skills == ["skill-bound"]
+    assert resources.skills == ["skill-from-config"]
     assert resources.artifacts == ["artifact-from-config"]
+
+
+def test_empty_governed_kb_projection_denies_direct_resource_access() -> None:
+    """A signed empty KB projection is deny-all, including direct ID paths."""
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_effective_resources(principal).knowledge_bases == []
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Tenant policy",
+        resource_id="kb-tenant-policy",
+    )
+
+
+def test_governed_kb_projection_uses_canonical_id_over_colliding_name() -> None:
+    """A denied KB name cannot impersonate another KB's allowed catalog id."""
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[
+            {"resource_type": "knowledge_base", "resource_id": "kb-allowed", "binding_action": "add"}
+        ],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Allowed KB",
+        resource_id="kb-allowed",
+    )
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="kb-allowed",
+        resource_id="kb-denied",
+    )
 
 
 def test_runtime_scoped_resources_fall_back_only_when_no_binding_policy_exists() -> None:
@@ -281,3 +1051,83 @@ def test_runtime_scoped_config_is_noop_for_default_provider() -> None:
     assert runtime_effective_resources(principal).knowledge_bases is None
     apply_runtime_effective_resources_to_request(request, principal)
     assert request.knowledge_bases is None
+
+
+def test_scoped_tool_decision_matches_a_code_defined_tool_bound_to_its_catalog_id() -> None:
+    """A code-defined tool must answer to the catalog id its bindings reference.
+
+    Tools declared in code mint a process-local UUID at construction, so the
+    same tool carries a different id in every process and on every
+    instantiation. Scoped resource bindings reference the catalog row, so an
+    unbound tool can never be matched by one: the override resolves correctly,
+    travels in the signed session, and then silently fails to apply - failing
+    open on a decision an operator made deliberately.
+    """
+
+    from framework.tools.tool import Tool
+
+    catalog_id = "e1f58960-f1b0-4a7f-99fc-ecca0024a556"
+    tool = Tool(func=lambda: None, name="calculator", description="Does arithmetic.")
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "tool",
+                "resource_id": catalog_id,
+                "strategy": "enablement",
+                "binding_action": "remove",
+                "enabled": False,
+                "scope_type": "account",
+                "scope_id": "account-1",
+                "registered": True,
+            }
+        ],
+    )
+
+    # The generated id is unrelated to the catalog row, so nothing can match it.
+    assert tool.id != catalog_id
+    assert runtime_resource_is_enabled(
+        principal,
+        resource_type="tool",
+        resource_name=tool.name,
+        resource_id=tool.id,
+    )
+
+    tool.bind_catalog_id(catalog_id)
+
+    assert tool.id == catalog_id
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="tool",
+        resource_name=tool.name,
+        resource_id=tool.id,
+    )
+
+
+def test_binding_a_catalog_id_rejects_an_empty_identity() -> None:
+    """Adopting a blank id would leave the tool unmatchable while looking bound."""
+
+    from framework.tools.tool import Tool
+
+    tool = Tool(func=lambda: None, name="calculator", description="Does arithmetic.")
+    with pytest.raises(ValueError):
+        tool.bind_catalog_id("")
+
+
+@pytest.mark.parametrize("tenant_mode", [True, False])
+def test_chat_settings_scope_respects_extension_mode(monkeypatch: pytest.MonkeyPatch, tenant_mode: bool) -> None:
+    monkeypatch.setattr(extension_registry, "uses_tenant_chat_settings", lambda: tenant_mode)
+    baseline = {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        effective_config={"settings": {"general": {"verbose_enabled": True, "title_regeneration_interval": 3}}},
+    )
+    result = merge_runtime_effective_settings(baseline, principal)
+    assert result == {
+        "general": {
+            "verbose_enabled": not tenant_mode,
+            "title_regeneration_interval": 10 if tenant_mode else 3,
+        }
+    }
+    assert baseline == {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}

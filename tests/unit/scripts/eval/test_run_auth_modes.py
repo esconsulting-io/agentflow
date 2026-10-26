@@ -230,6 +230,54 @@ async def test_replay_turn_sends_configurable_client_timezone():
     assert client.last_stream["json"]["client_timezone"] == "America/New_York"
 
 
+def test_parse_model_target_splits_encoded_reasoning_effort():
+    assert run_module.parse_model_target("openai/gpt-5.4@high") == ("openai/gpt-5.4", "high")
+    assert run_module.parse_model_target("openai/gpt-5.4") == ("openai/gpt-5.4", None)
+    assert run_module.parse_model_target("openrouter/meta-llama/llama-3.3-70b-instruct") == (
+        "openrouter/meta-llama/llama-3.3-70b-instruct",
+        None,
+    )
+
+
+def test_resolve_model_target_rejects_conflicting_reasoning_effort():
+    with pytest.raises(ValueError, match="Conflicting reasoning effort"):
+        run_module.resolve_model_target("openai/gpt-5.4@high", "low")
+
+
+def test_resolve_model_target_accepts_encoded_or_explicit_effort():
+    assert run_module.resolve_model_target("openai/gpt-5.4@high", None) == ("openai/gpt-5.4", "high")
+    assert run_module.resolve_model_target("openai/gpt-5.4", "low") == ("openai/gpt-5.4", "low")
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_sends_reasoning_effort_and_records_encoded_model():
+    client = _FakeClient()
+    ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agent", headers={})
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=ctx,
+        agent_id="agent-123",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="hello",
+        eval_id="eval-1",
+        turn_index=0,
+        run_index=0,
+        tag="scheduled",
+        model="openai/gpt-5.4",
+        temperature=None,
+        reasoning_effort="high",
+    )
+
+    assert client.last_stream is not None
+    assert client.last_stream["json"]["model"] == "openai/gpt-5.4"
+    assert client.last_stream["json"]["reasoning_effort"] == "high"
+    assert result.model == "openai/gpt-5.4@high"
+
+
 class _EventStreamResponse(_FakeStreamResponse):
     def __init__(self, lines: list[str]) -> None:
         self.status_code = 200

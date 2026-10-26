@@ -14,15 +14,17 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime
+from datetime import date, datetime
 import json
 from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
 
-from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or_, select, text
+from sqlalchemy import Integer, Select, and_, case, cast, delete, desc, exists, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
+from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
@@ -30,6 +32,7 @@ from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin
 from framework.database._conversation_search_mixin import _ConversationSearchMixin
+from framework.database._conversation_timeline_mixin import _ConversationTimelineMixin
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database._postgresql_helpers import (
     _attachment_link_conflicts as _attachment_link_conflicts,
@@ -41,6 +44,8 @@ from framework.database._postgresql_helpers import (
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
+    AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_LEVELS,
@@ -84,6 +89,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
     with_pgbouncer_dialect_args,
 )
+from framework.database.connection_metrics import install_connection_metrics
 from framework.database.migration_models import (
     Agent,
     ArtifactInstance,
@@ -94,12 +100,14 @@ from framework.database.migration_models import (
     ConversationMarker,
     ConversationPart,
     ConversationRun,
+    ConversationTopicAssignment,
     ConversationUserState,
     ExecutionMetric,
     Memory,
     PromptBlock,
     PromptConfig,
     UserSettings,
+    visible_root_message_part_filter,
 )
 from framework.exceptions import ArtifactActionEventLimitError
 from framework.logging.enhanced_logger import get_logger
@@ -115,6 +123,7 @@ from framework.memory.recall import (
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -153,6 +162,7 @@ class PostgreSQLDatabase(
     _ContentCatalogMixin,
     _ConversationPartsMixin,
     _ConversationSearchMixin,
+    _ConversationTimelineMixin,
     _GrantsMixin,
     _WikiMixin,
 ):
@@ -195,6 +205,19 @@ class PostgreSQLDatabase(
             self.engine = engine
             self._async_session_factory = session_factory
 
+            pool_id = install_connection_metrics(
+                engine.sync_engine,
+                pool_settings={
+                    "retained_size": self.config.pool_size,
+                    "max_overflow": self.config.max_overflow,
+                    "timeout_seconds": self.config.pool_timeout,
+                    "recycle_seconds": self.config.pool_recycle,
+                    "pre_ping": self.config.pool_pre_ping,
+                    "lifo": self.config.pool_use_lifo,
+                    "pgbouncer_mode": self.config.pgbouncer_mode,
+                },
+            )
+
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
 
@@ -203,7 +226,9 @@ class PostgreSQLDatabase(
                 f"(pool_size={self.config.pool_size}, max_overflow={self.config.max_overflow}, "
                 f"pool_timeout={self.config.pool_timeout}, pool_recycle={self.config.pool_recycle}, "
                 f"pool_pre_ping={self.config.pool_pre_ping}, pool_use_lifo={self.config.pool_use_lifo}, "
-                f"pgbouncer_mode={self.config.pgbouncer_mode})"
+                f"pgbouncer_mode={self.config.pgbouncer_mode})",
+                event="database.pool.initialized",
+                data={"pool_id": pool_id},
             )
 
         except Exception as e:
@@ -377,7 +402,13 @@ class PostgreSQLDatabase(
         self,
         *,
         user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
         agent_id: str | None = None,
+        feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
         metadata_contains: dict[str, Any] | None = None,
@@ -388,9 +419,16 @@ class PostgreSQLDatabase(
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        scope_partition_key: str | None = None,
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
+        if created_from is not None:
+            filters.append(Conversation.created_at >= created_from)
+        if created_before is not None:
+            filters.append(Conversation.created_at < created_before)
+        if scope_partition_key is not None:
+            filters.append(Conversation.scope_partition_key == scope_partition_key)
         included_origin_types = validate_conversation_origin_type_filter(origin_type)
         excluded_origin_types = validate_conversation_origin_type_filter(
             exclude_origin_type,
@@ -407,8 +445,43 @@ class PostgreSQLDatabase(
         if user_id:
             filters.append(self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"))
 
+        if owner_user_id is not None:
+            filters.append(Conversation.owner_user_id == owner_user_id)
+        if owner_user_ids is not None:
+            filters.append(Conversation.owner_user_id.in_(owner_user_ids))
+
         if agent_id:
             filters.append(Conversation.agent_id == agent_id)
+
+        if topic_id is not None:
+            filters.append(
+                exists().where(
+                    ConversationTopicAssignment.conversation_id == Conversation.id,
+                    ConversationTopicAssignment.topic_id == topic_id,
+                )
+            )
+
+        if feedback is not None:
+            positive_feedback = exists().where(
+                ConversationPart.conversation_id == Conversation.id,
+                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                *visible_root_message_part_filter(),
+                ConversationPart.feedback == "thumbs_up",
+            )
+            negative_feedback = exists().where(
+                ConversationPart.conversation_id == Conversation.id,
+                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                *visible_root_message_part_filter(),
+                ConversationPart.feedback == "thumbs_down",
+            )
+            if feedback == "positive":
+                filters.append(positive_feedback)
+            elif feedback == "negative":
+                filters.append(negative_feedback)
+            elif feedback == "none":
+                filters.append(and_(~positive_feedback, ~negative_feedback))
+            else:
+                raise ValueError(f"Unsupported conversation feedback filter: {feedback}")
 
         if len(included_origin_types) == 1:
             filters.append(Conversation.origin_type == included_origin_types[0])
@@ -502,6 +575,7 @@ class PostgreSQLDatabase(
                     origin_type=conversation.origin_type,
                     origin_id=conversation.origin_id,
                     origin_metadata=conversation.origin_metadata,
+                    scope_partition_key=conversation.scope_partition_key,
                     created_at=conversation.created_at,
                     updated_at=conversation.updated_at,
                     is_active=conversation.is_active,
@@ -590,12 +664,21 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to create conversation {conversation.id}: {e}")
             raise
 
-    async def get_conversation(self, conversation_id: str, user_id: str | None = None) -> ConversationData | None:
+    async def get_conversation(
+        self,
+        conversation_id: str,
+        user_id: str | None = None,
+        *,
+        scope_partition_key: str | None = None,
+    ) -> ConversationData | None:
         """Get a conversation by ID."""
         try:
             async with self.async_session_factory() as session:
                 db_conversation = await session.get(Conversation, conversation_id)
-                if not db_conversation:
+                if db_conversation is None:
+                    return None
+                conversation_scope_partition = typing_cast(Any, db_conversation).scope_partition_key
+                if scope_partition_key is not None and conversation_scope_partition != scope_partition_key:
                     return None
                 has_busy = await self._conversation_has_active_agent_run(
                     session,
@@ -622,6 +705,7 @@ class PostgreSQLDatabase(
         owner_user_id: str,
         origin_type: str,
         origin_id: str,
+        scope_partition_key: str | None = None,
     ) -> ConversationData | None:
         """Return the conversation that matches ``(owner_user_id, origin_type, origin_id)``.
 
@@ -638,6 +722,11 @@ class PostgreSQLDatabase(
                         Conversation.owner_user_id == owner_user_id,
                         Conversation.origin_type == origin_type,
                         Conversation.origin_id == origin_id,
+                        (
+                            Conversation.scope_partition_key.is_(None)
+                            if scope_partition_key is None
+                            else Conversation.scope_partition_key == scope_partition_key
+                        ),
                     )
                     .limit(1)
                 )
@@ -717,7 +806,163 @@ class PostgreSQLDatabase(
                     await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             logger.error(f"Failed to merge conversation metadata for {conversation_id}: {e}", exc_info=True)
+
+    async def update_agent_lab_auto_if_current(
+        self,
+        conversation_id: str,
+        expected_auto: dict[str, Any],
+        next_auto: dict[str, Any],
+    ) -> ConversationData | None:
+        """Replace one Lab auto state only if no concurrent request changed it."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversations
+                           SET extra_metadata = jsonb_set(
+                                 COALESCE(extra_metadata::jsonb, '{}'::jsonb),
+                                 '{agent_lab,auto}',
+                                 CAST(:next_auto AS jsonb),
+                                 true
+                               ),
+                               updated_at = :updated_at
+                         WHERE id = :conversation_id
+                           AND COALESCE(
+                                 NULLIF(extra_metadata::jsonb -> 'agent_lab' -> 'auto', '{}'::jsonb),
+                                 '{"mode":"manual","proposals":[]}'::jsonb
+                               )
+                               = CAST(:expected_auto AS jsonb)
+                        """
+                    ),
+                    {
+                        "conversation_id": conversation_id,
+                        "expected_auto": json.dumps(expected_auto),
+                        "next_auto": json.dumps(next_auto),
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                updated = (result.rowcount or 0) > 0
+                await session.commit()
+            if not updated:
+                return None
+            await notify_conversation_stream_changed(conversation_id)
+            return await self.get_conversation(conversation_id)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to compare-and-set Agent Lab auto state for {conversation_id}: {e}", exc_info=True)
             raise
+
+    async def commit_agent_lab_recommendation_approval(
+        self,
+        *,
+        session_id: str,
+        owner_user_id: str,
+        agent_id: str,
+        child_id: str,
+        child_title: str,
+        child_origin_id: str,
+        child_metadata: dict[str, Any],
+        session_metadata: dict[str, Any],
+        expected_agent_lab_metadata: dict[str, Any],
+        message_id: str,
+        message_lanes: list[dict[str, Any]],
+    ) -> tuple[ConversationData, ConversationData] | None:
+        """Commit one recommendation approval and its lane as one transaction.
+
+        The parent CAS, child lane, and seeded message update must either all
+        become visible or none of them may persist. The stable child origin
+        also lets a retry reuse a child created by an interrupted older
+        attempt instead of creating a second lane.
+        """
+        now = utc_now_naive()
+        async with self.async_session_factory() as session, session.begin():
+            parent_result = await session.execute(
+                select(Conversation).where(Conversation.id == session_id).with_for_update()
+            )
+            parent = parent_result.scalar_one_or_none()
+            if parent is None:
+                return None
+            parent_metadata = dict(parent.extra_metadata or {})
+            agent_lab_metadata = parent_metadata.get(AGENT_LAB_ORIGIN_TYPE)
+            if agent_lab_metadata != expected_agent_lab_metadata:
+                return None
+
+            message_result = await session.execute(
+                select(ConversationPart).where(ConversationPart.id == message_id).with_for_update()
+            )
+            message_part = message_result.scalar_one_or_none()
+            if message_part is None or typing_cast(str, message_part.conversation_id) != session_id:
+                raise ValueError("The seeded Agent Lab message is unavailable")
+
+            scope_clause = (
+                Conversation.scope_partition_key.is_(None)
+                if parent.scope_partition_key is None
+                else Conversation.scope_partition_key == parent.scope_partition_key
+            )
+            child_result = await session.execute(
+                select(Conversation)
+                .where(
+                    Conversation.owner_user_id == owner_user_id,
+                    Conversation.origin_type == AGENT_LAB_ORIGIN_TYPE,
+                    Conversation.origin_id == child_origin_id,
+                    scope_clause,
+                )
+                .limit(1)
+            )
+            child = child_result.scalar_one_or_none()
+            if child is None:
+                child = Conversation(
+                    id=child_id,
+                    owner_user_id=owner_user_id,
+                    title=child_title,
+                    agent_id=agent_id,
+                    extra_metadata=child_metadata,
+                    origin_type=AGENT_LAB_ORIGIN_TYPE,
+                    origin_id=child_origin_id,
+                    scope_partition_key=parent.scope_partition_key,
+                    created_at=now,
+                    updated_at=now,
+                    is_active=True,
+                )
+                session.add(child)
+                session.add(
+                    ConversationGrant(
+                        id=self._grant_id(child.id, "user", owner_user_id),
+                        conversation_id=child.id,
+                        grantee_type="user",
+                        grantee_id=owner_user_id,
+                        access_level="owner",
+                        grant_source=CONVERSATION_OWNER_GRANT_SOURCE,
+                        granted_by_user_id=owner_user_id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            elif (
+                typing_cast(str, child.id) != child_id
+                or typing_cast(str, child.agent_id) != agent_id
+                or typing_cast(str, child.owner_user_id) != owner_user_id
+            ):
+                raise ValueError("Agent Lab approval origin belongs to a different lane")
+
+            next_agent_lab_metadata = session_metadata.get(AGENT_LAB_ORIGIN_TYPE)
+            if not isinstance(next_agent_lab_metadata, dict):
+                raise ValueError("Agent Lab approval metadata is unavailable")
+            parent_metadata[AGENT_LAB_ORIGIN_TYPE] = next_agent_lab_metadata
+            parent.extra_metadata = parent_metadata
+            parent.updated_at = now
+            message_metadata = dict(message_part.extra_metadata or {})
+            message_metadata["lanes"] = message_lanes
+            message_part.extra_metadata = message_metadata
+            message_part.completed_at = now
+
+        await notify_conversation_stream_changed(session_id)
+        await notify_conversation_stream_changed(child.id)
+        parent_data = await self.get_conversation(session_id)
+        child_data = await self.get_conversation(child.id)
+        if parent_data is None or child_data is None:
+            raise RuntimeError("Agent Lab approval committed but its conversation could not be reloaded")
+        return parent_data, child_data
 
     async def set_scoped_conversation_metadata(
         self,
@@ -967,14 +1212,28 @@ class PostgreSQLDatabase(
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
+        feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
+        scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(Conversation).where(
                     *self._conversation_list_filters(
                         user_id=user_id,
+                        owner_user_id=owner_user_id,
+                        owner_user_ids=owner_user_ids,
                         agent_id=agent_id,
+                        feedback=feedback,
+                        topic_id=topic_id,
+                        created_from=created_from,
+                        created_before=created_before,
                         origin_type=origin_type,
                         metadata_key=metadata_key,
                         metadata_contains=metadata_contains,
@@ -985,15 +1244,16 @@ class PostgreSQLDatabase(
                         access_level=access_level,
                         unread=unread,
                         viewer_user_id=viewer_user_id,
+                        scope_partition_key=scope_partition_key,
                     )
                 )
 
-                stmt = stmt.order_by(desc(Conversation.updated_at)).limit(limit).offset(offset)
-                result = await session.execute(stmt)
+                stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit).offset(offset)
+                result = await scoped_session.execute(stmt)
                 conversations = result.scalars().all()
 
                 return await self._list_conversation_data_with_run_flags(
-                    session,
+                    scoped_session,
                     conversations,
                     attention_user_id=attention_user_id,
                 )
@@ -1016,17 +1276,31 @@ class PostgreSQLDatabase(
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
+        feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
+        scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(func.count())
                     .select_from(Conversation)
                     .where(
                         *self._conversation_list_filters(
                             user_id=user_id,
+                            owner_user_id=owner_user_id,
+                            owner_user_ids=owner_user_ids,
                             agent_id=agent_id,
+                            feedback=feedback,
+                            topic_id=topic_id,
+                            created_from=created_from,
+                            created_before=created_before,
                             origin_type=origin_type,
                             metadata_key=metadata_key,
                             metadata_contains=metadata_contains,
@@ -1037,10 +1311,11 @@ class PostgreSQLDatabase(
                             access_level=access_level,
                             unread=unread,
                             viewer_user_id=viewer_user_id,
+                            scope_partition_key=scope_partition_key,
                         )
                     )
                 )
-                return int((await session.scalar(stmt)) or 0)
+                return int((await scoped_session.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
             logger.error(
                 "Failed to count conversations",
@@ -1073,6 +1348,8 @@ class PostgreSQLDatabase(
         unread: bool | None = None,
         viewer_user_id: str | None = None,
         allow_tenant_scope: bool = False,
+        scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationInboxCountsData:
         """Count every inbox badge bucket for a user-scoped or explicit tenant-scoped snapshot."""
         if user_id is None and not allow_tenant_scope:
@@ -1081,7 +1358,7 @@ class PostgreSQLDatabase(
             raise ValueError("conversation inbox counts require a viewer user id")
         if attention_user_id is not None and attention_user_id != viewer_user_id:
             raise ValueError("conversation inbox counts require attention_user_id and viewer_user_id to match")
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped_session:
             base_filters = self._conversation_list_filters(
                 user_id=user_id,
                 agent_id=agent_id,
@@ -1092,6 +1369,7 @@ class PostgreSQLDatabase(
                 access_level=None,
                 unread=None,
                 viewer_user_id=viewer_user_id,
+                scope_partition_key=scope_partition_key,
             )
             if access_level is not None:
                 base_filters.append(
@@ -1132,7 +1410,7 @@ class PostgreSQLDatabase(
             )
 
             try:
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 row = result.mappings().one_or_none()
                 if row is None:
                     raise InvalidRequestError("conversation inbox count query returned no row")
@@ -1576,6 +1854,29 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to record guardrail evaluation for run {run_id}: {e}")
             raise
 
+    @staticmethod
+    def _conversation_runs_query(
+        conversation_id: str,
+        *,
+        status: str | None = None,
+        statuses: Sequence[str] | None = None,
+        message_id: str | None = None,
+        message_ids: Sequence[str] | None = None,
+        limit: int | None = 50,
+        offset: int = 0,
+    ) -> Select[tuple[ConversationRun]]:
+        stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
+        if status:
+            stmt = stmt.where(ConversationRun.status == status)
+        if statuses is not None:
+            stmt = stmt.where(ConversationRun.status.in_(statuses))
+        if message_id is not None:
+            stmt = stmt.where(ConversationRun.message_id == message_id)
+        if message_ids is not None:
+            stmt = stmt.where(ConversationRun.message_id.in_(message_ids))
+        stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+        return stmt
+
     async def list_conversation_runs(
         self,
         conversation_id: str,
@@ -1584,7 +1885,7 @@ class PostgreSQLDatabase(
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
@@ -1596,16 +1897,15 @@ class PostgreSQLDatabase(
             if message_ids_tuple == ():
                 return []
             async with self.async_session_factory() as session:
-                stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
-                if status:
-                    stmt = stmt.where(ConversationRun.status == status)
-                if statuses_tuple is not None:
-                    stmt = stmt.where(ConversationRun.status.in_(statuses_tuple))
-                if message_id is not None:
-                    stmt = stmt.where(ConversationRun.message_id == message_id)
-                if message_ids_tuple is not None:
-                    stmt = stmt.where(ConversationRun.message_id.in_(message_ids_tuple))
-                stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+                stmt = self._conversation_runs_query(
+                    conversation_id,
+                    status=status,
+                    statuses=statuses_tuple,
+                    message_id=message_id,
+                    message_ids=message_ids_tuple,
+                    limit=limit,
+                    offset=offset,
+                )
                 result = await session.execute(stmt)
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]
         except SQLAlchemyError as e:
@@ -2037,6 +2337,29 @@ class PostgreSQLDatabase(
             *cls._marker_attribute_filter_clauses(user_id=user_id, kind=kind, state=state),
         ]
 
+    def _conversation_markers_query(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        limit: int | None = 100,
+        offset: int = 0,
+    ) -> Select[tuple[ConversationMarker]]:
+        clauses = self._marker_filter_clauses(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            kind=kind,
+            state=state,
+        )
+        stmt = select(ConversationMarker).where(*clauses).order_by(desc(ConversationMarker.updated_at))
+        if offset:
+            stmt = stmt.offset(offset)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return stmt
+
     async def list_conversation_markers(
         self,
         conversation_id: str,
@@ -2050,17 +2373,14 @@ class PostgreSQLDatabase(
         """List markers for a conversation."""
         try:
             async with self.async_session_factory() as session:
-                clauses = self._marker_filter_clauses(
-                    conversation_id=conversation_id,
+                stmt = self._conversation_markers_query(
+                    conversation_id,
                     user_id=user_id,
                     kind=kind,
                     state=state,
+                    limit=limit,
+                    offset=offset,
                 )
-                stmt = select(ConversationMarker).where(*clauses).order_by(desc(ConversationMarker.updated_at))
-                if offset:
-                    stmt = stmt.offset(offset)
-                if limit is not None:
-                    stmt = stmt.limit(limit)
                 result = await session.execute(stmt)
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
@@ -2196,16 +2516,21 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get execution metrics for call {call_id}: {e}")
             raise
 
+    @staticmethod
+    def _conversation_metrics_query(conversation_id: str) -> Select[tuple[ExecutionMetric]]:
+        stmt = (
+            select(ExecutionMetric)
+            .where(ExecutionMetric.conversation_id == conversation_id)
+            .order_by(ExecutionMetric.timestamp)
+        )
+
+        return stmt
+
     async def get_conversation_metrics(self, conversation_id: str) -> list[ExecutionMetricData]:
         """Get all execution metrics for a conversation."""
         try:
             async with self.async_session_factory() as session:
-                stmt = (
-                    select(ExecutionMetric)
-                    .where(ExecutionMetric.conversation_id == conversation_id)
-                    .order_by(ExecutionMetric.timestamp)
-                )
-
+                stmt = self._conversation_metrics_query(conversation_id)
                 result = await session.execute(stmt)
                 metrics = result.scalars().all()
 
@@ -2301,9 +2626,46 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get attachment {attachment_id}: {e}")
             raise
 
+    async def get_attachments_by_ids(
+        self, attachment_ids: Sequence[str], *, session: AsyncSession
+    ) -> list[AttachmentData]:
+        """Read an attachment batch without opening nested sessions."""
+        if not attachment_ids:
+            return []
+        result = await session.execute(select(Attachment).where(Attachment.id.in_(attachment_ids)))
+        return [self._attachment_to_data(row) for row in result.scalars().all()]
+
+    async def update_attachment_metadata(self, attachment_id: str, metadata: dict[str, Any]) -> bool:
+        """Replace attachment metadata while preserving the durable original row."""
+        try:
+            async with self.async_session_factory() as session:
+                db_attachment = await session.get(Attachment, attachment_id)
+                if not db_attachment:
+                    logger.error(f"update_attachment_metadata: row not found id={attachment_id}")
+                    return False
+                db_attachment.extra_metadata = metadata
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update attachment {attachment_id} metadata: {e}")
+            raise
+
     async def delete_attachment(self, attachment_id: str) -> bool:
         """Delete an attachment record."""
         return await self._delete_by_id(Attachment, attachment_id, "attachment")
+
+    @staticmethod
+    def _conversation_attachments_query(
+        conversation_id: str, *, file_type: str | None = None, limit: int = 100
+    ) -> Select[tuple[Attachment]]:
+        stmt = select(Attachment).where(Attachment.conversation_id == conversation_id)
+
+        if file_type:
+            stmt = stmt.where(Attachment.file_type == file_type)
+
+        stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
+
+        return stmt
 
     async def get_conversation_attachments(
         self,
@@ -2314,13 +2676,7 @@ class PostgreSQLDatabase(
         """Get attachments for a conversation with optional filtering."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Attachment).where(Attachment.conversation_id == conversation_id)
-
-                if file_type:
-                    stmt = stmt.where(Attachment.file_type == file_type)
-
-                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
-
+                stmt = self._conversation_attachments_query(conversation_id, file_type=file_type, limit=limit)
                 result = await session.execute(stmt)
                 attachments = result.scalars().all()
 
@@ -2334,26 +2690,41 @@ class PostgreSQLDatabase(
         self,
         query: str = "",
         file_type: str | None = None,
+        file_types: Sequence[str] | None = None,
+        size_category: str | None = None,
         conversation_id: str | None = None,
+        agent_id: str | None = None,
+        viewer_user_id: str | None = None,
+        scope_partition_key: str | None = None,
         limit: int = 100,
+        offset: int = 0,
+        source: str | None = None,
+        content_hash: str | None = None,
+        uploaded_before: datetime | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[AttachmentData]:
         """Search attachments by various criteria."""
         try:
-            async with self.async_session_factory() as session:
-                stmt = select(Attachment)
+            async with session_scope(self, session) as scoped:
+                stmt = select(Attachment).where(
+                    *self._attachment_search_filters(
+                        query=query,
+                        file_type=file_type,
+                        file_types=file_types,
+                        size_category=size_category,
+                        conversation_id=conversation_id,
+                        agent_id=agent_id,
+                        viewer_user_id=viewer_user_id,
+                        scope_partition_key=scope_partition_key,
+                        source=source,
+                        content_hash=content_hash,
+                        uploaded_before=uploaded_before,
+                    )
+                )
+                stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).offset(offset).limit(limit)
 
-                if query:
-                    stmt = stmt.where(Attachment.filename.ilike(f"%{query}%"))
-
-                if file_type:
-                    stmt = stmt.where(Attachment.file_type == file_type)
-
-                if conversation_id:
-                    stmt = stmt.where(Attachment.conversation_id == conversation_id)
-
-                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
-
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 attachments = result.scalars().all()
 
                 return [self._attachment_to_data(att) for att in attachments]
@@ -2361,6 +2732,99 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             logger.error(f"Failed to search attachments: {e}")
             raise
+
+    async def count_attachments(
+        self,
+        query: str = "",
+        file_type: str | None = None,
+        file_types: Sequence[str] | None = None,
+        size_category: str | None = None,
+        conversation_id: str | None = None,
+        agent_id: str | None = None,
+        viewer_user_id: str | None = None,
+        scope_partition_key: str | None = None,
+        *,
+        session: AsyncSession | None = None,
+    ) -> int:
+        """Count attachments using the same filters as ``search_attachments``."""
+        try:
+            async with session_scope(self, session) as scoped:
+                stmt = select(func.count(Attachment.id)).where(
+                    *self._attachment_search_filters(
+                        query=query,
+                        file_type=file_type,
+                        file_types=file_types,
+                        size_category=size_category,
+                        conversation_id=conversation_id,
+                        agent_id=agent_id,
+                        viewer_user_id=viewer_user_id,
+                        scope_partition_key=scope_partition_key,
+                    )
+                )
+
+                result = await scoped.execute(stmt)
+                return int(result.scalar_one())
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count attachments: {e}")
+            raise
+
+    def _attachment_search_filters(
+        self,
+        *,
+        query: str,
+        file_type: str | None,
+        file_types: Sequence[str] | None,
+        size_category: str | None,
+        conversation_id: str | None,
+        agent_id: str | None,
+        viewer_user_id: str | None,
+        scope_partition_key: str | None,
+        source: str | None = None,
+        content_hash: str | None = None,
+        uploaded_before: datetime | None = None,
+    ) -> list[Any]:
+        filters: list[Any] = []
+        if query:
+            filters.append(Attachment.filename.ilike(f"%{query}%"))
+        if file_type:
+            filters.append(Attachment.file_type == file_type)
+        if file_types:
+            filters.append(Attachment.file_type.in_(file_types))
+        if size_category == "small":
+            filters.append(Attachment.file_size < 1024 * 1024)
+        elif size_category == "medium":
+            filters.append(and_(Attachment.file_size >= 1024 * 1024, Attachment.file_size <= 10 * 1024 * 1024))
+        elif size_category == "large":
+            filters.append(Attachment.file_size > 10 * 1024 * 1024)
+        if conversation_id:
+            filters.append(Attachment.conversation_id == conversation_id)
+        if agent_id:
+            filters.append(Attachment.extra_metadata["agent_id"].as_string() == agent_id)
+        if source is not None:
+            filters.append(Attachment.extra_metadata["source"].as_string() == source)
+        if content_hash is not None:
+            filters.append(Attachment.extra_metadata["content_hash"].as_string() == content_hash)
+        if uploaded_before is not None:
+            filters.append(Attachment.uploaded_at < uploaded_before)
+        if viewer_user_id is not None:
+            scope_filter = (
+                true() if scope_partition_key is None else Conversation.scope_partition_key == scope_partition_key
+            )
+            linked_visible = and_(
+                Attachment.conversation_id.is_not(None),
+                exists().where(
+                    Conversation.id == Attachment.conversation_id,
+                    Conversation.is_active,
+                    scope_filter,
+                    self._conversation_grant_exists(user_id=viewer_user_id, required_access_level="viewer"),
+                ),
+            )
+            unlinked_visible = and_(
+                Attachment.conversation_id.is_(None),
+                Attachment.extra_metadata["uploaded_by_user_id"].as_string() == viewer_user_id,
+            )
+            filters.append(or_(linked_visible, unlinked_visible))
+        return filters
 
     async def update_attachment_part(
         self, attachment_id: str, part_id: str, conversation_id: str | None = None
@@ -2397,10 +2861,15 @@ class PostgreSQLDatabase(
     async def _lock_artifact_review_marker_projection(
         session: AsyncSession,
         projection: ArtifactPersistenceProjection,
+        *,
+        include_archived: bool = False,
     ) -> ArtifactReviewMarkerProjector | None:
         result = await session.execute(
-            text("SELECT updated_at FROM artifacts WHERE name = :artifact_type AND is_active = true FOR SHARE"),
-            {"artifact_type": projection.artifact_type},
+            text(
+                "SELECT updated_at FROM artifacts WHERE name = :artifact_type "
+                "AND (is_active = true OR :include_archived) FOR SHARE"
+            ),
+            {"artifact_type": projection.artifact_type, "include_archived": include_archived},
         )
         catalog_updated_at = result.scalar_one_or_none()
         if catalog_updated_at != projection.catalog_updated_at:
@@ -2413,7 +2882,10 @@ class PostgreSQLDatabase(
         artifact_id: str,
         projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactInstance | None, ArtifactReviewMarkerProjector | None]:
-        projector = await self._lock_artifact_review_marker_projection(session, projection)
+        # Archival gates creation, while existing instances remain readable and
+        # retain their interaction state (including viewed). Keep the same
+        # locked catalog-version check for these updates.
+        projector = await self._lock_artifact_review_marker_projection(session, projection, include_archived=True)
         result = await session.execute(
             select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
         )
@@ -2703,12 +3175,15 @@ class PostgreSQLDatabase(
         artifact_type: str | None,
         state: str | None,
         exclude_artifact_types: Sequence[str],
+        scope_partition_key: str | None = None,
     ) -> list[Any]:
         filters: list[Any] = [
             Conversation.is_active,
             ArtifactInstance.conversation_id == Conversation.id,
             self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
         ]
+        if scope_partition_key is not None:
+            filters.append(Conversation.scope_partition_key == scope_partition_key)
         if artifact_type is not None:
             filters.append(ArtifactInstance.artifact_type == artifact_type)
         if state is not None:
@@ -2726,6 +3201,7 @@ class PostgreSQLDatabase(
         exclude_artifact_types: Sequence[str] = (),
         limit: int = 50,
         offset: int = 0,
+        scope_partition_key: str | None = None,
     ) -> list[ArtifactData]:
         """List artifacts in conversations visible to a user."""
         try:
@@ -2739,6 +3215,7 @@ class PostgreSQLDatabase(
                             artifact_type=artifact_type,
                             state=state,
                             exclude_artifact_types=exclude_artifact_types,
+                            scope_partition_key=scope_partition_key,
                         )
                     )
                     .order_by(desc(ArtifactInstance.created_at), ArtifactInstance.id)
@@ -2758,6 +3235,7 @@ class PostgreSQLDatabase(
         artifact_type: str | None = None,
         state: str | None = None,
         exclude_artifact_types: Sequence[str] = (),
+        scope_partition_key: str | None = None,
     ) -> int:
         """Count artifacts matching ``list_artifacts_for_user`` filters."""
         try:
@@ -2772,6 +3250,7 @@ class PostgreSQLDatabase(
                             artifact_type=artifact_type,
                             state=state,
                             exclude_artifact_types=exclude_artifact_types,
+                            scope_partition_key=scope_partition_key,
                         )
                     )
                 )
@@ -3595,16 +4074,18 @@ class PostgreSQLDatabase(
             raise
 
     # Prompt config operations
-    async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
+    async def get_prompt_config(
+        self, agent_id: str, user_id: str | None, *, session: AsyncSession | None = None
+    ) -> PromptConfigData | None:
         """Get a prompt config row for an agent/user scope."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
                 if user_id is None:
                     stmt = stmt.where(PromptConfig.user_id.is_(None))
                 else:
                     stmt = stmt.where(PromptConfig.user_id == user_id)
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 db_config = result.scalar_one_or_none()
                 return self._prompt_config_to_data(db_config) if db_config else None
         except SQLAlchemyError as e:
@@ -3711,6 +4192,7 @@ class PostgreSQLDatabase(
                     id=uuid.uuid4(),
                     name=block_id,
                     owner_agent_id=agent_id,
+                    owner_scope=block.get("owner_scope"),
                     description=block["description"],
                     message=block["message"],
                     block_type=block["type"],
@@ -3820,6 +4302,7 @@ class PostgreSQLDatabase(
                             id=uuid.uuid4(),
                             name=block_id,
                             owner_agent_id=agent_id,
+                            owner_scope=mutation.get("owner_scope"),
                             description=mutation["description"],
                             message=mutation["message"],
                             block_type=mutation["type"],
@@ -3926,6 +4409,50 @@ class PostgreSQLDatabase(
             raise
 
     # Prompt block operations
+    async def read_prompt_block_impact(
+        self,
+        name: str,
+        *,
+        owner_agent_id: str | None = None,
+        authorize: Callable[[PromptBlockData | None], None],
+    ) -> tuple[PromptBlockData | None, list[dict[str, Any]]]:
+        """Authorize the definition, then enumerate references with one checkout."""
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(PromptBlock).where(
+                    PromptBlock.name == name,
+                    PromptBlock.is_active.is_(True),
+                    PromptBlock.owner_agent_id == owner_agent_id,
+                )
+            )
+            db_block = result.scalar_one_or_none()
+            block = self._prompt_block_to_data(db_block) if db_block is not None else None
+            authorize(block)
+            return block, await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
+
+    async def get_prompt_block_usage(self, name: str, *, owner_agent_id: str | None = None) -> list[dict[str, Any]]:
+        """Read every saved reference and shadow in one query, without per-agent I/O."""
+        async with self.async_session_factory() as session:
+            return await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
+
+    async def _prompt_block_usage_rows(
+        self, session: AsyncSession, name: str, *, owner_agent_id: str | None
+    ) -> list[dict[str, Any]]:
+        shadow = exists().where(
+            PromptBlock.name == name,
+            PromptBlock.owner_agent_id == PromptConfig.agent_id,
+            PromptBlock.is_active.is_(True),
+        )
+        result = await session.execute(
+            select(Agent.id, Agent.name, shadow.label("has_override"))
+            .join(PromptConfig, PromptConfig.agent_id == Agent.id)
+            .where(PromptConfig.block_ids.contains([name]))
+            .where(PromptConfig.agent_id == owner_agent_id if owner_agent_id is not None else true())
+            .distinct()
+            .order_by(Agent.name, Agent.id)
+        )
+        return [{"id": row.id, "name": row.name, "has_override": row.has_override} for row in result.all()]
+
     async def create_prompt_block(
         self,
         *,
@@ -3940,6 +4467,7 @@ class PostgreSQLDatabase(
         ttl: int | None,
         agents: list[str],
         owner_agent_id: str | None = None,
+        owner_scope: dict[str, str] | None = None,
         body: str | None,
         enabled: bool,
         created_by_user_id: str | None,
@@ -3960,6 +4488,7 @@ class PostgreSQLDatabase(
                     ttl=ttl,
                     agents=agents,
                     owner_agent_id=owner_agent_id,
+                    owner_scope=owner_scope,
                     body=body,
                     previous=None,
                     enabled=enabled,
@@ -3997,14 +4526,21 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         include_all_owned: bool = False,
+        include_body: bool = True,
+        include_previous: bool = True,
+        session: AsyncSession | None = None,
     ) -> list[PromptBlockData]:
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(PromptBlock)
                     .where(PromptBlock.is_active.is_(True))
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
+                if not include_body:
+                    stmt = stmt.options(defer(PromptBlock.body, raiseload=True))
+                if not include_previous:
+                    stmt = stmt.options(defer(PromptBlock.previous, raiseload=True))
                 if include_all_owned and (agent_name is not None or owner_agent_id is not None):
                     raise ValueError("include_all_owned cannot be combined with agent filters")
                 if not include_all_owned:
@@ -4023,8 +4559,11 @@ class PostgreSQLDatabase(
                         stmt = stmt.where(shared_target)
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
-                result = await session.execute(stmt)
-                return [self._prompt_block_to_data(row) for row in result.scalars().all()]
+                result = await scoped_session.execute(stmt)
+                return [
+                    self._prompt_block_to_data(row, include_body=include_body, include_previous=include_previous)
+                    for row in result.scalars().all()
+                ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise
@@ -4126,7 +4665,10 @@ class PostgreSQLDatabase(
                         updated_by=db_block.created_by_user_id,
                     )
                 references_result = await session.execute(
-                    select(PromptConfig.agent_id).distinct().where(PromptConfig.block_ids.contains([name]))
+                    select(PromptConfig.agent_id)
+                    .distinct()
+                    .where(PromptConfig.block_ids.contains([name]))
+                    .where(PromptConfig.agent_id == owner_agent_id if owner_agent_id is not None else true())
                 )
                 references = sorted(references_result.scalars().all())
                 if references:
@@ -4154,6 +4696,8 @@ class PostgreSQLDatabase(
         attention_status: str | None = None,
         last_read_at: datetime | None = None,
         access_level: str | None = None,
+        has_positive_feedback: bool = False,
+        has_negative_feedback: bool = False,
     ) -> ConversationData:
         return ConversationData(
             id=db_conversation.id,
@@ -4164,6 +4708,7 @@ class PostgreSQLDatabase(
             origin_type=db_conversation.origin_type,
             origin_id=db_conversation.origin_id,
             origin_metadata=db_conversation.origin_metadata,
+            scope_partition_key=getattr(db_conversation, "scope_partition_key", None),
             last_read_at=last_read_at,
             last_message_at=db_conversation.last_message_at,
             created_at=db_conversation.created_at,
@@ -4176,6 +4721,8 @@ class PostgreSQLDatabase(
             message_count=message_count,
             attention_status=attention_status,
             access_level=access_level,
+            has_positive_feedback=has_positive_feedback,
+            has_negative_feedback=has_negative_feedback,
         )
 
     @staticmethod
@@ -4283,7 +4830,9 @@ class PostgreSQLDatabase(
             updated_at=db_config.updated_at,
         )
 
-    def _prompt_block_to_data(self, db_block: PromptBlock) -> PromptBlockData:
+    def _prompt_block_to_data(
+        self, db_block: PromptBlock, *, include_body: bool = True, include_previous: bool = True
+    ) -> PromptBlockData:
         return PromptBlockData(
             id=str(db_block.id),
             name=db_block.name,
@@ -4297,8 +4846,9 @@ class PostgreSQLDatabase(
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
             owner_agent_id=db_block.owner_agent_id,
-            body=db_block.body,
-            previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
+            owner_scope=db_block.owner_scope,
+            body=db_block.body if include_body else None,
+            previous=dict(db_block.previous) if include_previous and isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
             revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,
@@ -4326,7 +4876,9 @@ class PostgreSQLDatabase(
 
     # Memory operations
 
-    async def get_memory(self, owner_user_id: str, memory_id: str) -> MemoryData | None:
+    async def get_memory(
+        self, owner_user_id: str, memory_id: str, *, scope_partition_key: str | None = None
+    ) -> MemoryData | None:
         """Get an active memory by id."""
         try:
             async with self.async_session_factory() as session:
@@ -4334,6 +4886,7 @@ class PostgreSQLDatabase(
                 stmt = select(Memory).where(
                     Memory.owner_user_id == owner_user_id,
                     Memory.id == memory_uuid,
+                    Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                     Memory.deleted_at.is_(None),
                 )
                 result = await session.execute(stmt)
@@ -4343,7 +4896,13 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get memory {memory_id} for {owner_user_id}: {e}")
             raise
 
-    async def get_memories(self, owner_user_id: str, memory_ids: Sequence[str]) -> list[MemoryData]:
+    async def get_memories(
+        self,
+        owner_user_id: str,
+        memory_ids: Sequence[str],
+        *,
+        scope_partition_key: str | None = None,
+    ) -> list[MemoryData]:
         """Bulk-load active, user-owned memory rows by id."""
         if not memory_ids:
             return []
@@ -4355,6 +4914,7 @@ class PostgreSQLDatabase(
                     .where(
                         Memory.owner_user_id == owner_user_id,
                         Memory.id.in_([uuid.UUID(memory_id) for memory_id in memory_ids]),
+                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                         Memory.deleted_at.is_(None),
                     )
                     .order_by(Memory.id)
@@ -4369,7 +4929,7 @@ class PostgreSQLDatabase(
     async def _write_memory_embeddings(
         session: AsyncSession,
         owner_user_id: str,
-        writes: Sequence[tuple[uuid.UUID, list[float] | None]],
+        writes: Sequence[tuple[Memory, list[float] | None, str | None]],
     ) -> None:
         """Set or clear memory embeddings in one statement in the same session.
 
@@ -4381,38 +4941,51 @@ class PostgreSQLDatabase(
             return
         payload = [
             {
-                "memory_id": str(memory_id),
+                "memory_id": str(memory.id),
                 "embedding": vector_literal(embedding) if embedding is not None else None,
+                "embedding_model": embedding_model,
             }
-            for memory_id, embedding in writes
+            for memory, embedding, embedding_model in writes
         ]
         await session.execute(
             text("""
                 /* memory_embedding_batch */
                 WITH payload AS (
-                    SELECT memory_id, embedding
+                    SELECT memory_id, embedding, embedding_model
                     FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS item(
                         memory_id text,
-                        embedding text
+                        embedding text,
+                        embedding_model text
                     )
                 )
                 UPDATE memories AS memory
                 SET content_embedding = CASE
                     WHEN payload.embedding IS NULL THEN NULL
                     ELSE CAST(payload.embedding AS vector)
-                END
+                END,
+                    content_embedding_model = payload.embedding_model
                 FROM payload
                 WHERE memory.id = CAST(payload.memory_id AS uuid)
                   AND memory.owner_user_id = :owner_user_id
                 """),
             {"owner_user_id": owner_user_id, "payload": json.dumps(payload)},
         )
+        # The vector uses a raw pgvector cast, so SQLAlchemy does not synchronize
+        # the ORM row automatically. Keep returned MemoryData aligned with the
+        # value committed by the statement above (sessions do not expire on
+        # commit).
+        for memory, _embedding, embedding_model in writes:
+            set_committed_value(memory, "content_embedding_model", embedding_model)
 
     @staticmethod
-    async def _lock_core_memory_budget(session: AsyncSession, owner_user_id: str) -> None:
+    async def _lock_core_memory_budget(
+        session: AsyncSession,
+        owner_user_id: str,
+        scope_partition_key: str | None,
+    ) -> None:
         await session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-            {"lock_key": f"memory-core-budget:{owner_user_id}"},
+            {"lock_key": f"memory-core-budget:{owner_user_id}:{scope_partition_key or ''}"},
         )
 
     @staticmethod
@@ -4420,11 +4993,16 @@ class PostgreSQLDatabase(
         session: AsyncSession,
         owner_user_id: str,
         scopes: Sequence[tuple[str, str | None]],
+        scope_partition_key: str | None,
     ) -> None:
         for scope, agent_id in sorted(set(scopes), key=lambda item: (item[0], item[1] or "")):
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-                {"lock_key": f"memory-archival-dedup:{owner_user_id}:{scope}:{agent_id or ''}"},
+                {
+                    "lock_key": (
+                        f"memory-archival-dedup:{owner_user_id}:{scope_partition_key or ''}:{scope}:{agent_id or ''}"
+                    )
+                },
             )
 
     @staticmethod
@@ -4432,6 +5010,7 @@ class PostgreSQLDatabase(
         session: AsyncSession,
         owner_user_id: str,
         probes: Sequence[MemoryDedupProbeData],
+        scope_partition_key: str | None,
     ) -> dict[int, tuple[str, float]]:
         if not probes:
             return {}
@@ -4441,6 +5020,7 @@ class PostgreSQLDatabase(
                 "scope": probe.scope,
                 "agent_id": probe.agent_id,
                 "query_embedding": vector_literal(probe.query_embedding),
+                "query_embedding_model": probe.query_embedding_model,
             }
             for probe in probes
         ]
@@ -4448,7 +5028,11 @@ class PostgreSQLDatabase(
         await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
         result = await session.execute(
             text(ARCHIVAL_SCOPE_BATCH_NEAREST_SQL),
-            {"user_id": owner_user_id, "probes": json.dumps(payload)},
+            {
+                "user_id": owner_user_id,
+                "probes": json.dumps(payload),
+                "scope_partition_key": scope_partition_key,
+            },
         )
         return {row["operation_index"]: (row["memory_id"], float(row["similarity"])) for row in result.mappings().all()}
 
@@ -4460,6 +5044,7 @@ class PostgreSQLDatabase(
         scope: str,
         agent_id: str | None,
         max_chars: int,
+        scope_partition_key: str | None,
         replacing_memory_id: str | None = None,
         replacement_content: str | None = None,
     ) -> None:
@@ -4467,6 +5052,7 @@ class PostgreSQLDatabase(
         result = await session.execute(
             select(Memory.id, Memory.content).where(
                 Memory.owner_user_id == owner_user_id,
+                Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                 Memory.scope == scope,
                 agent_filter,
                 Memory.kind == "core",
@@ -4488,6 +5074,7 @@ class PostgreSQLDatabase(
         owner_user_id: str,
         candidates: Sequence[tuple[str, str | None, str]],
         *,
+        scope_partition_key: str | None,
         excluded_ids: frozenset[str] = frozenset(),
     ) -> dict[tuple[str, str | None, str], Memory]:
         if not candidates:
@@ -4505,6 +5092,7 @@ class PostgreSQLDatabase(
             .prefix_with("/* memory_core_duplicate_preload */")
             .where(
                 Memory.owner_user_id == owner_user_id,
+                Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                 Memory.kind == "core",
                 Memory.deleted_at.is_(None),
                 or_(*predicates),
@@ -4530,19 +5118,26 @@ class PostgreSQLDatabase(
         content: str,
         *,
         content_embedding: list[float] | None = None,
+        content_embedding_model: str | None = None,
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
         archival_dedup_threshold: float | None = None,
+        scope_partition_key: str | None = None,
     ) -> MemoryData:
         """Create a memory row, optionally deduplicating archival content atomically."""
+        if (content_embedding is None) != (content_embedding_model is None):
+            raise ValueError("memory embedding and model must be written or cleared together")
+        if kind == "archival" and content_embedding is None:
+            raise ValueError("archival memory writes must carry embedding provenance")
         try:
             async with self.async_session_factory() as session:
                 if kind == "core":
-                    await self._lock_core_memory_budget(session, owner_user_id)
+                    await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
                 now = utc_now_naive()
                 if kind == "archival" and archival_dedup_threshold is not None:
                     assert content_embedding is not None
-                    await self._lock_archival_scopes(session, owner_user_id, [(scope, agent_id)])
+                    assert content_embedding_model is not None
+                    await self._lock_archival_scopes(session, owner_user_id, [(scope, agent_id)], scope_partition_key)
                     nearest_by_index = await self._find_nearest_archival_batch_in_session(
                         session,
                         owner_user_id,
@@ -4552,8 +5147,10 @@ class PostgreSQLDatabase(
                                 scope=scope,
                                 agent_id=agent_id,
                                 query_embedding=content_embedding,
+                                query_embedding_model=content_embedding_model,
                             )
                         ],
+                        scope_partition_key,
                     )
                     nearest = nearest_by_index.get(0)
                     if nearest is not None:
@@ -4590,13 +5187,22 @@ class PostgreSQLDatabase(
                                 target.updated_at = now
                                 await session.flush()
                                 await self._write_memory_embeddings(
-                                    session, owner_user_id, [(target.id, content_embedding)]
+                                    session,
+                                    owner_user_id,
+                                    [(target, content_embedding, content_embedding_model)],
                                 )
                                 await session.commit()
                                 return self._memory_to_data(target)
                 if kind == "core":
                     key = (scope, agent_id, content)
-                    duplicate = (await self._find_core_memory_duplicates(session, owner_user_id, [key])).get(key)
+                    duplicate = (
+                        await self._find_core_memory_duplicates(
+                            session,
+                            owner_user_id,
+                            [key],
+                            scope_partition_key=scope_partition_key,
+                        )
+                    ).get(key)
                     if duplicate is not None:
                         duplicate.updated_at = now
                         if source_conversation_id is not None:
@@ -4609,6 +5215,7 @@ class PostgreSQLDatabase(
                         scope=scope,
                         agent_id=agent_id,
                         max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                        scope_partition_key=scope_partition_key,
                         replacement_content=content,
                     )
                 row = Memory(
@@ -4618,14 +5225,20 @@ class PostgreSQLDatabase(
                     kind=kind,
                     content=content,
                     source_conversation_id=source_conversation_id,
+                    scope_partition_key=scope_partition_key,
                     valid_until=valid_until,
                     created_at=now,
                     updated_at=now,
                 )
                 session.add(row)
                 if content_embedding is not None:
+                    assert content_embedding_model is not None
                     await session.flush()
-                    await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
+                    await self._write_memory_embeddings(
+                        session,
+                        owner_user_id,
+                        [(row, content_embedding, content_embedding_model)],
+                    )
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -4640,11 +5253,15 @@ class PostgreSQLDatabase(
         content: str | None = None,
         kind: str | None = None,
         content_embedding: list[float] | None = None,
+        content_embedding_model: str | None = None,
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
         set_valid_until: bool = False,
+        scope_partition_key: str | None = None,
     ) -> MemoryData | None:
         """Update an active memory by id, rewriting its ``content_embedding``."""
+        if (content_embedding is None) != (content_embedding_model is None):
+            raise ValueError("memory embedding and model must be written or cleared together")
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
@@ -4663,14 +5280,17 @@ class PostgreSQLDatabase(
                 # The archival dedup probe and every archival mutation for the
                 # same scope must share this lock. The service validates update
                 # scope/agent inputs before reaching the batch path.
-                await self._lock_archival_scopes(session, owner_user_id, [(row_scope, row_agent_id)])
+                await self._lock_archival_scopes(
+                    session, owner_user_id, [(row_scope, row_agent_id)], scope_partition_key
+                )
                 if row_kind == "core" or kind == "core":
-                    await self._lock_core_memory_budget(session, owner_user_id)
+                    await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
                 stmt = (
                     select(Memory)
                     .where(
                         Memory.owner_user_id == owner_user_id,
                         Memory.id == memory_uuid,
+                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                         Memory.deleted_at.is_(None),
                     )
                     .with_for_update()
@@ -4681,6 +5301,13 @@ class PostgreSQLDatabase(
                     return None
 
                 now = utc_now_naive()
+                final_kind_for_write = kind if kind is not None else typing_cast(str, row.kind)
+                if (
+                    final_kind_for_write == "archival"
+                    and (content is not None or kind is not None)
+                    and content_embedding_model is None
+                ):
+                    raise ValueError("archival memory writes must carry embedding provenance")
                 row_kind = typing_cast(str, row.kind)
                 if row_kind == "core" or kind == "core":
                     final_kind = kind if kind is not None else row_kind
@@ -4692,6 +5319,7 @@ class PostgreSQLDatabase(
                                 session,
                                 owner_user_id,
                                 [key],
+                                scope_partition_key=scope_partition_key,
                                 excluded_ids=frozenset({str(row.id)}),
                             )
                         ).get(key)
@@ -4704,6 +5332,7 @@ class PostgreSQLDatabase(
                             scope=row.scope,
                             agent_id=row.agent_id,
                             max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                            scope_partition_key=scope_partition_key,
                             replacing_memory_id=str(row.id),
                             replacement_content=final_content,
                         )
@@ -4719,7 +5348,11 @@ class PostgreSQLDatabase(
                 row.updated_at = now
                 await session.flush()
                 if content is not None or kind is not None:
-                    await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
+                    await self._write_memory_embeddings(
+                        session,
+                        owner_user_id,
+                        [(row, content_embedding, content_embedding_model)],
+                    )
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -4735,6 +5368,7 @@ class PostgreSQLDatabase(
         kind: str | None = None,
         limit: int | None = None,
         offset: int = 0,
+        scope_partition_key: str | None = None,
     ) -> list[MemoryData]:
         """List active memories for a user, optionally filtered by scope/kind."""
         try:
@@ -4743,6 +5377,7 @@ class PostgreSQLDatabase(
                     Memory.owner_user_id == owner_user_id,
                     Memory.deleted_at.is_(None),
                     or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
+                    Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                 )
                 if scope:
                     stmt = stmt.where(Memory.scope == scope)
@@ -4773,6 +5408,7 @@ class PostgreSQLDatabase(
         scope: str | None = None,
         agent_id: str | None = None,
         kind: str | None = None,
+        scope_partition_key: str | None = None,
     ) -> int:
         """Count active memories for a user, optionally filtered by scope/kind."""
         try:
@@ -4784,6 +5420,7 @@ class PostgreSQLDatabase(
                         Memory.owner_user_id == owner_user_id,
                         Memory.deleted_at.is_(None),
                         or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
+                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                     )
                 )
                 if scope:
@@ -4798,32 +5435,39 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to count memories for {owner_user_id}: {e}")
             raise
 
-    async def delete_memory(self, owner_user_id: str, memory_id: str) -> bool:
+    async def delete_memory(
+        self,
+        owner_user_id: str,
+        memory_id: str,
+        *,
+        requesting_agent_id: str | None = None,
+        enforce_agent_scope: bool = False,
+        scope_partition_key: str | None = None,
+    ) -> bool:
         """Soft-delete an active memory."""
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
-                probe = (
-                    await session.execute(
-                        select(Memory.scope, Memory.agent_id).where(
-                            Memory.owner_user_id == owner_user_id,
-                            Memory.id == memory_uuid,
-                            Memory.deleted_at.is_(None),
+                access_filters = [
+                    Memory.owner_user_id == owner_user_id,
+                    Memory.id == memory_uuid,
+                    Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+                    Memory.deleted_at.is_(None),
+                ]
+                if enforce_agent_scope:
+                    access_filters.append(
+                        or_(
+                            Memory.scope == "user",
+                            and_(Memory.scope == "agent", Memory.agent_id == requesting_agent_id),
                         )
                     )
+                probe = (
+                    await session.execute(select(Memory.scope, Memory.agent_id).where(*access_filters))
                 ).one_or_none()
                 if probe is None:
                     return False
-                await self._lock_archival_scopes(session, owner_user_id, [probe])
-                stmt = (
-                    select(Memory)
-                    .where(
-                        Memory.owner_user_id == owner_user_id,
-                        Memory.id == memory_uuid,
-                        Memory.deleted_at.is_(None),
-                    )
-                    .with_for_update()
-                )
+                await self._lock_archival_scopes(session, owner_user_id, [probe], scope_partition_key)
+                stmt = select(Memory).where(*access_filters).with_for_update()
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
                 if not row:
@@ -4843,6 +5487,8 @@ class PostgreSQLDatabase(
         operations: Sequence[MemoryMutationData],
         *,
         archival_dedup_threshold: float | None = None,
+        scope_partition_key: str | None = None,
+        maintenance_claim: Any | None = None,
     ) -> list[MemoryData]:
         """Apply memory row mutations in one transaction."""
         try:
@@ -4851,6 +5497,25 @@ class PostgreSQLDatabase(
                 # archival mutation in a scope takes the same advisory lock so
                 # a stale dedup probe cannot recreate a row deleted meanwhile.
                 effective_operations = list(operations)
+                if any(
+                    (operation.content_embedding is None) != (operation.content_embedding_model is None)
+                    for operation in operations
+                ):
+                    raise ValueError("memory embedding and model must be written or cleared together")
+                if any(
+                    operation.action == "add" and operation.kind == "archival" and operation.content_embedding is None
+                    for operation in operations
+                ):
+                    raise ValueError("archival memory writes must carry embedding provenance")
+                archival_write_models = {
+                    operation.content_embedding_model
+                    for operation in operations
+                    if operation.action in {"add", "update"}
+                    and operation.content_embedding is not None
+                    and operation.content_embedding_model is not None
+                }
+                if len(archival_write_models) > 1:
+                    raise ValueError("one memory batch cannot mix embedding models")
                 archival_write_scopes = [
                     (operation.scope, operation.agent_id)
                     for operation in operations
@@ -4863,13 +5528,14 @@ class PostgreSQLDatabase(
                     )
                 ]
                 if archival_write_scopes:
-                    await self._lock_archival_scopes(session, owner_user_id, archival_write_scopes)
+                    await self._lock_archival_scopes(session, owner_user_id, archival_write_scopes, scope_partition_key)
                 dedup_probes = [
                     MemoryDedupProbeData(
                         operation_index=index,
                         scope=operation.scope,
                         agent_id=operation.agent_id,
                         query_embedding=operation.content_embedding,
+                        query_embedding_model=operation.content_embedding_model,
                     )
                     for index, operation in enumerate(operations)
                     if (
@@ -4882,7 +5548,7 @@ class PostgreSQLDatabase(
                 if dedup_probes:
                     assert archival_dedup_threshold is not None
                     nearest_by_index = await self._find_nearest_archival_batch_in_session(
-                        session, owner_user_id, dedup_probes
+                        session, owner_user_id, dedup_probes, scope_partition_key
                     )
                     reserved_ids = {
                         operation.id
@@ -4921,7 +5587,7 @@ class PostgreSQLDatabase(
                 if any(
                     operation.kind == "core" or operation.action in {"update", "delete"} for operation in operations
                 ):
-                    await self._lock_core_memory_budget(session, owner_user_id)
+                    await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
                 target_ids = [
                     uuid.UUID(operation.id)
                     for operation in operations
@@ -4936,6 +5602,7 @@ class PostgreSQLDatabase(
                         .where(
                             Memory.owner_user_id == owner_user_id,
                             Memory.id.in_(target_ids),
+                            Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                             Memory.deleted_at.is_(None),
                         )
                         # Deterministic lock-acquisition order: concurrent same-user
@@ -4978,6 +5645,10 @@ class PostgreSQLDatabase(
                     if final_kind == "core":
                         final_content = operation.content if operation.content is not None else row.content
                         core_updates.append((row.scope, row.agent_id, final_content))
+                    elif (operation.content is not None or operation.kind is not None) and (
+                        operation.content_embedding is None or operation.content_embedding_model is None
+                    ):
+                        raise ValueError("archival memory writes must carry embedding provenance")
                 if len(core_updates) != len(set(core_updates)):
                     raise ValueError("multiple core updates would produce identical memory rows")
                 if set(core_adds).intersection(core_updates):
@@ -4986,6 +5657,7 @@ class PostgreSQLDatabase(
                     session,
                     owner_user_id,
                     [*core_adds, *core_updates],
+                    scope_partition_key=scope_partition_key,
                     excluded_ids=frozenset(touched_ids),
                 )
                 now = utc_now_naive()
@@ -4995,7 +5667,7 @@ class PostgreSQLDatabase(
                 # Adds only enqueue when they carry a vector (archival); updates
                 # always enqueue so the stored vector tracks the new state
                 # (set for archival, cleared for core / archival→core).
-                embedding_writes: list[tuple[Memory, list[float] | None]] = []
+                embedding_writes: list[tuple[Memory, list[float] | None, str | None]] = []
                 for operation in operations:
                     if operation.action == "add":
                         if operation.kind is None or operation.content is None:
@@ -5016,6 +5688,7 @@ class PostgreSQLDatabase(
                             kind=operation.kind,
                             content=operation.content,
                             source_conversation_id=operation.source_conversation_id,
+                            scope_partition_key=scope_partition_key,
                             valid_until=operation.valid_until,
                             created_at=now,
                             updated_at=now,
@@ -5025,7 +5698,9 @@ class PostgreSQLDatabase(
                         if operation.kind == "core":
                             new_core_rows[(operation.scope, operation.agent_id, operation.content)] = row
                         if operation.content_embedding is not None:
-                            embedding_writes.append((row, operation.content_embedding))
+                            embedding_writes.append(
+                                (row, operation.content_embedding, operation.content_embedding_model)
+                            )
                     elif operation.action == "update":
                         if operation.id is None:
                             raise ValueError("update memory operation requires id")
@@ -5043,6 +5718,7 @@ class PostgreSQLDatabase(
                                 kind=operation.kind,
                                 content=operation.content,
                                 source_conversation_id=operation.source_conversation_id,
+                                scope_partition_key=scope_partition_key,
                                 valid_until=operation.valid_until,
                                 created_at=now,
                                 updated_at=now,
@@ -5050,7 +5726,9 @@ class PostgreSQLDatabase(
                             session.add(row)
                             result_rows.append(row)
                             if operation.content_embedding is not None:
-                                embedding_writes.append((row, operation.content_embedding))
+                                embedding_writes.append(
+                                    (row, operation.content_embedding, operation.content_embedding_model)
+                                )
                             continue
                         final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
                         if final_kind == "core":
@@ -5071,7 +5749,9 @@ class PostgreSQLDatabase(
                         row.updated_at = now
                         result_rows.append(row)
                         if operation.content is not None or operation.kind is not None:
-                            embedding_writes.append((row, operation.content_embedding))
+                            embedding_writes.append(
+                                (row, operation.content_embedding, operation.content_embedding_model)
+                            )
                     elif operation.action == "delete":
                         if operation.id is None:
                             raise ValueError("delete memory operation requires id")
@@ -5106,12 +5786,17 @@ class PostgreSQLDatabase(
                         scope=scope,
                         agent_id=agent_id,
                         max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                        scope_partition_key=scope_partition_key,
                     )
                 await self._write_memory_embeddings(
                     session,
                     owner_user_id,
-                    [(row.id, embedding) for row, embedding in embedding_writes],
+                    embedding_writes,
                 )
+                if maintenance_claim is not None:
+                    from framework.memory.maintenance_progress import record_maintenance_application_in_session
+
+                    await record_maintenance_application_in_session(session, maintenance_claim, outcome="updated")
                 return [self._memory_to_data(row) for row in result_rows]
         except ValueError:
             raise
@@ -5128,7 +5813,9 @@ class PostgreSQLDatabase(
             kind=row.kind,
             content=row.content,
             source_conversation_id=row.source_conversation_id,
+            scope_partition_key=row.scope_partition_key,
             valid_until=row.valid_until,
+            content_embedding_model=row.content_embedding_model,
             created_at=row.created_at,
             updated_at=row.updated_at,
             deleted_at=row.deleted_at,
@@ -5143,16 +5830,18 @@ class PostgreSQLDatabase(
         limit: int,
         min_score: float = 0.0,
         query_embedding: list[float] | None = None,
+        query_embedding_model: str | None = None,
+        scope_partition_key: str | None = None,
     ) -> list[ArchivalRecallMatch] | None:
         """Rank archival memories for ``user_id`` by hybrid (vector + FTS) recall.
 
         ``limit`` is required and must be a positive integer; callers own their
         public caps at the API/tool boundary.
 
-        With a non-empty ``query`` and a ``query_embedding`` the semantic (cosine,
-        ``min_score``-floored) and keyword (FTS) branches are fused via RRF. An
-        empty/whitespace query (or absent embedding) returns the keyword "view
-        all" ordering alone.
+        With a non-empty ``query`` and an embedding plus its exact model, the
+        semantic (cosine, ``min_score``-floored) and keyword (FTS) branches are
+        fused via RRF. An empty/whitespace query (or absent embedding provenance)
+        returns the keyword "view all" ordering alone.
 
         Returns ``None`` only when the user has zero archival memories stored;
         an empty list means "memories exist but nothing cleared the floor" so
@@ -5179,6 +5868,7 @@ class PostgreSQLDatabase(
                     .where(
                         Memory.owner_user_id == user_id,
                         Memory.kind == "archival",
+                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                         Memory.deleted_at.is_(None),
                         or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
                     )
@@ -5189,7 +5879,7 @@ class PostgreSQLDatabase(
                     return None
 
                 search_text = query.strip()
-                hybrid = bool(search_text) and query_embedding is not None
+                hybrid = bool(search_text) and query_embedding is not None and query_embedding_model is not None
                 candidate_limit = limit * candidate_multiplier if hybrid else limit
 
                 def _rows_to_matches(rows) -> list[ArchivalRecallMatch]:
@@ -5221,6 +5911,7 @@ class PostgreSQLDatabase(
                         "user_id": user_id,
                         "agent_id": agent_id,
                         "query": search_text,
+                        "scope_partition_key": scope_partition_key,
                         "limit": candidate_limit,
                     },
                 )
@@ -5251,6 +5942,8 @@ class PostgreSQLDatabase(
                             "user_id": user_id,
                             "agent_id": agent_id,
                             "query_embedding": vector_literal(query_embedding),
+                            "embedding_model": query_embedding_model,
+                            "scope_partition_key": scope_partition_key,
                             "min_score": min_score,
                             "limit": candidate_limit,
                         },
@@ -5275,7 +5968,9 @@ class PostgreSQLDatabase(
         scope: str,
         agent_id: str | None,
         query_embedding: list[float],
+        query_embedding_model: str,
         limit: int,
+        scope_partition_key: str | None = None,
     ) -> list[MemoryData]:
         """Return the ``limit`` archival rows in one scope nearest ``query_embedding``."""
         if limit <= 0:
@@ -5298,6 +5993,8 @@ class PostgreSQLDatabase(
                         "scope": scope,
                         "agent_id": agent_id,
                         "query_embedding": vector_literal(query_embedding),
+                        "embedding_model": query_embedding_model,
+                        "scope_partition_key": scope_partition_key,
                         "limit": limit,
                     },
                 )
@@ -5310,7 +6007,9 @@ class PostgreSQLDatabase(
                         kind=row["kind"],
                         content=row["content"],
                         source_conversation_id=row["source_conversation_id"],
+                        scope_partition_key=row["scope_partition_key"],
                         valid_until=row["valid_until"],
+                        content_embedding_model=row["content_embedding_model"],
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                         deleted_at=row["deleted_at"],

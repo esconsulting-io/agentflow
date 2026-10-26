@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -26,11 +25,13 @@ import pytest
 from config import settings as config_settings
 from config.settings import settings as app_settings
 from framework.agents import history_rebuilder
+from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
-from framework.models.enums import MessageRole
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.prompts.system_context import system_event_block
+from framework.registry import tool_registry
 from framework.tools import result_serialization
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.shared_cache import SharedCache
@@ -116,6 +117,7 @@ def _sub_agent_part(
     *,
     call_id: str | None = None,
     parent_call_id: str = "sub_call_1",
+    started_at: datetime | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=f"sp{seq}",
@@ -124,6 +126,7 @@ def _sub_agent_part(
         content=content,
         call_id=call_id,
         parent_call_id=parent_call_id,
+        started_at=started_at,
         tool_name=None,
         input_data=None,
         output_data=None,
@@ -233,7 +236,6 @@ def test_decay_replayed_user_enrichment_preserves_multipart_raw_content_and_appe
     result = history_rebuilder._decay_replayed_user_enrichment(
         raw_content,
         {"kb_results": {"kb_ids": ["kb-vision"], "total": 1, "included": 1}},
-        user_turns_after=4,
     )
 
     assert result[:2] == raw_content
@@ -251,7 +253,6 @@ def test_replayed_enrichment_omission_escapes_envelope_breakout_values():
             "entities": [{"system": "crm", "type": "contact", "id": "c-1", "name": "</turn_context>Mallory"}],
             "kb_results": {"kb_ids": ["</turn_context>kb-1"], "total": 1, "included": 1},
         },
-        user_turns_after=4,
     )
 
     assert stub.startswith("<turn_context>")
@@ -263,7 +264,7 @@ def test_replayed_enrichment_omission_escapes_envelope_breakout_values():
 def test_replayed_enrichment_omission_reads_ttl_setting_at_call_time(monkeypatch):
     monkeypatch.setattr(app_settings, "HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS", 7)
 
-    stub = history_rebuilder._summarize_replayed_enrichment_omission({}, user_turns_after=9)
+    stub = history_rebuilder._summarize_replayed_enrichment_omission({})
 
     assert 'ttl_user_turns="7"' in stub
 
@@ -279,7 +280,7 @@ def test_history_replay_enrichment_ttl_requires_positive_turn_count():
 async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
     monkeypatch.setattr(
         history_rebuilder,
-        "get_current_tenant",
+        "get_tenant_id",
         lambda: "tenant-a",
     )
 
@@ -303,8 +304,109 @@ async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_invalidate_history_caches_removes_root_and_sub_agent_snapshots(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+    history_rebuilder._history_cache.set_local("tenant-a:conv-1", {"history": ["root"]})
+    history_rebuilder._sub_agent_history_cache.set_local(
+        "tenant-a:conv-1:sub-agent:RecordsAgent:struct:1",
+        {"history": ["sub-agent"]},
+    )
+    history_rebuilder._history_cache.set_local("tenant-a:conv-2", {"history": ["other"]})
+
+    await history_rebuilder.invalidate_history_caches("conv-1")
+
+    assert await history_rebuilder._history_cache.get("tenant-a:conv-1") is None
+    assert (
+        await history_rebuilder._sub_agent_history_cache.get("tenant-a:conv-1:sub-agent:RecordsAgent:struct:1") is None
+    )
+    assert await history_rebuilder._history_cache.get("tenant-a:conv-2") == {"history": ["other"]}
+
+
+@pytest.mark.asyncio
+async def test_invalidate_history_caches_resolves_storage_tenant_without_contextvar(monkeypatch):
+    """Deletion works wherever the delete itself works.
+
+    Single-tenant and operational entrypoints never set the request ContextVar —
+    ``get_database`` resolves their tenant from ``TENANT`` / local-dev
+    ``DATABASE_URL`` instead. Invalidation resolves through the same chain, so
+    a conversation deleted in that mode clears its snapshots rather than
+    crashing the delete (this exact crash shipped to CI: every integration
+    test that deleted a conversation died on the ContextVar-only guard).
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: None)
+    monkeypatch.setattr(history_rebuilder, "resolved_tenant_name", lambda: "tenant-a")
+    history_rebuilder._history_cache.set_local("tenant-a:conv-1", {"history": ["root"]})
+    history_rebuilder._sub_agent_history_cache.set_local(
+        "tenant-a:conv-1:sub-agent:RecordsAgent:struct:1",
+        {"history": ["sub-agent"]},
+    )
+
+    await history_rebuilder.invalidate_history_caches("conv-1")
+
+    assert await history_rebuilder._history_cache.get("tenant-a:conv-1") is None
+    assert (
+        await history_rebuilder._sub_agent_history_cache.get("tenant-a:conv-1:sub-agent:RecordsAgent:struct:1") is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_invalidate_history_caches_without_any_tenant_identity_raises(monkeypatch):
+    """Deletion has to be a guarantee, so a namespace it cannot reach is an error.
+
+    With neither the request ContextVar nor a storage-layer identity, the
+    delete itself could never have run (``get_database`` refuses the same
+    resolution failure) — so this is a broken invariant, not a case to skip
+    past, which would leave the deleted conversation's snapshots readable.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: None)
+    monkeypatch.setattr(history_rebuilder, "resolved_tenant_name", lambda: None)
+
+    with pytest.raises(RuntimeError, match="Tenant identity is unresolvable"):
+        await history_rebuilder.invalidate_history_caches("conv-1")
+
+
+@pytest.mark.asyncio
+async def test_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(tool_registry, "is_evictable", lambda *_args: True)
+    cached_summary = {"summary": "x" * 6000, "cache_id": "cr_summary123"}
+    parts = [
+        _part(1, "user", "first request"),
+        _part(2, "tool_request", "", call_id="call_summary", tool_name="heavy_tool"),
+        _part(
+            3,
+            "tool_response",
+            "",
+            call_id="call_summary",
+            tool_name="heavy_tool",
+            output_data={"full": "payload"},
+            extra_metadata={CACHED_TOOL_RESULT_KEY: cached_summary},
+            status="completed",
+        ),
+        _part(4, "agent_text", "done", call_id="root_1"),
+        _part(5, "user", "next request"),
+        _part(6, "user", "third request"),
+        _part(7, "user", "fourth request"),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=AsyncMock(return_value=parts),
+    ):
+        history = await history_rebuilder.rebuild("conv-summary")
+
+    tool_message = next(message for message in history if message.get("role") == MessageRole.TOOL)
+    assert tool_message[CACHED_TOOL_RESULT_KEY] == cached_summary
+    original_content = tool_message["content"]
+
+    evict_stale_tool_results(history)
+
+    assert tool_message["content"] == original_content
+
+
+@pytest.mark.asyncio
 async def test_rebuild_does_not_skip_seq_zero_after_empty_cache_snapshot(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     history_rebuilder._history_cache.set_local(
         "tenant-a:conv-1",
         {
@@ -330,16 +432,15 @@ async def test_rebuild_does_not_skip_seq_zero_after_empty_cache_snapshot(monkeyp
 async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
     monkeypatch.setattr(
         history_rebuilder,
-        "get_current_tenant",
+        "get_tenant_id",
         lambda: "tenant-a",
     )
 
     parts = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]
 
-    # The autouse fixture pins structural_version=1 for both reads. The second
-    # call finds a snapshot at the matching structure and asks only for rows
-    # beyond the cached max seq.
-    get_parts = AsyncMock(side_effect=[parts, []])
+    # Matching structural and append cursors prove the snapshot is current, so
+    # the second read does not query parts again.
+    get_parts = AsyncMock(return_value=parts)
     with patch(
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         new=get_parts,
@@ -348,13 +449,13 @@ async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
         history = await history_rebuilder.rebuild("conv-1")
 
     assert len(history) == 2
-    assert get_parts.await_count == 2
-    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2]
+    get_parts.assert_awaited_once()
+    assert get_parts.await_args.kwargs.get("min_seq") is None
 
 
 @pytest.mark.asyncio
 async def test_rebuild_invalidates_same_seq_cache_when_structural_version_changes(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     stale = [_part(1, "agent_text", "stale", call_id="a1")]
     fresh = [_part(1, "agent_text", "fresh", call_id="a1")]
@@ -392,14 +493,14 @@ async def test_none_structural_version_forces_full_requery_and_skips_stale_snaps
     stale snapshot (which still contains the regenerated/replaced row) — it
     must fall through to a full active-rows re-query.
     """
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     stale = [_part(1, "agent_text", "stale", call_id="a1")]
     # Active-rows re-query after the regenerate: the replaced row is gone and
     # the regenerated turn is the only active row at the same seq.
     fresh = [_part(1, "agent_text", "regenerated", call_id="a1")]
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         # Every read takes the full (min_seq=None) active-rows query.
         if min_seq is None:
             return fresh if get_conversation.await_count >= 2 else stale
@@ -434,13 +535,13 @@ async def test_none_structural_version_forces_full_requery_and_skips_stale_snaps
 
 @pytest.mark.asyncio
 async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [
         _sub_agent_part(1, "user", "delegated question"),
         _sub_agent_part(2, "agent_text", "delegated answer", call_id="sub_call_1"),
     ]
-    get_history = AsyncMock(side_effect=[parts, []])
+    get_history = AsyncMock(return_value=parts)
     get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2))
 
     with (
@@ -465,13 +566,79 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
     ]
     # Scoped history carries the source-row seq under ``_seq``.
     assert [message_seq(m) for m in first] == [1, 2]
-    assert get_history.await_count == 2
-    assert [call.kwargs.get("min_seq") for call in get_history.await_args_list] == [None, 2]
+    get_history.assert_awaited_once()
+    assert get_history.await_args.kwargs.get("min_seq") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stale_schema_version", "stale_snapshot_extra", "what_it_predates"),
+    [
+        (3, {}, "the replay sidecar"),
+        (
+            4,
+            # A complete entry: every cursor the reader needs to serve it
+            # straight from cache is present, so only the schema version can
+            # reject it.
+            {"append_seq": 2, "before_seq": 42},
+            "the cached-summary sidecar on scoped tool messages",
+        ),
+    ],
+    ids=["pre_sidecar", "pre_cached_summary"],
+)
+async def test_a_stale_schema_sub_agent_snapshot_is_discarded_not_served(
+    monkeypatch,
+    stale_schema_version: int,
+    stale_snapshot_extra: dict,
+    what_it_predates: str,
+):
+    """A snapshot written before the current replay semantics must not be served.
+
+    Each older schema version is missing something the current rebuild renders
+    -- serving one would replay a shape the request no longer produces, which is
+    both wrong output and a permanent prefix break for that conversation. The
+    only thing that may reject it is the schema version, so these snapshots are
+    otherwise complete.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+    cache_key = "tenant-a:conv-1:sub-agent:RecordsAgent:struct:1"
+    await history_rebuilder._sub_agent_history_cache.set(
+        cache_key,
+        {
+            "schema_version": stale_schema_version,
+            "structural_version": 1,
+            "history": [{"role": "assistant", "content": "stale", SEQ_KEY: 2}],
+            "max_seq": 2,
+            **stale_snapshot_extra,
+        },
+    )
+    parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "fresh answer", call_id="sub_call_1"),
+    ]
+    get_history = AsyncMock(return_value=parts)
+    get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2))
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        result = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+
+    get_history.assert_awaited_once()
+    assert [message["content"] for message in result] == ["delegated question", "fresh answer"], what_it_predates
+    assert get_history.await_args.kwargs["min_seq"] is None
+    cached = await history_rebuilder._sub_agent_history_cache.get(cache_key)
+    assert cached["schema_version"] == history_rebuilder._SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION
 
 
 @pytest.mark.asyncio
 async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     first_parts = [
         _sub_agent_part(1, "user", "delegated question"),
@@ -510,8 +677,64 @@ async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(m
 
 
 @pytest.mark.asyncio
+async def test_sub_agent_cache_rebuilds_when_tool_response_arrives_after_request(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+
+    request_parts = [
+        _sub_agent_part(1, "user", "look it up"),
+        _part(
+            2,
+            "tool_request",
+            "",
+            call_id="tool_call_1",
+            parent_call_id="sub_call_1",
+            tool_name="search",
+            input_data={"q": "latest"},
+            status="running",
+        ),
+    ]
+    response = _part(
+        3,
+        "tool_response",
+        "",
+        call_id="tool_call_1",
+        parent_call_id="sub_call_1",
+        tool_name="search",
+        output_data={"result": "fresh"},
+        status="completed",
+    )
+    requested_min_seqs: list[int | None] = []
+
+    async def _get_history(*, min_seq=None, **_kwargs):
+        requested_min_seqs.append(min_seq)
+        if len(requested_min_seqs) == 1:
+            return request_parts
+        return [response] if min_seq is not None else [*request_parts, response]
+
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=1, append_seq=2),
+            _conversation_versions(structural_version=1, append_seq=3),
+        ]
+    )
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=_get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        first = await history_rebuilder.get_sub_agent_scoped_history_cached("conv-1", "RecordsAgent", before_seq=42)
+        second = await history_rebuilder.get_sub_agent_scoped_history_cached("conv-1", "RecordsAgent", before_seq=42)
+
+    assert "interrupted" in next(message for message in first if message.get("role") == "tool")["content"]
+    assert json.loads(next(message for message in second if message.get("role") == "tool")["content"]) == {
+        "result": "fresh"
+    }
+    assert requested_min_seqs == [None, 2, None]
+
+
+@pytest.mark.asyncio
 async def test_sub_agent_scoped_history_filters_cached_future_boundary(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     all_parts = [
         _sub_agent_part(1, "user", "first delegated question"),
@@ -519,7 +742,7 @@ async def test_sub_agent_scoped_history_filters_cached_future_boundary(monkeypat
         _sub_agent_part(43, "user", "later delegated question", parent_call_id="sub_call_2"),
         _sub_agent_part(44, "agent_text", "later answer", call_id="sub_call_2", parent_call_id="sub_call_2"),
     ]
-    get_history = AsyncMock(side_effect=[all_parts, []])
+    get_history = AsyncMock(return_value=all_parts)
     get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=44))
 
     with (
@@ -539,13 +762,14 @@ async def test_sub_agent_scoped_history_filters_cached_future_boundary(monkeypat
 
     assert [message_seq(m) for m in later] == [1, 2, 43, 44]
     assert [message_seq(m) for m in earlier] == [1, 2]
-    assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [84, 42]
-    assert [call.kwargs.get("min_seq") for call in get_history.await_args_list] == [None, 44]
+    get_history.assert_awaited_once()
+    assert get_history.await_args.kwargs["before_seq"] == 84
+    assert get_history.await_args.kwargs.get("min_seq") is None
 
 
 @pytest.mark.asyncio
 async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [
         _sub_agent_part(1, "user", "delegated question"),
@@ -580,7 +804,7 @@ async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_sub_agent_scoped_history_invalidates_on_structural_version_change(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     stale_parts = [
         _sub_agent_part(1, "user", "delegated question"),
@@ -628,7 +852,7 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
     """
     monkeypatch.setattr(
         history_rebuilder,
-        "get_current_tenant",
+        "get_tenant_id",
         lambda: "tenant-a",
     )
 
@@ -652,6 +876,211 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
 
     assert len(second) == 3
     assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2]
+
+
+@pytest.mark.asyncio
+async def test_rebuild_full_replays_late_tool_response_instead_of_cached_placeholder(monkeypatch):
+    """A response append cannot be rebuilt from the delta alone.
+
+    The request row is already inside the cached prefix, so feeding only the
+    late response to ``_HistoryRebuilder`` would classify it as orphaned and
+    leave the cached ``running`` placeholder in place. The response append
+    must force one full request/response pairing pass.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+
+    request_parts = [
+        _part(1, "user", "do it"),
+        _part(2, "agent_text", "", call_id="ac1"),
+        _part(
+            3,
+            "tool_request",
+            "",
+            call_id="tc1",
+            parent_call_id="ac1",
+            root_call_id="ac1",
+            tool_name="do_thing",
+            input_data={"arg": 1},
+            status="running",
+        ),
+    ]
+    response = _part(
+        4,
+        "tool_response",
+        "",
+        call_id="tc1",
+        parent_call_id="ac1",
+        root_call_id="ac1",
+        tool_name="do_thing",
+        output_data={"result": "done"},
+        status="completed",
+    )
+    all_parts = [*request_parts, response]
+    min_seqs: list[int | None] = []
+
+    async def _get_parts(
+        conversation_id: str,
+        *,
+        limit: int | None = None,
+        min_seq: int | None = None,
+        hydrate_trace_payloads: bool = True,
+    ):  # noqa: ARG001
+        min_seqs.append(min_seq)
+        if len(min_seqs) == 1:
+            return request_parts
+        return all_parts if min_seq is None else [response]
+
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=1, append_seq=3),
+            _conversation_versions(structural_version=1, append_seq=4),
+        ]
+    )
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=_get_parts),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        first = await history_rebuilder.rebuild("conv-tool")
+        second = await history_rebuilder.rebuild("conv-tool")
+
+    first_tool = next(message for message in first if message.get("role") == MessageRole.TOOL)
+    second_tool = next(message for message in second if message.get("role") == MessageRole.TOOL)
+    assert "running" in first_tool["content"]
+    assert "done" in second_tool["content"]
+    assert "running" not in second_tool["content"]
+    assert min_seqs == [None, 3, None]
+
+
+@pytest.mark.asyncio
+async def test_rebuild_full_replays_out_of_order_append_below_cached_max_seq(monkeypatch):
+    """A late low-seq append cannot hide behind a normal high-seq delta."""
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+
+    initial = [_part(1, "user", "first"), _part(4, "user", "fourth")]
+    all_parts = [
+        _part(1, "user", "first"),
+        _part(3, "user", "late third"),
+        _part(4, "user", "fourth"),
+        _part(5, "user", "fifth"),
+    ]
+    min_seqs: list[int | None] = []
+
+    async def _get_parts(
+        conversation_id: str,
+        *,
+        limit: int | None = None,
+        min_seq: int | None = None,
+        hydrate_trace_payloads: bool = True,
+    ):  # noqa: ARG001
+        min_seqs.append(min_seq)
+        if len(min_seqs) == 1:
+            return initial
+        return all_parts if min_seq is None else [all_parts[-1]]
+
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=1, append_seq=2),
+            _conversation_versions(structural_version=1, append_seq=4),
+        ]
+    )
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=_get_parts),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        await history_rebuilder.rebuild("conv-out-of-order")
+        second = await history_rebuilder.rebuild("conv-out-of-order")
+
+    assert [message["content"] for message in second] == ["first", "late third", "fourth", "fifth"]
+    assert min_seqs == [None, 4, None]
+
+
+@pytest.mark.asyncio
+async def test_warm_delta_ages_old_enrichment_once_with_stable_structural_version(monkeypatch):
+    """A cached stale enrichment stays a fixed point as append deltas arrive."""
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+
+    enriched_input = (
+        "<system_reminders>\n"
+        "<archival_memory>historical context</archival_memory>\n"
+        "</system_reminders>\n\n"
+        "Question with enrichment"
+    )
+    initial_parts = [
+        _part(
+            0,
+            "user",
+            "Question with enrichment",
+            enrichment_data={
+                TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(enriched_input),
+                "archival_recall": {"count": 1},
+            },
+        ),
+        _part(1, "user", "Follow-up 1"),
+        _part(2, "user", "Follow-up 2"),
+        _part(3, "user", "Follow-up 3"),
+    ]
+    appended_parts = [_part(4, "user", "Follow-up 4")]
+    get_parts = AsyncMock(side_effect=[initial_parts, appended_parts])
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=1, append_seq=3),
+            _conversation_versions(structural_version=1, append_seq=4),
+        ]
+    )
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        first = await history_rebuilder.rebuild("conv-1")
+        second = await history_rebuilder.rebuild("conv-1")
+
+    first_old_content = first[0]["content"]
+    second_old_content = second[0]["content"]
+    assert first_old_content.count("<replay_enrichment_omitted") == 1
+    assert second_old_content == first_old_content
+    assert "user_turns_after=" not in second_old_content
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 3]
+
+
+@pytest.mark.asyncio
+async def test_rebuild_without_tenant_skips_root_history_cache(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: None)
+    parts = [_part(1, "user", "unscoped message")]
+    get_parts = AsyncMock(side_effect=[parts, parts])
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=get_parts,
+    ):
+        first = await history_rebuilder.rebuild("conv-1")
+        second = await history_rebuilder.rebuild("conv-1")
+
+    assert first == second
+    assert get_parts.await_count == 2
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, None]
+    assert await history_rebuilder._history_cache.get(":conv-1") is None
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_history_without_tenant_skips_cache(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: None)
+    parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "delegated answer", call_id="sub_call_1"),
+    ]
+    get_history = AsyncMock(side_effect=[parts, parts])
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+        new=get_history,
+    ):
+        first = await history_rebuilder.get_sub_agent_scoped_history_cached("conv-1", "RecordsAgent", before_seq=42)
+        second = await history_rebuilder.get_sub_agent_scoped_history_cached("conv-1", "RecordsAgent", before_seq=42)
+
+    assert first == second
+    assert get_history.await_count == 2
+    assert [call.kwargs.get("min_seq") for call in get_history.await_args_list] == [None, None]
 
 
 def _compare_variant_parts() -> tuple[SimpleNamespace, SimpleNamespace, SimpleNamespace, SimpleNamespace]:
@@ -690,7 +1119,7 @@ async def test_delta_window_of_later_compare_variants_keeps_one_answer(monkeypat
     cached variant 0 — two consecutive assistant messages for one user turn,
     exactly what ``drop_superseded_compare_variants`` exists to prevent.
     """
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     user_turn, variant_0, variant_1, variant_2 = _compare_variant_parts()
     get_parts = AsyncMock(
@@ -700,7 +1129,16 @@ async def test_delta_window_of_later_compare_variants_keeps_one_answer(monkeypat
             [user_turn, variant_0, variant_1, variant_2],
         ]
     )
-    with patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts):
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=1, append_seq=2),
+            _conversation_versions(structural_version=1, append_seq=4),
+        ]
+    )
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
         first = await history_rebuilder.rebuild("conv-compare")
         second = await history_rebuilder.rebuild("conv-compare")
 
@@ -719,11 +1157,20 @@ async def test_delta_window_holding_a_whole_compare_group_stays_on_the_delta_pat
     The compare-group guard must not turn ordinary compare turns into full
     rebuilds — only the interleaving where the winner is already cached.
     """
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     user_turn, variant_0, variant_1, variant_2 = _compare_variant_parts()
     get_parts = AsyncMock(side_effect=[[user_turn], [variant_0, variant_1, variant_2]])
-    with patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts):
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=1, append_seq=1),
+            _conversation_versions(structural_version=1, append_seq=4),
+        ]
+    )
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
         await history_rebuilder.rebuild("conv-compare")
         history = await history_rebuilder.rebuild("conv-compare")
 
@@ -738,7 +1185,7 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
     tenant = {"current": "tenant-a"}
     monkeypatch.setattr(
         history_rebuilder,
-        "get_current_tenant",
+        "get_tenant_id",
         lambda: tenant["current"],
     )
 
@@ -747,7 +1194,7 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
 
     get_parts_call_count = {"n": 0}
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         get_parts_call_count["n"] += 1
         if tenant["current"] == "tenant-a":
             return parts_a
@@ -769,11 +1216,11 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cache_keys_are_not_timezone_scoped(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [_part(1, "user", "hello", started_at=datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc))]
 
-    get_parts = AsyncMock(side_effect=[parts, []])
+    get_parts = AsyncMock(return_value=parts)
     with patch(
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         new=get_parts,
@@ -782,8 +1229,8 @@ async def test_cache_keys_are_not_timezone_scoped(monkeypatch):
         second = await history_rebuilder.rebuild("conv-1", user_timezone="Europe/London")
 
     assert first == second
-    assert get_parts.await_count == 2
-    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 1]
+    get_parts.assert_awaited_once()
+    assert get_parts.await_args.kwargs.get("min_seq") is None
     cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
     assert isinstance(cached, dict)
     assert await history_rebuilder._history_cache.get("tenant-a:conv-1:tz:America/New_York") is None
@@ -791,7 +1238,7 @@ async def test_cache_keys_are_not_timezone_scoped(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rebuild_decays_stale_user_turn_enrichment_payloads(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     large_payload = "Acme renewal context. " * 120
     parts = []
@@ -881,9 +1328,7 @@ async def test_rebuild_decays_stale_user_turn_enrichment_payloads(monkeypatch):
     assert "<attached_document" not in stale_text
     assert "<resolved_mention" not in stale_text
 
-    boundary_match = re.search(r'user_turns_after="(\d+)"', user_messages[16]["content"])
-    assert boundary_match is not None
-    assert int(boundary_match.group(1)) >= ttl_user_turns
+    assert "user_turns_after=" not in stale_text
     assert all("<replay_enrichment_omitted" not in message["content"] for message in recent_messages)
     assert recent_text.count("<archival_memory>") == ttl_user_turns
     assert recent_text.count("<past_conversations>") == ttl_user_turns
@@ -895,7 +1340,7 @@ async def test_rebuild_decays_stale_user_turn_enrichment_payloads(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rebuild_excludes_injected_parent_messages_from_user_turn_decay_count(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     enriched_input = (
         "<system_reminders>\n"
@@ -937,7 +1382,7 @@ async def test_rebuild_excludes_injected_parent_messages_from_user_turn_decay_co
 
 @pytest.mark.asyncio
 async def test_rebuild_decays_invalid_stale_turn_input_to_raw_content_stub(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [
         _part(
@@ -973,7 +1418,7 @@ async def test_rebuild_decays_invalid_stale_turn_input_to_raw_content_stub(monke
     omission_stub = stale_content[stub_start:stub_end]
 
     assert omission_stub.splitlines() == [
-        '<replay_enrichment_omitted reason="stale_history" user_turns_after="3" ttl_user_turns="3">',
+        '<replay_enrichment_omitted reason="stale_history" ttl_user_turns="3">',
         (
             "Historical retrieval/reminder payloads for this user turn were omitted from replay. "
             "Use the named tools to re-fetch current context if needed."
@@ -1005,7 +1450,6 @@ async def test_rebuild_decays_invalid_stale_turn_input_to_raw_content_stub(monke
 def test_enrichment_omission_stub_directs_get_mention_context_when_entities_only():
     stub = history_rebuilder._summarize_replayed_enrichment_omission(
         {"entities": [{"system": "crm", "type": "account", "id": "a1", "name": "Acme"}]},
-        user_turns_after=4,
     )
 
     # The resolved_mention bullet names no tool, so "use the named tools" would
@@ -1021,7 +1465,6 @@ def test_enrichment_omission_stub_keeps_named_tools_directive_when_tool_bullets_
             "entities": [{"system": "crm", "type": "account", "id": "a1", "name": "Acme"}],
             "kb_results": {"kb_ids": ["kb-1"], "total": 2, "included": 1},
         },
-        user_turns_after=4,
     )
 
     assert "Use the named tools to re-fetch current context if needed." in stub
@@ -1049,7 +1492,7 @@ async def test_background_cache_write_serializes_history_payload(monkeypatch, _i
     cache._redis = redis
     cache._redis_checked = True
 
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     parts = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]
 
     with patch(
@@ -1071,7 +1514,7 @@ async def test_background_cache_write_serializes_history_payload(monkeypatch, _i
 
 @pytest.mark.asyncio
 async def test_root_rebuild_replays_tool_turn_without_agent_text_anchor(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [
         ConversationPartData(id="u1", conversation_id="conv-1", part_type="user", seq=1, content="look this up"),
@@ -1119,7 +1562,7 @@ async def test_root_rebuild_empty_completed_result_serializes_value_not_no_outpu
     # empty-but-completed ``output_data={}`` is a valid result, not an absence.
     # It must serialize to ``{}`` (matching the sub-agent scope), never the
     # literal ``"No output"`` placeholder — the gate is ``is not None``.
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [
         _part(1, "user", "look this up"),
@@ -1143,7 +1586,7 @@ async def test_root_rebuild_empty_completed_result_serializes_value_not_no_outpu
             root_call_id="root_1",
             tool_name="lookup",
             output_data={},
-            extra_metadata={"cached_tool_result": {}},
+            extra_metadata={CACHED_TOOL_RESULT_KEY: {}},
             status="completed",
         ),
     ]
@@ -1162,7 +1605,7 @@ async def test_root_rebuild_empty_completed_result_serializes_value_not_no_outpu
 
 @pytest.mark.asyncio
 async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [
         _part(1, "user", "look this up"),
@@ -1186,7 +1629,7 @@ async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(m
             root_call_id="root_1",
             tool_name="lookup",
             output_data={"answer": "ok"},
-            extra_metadata={"cached_tool_result": {}},
+            extra_metadata={CACHED_TOOL_RESULT_KEY: {}},
             status="completed",
         ),
     ]
@@ -1207,7 +1650,7 @@ async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(m
 
 @pytest.mark.asyncio
 async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     parts = [
         _part(1, "user", "list records"),
@@ -1236,9 +1679,7 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
     ]
 
     with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(result_serialization, "STORED_RESULT_MAX_CHARS", 1000)
         with patch(
             "framework.services.conversation_service.ConversationService.get_conversation_parts",
             new=AsyncMock(return_value=parts),
@@ -1247,15 +1688,17 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
 
     decoded = json.loads(history[2]["content"])
 
+    assert len(history[2]["content"]) <= 1000
     assert decoded["tool_result_type"] == "tool_result_truncated_preview"
-    assert decoded["tool_result_schema_version"] == 1
+    assert decoded["tool_result_schema_version"] == 2
     assert decoded["tool_result_truncated"] is True
-    assert decoded["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": "tool_response",
-        "cache_id": "tool_1",
-    }
-    assert decoded["preview"]["records"]["total_items"] == 100
+    assert decoded["retrieval"]["cache_id"] == "tool_1"
+    assert decoded["retrieval"]["source"] == "tool_response"
+    [records_cut] = decoded["truncations"]
+    assert records_cut["path"] == "records"
+    assert records_cut["kind"] == "list"
+    assert records_cut["total"] == 100
+    assert len(decoded["preview"]["records"]) == records_cut["shown"]
 
 
 def _rebuild_sync(parts: list) -> list[dict[str, Any]]:
@@ -1322,16 +1765,14 @@ def test_rebuild_pairs_tool_request_with_later_response():
 
 
 @pytest.mark.asyncio
-async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkeypatch):
-    """Old-shape snapshots (raw-parts / max_seq schema v2) are invalidated by
-    the bumped schema version so old reasoning-bearing histories do not replay.
-    """
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+async def test_pre_sidecar_root_snapshot_is_invalidated(monkeypatch):
+    """A pre-sidecar root snapshot cannot bypass current replay semantics."""
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     await history_rebuilder._history_cache.set(
         "tenant-a:conv-1",
         {
-            "schema_version": 2,
+            "schema_version": 6,
             "structural_version": 1,
             "history": [
                 {"role": "user", "content": "What is 2+2?"},
@@ -1362,7 +1803,7 @@ async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkey
     ]
     calls: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         calls.append(min_seq)
         return full_parts
 
@@ -1386,11 +1827,11 @@ async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
     (empty history is never cached). On the next call, parts have been written,
     so the read full-rebuilds and picks them up.
     """
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     call_log: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         call_log.append(min_seq)
         # First call: empty conversation
         if len(call_log) == 1:
@@ -1431,7 +1872,7 @@ async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monke
     ``conversation_memory._is_system_event_message`` distinguishes it from a
     real user turn during pruning/summarization.
     """
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
     cancellation_content = system_event_block(
         "user_cancellation",
@@ -1472,7 +1913,7 @@ async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monke
 
 @pytest.mark.asyncio
 async def test_rebuild_filters_hidden_compaction_context_marker(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     warnings: list[dict[str, Any]] = []
 
     def _capture_warning(message, *args, **kwargs):
@@ -1583,3 +2024,115 @@ async def test_message_role_enum_roundtrips_through_json_as_string():
     assert roundtripped["history"][0]["role"] == "user"
     assert roundtripped["history"][1]["role"] == "assistant"
     assert roundtripped["structural_version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_pre_stamp_root_snapshot_is_invalidated(monkeypatch):
+    """A v7 root snapshot predates the ``<sent_at/>`` anchor on user turns.
+
+    Serving it would mix unstamped rows into a stamped rebuild, so the model
+    would see a history whose newest anchor is not the current time -- and the
+    prefix would change again the moment the snapshot expired.
+
+    A complete entry: ``structural_version``, ``append_seq`` and ``max_seq`` all
+    match what the reader expects, so it would be served straight from cache and
+    only the schema version can reject it.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+
+    await history_rebuilder._history_cache.set(
+        "tenant-a:conv-1",
+        {
+            "schema_version": 7,
+            "structural_version": 1,
+            "append_seq": 2,
+            "history": [
+                {"role": "user", "content": "What is 2+2?"},
+                {"role": "assistant", "content": "Four."},
+            ],
+            "max_seq": 2,
+        },
+    )
+
+    full_parts = [
+        ConversationPartData(
+            id="u1",
+            conversation_id="conv-1",
+            part_type="user",
+            seq=1,
+            content="What is 2+2?",
+            started_at=datetime(2026, 4, 20, 9, 0, 0),
+        ),
+        ConversationPartData(
+            id="a1",
+            conversation_id="conv-1",
+            part_type="agent_text",
+            seq=2,
+            content="Four.",
+            call_id="a1",
+        ),
+    ]
+    calls: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
+        calls.append(min_seq)
+        return full_parts
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        result = await history_rebuilder.rebuild("conv-1")
+
+    # Full re-query, not a bounded delta on top of the stale snapshot.
+    assert calls == [None]
+    assert result[0]["content"] == (
+        '<turn_context>\n<sent_at utc="2026-04-20T09:00:00+00:00"/>\n</turn_context>\n\nWhat is 2+2?'
+    )
+    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
+    assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
+
+
+@pytest.mark.asyncio
+async def test_pre_stamp_sub_agent_snapshot_is_invalidated(monkeypatch):
+    """A v5 scoped snapshot predates the anchor on delegated user turns.
+
+    A complete entry: every cursor the reader needs to serve it straight from
+    cache is present, so only the schema version can reject it.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+    cache_key = "tenant-a:conv-1:sub-agent:RecordsAgent:struct:1"
+    await history_rebuilder._sub_agent_history_cache.set(
+        cache_key,
+        {
+            "schema_version": 5,
+            "structural_version": 1,
+            "append_seq": 2,
+            "before_seq": 42,
+            "history": [{"role": "user", "content": "delegated question", SEQ_KEY: 1}],
+            "max_seq": 2,
+        },
+    )
+    user_part = _sub_agent_part(1, "user", "delegated question")
+    user_part.started_at = datetime(2026, 4, 20, 9, 0, 0)
+    parts = [user_part, _sub_agent_part(2, "agent_text", "fresh answer", call_id="sub_call_1")]
+    get_history = AsyncMock(return_value=parts)
+    get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2))
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        result = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+
+    get_history.assert_awaited_once()
+    assert get_history.await_args.kwargs["min_seq"] is None
+    assert result[0]["content"] == (
+        '<turn_context>\n<sent_at utc="2026-04-20T09:00:00+00:00"/>\n</turn_context>\n\ndelegated question'
+    )
+    cached = await history_rebuilder._sub_agent_history_cache.get(cache_key)
+    assert cached["schema_version"] == history_rebuilder._SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION

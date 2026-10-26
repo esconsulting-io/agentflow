@@ -7,6 +7,7 @@ import json
 import pytest
 
 from framework import ToolRuntimeContext, tool
+from framework.budget import get_current_budget_context, tenant_budget_context
 from framework.context.tool_context import (
     clear_context,
     ensure_request_cache,
@@ -138,6 +139,7 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
             browser_location={"pathname": "/accounts/1"},
             tool_approval_policies={"always": ["search_records"]},
             user_email="must-not-be-queued@example.com",
+            budget_context=tenant_budget_context("tenant-a"),
         ),
         mcp_use_user_credential=True,
     )
@@ -156,8 +158,10 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
         "goal_mode_active",
         "browser_location",
         "tool_approval_policies",
+        "budget_context",
         "mcp_use_user_credential",
     }
+    assert restored.budget_context == tenant_budget_context("tenant-a")
     assert "user_email" not in str(payload)
 
 
@@ -182,18 +186,25 @@ def test_tool_runtime_scope_restores_scoped_values_and_preserves_other_cache_mut
     request_cache["scoped_skills"] = ["outer"]
     runtime = build_tool_runtime_context(
         call_id="scope_1",
-        request_context=RuntimeContext(skills=["inner"], interactive_client=False),
+        request_context=RuntimeContext(
+            skills=["inner"],
+            interactive_client=False,
+            budget_context=tenant_budget_context("tenant-a"),
+        ),
     )
 
     try:
+        assert get_current_budget_context() is None
         with tool_runtime_scope(runtime):
             active_cache = ensure_request_cache()
             assert active_cache is request_cache
             assert active_cache["scoped_skills"] == ["inner"]
+            assert get_current_budget_context() == tenant_budget_context("tenant-a")
             active_cache["service_result"] = "preserved"
 
         assert request_cache["scoped_skills"] == ["outer"]
         assert request_cache["service_result"] == "preserved"
+        assert get_current_budget_context() is None
     finally:
         clear_context()
 
@@ -324,3 +335,34 @@ async def test_tool_run_rejects_retired_agent_runtime_fields(field_name: str, fi
             runtime=build_tool_runtime_context(call_id="test_tool_run_262"), input="{}", **{field_name: field_value}
         ):
             pass
+
+
+@pytest.mark.asyncio
+async def test_installation_policy_blocks_existing_tool_before_side_effects():
+    from framework.exceptions import ToolExecutionError
+    from framework.extensions import register_catalog_exposure_policy, register_tool_runtime_policy
+    from framework.extensions.contributions import extension_contribution_registry
+
+    calls = []
+
+    async def record_call() -> str:
+        calls.append("executed")
+        return "ok"
+
+    instance = Tool(name="policy_fixture", description="fixture", func=record_call)
+    runtime = build_tool_runtime_context(call_id="policy-call")
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={instance.name})
+        events = [event async for event in instance.run(input="{}", runtime=runtime)]
+        assert calls == ["executed"]
+        assert any(event.type == EventType.END for event in events)
+        register_tool_runtime_policy("test.runtime", disabled_tools={instance.name})
+        with pytest.raises(ToolExecutionError) as caught:
+            [event async for event in instance.run(input="{}", runtime=runtime)]
+        assert caught.value.error_type == "TOOL_DISABLED_BY_POLICY"
+        assert caught.value.is_retryable is False
+        assert caught.value.execution_id == "policy-call"
+        assert calls == ["executed"]
+    finally:
+        extension_contribution_registry.restore(snapshot)

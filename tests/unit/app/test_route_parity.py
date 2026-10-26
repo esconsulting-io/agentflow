@@ -22,6 +22,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = frozenset(
     {
         ("GET", "/internal/evals/agents", "list_eval_agents_internal", None),
+        ("GET", "/internal/evals/models", "list_eval_models_internal", None),
         ("GET", "/internal/evals/runs/{run_id}", "get_eval_conversation_run_context", None),
         ("POST", "/api/v1/agent/{id}/chat", "chat_with_agent", None),
         ("POST", "/api/v1/agent/{id}/prewarm", "prewarm_agent_cache", None),

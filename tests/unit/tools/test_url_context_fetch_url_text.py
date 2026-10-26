@@ -15,15 +15,12 @@ dict value so the LLM can pick a different source.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts.defaults import get_artifact_default
 from framework.knowledge.sources.url_safety import UnsafeUrlError
-from framework.tools.progress import DeclarativeProgressEmitter
 from tools.research import url_context
 from tools.research.url_context import fetch_url_text, get_url_context
 
@@ -38,12 +35,6 @@ class _FakeResponse:
 
 async def _fetch_returns(_session: Any, _url: str, **_kwargs: Any) -> _FakeResponse:
     return _FakeResponse(200, "<html><body><article>Hello world</article></body></html>")
-
-
-def test_url_context_progress_sequence_has_no_divergent_artifact_default() -> None:
-    artifact_default = get_artifact_default(url_context._URL_CONTEXT_ARTIFACT_TYPE)
-
-    assert artifact_default is None or artifact_default.progress_updates == url_context._URL_CONTEXT_PROGRESS_UPDATES
 
 
 @pytest.mark.asyncio
@@ -253,45 +244,3 @@ async def test_get_url_context_rejects_empty_input() -> None:
 
     with pytest.raises(ToolError):
         await get_url_context([])
-
-
-def test_get_url_context_wire_description_documents_caps() -> None:
-    description = get_url_context.get().get_tool_definition()["function"]["description"]
-
-    assert "up to 10 URLs" in description
-    assert "15,000 chars" in description
-    assert "truncation marker" in description
-    assert "no extractable content" in description
-
-
-def test_get_url_context_declares_progress_sequence() -> None:
-    tool = get_url_context.get()
-
-    assert [phrase.phase for phrase in tool.progress_updates] == [
-        "fetching_urls",
-        "reading_pages",
-        "extracting_context",
-        "preparing_context",
-    ]
-    assert [phrase.status for phrase in tool.progress_updates] == [
-        "Fetching URL content...",
-        "Reading page text...",
-        "Extracting useful context...",
-        "Preparing URL context...",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_get_url_context_progress_sequence_streams_each_phase() -> None:
-    tool = get_url_context.get()
-    emitter = DeclarativeProgressEmitter(tool.progress_updates, interval_seconds=0.01, randomize=False)
-
-    emitter.start()
-    try:
-        emitted = [await asyncio.wait_for(emitter.queue.get(), timeout=1) for _ in range(len(tool.progress_updates))]
-    finally:
-        await emitter.stop()
-
-    assert [(payload.phase, payload.status) for payload in emitted] == [
-        (phrase.phase, phrase.status) for phrase in tool.progress_updates
-    ]

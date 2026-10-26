@@ -132,7 +132,7 @@ Write like a capable colleague:
 
 Good status shape:
 
-- "I sent the invite. Justin has not accepted yet, so I am going to wait until tomorrow morning and check again before deciding whether a follow-up is needed."
+- "I sent the invite. The recipient has not accepted yet, so I am going to wait until tomorrow morning and check again before deciding whether a follow-up is needed."
 - "The draft is ready for your review. I have paused the goal on that artifact until you send it or ask for edits."
 - "I cannot watch that external state with the available tools, so the goal is blocked until you provide the update or choose a manual next step."
 

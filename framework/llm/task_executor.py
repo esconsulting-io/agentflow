@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from framework.llm.batch_service import BatchLLMService
+from framework.llm.model_registry import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.labeling_templates import LABELING_TEMPLATES
 from framework.services import ServiceRegistry
@@ -39,7 +40,7 @@ class OperationConfig:
     temperature: float | None
     max_tokens: int | None
     items: list[OperationItem]
-    reasoning_effort: str | None = None
+    reasoning: ReasoningConfig | None = None
     top_p: float | None = None
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
@@ -98,6 +99,7 @@ async def execute_operation(
     max_concurrent: int = 10,
     cancellation_token: asyncio.Event | None = None,
     usage_event_keys: list[str | None] | None = None,
+    context: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Run the supplied operation synchronously and return normalized results."""
 
@@ -121,7 +123,7 @@ async def execute_operation(
         temperature=config.temperature if config.temperature is not None else 0.7,
         max_tokens=config.max_tokens,
         response_format=resolved_response_format,
-        reasoning_effort=config.reasoning_effort,
+        reasoning=config.reasoning,
         top_p=config.top_p,
         frequency_penalty=config.frequency_penalty,
         presence_penalty=config.presence_penalty,
@@ -129,6 +131,7 @@ async def execute_operation(
         tenant_id=tenant_id,
         cancellation_token=cancellation_token,
         usage_event_keys=usage_event_keys,
+        context=context,
     )
 
     normalized: list[dict[str, Any]] = []

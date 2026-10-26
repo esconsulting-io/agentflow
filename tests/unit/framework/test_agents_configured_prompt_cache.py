@@ -15,7 +15,6 @@ no separate digest. These tests pin the observable cache behaviour:
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Iterator
 import json
 from types import SimpleNamespace
@@ -27,6 +26,7 @@ import pytest
 from framework.agents._prompt_mixin import PromptMixin
 from framework.models.enums import ExecutionType
 from framework.prompts.errors import PromptBlockContractError
+from framework.utils.local_ttl_cache import TtlLruCache
 
 pytestmark = pytest.mark.unit
 
@@ -39,7 +39,10 @@ class _MixinHost(PromptMixin):
         self.name = name
         self.role = ExecutionType.AGENT
         self.config = SimpleNamespace()
-        self._configured_prompt_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self._configured_prompt_cache: TtlLruCache[str, str] = TtlLruCache(
+            max_entries=self._CONFIGURED_PROMPT_CACHE_MAX_ENTRIES,
+            ttl_seconds=self._CONFIGURED_PROMPT_CACHE_TTL_SEC,
+        )
         self._db_agent_id = None
         self._include_datetime: bool | None = None
 
@@ -142,8 +145,7 @@ def test_first_call_builds_and_caches():
     assert len(_StubBuilder.instances) == 1
     expected_key = _cache_key(["role", "communication"])
     assert expected_key in host._configured_prompt_cache
-    cached_prompt, _ = host._configured_prompt_cache[expected_key]
-    assert cached_prompt == rendered
+    assert host._configured_prompt_cache.get(expected_key) == rendered
 
 
 def test_repeat_call_with_same_config_hits_cache():
@@ -230,7 +232,7 @@ def test_configured_system_prompt_rejects_disabled_static_override():
             prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role"}},
         )
     assert _StubBuilder.instances == []
-    assert host._configured_prompt_cache == {}
+    assert len(host._configured_prompt_cache) == 0
 
 
 def test_default_system_prompt_uses_static_content_override():
@@ -309,7 +311,7 @@ def test_cache_hit_promotes_entry_to_most_recently_used():
     # b is most-recent. Hitting a should move it to the end (most-recent).
     host._build_configured_system_prompt(cfg_a)
 
-    keys = list(host._configured_prompt_cache.keys())
+    keys = list(host._configured_prompt_cache)
     assert keys[-1] == _cache_key(["role"])
 
 
@@ -318,7 +320,7 @@ def test_cache_evicts_least_recently_used_when_full():
     # Pre-fill the cache to capacity (100). Use synthetic entries so we can
     # check eviction without invoking the builder 101 times.
     for i in range(100):
-        host._configured_prompt_cache[f"prefilled-{i}"] = (f"content-{i}", 0.0)
+        host._configured_prompt_cache.set(f"prefilled-{i}", f"content-{i}")
 
     cfg_new = _config(["role"])
     host._build_configured_system_prompt(cfg_new)

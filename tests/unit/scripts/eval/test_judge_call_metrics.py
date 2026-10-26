@@ -377,6 +377,7 @@ async def test_judge_row_concurrency_preserves_input_order(monkeypatch) -> None:
         actual_response,
         expected_tools,
         actual_tool_log,
+        **_kwargs,
     ):
         index = int(user_query.split("_")[1])
         sleep_order.append(index)

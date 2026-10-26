@@ -22,6 +22,9 @@ from framework.context.tool_context import clear_context
 from framework.knowledge import kb_lookup, kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.plugins.contracts import ScopeRef
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import retrieval as retrieval_module
 
@@ -35,6 +38,20 @@ def _isolate():
     yield
     clear_context()
     kb_registry.clear(global_clear=True)
+
+
+@pytest.fixture(autouse=True)
+def _provider_billing_identity():
+    credentials = ResolvedLiteLLMCredentials(
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        billing_scope_kind="platform",
+    )
+    with patch(
+        "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+        new=AsyncMock(return_value=credentials),
+    ):
+        yield
 
 
 class _ListResult:
@@ -141,7 +158,7 @@ def _real_kb(
 
 
 @pytest.fixture()
-def _mock_embedding_io():
+def _mock_embedding_io(admitted_budget_context):
     """Stub only the provider + budget boundaries of LiteLLMEmbedder.
 
     Returns the ``aembedding`` call list so a test can assert the query hit
@@ -156,9 +173,6 @@ def _mock_embedding_io():
     async def _noop_capacity(_tenant_id):
         return None
 
-    async def _noop_api_key(_tenant_id, _model):
-        return None
-
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.litellm.aembedding",
@@ -169,16 +183,20 @@ def _mock_embedding_io():
             side_effect=_noop_capacity,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
-            side_effect=_noop_api_key,
-        ),
-        patch(
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.LiteLLMEmbedder._require_embedding_pricing",
             lambda _self_or_cls, _model: None,
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.observability.metrics.MetricsClient.get",
@@ -256,6 +274,10 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         updated_at=updated_at,
         enrichment_completed_at=None,
         available=True,
+        source_index_empty=False,
+        owner_provider="xplor",
+        owner_scope_type="account",
+        owner_scope_id="downtown",
     )
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
 
@@ -265,6 +287,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
     assert kb.id == str(record.id)
     assert kb.created_at == created_at
     assert kb.updated_at == updated_at
+    assert kb.owner_scope == ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
 
 
 @pytest.mark.asyncio
@@ -433,7 +456,7 @@ async def test_runtime_registration_connects_source_and_s3_backed_kbs_without_lo
     kb._db_backed = True
     kb._s3_bucket = s3_bucket
     kb._embedder = SimpleNamespace(initialize=AsyncMock())
-    vector_db = SimpleNamespace()
+    vector_db = SimpleNamespace(document_count=AsyncMock(return_value=0))
     kb._create_vector_db = MagicMock(return_value=vector_db)  # type: ignore[method-assign]
     kb.build_or_load = AsyncMock()  # type: ignore[method-assign]
 
@@ -576,6 +599,23 @@ async def test_registry_replace_removes_stale_name_alias():
 
 
 @pytest.mark.asyncio
+async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
+    first = _real_kb("kb-1", "Parking Policy", datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc))
+    second = _real_kb("kb-2", "Parking Policy", datetime(2026, 5, 16, 12, 1, 0, tzinfo=timezone.utc))
+
+    await kb_registry.register(first, auto_initialize=False)
+    await kb_registry.register(second, auto_initialize=False)
+
+    assert kb_registry.get_by_id("kb-1") is first
+    assert kb_registry.get_by_id("kb-2") is second
+    assert kb_registry.get_by_name("Parking Policy") is None
+
+    kb_registry.unregister_if_current(second)
+
+    assert kb_registry.get_by_name("Parking Policy") is first
+
+
+@pytest.mark.asyncio
 async def test_registry_evict_closes_removed_knowledge_base():
     knowledge_base = _real_kb(
         "kb-1",
@@ -630,7 +670,7 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             raise ValueError("batch failed")
         return MagicMock(data=[{"embedding": [float(len(aembedding_calls)), 0.2, 0.3]}])
 
-    capacity = AsyncMock()
+    capacity = AsyncMock(return_value=_BudgetReservationBundle())
     metrics_client = MagicMock()
 
     with (
@@ -643,10 +683,6 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             capacity,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
-            new=AsyncMock(return_value=None),
-        ),
-        patch(
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-small")),
         ),
@@ -655,6 +691,10 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             lambda _self_or_cls, _model: None,
         ),
         patch.object(LiteLLMEmbedder, "_safe_record_embedding_usage", new=AsyncMock()),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            new=AsyncMock(return_value=None),
+        ),
         patch("framework.observability.metrics.MetricsClient.get", return_value=metrics_client),
     ):
         out = await embedder.embed_queries(["cached question", "  ", "miss one", "miss two"])

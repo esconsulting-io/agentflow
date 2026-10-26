@@ -19,19 +19,26 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from framework.database.migration_models import Agent, Conversation
+from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
-from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
+from framework.services.outbox_handlers import (
+    HANDLER_RECORD_LLM_USAGE,
+    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+)
 from framework.services.outbox_service import (
+    TerminalOutboxError,
     _handlers,
     drain_outbox,
     enqueue_outbox,
+    get_outbox_queue_depth,
     register_outbox_handler,
 )
 from tests.fixtures.principals import canonical_test_user_id
@@ -90,7 +97,8 @@ async def _get_row(outbox_id: str) -> dict | None:
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                "SELECT id, handler, payload, attempts, last_error FROM persistence_outbox WHERE id = CAST(:id AS uuid)"
+                "SELECT id, handler, payload, attempts, last_error, next_retry_at "
+                "FROM persistence_outbox WHERE id = CAST(:id AS uuid)"
             ),
             {"id": outbox_id},
         )
@@ -168,6 +176,81 @@ class TestInlineApplyFailure:
 
 class TestDrainOutbox:
     @pytest.mark.asyncio
+    async def test_slow_llm_reconciliation_does_not_block_unrelated_rows(self):
+        reconciliation_started = asyncio.Event()
+        allow_reconciliation_to_finish = asyncio.Event()
+        sessions_seen: list[object | None] = []
+        unrelated_applied = asyncio.Event()
+
+        async def _slow_llm_handler(_payload: dict, *, session=None) -> None:
+            sessions_seen.append(session)
+            reconciliation_started.set()
+            await allow_reconciliation_to_finish.wait()
+
+        async def _unrelated_handler(_payload: dict) -> None:
+            unrelated_applied.set()
+
+        _handlers[HANDLER_RECORD_LLM_USAGE] = _slow_llm_handler
+        register_outbox_handler("test_unrelated_during_reconciliation", _unrelated_handler)
+
+        llm_payload = {
+            "usage_event_key": "usage_slow_reconciliation",
+            "created_at": "2026-08-21T12:00:00+00:00",
+            "tenant_name": os.getenv("TENANT", "syncly"),
+            "provider": "openrouter",
+            "model_name": "openrouter/poolside/laguna-s-2.1",
+            "pricing_version": "lease-concurrency-test",
+            "success": True,
+        }
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("INSERT INTO persistence_outbox (handler, payload) VALUES (:handler, CAST(:payload AS jsonb))"),
+                {"handler": HANDLER_RECORD_LLM_USAGE, "payload": json.dumps(llm_payload)},
+            )
+            await session.commit()
+        await enqueue_outbox(
+            "test_unrelated_during_reconciliation",
+            {"kind": "unrelated"},
+            apply_inline=False,
+        )
+
+        slow_drain = asyncio.create_task(drain_outbox(limit=1))
+        await asyncio.wait_for(reconciliation_started.wait(), timeout=2)
+
+        assert sessions_seen == [None]
+        assert await drain_outbox(limit=1) == 1
+        assert unrelated_applied.is_set()
+        assert not slow_drain.done()
+
+        allow_reconciliation_to_finish.set()
+        assert await asyncio.wait_for(slow_drain, timeout=2) == 1
+        assert await _count_outbox_rows() == 0
+
+    @pytest.mark.asyncio
+    async def test_terminal_handler_failure_is_parked_once_for_operator_visibility(self):
+        calls = 0
+
+        async def _terminal_handler(_payload: dict) -> None:
+            nonlocal calls
+            calls += 1
+            raise TerminalOutboxError("exact rate-card snapshot is corrupt")
+
+        register_outbox_handler("test_terminal", _terminal_handler)
+        outbox_id = await enqueue_outbox("test_terminal", {"request": "broken"}, apply_inline=False)
+
+        assert await drain_outbox(limit=10) == 0
+        row = await _get_row(outbox_id)
+        assert row is not None
+        assert row["attempts"] == 1
+        assert row["last_error"] == "terminal: exact rate-card snapshot is corrupt"
+        assert row["next_retry_at"].year == 9999
+        assert (await get_outbox_queue_depth())["terminal"] == 1
+
+        assert await drain_outbox(limit=10) == 0
+        assert calls == 1
+
+    @pytest.mark.asyncio
     async def test_drain_applies_pending_rows(self):
         applied: list[dict] = []
 
@@ -238,9 +321,11 @@ class TestDrainOutbox:
         assert processed == 0
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope_partition_key", [None, "scope:v1:sha256:" + "a" * 64], ids=["legacy", "scoped"])
     async def test_child_message_wake_survives_outbox_drain_and_completes_from_the_durable_job(
         self,
         monkeypatch,
+        scope_partition_key,
     ):
         from framework.batch.processor import process_async_job
         from framework.services import outbox_service
@@ -251,12 +336,14 @@ class TestDrainOutbox:
         monkeypatch.setattr(outbox_service, "fire_and_forget", _capture_post_commit)
 
         child_job_id = "sub_agent_call_outbox_integration"
+        conversation_id = f"conv_outbox_{uuid4().hex}"
+        agent_id = f"agent_outbox_{uuid4().hex}"
         seq = 424242
         wake_job_id = child_message_wake_job_id(child_job_id=child_job_id, seq=seq)
         payload = {
             "user_id": canonical_test_user_id("auth0|outbox-integration"),
             "job_id": child_job_id,
-            "conversation_id": "conv_outbox_integration",
+            "conversation_id": conversation_id,
             "sub_agent_name": "ResearchAgent",
             "child_call_id": "call_outbox_integration",
             "message": "Need a decision.",
@@ -265,6 +352,19 @@ class TestDrainOutbox:
         }
 
         try:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                session.add(Agent(id=agent_id, name=agent_id))
+                await session.flush()
+                session.add(
+                    Conversation(
+                        id=conversation_id,
+                        owner_user_id=payload["user_id"],
+                        agent_id=agent_id,
+                        scope_partition_key=scope_partition_key,
+                    )
+                )
+                await session.commit()
             await enqueue_outbox(
                 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
                 payload,
@@ -291,11 +391,14 @@ class TestDrainOutbox:
             assert row["metadata"]["config"]["child_job_id"] == child_job_id
             assert row["metadata"]["config"]["message"] == "Need a decision."
 
-            wake_parent = AsyncMock()
-            monkeypatch.setattr(
-                "framework.batch.processor.ConversationService.get_conversation",
-                AsyncMock(return_value=SimpleNamespace(agent_id="OutboxIntegrationAgent")),
-            )
+            async def _wake_parent_in_conversation_partition(**_kwargs):
+                assert current_runtime_scope_partition() == scope_partition_key
+                assert current_personal_scope_partition() == scope_partition_key
+
+            monkeypatch.setattr("config.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+            wake_parent = AsyncMock(side_effect=_wake_parent_in_conversation_partition)
+            # Keep discovery real: the worker must find this scoped conversation
+            # before it can bind the durable partition for the wake-up handler.
             monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", wake_parent)
 
             request_payload = dict(row["metadata"]["config"])
@@ -306,6 +409,7 @@ class TestDrainOutbox:
                 tenant_id=os.environ["TENANT"],
                 user_id=payload["user_id"],
             )
+            assert current_runtime_scope_partition() is None
 
             wake_parent.assert_awaited_once_with(
                 job_id=child_job_id,
@@ -334,6 +438,8 @@ class TestDrainOutbox:
                     sa.text("DELETE FROM batch_jobs WHERE id = :job_id"),
                     {"job_id": wake_job_id},
                 )
+                await session.execute(sa.delete(Conversation).where(Conversation.id == conversation_id))
+                await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
                 await session.commit()
 
 

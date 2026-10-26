@@ -28,6 +28,7 @@ _EMPTY_CREATE_RESOURCES = {
 }
 
 _ToolRow = namedtuple("_ToolRow", ["id", "name"])
+_ArtifactRow = namedtuple("_ArtifactRow", ["id", "name", "available", "actively_assigned"])
 
 
 class _Result:
@@ -83,10 +84,10 @@ class _DbAgent:
     style: str = "default"
     verbosity: str = "medium"
     enable_reflection: bool = False
+    retrieval_mode: str = "both"
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
     reflection_criteria: str | None = None
-    max_conversation_messages: int = 50
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
     created_at: Any = None
@@ -121,7 +122,6 @@ class _DbAgent:
             max_reflection_attempts=agent.max_reflection_attempts,
             reflection_model=agent.reflection_model,
             reflection_criteria=agent.reflection_criteria,
-            max_conversation_messages=agent.max_conversation_messages,
             keep_messages=agent.keep_messages,
             extra_metadata=agent.metadata,
             created_at=agent.created_at,
@@ -147,7 +147,15 @@ class _FakeSession:
             return _Result(rows=[(skill_id,) for skill_id in self._requested_active_catalog_ids(bound_params, "skill")])
         if "FROM artifacts" in sql:
             return _Result(
-                rows=[(artifact_id,) for artifact_id in self._requested_active_catalog_ids(bound_params, "artifact")]
+                rows=[
+                    _ArtifactRow(
+                        id=artifact_id,
+                        name=artifact_id,
+                        available=True,
+                        actively_assigned=False,
+                    )
+                    for artifact_id in self._requested_active_catalog_ids(bound_params, "artifact")
+                ]
             )
         if "FROM tools" in sql:
             requested = self._requested_values(bound_params)
@@ -1081,8 +1089,8 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
 async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "pii_detection", "id": "uuid-pii", "available_in_catalog": True},
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "pii_detection", "id": "uuid-pii", "enabled": True, "available_in_catalog": True},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = ["roost_open_safety"]
 
@@ -1101,7 +1109,7 @@ async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_h
 async def test_validate_guardrail_ids_rejects_new_hidden_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
     ]
     db.get_guardrails.return_value = []
 
@@ -1209,6 +1217,7 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
     assert created.llm_config == DEFAULT_AGENT_LLM_CONFIG
+    assert created.max_turns == 25
     assert fake_database.replaced_tool_assignments == [(created.id, [kept_tool_id, new_tool_id])]
     assert fake_database.tool_approval_overrides == {kept_tool_id: True}
     assert "parent_agent_id" not in created.metadata
@@ -1433,3 +1442,45 @@ async def test_create_sub_agent_rolls_back_when_prompt_snapshot_fails(fake_datab
 
     assert all(agent.name != "Rollback Prompt Child" for agent in fake_database.agents.values())
     assert fake_database.prompt_snapshots == []
+
+
+async def test_empty_parent_set_detaches_without_disabling_agent(fake_database):
+    assert await SubAgentService.set_parent_agent_ids("child", []) == []
+    assert fake_database.session.edges[("parent", "child")] is False
+    assert fake_database.session.count_refreshes == ["parent"]
+    assert await SubAgentService.list_parent_agent_ids("child") == []
+    with pytest.raises(LookupError):
+        await SubAgentService.require_sub_agent("a", "child")
+    agent = await SubAgentService.require_sub_agent("a", "child", allow_unassigned=True)
+    assert agent.id == "child"
+
+
+async def test_create_parentless_agent_preserves_empty_set(fake_database, monkeypatch):
+    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock(return_value=0))
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Standalone",
+        description="No delegation parents",
+        parent_ids=[],
+        **_EMPTY_CREATE_RESOURCES,
+    )
+    assert not any(child == created.id and enabled for (_, child), enabled in fake_database.session.edges.items())
+    assert await SubAgentService.list_parent_agent_ids(created.id) == []
+
+
+async def test_unassigned_admin_catalog_excludes_main_agent(fake_database, monkeypatch):
+    root = AgentConfig(id="main", name="MainAgent")
+    standalone = AgentConfig(id="standalone", name="Standalone", is_system_agent=False)
+    monkeypatch.setattr(subagent_service, "agent_model_to_config", lambda row: row)
+    execute = AsyncMock(return_value=_Result(rows=[(root,), (standalone,)]))
+    monkeypatch.setattr(fake_database.session, "execute", execute)
+    assert [agent.id for agent in await SubAgentService.list_unassigned_agents()] == ["standalone"]
+    query = str(execute.call_args.args[0])
+    assert "NOT (EXISTS" in query
+    assert "agent_subagents.is_active IS true" in query
+
+
+async def test_unassigned_access_does_not_bypass_existing_parent_scope(fake_database):
+    with pytest.raises(LookupError):
+        await SubAgentService.require_sub_agent("a", "child", allow_unassigned=True)

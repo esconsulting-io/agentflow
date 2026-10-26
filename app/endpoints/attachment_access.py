@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -10,11 +9,16 @@ from fastapi import HTTPException, status
 
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachments import collect_file_ids_from_artifact_content, get_attachment_metadata
+from framework.attachments import (
+    collect_file_ids_from_artifact_content,
+    get_attachment_metadata,
+    validate_attachment_file_id,
+)
+from framework.attachments.ingestion import get_attachment_metadata_by_ids
 from framework.attachments.metadata import metadata_conversation_id
+from framework.database.connection import get_database, tenant_context
 from framework.execution.attachments import gather_attachment_contents
-from framework.services.access_control_service import require_conversation_access
+from framework.services.access_control_service import get_accessible_conversation_ids, require_conversation_access
 from framework.services.artifact_service import ArtifactService
 
 
@@ -50,6 +54,14 @@ def _require_unpadded_id(value: str, *, field_name: str) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"{field_name} cannot contain surrounding whitespace",
         )
+    if field_name == "file_id":
+        try:
+            validate_attachment_file_id(value)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="file_id must be a canonical UUID",
+            ) from exc
     return value
 
 
@@ -94,14 +106,39 @@ async def gather_authorized_attachment_metadata_by_file_id(
     if not attachment_ids:
         return {}
 
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
-    async def _fetch(file_id: str) -> tuple[str, dict[str, Any]]:
-        async with sem:
-            return file_id, await get_authorized_attachment_metadata(file_id, current_user)
-
-    metadata_pairs = await asyncio.gather(*(_fetch(file_id) for file_id in attachment_ids))
-    return dict(metadata_pairs)
+    file_ids = list(dict.fromkeys(_require_unpadded_id(value, field_name="file_id") for value in attachment_ids))
+    is_admin = await is_tenant_admin_principal(current_user, detail="Tenant admin required.")
+    async with tenant_context(current_user.tenant_name):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            metadata_by_id = await get_attachment_metadata_by_ids(file_ids, session=session)
+            conversation_ids = list(
+                dict.fromkeys(
+                    conversation_id
+                    for metadata in metadata_by_id.values()
+                    if (conversation_id := metadata_conversation_id(metadata))
+                )
+            )
+            accessible = (
+                await get_accessible_conversation_ids(conversation_ids, current_user.user_id, session=session)
+                if conversation_ids and not is_admin
+                else set()
+            )
+    # Content I/O starts only after every requested file is authorized and the lease is returned.
+    for file_id in file_ids:
+        metadata = metadata_by_id.get(file_id)
+        if metadata is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Attachment not found: {file_id}")
+        if is_admin:
+            continue
+        conversation_id = metadata_conversation_id(metadata)
+        if conversation_id:
+            if conversation_id not in accessible:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+        elif attachment_uploader_id(metadata) != current_user.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
+    return {file_id: metadata_by_id[file_id] for file_id in file_ids}
 
 
 async def require_attachment_access_via_artifact(
@@ -197,23 +234,3 @@ async def gather_authorized_attachment_contents(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-async def filter_authorized_attachments(
-    attachments: list[dict[str, Any]],
-    current_user: AuthenticatedPrincipal,
-) -> list[dict[str, Any]]:
-    """Filter attachment metadata to rows visible to the caller."""
-    if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
-        return attachments
-
-    visible: list[dict[str, Any]] = []
-    for attachment in attachments:
-        try:
-            await require_attachment_access(attachment, current_user)
-        except HTTPException as exc:
-            if exc.status_code in {status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND}:
-                continue
-            raise
-        visible.append(attachment)
-    return visible

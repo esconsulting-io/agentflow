@@ -28,6 +28,8 @@ async def submit_async_operation(
 ) -> OperationJobResponse:
     tenant = current_user.tenant_name
     user_id = current_user.user_id
+    if current_user.runtime_budget_context is None:
+        raise HTTPException(status_code=503, detail="Budget context is unavailable for batch execution.")
     if is_provider_batch_request(request):
         try:
             await validate_provider_batch_request(request, tenant)
@@ -55,6 +57,7 @@ async def submit_async_operation(
         idempotency_key=idempotency_key,
         retry_of_job_id=retry_of_job_id,
         retry_item_indexes=retry_item_indexes,
+        budget_context=current_user.runtime_budget_context.model_dump(mode="json", by_alias=True),
     )
 
     try:

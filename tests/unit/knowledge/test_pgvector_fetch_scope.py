@@ -113,7 +113,29 @@ async def test_fetch_chunk_page_matches_exact_source_identity():
     assert (total_count, documents) == (1, [])
     count_sql, count_params = connection.queries[0]
     page_sql, page_params = connection.queries[1]
-    assert "chunk_metadata->>'source_file' = $2" in count_sql
+    assert "COALESCE(source_file, chunk_metadata->>'source_file') = $2" in count_sql
     assert "LIKE" not in count_sql
     assert count_params == ("kb-1", "reports/100%.txt")
     assert page_params == ("kb-1", "reports/100%.txt", 10, 10)
+
+
+@pytest.mark.asyncio
+async def test_fetch_chunk_page_keeps_authoritative_document_identity_for_viewers():
+    row = {
+        "id": "chunk-1",
+        "content": "content",
+        "chunk_metadata": {},
+        "source_file": "notes.txt",
+        "document_id": "doc-1",
+        "chunk_index": 0,
+        "s3_key": "knowledge_bases/kb-1/notes.txt",
+    }
+    db, connection = _db(kb_id="kb-1", row=row)
+    connection.fetch = AsyncMock(return_value=[row])  # type: ignore[method-assign]
+
+    _total_count, documents = await db.fetch_chunk_page(page=1, page_size=20)
+
+    assert documents[0].metadata["source_file"] == "notes.txt"
+    assert documents[0].metadata["document_id"] == "doc-1"
+    assert documents[0].metadata["s3_key"] == "knowledge_bases/kb-1/notes.txt"
+    assert "document_id" in connection.fetch.await_args.args[0]

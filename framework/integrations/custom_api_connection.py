@@ -1,0 +1,90 @@
+"""Shared credential injection and safe connection probes for custom APIs."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+from urllib.parse import urljoin
+
+import aiohttp
+
+from framework.context.tool_context import get_auth_principal
+from framework.evals.context import guard_business_egress
+from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
+from framework.integrations.custom_api_models import custom_api_storage_integration_id, validate_custom_api_test_config
+from framework.knowledge.sources.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
+from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
+
+if TYPE_CHECKING:
+    from framework.integrations.custom_api_service import CustomApiRuntimeDefinition
+
+
+async def resolve_custom_api_key(definition: CustomApiRuntimeDefinition, tenant_id: str) -> str | None:
+    # The definition has already resolved a source slug to its tenant's UUID.
+    # Enforce availability here before returning either a credential or a
+    # no-auth connection; do not depend on a model-facing slug-only filter.
+    if not resource_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(get_auth_principal()),
+        resource_type="integration",
+        resource_name=definition.id,
+        resource_id=definition.id,
+    ):
+        raise CustomApiScopeDeniedError("Custom API integration is not available in this execution scope.")
+    if definition.auth_type == "none":
+        return None
+    key = await get_tenant_external_api_key_service().resolve_stored_credential(
+        tenant_id=tenant_id,
+        integration_id=custom_api_storage_integration_id(definition.id),
+        field_id="api_key",
+    )
+    if not key:
+        raise ValueError("Custom API credential is not configured")
+    return key
+
+
+class CustomApiScopeDeniedError(ValueError):
+    """The canonical integration is disabled by the signed runtime policy."""
+
+
+def custom_api_auth(definition: CustomApiRuntimeDefinition, key: str | None) -> tuple[dict[str, str], dict[str, str]]:
+    if definition.auth_type == "none":
+        return {}, {}
+    if not key or "\r" in key or "\n" in key:
+        raise ValueError("Custom API credential is not configured or invalid")
+    if definition.auth_type == "api_key_query":
+        if not definition.auth_query_param:
+            raise ValueError("Custom API query parameter is not configured")
+        return {}, {definition.auth_query_param: key}
+    if definition.auth_type == "bearer":
+        return {"Authorization": f"Bearer {key}"}, {}
+    if definition.auth_type == "api_key" and definition.auth_header_name:
+        return {definition.auth_header_name: key}, {}
+    raise ValueError("Custom API authentication is not configured")
+
+
+async def test_custom_api_connection(tenant_id: str, integration_id: str) -> tuple[bool, str | None]:
+    from framework.integrations.custom_api_service import get_custom_api_integration_service
+
+    definition = await get_custom_api_integration_service().get_runtime_definition(tenant_id, integration_id)
+    if definition is None or not definition.is_active:
+        return False, "Integration is not active in this tenant."
+    try:
+        method, path = validate_custom_api_test_config(definition.test_method, definition.test_path)
+        url = urljoin(definition.base_url.rstrip("/") + "/", path.lstrip("/")) if path else definition.base_url
+        await assert_url_fetch_allowed(url)
+        guard_business_egress(boundary="custom_api", operation="test_connection")
+        key = await resolve_custom_api_key(definition, tenant_id)
+        headers, query = custom_api_auth(definition, key)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(resolver=PublicNetworkResolver()),
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as session,
+            session.request(method, url, headers=headers, params=query or None, allow_redirects=False) as response,
+        ):
+            # Never read or return a probe body: providers can echo credentials.
+            if 200 <= response.status < 300:
+                return True, None
+            return False, f"API returned HTTP {response.status}."
+    except (aiohttp.ClientError, asyncio.TimeoutError, UnsafeUrlError, ValueError):
+        return False, "Connection test failed. Check the API URL and authentication."

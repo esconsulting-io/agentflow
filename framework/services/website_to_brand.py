@@ -47,6 +47,7 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
 )
 from framework.llm.litellm_service import LiteLLMService, get_tenant_id
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -1794,6 +1795,10 @@ async def _extract_profile_with_llm(
         model=DEFAULT_ENRICHMENT_LLM_MODEL,
         temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(DEFAULT_ENRICHMENT_LLM_MODEL),
         max_tokens=DEFAULT_ENRICHMENT_MAX_TOKENS,
         response_format=strict_json_schema(
             "BrandSuggestion",

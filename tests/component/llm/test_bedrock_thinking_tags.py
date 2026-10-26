@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from framework.llm.litellm_service import LiteLLMService
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 
 async def _collect_wrapped_chunks(
@@ -81,7 +82,7 @@ async def _run_non_stream_completion_message(message: SimpleNamespace) -> Simple
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=SimpleNamespace(params={})),
+            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
         ),
         patch(
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",

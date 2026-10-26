@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.budget.providers import tenant_budget_context
 from framework.execution.request_preparation import (
     _build_request_context,
     _fetch_user_profile,
@@ -21,11 +22,12 @@ from framework.extensions.request_profiles import request_user_profile_provider_
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _user():
+def _user(*, runtime_budget_context=None):
     return SimpleNamespace(
         tenant_name="tenant-a",
         name="Test User",
         email="test@example.com",
+        runtime_budget_context=runtime_budget_context,
     )
 
 
@@ -50,7 +52,11 @@ async def test_fetch_user_profile_is_empty_without_registered_provider(
 async def test_fetch_user_profile_uses_registered_provider(
     isolated_request_user_profile_provider,
 ) -> None:
-    expected = RequestUserProfile(title="Director", department="Product", is_manager=True)
+    expected = RequestUserProfile(
+        title="Director",
+        department="Product",
+        is_manager=True,
+    )
 
     async def provide_profile() -> RequestUserProfile:
         return expected
@@ -64,7 +70,8 @@ async def test_fetch_user_profile_uses_registered_provider(
         client_timezone="America/New_York",
         user_profile=expected,
     )
-    assert (context.user_title, context.user_department, context.user_is_manager) == (
+    assert (context.user_name, context.user_title, context.user_department, context.user_is_manager) == (
+        "Test User",
         "Director",
         "Product",
         True,
@@ -214,6 +221,31 @@ def test_runtime_context_serializes_tool_approval_policies():
 
     assert payload["tool_approval_policies"] == {"never": ["send_slack_dm"]}
     assert restored.tool_approval_policies == {"never": ["send_slack_dm"]}
+
+
+def test_runtime_context_round_trips_budget_context_for_queued_and_child_work():
+    budget_context = tenant_budget_context("tenant-a")
+    context = RuntimeContext(budget_context=budget_context)
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+    child = context.for_child_agent()
+
+    assert payload["budget_context"]["funderSubject"]["subjectId"] == "tenant-a"
+    assert restored.budget_context == budget_context
+    assert child.budget_context == budget_context
+
+
+def test_request_context_inherits_authenticated_budget_context():
+    budget_context = tenant_budget_context("tenant-a")
+
+    context = _build_request_context(
+        current_user=_user(runtime_budget_context=budget_context),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        client_timezone="UTC",
+    )
+
+    assert context.budget_context == budget_context
 
 
 def test_runtime_context_serializes_automated_origin_metadata():
@@ -460,7 +492,10 @@ def test_build_request_context_extracts_personalization_profile_fields():
             },
         },
         client_timezone="America/New_York",
-        user_profile=RequestUserProfile(title="Account Executive", is_manager=True),
+        user_profile=RequestUserProfile(
+            title="Account Executive",
+            is_manager=True,
+        ),
     )
 
     assert context.personalization == {
@@ -469,3 +504,34 @@ def test_build_request_context_extracts_personalization_profile_fields():
         "role": "Head of Sales",
         "location": "Remote (EU)",
     }
+    assert context.user_name == "Test User"
+
+
+def test_build_request_context_keeps_authenticated_name_with_extension_profile_fields():
+    context = _build_request_context(
+        current_user=SimpleNamespace(
+            tenant_name="tenant-a",
+            name="Authenticated Display",
+            email="test@example.com",
+            runtime_budget_context=tenant_budget_context("tenant-a"),
+        ),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        client_timezone="America/New_York",
+        user_profile=RequestUserProfile(title="Core", department="Profile"),
+    )
+
+    assert context.user_name == "Authenticated Display"
+    assert context.user_title == "Core"
+    assert context.user_department == "Profile"
+
+
+def test_runtime_context_serializes_identity_fields():
+    context = RuntimeContext(
+        user_name="Ada Lovelace",
+    )
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+
+    assert payload["user_name"] == "Ada Lovelace"
+    assert restored.user_name == "Ada Lovelace"

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 import uuid
+
+_NAMED_ACCOUNT_QUERY_MIN_LENGTH = 3
 
 FIXTURE_ACCOUNT_NAMESPACE = uuid.UUID("a3f2c1d0-4e5b-6789-abcd-ef0123456789")
 
@@ -36,6 +39,47 @@ def resolve_fixture_record_key(record_id: str, *, records: dict[str, Any]) -> st
     return None
 
 
+def _named_account_query_matches(query: Any, needle: str) -> bool:
+    """Return True when a search alias is a whole token in the lookup string."""
+    if not isinstance(query, str):
+        return False
+    normalized = query.strip().lower()
+    if len(normalized) < _NAMED_ACCOUNT_QUERY_MIN_LENGTH:
+        return False
+    if normalized == needle:
+        return True
+    return re.search(rf"(?<!\w){re.escape(normalized)}(?!\w)", needle) is not None
+
+
+def resolve_named_account_key(account_id: str, *, accounts: dict[str, Any]) -> str | None:
+    """Map a fixture key, UUID, account name, or unique search alias to the account key."""
+    resolved = resolve_fixture_record_key(account_id, records=accounts)
+    if resolved is not None:
+        return resolved
+    needle = account_id.strip().lower()
+    if not needle:
+        return None
+    name_matches: list[str] = []
+    query_matches: list[str] = []
+    for key, account in accounts.items():
+        if not isinstance(key, str) or not isinstance(account, dict):
+            continue
+        name = account.get("name")
+        if isinstance(name, str) and name.lower() == needle:
+            name_matches.append(key)
+        queries = account.get("search_queries")
+        if not isinstance(queries, list):
+            continue
+        if any(_named_account_query_matches(query, needle) for query in queries):
+            query_matches.append(key)
+    if len(name_matches) == 1:
+        return name_matches[0]
+    unique_queries = list(dict.fromkeys(query_matches))
+    if len(unique_queries) == 1:
+        return unique_queries[0]
+    return None
+
+
 def resolve_fixture_account_key(account_id: str, *, accounts: dict[str, Any]) -> str | None:
     """Map a fixture account key or canonical eval UUID back to the fixture key."""
     return resolve_fixture_record_key(account_id, records=accounts)
@@ -59,4 +103,5 @@ __all__ = [
     "normalize_eval_tool_args",
     "resolve_fixture_account_key",
     "resolve_fixture_record_key",
+    "resolve_named_account_key",
 ]

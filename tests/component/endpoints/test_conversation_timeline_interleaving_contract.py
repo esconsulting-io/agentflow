@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.endpoints.conversations import _build_timeline_from_parts
+from framework.agents.tool_executor import _normalize_terminal_tool_dispatch_outcome
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, ConversationPartData
 
 pytestmark = [pytest.mark.core]
@@ -25,6 +26,7 @@ def _part(
     status: str | None = None,
     input_data: dict | None = None,
     output_data: dict | None = None,
+    error_info: dict | None = None,
     completed_at: datetime | None = None,
     display_metadata: dict | None = None,
     extra_metadata: dict | None = None,
@@ -42,6 +44,7 @@ def _part(
         status=status,
         input_data=input_data,
         output_data=output_data,
+        error_info=error_info,
         display_metadata=display_metadata or {},
         started_at=started_at,
         completed_at=completed_at,
@@ -67,7 +70,20 @@ def _metric(call_id: str):
     )
 
 
-def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
+@pytest.mark.parametrize(
+    ("label", "expected_label"),
+    [
+        (None, "Mcp Mt Studio List Classes"),
+        ("   ", "Mcp Mt Studio List Classes"),
+        ("mcp_mt_studio_list_classes", "Mcp Mt Studio List Classes"),
+        ("List Classes", "List Classes"),
+        ("Studio API_v2", "Studio API_v2"),
+    ],
+)
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts(
+    label: str | None, expected_label: str, status: str
+):
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     root_call_id = "agent_root_1"
 
@@ -94,8 +110,9 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
             call_id="tool_1",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="search_knowledge_base",
-            status="completed",
+            tool_name="mcp_mt_studio_list_classes",
+            display_metadata={"display_name": label} if label is not None else {},
+            status=status,
             input_data={"query": "mariana tek"},
             started_at=base_ts + timedelta(milliseconds=20),
         ),
@@ -106,9 +123,10 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
             call_id="tool_1",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="search_knowledge_base",
-            status="completed",
+            tool_name="mcp_mt_studio_list_classes",
+            status=status,
             output_data={"result": {"hits": 3}},
+            error_info={"error_message": "MCP user credential is not configured"} if status == "failed" else None,
             started_at=base_ts + timedelta(milliseconds=21),
             completed_at=base_ts + timedelta(milliseconds=21),
         ),
@@ -142,7 +160,11 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
         e for e in events if e.get("type") == "start" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
     )
     tool_end = next(
-        e for e in events if e.get("type") == "end" and e.get("call_type") == "tool" and e.get("call_id") == "tool_1"
+        e
+        for e in events
+        if e.get("type") == ("error" if status == "failed" else "end")
+        and e.get("call_type") == "tool"
+        and e.get("call_id") == "tool_1"
     )
     post_delta = next(
         e
@@ -151,6 +173,93 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts():
     )
 
     assert pre_delta["seq"] < tool_start["seq"] < tool_end["seq"] < post_delta["seq"]
+    assert tool_start["display_config"]["title"] == expected_label
+    assert tool_start["metadata"]["display_name"] == expected_label
+    assert tool_end["display_config"]["title"] == expected_label
+    assert tool_end["metadata"]["display_name"] == expected_label
+    assert tool_start["call_name"] == "mcp_mt_studio_list_classes"
+    assert parts[2].display_metadata == ({"display_name": label} if label is not None else {})
+
+
+@pytest.mark.parametrize("code", ["MCP_AUTH_REQUIRED", "MCP_REAUTH_REQUIRED"])
+def test_timeline_preserves_executable_auth_details_through_dispatch_persistence(code):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    details = {
+        "auth_type": "oauth",
+        "credential_scope": "user",
+        "server_id": "server-id",
+        "server_name": "linear",
+        "reason": "missing_credential" if code == "MCP_AUTH_REQUIRED" else "reauth_required",
+        "resume_safe": code == "MCP_AUTH_REQUIRED",
+    }
+    result = {
+        "error_type": code,
+        "error_message": "Connect Linear to continue",
+        "error_source": "tool",
+        "error_category": "tool_error",
+        "retryable": False,
+        "error_info": {"tool_name": "connect_linear", "inputs": {"api_key": "fixture-secret"}, "details": details},
+        "executable": {"name": "connect_linear"},
+        "private_provider_debug": "do not project arbitrary output",
+    }
+    outcome = _normalize_terminal_tool_dispatch_outcome(
+        tool_name="connect_linear",
+        result=result,
+        is_sub_agent=False,
+        terminal_event_seen=True,
+        terminal_end_seen=False,
+        terminal_error_seen=True,
+        terminal_outcome=None,
+        terminal_part_seq=21,
+        request_cancelled=False,
+    )
+    parts = [
+        _part(part_type="user", seq=0, part_id="user", started_at=now, content="Get workspace"),
+        _part(
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=10,
+            part_id="answer",
+            started_at=now,
+            call_id="root",
+            root_call_id="root",
+            content="Connect your account first.",
+        ),
+        _part(
+            part_type="tool_request",
+            seq=20,
+            part_id="request",
+            started_at=now,
+            call_id="blocked",
+            parent_call_id="root",
+            root_call_id="root",
+            tool_name="connect_linear",
+            input_data={},
+            status="completed",
+        ),
+        _part(
+            part_type="tool_response",
+            seq=21,
+            part_id="response",
+            started_at=now,
+            completed_at=now,
+            call_id="blocked",
+            parent_call_id="root",
+            root_call_id="root",
+            tool_name="connect_linear",
+            status=outcome.persistence_status,
+            output_data=outcome.persistence_output_data,
+            error_info=outcome.persistence_error_info,
+        ),
+    ]
+    messages = _build_timeline_from_parts(parts=parts, metrics=[], attachments=[], conversation_metadata={})
+    events = next(message for message in messages if message["role"] == "assistant")["unifiedEvents"]
+    error = next(event for event in events if event["type"] == "error")
+    assert error["call_id"] == "blocked"
+    assert error["parent_call_id"] == error["root_call_id"] == "root"
+    expected = {key: value for key, value in result.items() if key not in {"executable", "private_provider_debug"}}
+    expected["error_info"] = {**result["error_info"], "inputs": {"api_key": "[REDACTED]"}}
+    assert error["content"] == expected
+    assert result["error_info"]["inputs"] == {"api_key": "fixture-secret"}
 
 
 def test_timeline_uses_visible_assistant_part_for_message_identity_when_reasoning_arrives_last():
@@ -260,14 +369,14 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
             part_type="user",
             seq=0,
             part_id="u1",
-            content="call Alex",
+            content="run the export",
             started_at=base_ts,
         ),
         _part(
             part_type=AGENT_TEXT_PART_TYPE,
             seq=10,
             part_id="a1",
-            content="Starting the call.",
+            content="Starting the export.",
             call_id=root_call_id,
             started_at=base_ts + timedelta(milliseconds=10),
         ),
@@ -278,17 +387,17 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
             call_id="tool_call_live",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="make_call",
+            tool_name="long_running_operation",
             status="running",
-            input_data={"phone_number": "+14155551234"},
+            input_data={"operation": "export"},
             output_data={
                 "type": "tool_result_delta",
-                "result_type": "vapi_call_transcript",
-                "call_id": "vapi_123",
+                "result_type": "operation_transcript",
+                "operation_id": "operation_123",
                 "status": "in-progress",
                 "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
             },
-            display_metadata={"label": "Make Call", "show_in_panel": True},
+            display_metadata={"label": "Long Operation", "show_in_panel": True},
             started_at=base_ts + timedelta(milliseconds=20),
         ),
     ]
@@ -307,7 +416,7 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
         if event["type"] == "delta" and event["call_id"] == "tool_call_live"
     )
 
-    assert live_delta["content"]["call_id"] == "vapi_123"
+    assert live_delta["content"]["operation_id"] == "operation_123"
     assert live_delta["content"]["transcript_messages"][0]["content"] == "Hi Alex"
     assert live_delta["metadata"]["content_type"] == "tool_result_delta"
     assert live_delta["metadata"]["live_output"] is True
@@ -323,14 +432,14 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
             part_type="user",
             seq=0,
             part_id="u1",
-            content="call Alex",
+            content="run the export",
             started_at=base_ts,
         ),
         _part(
             part_type=AGENT_TEXT_PART_TYPE,
             seq=10,
             part_id="a1",
-            content="The call is done.",
+            content="The export is done.",
             call_id=root_call_id,
             started_at=base_ts + timedelta(milliseconds=10),
         ),
@@ -341,17 +450,17 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
             call_id="tool_call_completed",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="make_call",
+            tool_name="long_running_operation",
             status="completed",
-            input_data={"phone_number": "+14155551234"},
+            input_data={"operation": "export"},
             output_data={
                 "type": "tool_result_delta",
-                "result_type": "vapi_call_transcript",
-                "call_id": "vapi_123",
+                "result_type": "operation_transcript",
+                "operation_id": "operation_123",
                 "status": "in-progress",
                 "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
             },
-            display_metadata={"label": "Make Call", "show_in_panel": True},
+            display_metadata={"label": "Long Operation", "show_in_panel": True},
             started_at=base_ts + timedelta(milliseconds=20),
         ),
         _part(
@@ -361,9 +470,9 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
             call_id="tool_call_completed",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="make_call",
+            tool_name="long_running_operation",
             status="completed",
-            output_data={"result": {"call_id": "vapi_123", "status": "completed"}},
+            output_data={"result": {"operation_id": "operation_123", "status": "completed"}},
             started_at=base_ts + timedelta(milliseconds=21),
             completed_at=base_ts + timedelta(milliseconds=21),
         ),
@@ -381,7 +490,7 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
 
     assert [event["type"] for event in tool_events] == ["start", "end"]
     end_event = tool_events[-1]
-    assert end_event["content"] == {"result": {"call_id": "vapi_123", "status": "completed"}}
+    assert end_event["content"] == {"result": {"operation_id": "operation_123", "status": "completed"}}
     assert all(event.get("metadata", {}).get("live_output") is not True for event in tool_events)
 
 

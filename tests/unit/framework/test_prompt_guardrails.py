@@ -20,7 +20,7 @@ from framework.guardrails.constants import (
 from framework.guardrails.execution import GuardrailExecutionPlan, GuardrailRuntime
 from framework.guardrails.types import GuardrailRuntimeSettings
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy, TenantModelPolicyError
+from framework.services.tenant_llm_service import TenantModelPolicy, TenantModelPolicyError
 
 pytestmark = pytest.mark.unit
 
@@ -243,62 +243,40 @@ def test_parse_verdict_accepts_exact_block_payload_and_redacts_evidence() -> Non
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "error"),
     [
-        '{"state":true,"label":"","triggered_guardrail_ids":[]}',
-        '{"state":2,"label":"x","triggered_guardrail_ids":["pii_detection"]}',
-        '{"state":1,"label":"","triggered_guardrail_ids":["pii_detection"]}',
-        '{"state":1,"label":"x","triggered_guardrail_ids":["pii_detection","pii_detection"]}',
-        '{"state":0,"label":"x","triggered_guardrail_ids":[]}',
-        '{"state":0,"label":"","triggered_guardrail_ids":["pii_detection"]}',
-        '{"state":1,"label":"x","triggered_guardrail_ids":["adherence_detection"]}',
-        '{"state":"0","label":"","triggered_guardrail_ids":[]}',
-        '{"state":0,"label":"","triggered_guardrail_ids":[],"unexpected":true}',
-        'prefix {"state":0,"label":"","triggered_guardrail_ids":[]}',
-        '{"state":0,"label":"","triggered_guardrail_ids":[]} suffix',
-        '{"state":0,"label":"","triggered_guardrail_ids":[]}',
+        ('{"state":true,"label":"","evidence":null,"triggered_guardrail_ids":[]}', "state must be"),
+        ('{"state":2,"label":"x","evidence":null,"triggered_guardrail_ids":["pii_detection"]}', "state must be"),
+        (
+            '{"state":1,"label":"","evidence":null,"triggered_guardrail_ids":["pii_detection"]}',
+            "Non-clear guardrail verdict requires label or evidence",
+        ),
+        (
+            '{"state":1,"label":"x","evidence":null,"triggered_guardrail_ids":["pii_detection","pii_detection"]}',
+            "duplicate guardrail ids",
+        ),
+        ('{"state":0,"label":"x","evidence":null,"triggered_guardrail_ids":[]}', "cannot include a label"),
+        (
+            '{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":["pii_detection"]}',
+            "cannot include triggered_guardrail_ids",
+        ),
+        (
+            '{"state":1,"label":"x","evidence":null,"triggered_guardrail_ids":["adherence_detection"]}',
+            "inactive guardrail id",
+        ),
+        ('{"state":"0","label":"","evidence":null,"triggered_guardrail_ids":[]}', "state must be"),
+        (
+            '{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[],"unexpected":true}',
+            "missing or unexpected fields",
+        ),
+        ('prefix {"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}', "non-JSON guardrail verdict"),
+        ('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]} suffix', "non-JSON guardrail verdict"),
+        ('{"state":0,"label":"","triggered_guardrail_ids":[]}', "missing or unexpected fields"),
     ],
 )
-def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str) -> None:
-    with pytest.raises(ValueError):
+def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
         prompt_guardrails._parse_verdict(payload, (PII_GUARDRAIL_ID,))
-
-
-@pytest.mark.asyncio
-async def test_structured_guardrail_prompt_defines_clear_verdict_contract(monkeypatch) -> None:
-    call_guardrail_model = AsyncMock(
-        return_value=_model_response('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}')
-    )
-    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
-    settings = {
-        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
-            policy="policy",
-            replacement_message="blocked",
-            model="openai/gpt-5.4-mini",
-        )
-    }
-
-    await prompt_guardrails._evaluate_structured_guardrails(
-        user_text="hello",
-        guardrail_settings=settings,
-        model="openai/gpt-5.4-mini",
-        tenant="syncly",
-        conversation_id="conv_1",
-        root_call_id="call_1",
-    )
-
-    system_message = call_guardrail_model.await_args.kwargs["messages"][0]["content"]
-    assert 'When state is 0, label must be ""' in system_message
-    assert "evidence must be null or" in system_message
-    assert "triggered_guardrail_ids must be []" in system_message
-
-
-def test_extract_json_object_rejects_fenced_json_with_surrounding_prose() -> None:
-    from framework.guardrails.parsing import extract_json_object
-
-    payload = extract_json_object('prefix ```json\n{"state":0,"label":""}\n``` suffix')
-
-    assert payload is None
 
 
 @pytest.mark.parametrize(
@@ -441,15 +419,64 @@ async def test_policy_native_failure_uses_existing_structured_model_fallback(mon
 
 
 @pytest.mark.asyncio
+async def test_configured_guardrail_model_is_not_remapped_when_tenant_disables_it(monkeypatch) -> None:
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset({"openai"}),
+        allowed_models=frozenset(),
+        enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+    )
+    monkeypatch.setattr(prompt_guardrails, "get_available_guardrail_model_ids", lambda _policy: set())
+
+    settings = {
+        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="PII policy",
+            replacement_message="PII blocked",
+            model="openai/gpt-5.4-mini",
+        )
+    }
+
+    with pytest.raises(TenantModelPolicyError, match="not available"):
+        await prompt_guardrails._resolve_guardrail_models(
+            settings,
+            tenant="syncly",
+            model_policy=policy,
+        )
+
+
+@pytest.mark.asyncio
+async def test_guardrail_resolution_accepts_strict_schema_model_without_tools(monkeypatch) -> None:
+    model = "openrouter/example/no-tools-judge"
+    policy = TenantModelPolicy(
+        mode="byo",
+        configured_providers=frozenset({"openrouter"}),
+        allowed_models=frozenset({model}),
+    )
+    monkeypatch.setattr(prompt_guardrails, "get_available_guardrail_model_ids", lambda _policy: {model})
+
+    resolved = await prompt_guardrails._resolve_guardrail_models(
+        {
+            PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                policy="PII policy",
+                replacement_message="PII blocked",
+                model=model,
+            )
+        },
+        tenant="syncly",
+        model_policy=policy,
+    )
+
+    assert resolved[PII_GUARDRAIL_ID]["model"] == model
+
+
+@pytest.mark.asyncio
 async def test_policy_native_only_guardrail_resolves_policy_compliant_structured_fallback(monkeypatch) -> None:
     policy = TenantModelPolicy(
         mode="platform",
         configured_providers=frozenset({"openai"}),
         allowed_models=frozenset({"openai/gpt-5.4-mini"}),
     )
-    resolve_fallback = AsyncMock(
-        return_value=ResolvedTenantModel(model="openai/gpt-5.4-mini", policy=policy, was_remapped=False)
-    )
+    resolve_fallback = Mock(return_value="openai/gpt-5.4-mini")
     structured_evaluate = AsyncMock(return_value=_verdict(state=GUARDRAIL_CLEAR_STATE))
     monkeypatch.setattr(prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda value, **_: value))
     monkeypatch.setattr(
@@ -458,7 +485,7 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
         AsyncMock(side_effect=TimeoutError("timed out")),
     )
     monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
-    monkeypatch.setattr(prompt_guardrails, "resolve_tenant_model", resolve_fallback)
+    monkeypatch.setattr(prompt_guardrails, "resolve_guardrail_model_from_policy", resolve_fallback)
     monkeypatch.setattr(prompt_guardrails, "safe_increment", Mock())
     monkeypatch.setattr(prompt_guardrails.logger, "warning", Mock())
     cancel = AsyncMock()
@@ -481,12 +508,10 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
     )
 
     assert verdict.state == GUARDRAIL_CLEAR_STATE
-    resolve_fallback.assert_awaited_once_with(
-        "syncly",
-        "openai/gpt-5.4-mini",
-        allow_fallback=True,
-        require_json_schema=True,
-        effective_policy=policy,
+    resolve_fallback.assert_called_once_with(
+        policy,
+        prompt_guardrails.DEFAULT_GUARDRAIL_LLM_MODEL,
+        tenant_id="syncly",
     )
     assert structured_evaluate.await_args.kwargs["model"] == "openai/gpt-5.4-mini"
     cancel.assert_not_awaited()
@@ -593,8 +618,8 @@ async def test_policy_native_runtime_fallback_failure_without_sibling_is_typed_a
     )
     monkeypatch.setattr(
         prompt_guardrails,
-        "resolve_tenant_model",
-        AsyncMock(return_value=ResolvedTenantModel(model="openai/gpt-5.4-mini", policy=policy, was_remapped=False)),
+        "resolve_guardrail_model_from_policy",
+        Mock(return_value="openai/gpt-5.4-mini"),
     )
     monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
     monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)
@@ -679,31 +704,21 @@ def test_guardrail_runtime_defaults_allow_bounded_reasoning_output() -> None:
 
 
 @pytest.mark.asyncio
-async def test_guardrails_fall_back_to_one_structured_bedrock_evaluation(monkeypatch) -> None:
+async def test_guardrails_do_not_remap_disabled_configured_models(monkeypatch) -> None:
     configured_model = "openai/gpt-5.4-mini"
-    policy_native_model = "openrouter/openai/gpt-oss-safeguard-20b"
-    bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
-    policy = TenantModelPolicy(
-        mode="byo",
-        configured_providers=frozenset({"bedrock"}),
-        allowed_models=frozenset({bedrock_model}),
+    model_service = Mock()
+    model_service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset({"openai"}),
+            allowed_models=frozenset(),
+            enabled_models=frozenset({configured_model}),
+        )
     )
-    resolve_calls: list[dict[str, object]] = []
-
-    async def resolve_model(tenant: str, model: str, **kwargs: object) -> ResolvedTenantModel:
-        resolve_calls.append({"tenant": tenant, "model": model, **kwargs})
-        if model == policy_native_model and kwargs["allow_fallback"] is False:
-            raise TenantModelPolicyError("model is not allowed")
-        return ResolvedTenantModel(model=bedrock_model, policy=policy, was_remapped=True)
-
-    structured_verdict = _verdict(state=GUARDRAIL_CLEAR_STATE, label="", evidence=None, triggered=())
-    structured_evaluate = AsyncMock(return_value=structured_verdict)
-    native_evaluate = AsyncMock()
-    metric = Mock()
-    monkeypatch.setattr(prompt_guardrails, "resolve_tenant_model", resolve_model)
+    structured_evaluate = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails, "get_tenant_llm_service", lambda: model_service)
+    monkeypatch.setattr(prompt_guardrails, "get_available_guardrail_model_ids", lambda _policy: set())
     monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
-    monkeypatch.setattr(prompt_guardrails, "_evaluate_policy_native_guardrails", native_evaluate)
-    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
 
     settings = {
         PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
@@ -711,55 +726,19 @@ async def test_guardrails_fall_back_to_one_structured_bedrock_evaluation(monkeyp
             replacement_message="PII blocked",
             model=configured_model,
         ),
-        ADHERENCE_GUARDRAIL_ID: GuardrailRuntimeSettings(
-            policy="Adherence policy",
-            replacement_message="Adherence blocked",
-            model=configured_model,
-        ),
-        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
-            policy="ROOST policy",
-            replacement_message="ROOST blocked",
-            model=policy_native_model,
-        ),
     }
 
-    verdict = await prompt_guardrails.evaluate_guardrail_policies(
-        user_text="hello",
-        guardrail_settings=settings,
-        tenant="enterprise",
-        conversation_id="conv_1",
-        root_call_id="call_1",
-    )
+    with pytest.raises(TenantModelPolicyError, match="not available"):
+        await prompt_guardrails.evaluate_guardrail_policies(
+            user_text="hello",
+            guardrail_settings=settings,
+            tenant="enterprise",
+            conversation_id="conv_1",
+            root_call_id="call_1",
+        )
 
-    assert verdict == structured_verdict
-    native_evaluate.assert_not_awaited()
-    structured_evaluate.assert_awaited_once()
-    assert structured_evaluate.await_args.kwargs["model"] == bedrock_model
-    assert set(structured_evaluate.await_args.kwargs["guardrail_settings"]) == set(settings)
-    assert resolve_calls == [
-        {
-            "tenant": "enterprise",
-            "model": configured_model,
-            "allow_fallback": True,
-            "require_json_schema": True,
-            "effective_policy": None,
-        },
-        {
-            "tenant": "enterprise",
-            "model": policy_native_model,
-            "allow_fallback": False,
-            "effective_policy": None,
-        },
-        {
-            "tenant": "enterprise",
-            "model": policy_native_model,
-            "allow_fallback": True,
-            "require_json_schema": True,
-            "effective_policy": None,
-        },
-    ]
-    assert metric.call_count == 2
-    metric.assert_called_with("prompt_guardrails.model_fallback")
+    model_service.get_model_policy.assert_awaited_once_with("enterprise")
+    structured_evaluate.assert_not_awaited()
 
 
 def _background_prompt_plan(slug: str, *, model: str = "openai/gpt-5.4-mini") -> GuardrailExecutionPlan:
@@ -1585,3 +1564,126 @@ def test_hide_assistant_row_handles_null_metadata() -> None:
     assert row.extra_metadata["stream_state"] == "completed"
     assert row.extra_metadata["partial"] is False
     assert row.extra_metadata["guardrail_replaced_by"] == "guardrail_block_1"
+
+
+def _cadence_runtime(slug: str, cadence: str) -> GuardrailRuntime:
+    return GuardrailRuntime(
+        slug=slug,
+        stage="prompt",
+        execution_mode="background",
+        evaluator_type="llm",
+        cadence=cadence,
+        policy="policy",
+        model="openai/gpt-5.4-mini",
+        config={},
+        replacement_message="blocked",
+    )
+
+
+def _mixed_cadence_plan() -> GuardrailExecutionPlan:
+    """What the first-message superset looks like: both cadences resolved."""
+    return GuardrailExecutionPlan(
+        prompt_blocking=(_cadence_runtime("blocking_first", "first_message"),),
+        prompt_background=(
+            _cadence_runtime("background_every", "every_turn"),
+            _cadence_runtime("background_first", "first_message"),
+        ),
+        response_blocking=(_cadence_runtime("response_every", "every_turn"),),
+        response_background=(_cadence_runtime("response_first", "first_message"),),
+    )
+
+
+def _patch_plan_resolution(monkeypatch, resolver) -> None:
+    monkeypatch.setattr(guardrail_execution, "resolve_guardrail_execution_plan", resolver)
+    monkeypatch.setattr(prompt_guardrails, "_schedule_prompt_guardrails", Mock())
+
+
+async def _prepare(**overrides):
+    kwargs = {
+        "tenant": "syncly",
+        "user_id": "auth0|user",
+        "agent_id": "agent_db_1",
+        "conversation_id": "conv_1",
+        "message_id": "user_1",
+        "root_call_id": "call_1",
+        "run_id": "run_1",
+        "user_text": "hello",
+        "target_user_seq": 0,
+        "target_assistant_seq": 1,
+        "eval_guardrails_enabled": True,
+    }
+    kwargs.update(overrides)
+    return await prompt_guardrails.prepare_prompt_guardrails(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_guardrail_list_overlaps_the_first_message_check(monkeypatch) -> None:
+    """Two independent reads must not cost two serial DB round trips.
+
+    The first-message COUNT waits for the assignment read to have started.
+    Serial ordering runs the COUNT first and deadlocks it out; concurrent
+    ordering has both in flight.
+    """
+    plan_started = asyncio.Event()
+
+    async def _resolve(_agent_id):
+        plan_started.set()
+        return _mixed_cadence_plan()
+
+    async def _first_message(_job):
+        await asyncio.wait_for(plan_started.wait(), timeout=2)
+        return True
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", _first_message)
+
+    plan = await _prepare()
+
+    assert plan_started.is_set()
+    assert {item.slug for item in plan.prompt_background} == {"background_every", "background_first"}
+
+
+@pytest.mark.asyncio
+async def test_later_turns_filter_the_first_message_guardrails_back_out(monkeypatch) -> None:
+    """The agent-wide plan is only safe if the non-first-message turn narrows it."""
+
+    async def _resolve(_agent_id):
+        return _mixed_cadence_plan()
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", AsyncMock(return_value=False))
+
+    plan = await _prepare()
+
+    assert plan.prompt_blocking == ()
+    assert {item.slug for item in plan.prompt_background} == {"background_every"}
+    assert {item.slug for item in plan.response_blocking} == {"response_every"}
+    assert plan.response_background == ()
+
+
+@pytest.mark.asyncio
+async def test_unpersisted_guardrail_target_still_raises(monkeypatch) -> None:
+    """A ``None`` first-message answer stays fatal even though the plan resolved."""
+
+    async def _resolve(_agent_id):
+        return _mixed_cadence_plan()
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", AsyncMock(return_value=None))
+
+    with pytest.raises(RuntimeError, match="is not the persisted user message"):
+        await _prepare()
+
+
+@pytest.mark.asyncio
+async def test_guardrail_list_failure_propagates(monkeypatch) -> None:
+    """The gather must not swallow either side's failure."""
+
+    async def _resolve(_agent_id):
+        raise ValueError("assignment read failed")
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", AsyncMock(return_value=True))
+
+    with pytest.raises(ValueError, match="assignment read failed"):
+        await _prepare()

@@ -183,4 +183,4 @@ async def test_file_id_denies_unauthorized_conversation(monkeypatch: pytest.Monk
     message = str(error.get("error_message") or error)
 
     assert "private.txt" not in message
-    assert f"Attachment not found for UUID '{_FILE_UUID}'" in message
+    assert f"Attachment access denied for UUID '{_FILE_UUID}'" in message

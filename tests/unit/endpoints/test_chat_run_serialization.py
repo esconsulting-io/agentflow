@@ -262,7 +262,7 @@ async def test_chat_run_refreshes_active_goal_prompt_under_serializer(_no_redis,
     checkpoint_target = SimpleNamespace(goal_id="goal_old", goal_version=1)
     snapshot = SimpleNamespace(goal=SimpleNamespace(id="goal_fresh", version=3))
     refresh = AsyncMock(return_value=snapshot)
-    monkeypatch.setattr("app.endpoints.execution.refresh_active_goal_runtime_prompt_block", refresh)
+    monkeypatch.setattr("app.endpoints.execution.refresh_goal_mode_for_turn", refresh)
 
     collected: list[str] = []
     async for event in _serialized_chat_run(

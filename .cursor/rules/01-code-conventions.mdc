@@ -54,7 +54,7 @@ ruff check . --fix && ruff format .  # Both
 - **Runtime**: Python 3.11 in CI/CD and Docker; packaging allows Python `>=3.11,<3.13`
 - **Syntax target**: Python 3.11+ (ruff `target-version = "py311"`)
 - **Minimum**: Python 3.11+ for local development
-- **uv**: CI and Docker pin `uv==0.11.7`; keep `uv.lock` generated with the pinned uv version.
+- **uv**: CI and Docker pin `uv==0.13.4`; keep `uv.lock` generated with the pinned uv version.
 
 ## Data Architecture
 - **Pydantic models**: Request/response validation, API contracts

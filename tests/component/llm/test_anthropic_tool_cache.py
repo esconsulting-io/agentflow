@@ -13,7 +13,7 @@ import pytest
 
 from framework.llm._prompt_cache import (
     _apply_anthropic_tool_cache,
-    _supports_anthropic_prompt_cache,
+    resolve_anthropic_cache_ttls,
 )
 from framework.llm.litellm_service import (
     LiteLLMService,
@@ -60,33 +60,53 @@ def _responses_tool(name: str) -> dict:
 
 def test_tool_cache_noop_for_openai_preserves_reference():
     tools = [_openai_tool("a"), _openai_tool("b")]
-    result = _apply_anthropic_tool_cache(tools, "openai/gpt-5.4")
+    result = _apply_anthropic_tool_cache(tools, "openai/gpt-5.4", ttls=resolve_anthropic_cache_ttls("openai/gpt-5.4"))
     assert result is tools  # reference preserved, no allocation
 
 
 def test_tool_cache_noop_for_xai_preserves_reference():
     tools = [_openai_tool("a")]
-    result = _apply_anthropic_tool_cache(tools, "xai/grok-4")
+    result = _apply_anthropic_tool_cache(tools, "xai/grok-4", ttls=resolve_anthropic_cache_ttls("xai/grok-4"))
     assert result is tools
 
 
 def test_tool_cache_noop_for_gemini_preserves_reference():
     tools = [_openai_tool("a")]
-    result = _apply_anthropic_tool_cache(tools, "gemini/gemini-2.5-pro")
+    result = _apply_anthropic_tool_cache(
+        tools, "gemini/gemini-2.5-pro", ttls=resolve_anthropic_cache_ttls("gemini/gemini-2.5-pro")
+    )
     assert result is tools
 
 
 def test_tool_cache_noop_for_empty_list():
-    assert _apply_anthropic_tool_cache([], "anthropic/claude-sonnet-4-5-20250929") == []
+    assert (
+        _apply_anthropic_tool_cache(
+            [],
+            "anthropic/claude-sonnet-4-5-20250929",
+            ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+        )
+        == []
+    )
 
 
 def test_tool_cache_noop_for_none():
-    assert _apply_anthropic_tool_cache(None, "anthropic/claude-sonnet-4-5-20250929") is None
+    assert (
+        _apply_anthropic_tool_cache(
+            None,
+            "anthropic/claude-sonnet-4-5-20250929",
+            ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+        )
+        is None
+    )
 
 
 def test_tool_cache_marks_last_tool_for_anthropic_openai_shape():
     tools = [_openai_tool("alpha"), _openai_tool("beta"), _openai_tool("gamma")]
-    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_tool_cache(
+        tools,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
 
     # A new list is returned so the caller's tools aren't mutated.
     assert result is not tools
@@ -105,7 +125,11 @@ def test_tool_cache_marks_last_tool_for_anthropic_openai_shape():
 
 def test_tool_cache_marks_last_tool_for_bedrock_claude():
     tools = [_openai_tool("alpha"), _openai_tool("beta")]
-    result = _apply_anthropic_tool_cache(tools, "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0")
+    result = _apply_anthropic_tool_cache(
+        tools,
+        "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0"),
+    )
 
     assert result is not tools
     assert result[0] is tools[0]
@@ -115,13 +139,21 @@ def test_tool_cache_marks_last_tool_for_bedrock_claude():
 
 def test_tool_cache_noop_for_uncacheable_bedrock_claude_preserves_reference():
     tools = [_openai_tool("a")]
-    result = _apply_anthropic_tool_cache(tools, "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    result = _apply_anthropic_tool_cache(
+        tools,
+        "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"),
+    )
     assert result is tools
 
 
 def test_tool_cache_marks_last_tool_for_anthropic_responses_shape():
     tools = [_responses_tool("alpha"), _responses_tool("beta")]
-    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-haiku-4-5-20251001")
+    result = _apply_anthropic_tool_cache(
+        tools,
+        "anthropic/claude-haiku-4-5-20251001",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-haiku-4-5-20251001"),
+    )
 
     assert result is not tools
     assert result[0] is tools[0]
@@ -139,7 +171,11 @@ def test_tool_cache_does_not_mutate_original_tool_dict():
     }
     tools = [original]
 
-    _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+    _apply_anthropic_tool_cache(
+        tools,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
 
     assert "cache_control" not in original
     assert original["type"] == snapshot["type"]
@@ -148,7 +184,11 @@ def test_tool_cache_does_not_mutate_original_tool_dict():
 
 def test_tool_cache_single_entry_list():
     tools = [_openai_tool("only")]
-    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_tool_cache(
+        tools,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     assert len(result) == 1
     assert result[0]["cache_control"] == {"type": "ephemeral"}
     assert result[0] is not tools[0]
@@ -157,16 +197,12 @@ def test_tool_cache_single_entry_list():
 def test_tool_cache_skips_non_dict_last_entry():
     """Defensive: if a malformed list ends with a non-dict, leave untouched."""
     malformed: list = [_openai_tool("a"), "not_a_dict"]
-    result = _apply_anthropic_tool_cache(malformed, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_tool_cache(
+        malformed,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     assert result is malformed
-
-
-def test_supports_anthropic_prompt_cache_still_used_consistently():
-    # Sanity: both helpers agree on the predicate.
-    assert _supports_anthropic_prompt_cache("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0") is False
-    assert _supports_anthropic_prompt_cache("openai/gpt-5.4") is False
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +321,63 @@ def test_extract_cache_tokens_anthropic_chat_completions_real_litellm_usage():
     assert cache_creation == 1024
 
 
+def test_extract_cache_tokens_anthropic_real_litellm_usage_preserves_ttl_breakdown():
+    from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+
+    usage = AnthropicConfig().calculate_usage(
+        usage_object={
+            "input_tokens": 50,
+            "output_tokens": 200,
+            "cache_creation_input_tokens": 1024,
+            "cache_read_input_tokens": 512,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 324,
+                "ephemeral_1h_input_tokens": 700,
+            },
+        },
+        reasoning_content=None,
+        speed=None,
+    )
+
+    cache_usage = _extract_cache_tokens(usage)
+
+    assert cache_usage.cache_creation_tokens == 1024
+    assert cache_usage.cache_write_5m_tokens == 324
+    assert cache_usage.cache_write_1h_tokens == 700
+    assert cache_usage.ttl_breakdown_present is True
+
+
+def test_extract_cache_tokens_bedrock_cache_details_preserves_mixed_ttls():
+    cache_usage = _extract_cache_tokens(
+        {
+            "cacheReadInputTokens": 512,
+            "cacheWriteInputTokens": 1024,
+            "cacheDetails": [
+                {"ttl": "5m", "inputTokens": 324},
+                {"ttl": "1h", "inputTokens": 700},
+            ],
+        }
+    )
+
+    assert cache_usage.cache_creation_tokens == 1024
+    assert cache_usage.cache_write_5m_tokens == 324
+    assert cache_usage.cache_write_1h_tokens == 700
+    assert cache_usage.ttl_breakdown_present is True
+
+
+def test_extract_cache_tokens_rejects_ttl_breakdown_that_disagrees_with_aggregate():
+    with pytest.raises(ValueError, match="does not equal"):
+        _extract_cache_tokens(
+            {
+                "cache_creation_input_tokens": 1025,
+                "cacheDetails": [
+                    {"ttl": "5m", "inputTokens": 324},
+                    {"ttl": "1h", "inputTokens": 700},
+                ],
+            }
+        )
+
+
 def test_extract_cache_tokens_anthropic_nested_creation_when_flat_attr_absent():
     """The exact mis-billing scenario M8 fixes: the flat
     ``cache_creation_input_tokens`` attribute is gone (litellm's
@@ -379,7 +472,15 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic():
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=SimpleNamespace(params={})),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    params={},
+                    billing_scope_id="billing-scope-test",
+                    credential_version_id="credential-version-test",
+                    billing_scope_kind="platform",
+                    pricing_authorization="standard_list",
+                )
+            ),
         ),
         patch(
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
@@ -463,7 +564,15 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=SimpleNamespace(params={})),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    params={},
+                    billing_scope_id="billing-scope-test",
+                    credential_version_id="credential-version-test",
+                    billing_scope_kind="platform",
+                    pricing_authorization="standard_list",
+                )
+            ),
         ),
         patch(
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",

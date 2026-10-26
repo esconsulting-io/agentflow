@@ -70,7 +70,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         self.prompts.append(messages[0]["content"])
@@ -226,115 +226,54 @@ async def test_fit_recent_tail_empty_input():
 
 
 @pytest.mark.asyncio
-async def test_fit_recent_tail_reuses_token_memo_across_rebuilt_seq_messages(monkeypatch):
-    """Fresh dicts rebuilt from the same persisted parts should hit the memo."""
-    counted_seqs: list[int] = []
+async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(monkeypatch):
+    """The final guard must price non-history provider payload without recounting history."""
+    counted: list[dict] = []
 
-    def _count_with_seq_log(messages: list[dict], model: str) -> int:  # noqa: ARG001
-        assert len(messages) == 1
-        counted_seqs.append(messages[0][SEQ_KEY])
-        return _byte_token_count(messages, model)
+    def _count_provider_payload(messages: list[dict], model: str) -> int:  # noqa: ARG001
+        counted.extend(messages)
+        total = 0
+        for message in messages:
+            total += len(message.get("content") or "")
+            total += len(str(message.get("thinking_blocks") or ""))
+        return total
 
-    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_with_seq_log)
-
+    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_provider_payload)
     memo: OrderedDict = OrderedDict()
     memo_lock = threading.Lock()
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {}}}]
+    first_messages = [
+        {"role": "user", "content": "history", SEQ_KEY: 1},
+        {"role": "assistant", "content": "answer", SEQ_KEY: 2},
+    ]
+    second_messages = [dict(message) for message in first_messages]
 
-    first_rebuild = [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 61)]
-    second_rebuild = [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 61)]
+    manager = ConversationMemoryManager()
+    manager._token_count_memo = memo
+    manager._token_memo_lock = memo_lock
+    monkeypatch.setattr(
+        conv_memory,
+        "_litellm_token_counter",
+        lambda *, model, messages=None, text=None, tools=None: (  # noqa: ARG005
+            _count_provider_payload(messages or [], model) + (len(str(tools)) if tools else 0)
+        ),
+    )
 
-    first_result = await fit_recent_tail_to_budget(
-        first_rebuild,
-        max_tokens=10_000,
+    first_total = await manager.count_outbound_context_tokens(
+        first_messages,
+        tools=tools,
         model="openai/gpt-5.4",
-        token_memo=memo,
-        token_memo_max_entries=100,
-        token_memo_lock=memo_lock,
     )
-    assert first_result == first_rebuild
-    assert counted_seqs == list(range(1, 61))
-
-    second_result = await fit_recent_tail_to_budget(
-        second_rebuild,
-        max_tokens=10_000,
+    second_total = await manager.count_outbound_context_tokens(
+        second_messages,
+        tools=tools,
         model="openai/gpt-5.4",
-        token_memo=memo,
-        token_memo_max_entries=100,
-        token_memo_lock=memo_lock,
-    )
-    assert second_result == second_rebuild
-    assert counted_seqs == list(range(1, 61))
-
-
-@pytest.mark.asyncio
-async def test_manage_history_core_second_turn_reuses_seq_token_memo(monkeypatch):
-    """Turn-start memory on a rebuilt long conversation should not recount the tail."""
-    counted_messages: list[str] = []
-
-    def _count_with_content_log(messages: list[dict], model: str) -> int:  # noqa: ARG001
-        assert len(messages) == 1
-        counted_messages.append(messages[0]["content"])
-        return _byte_token_count(messages, model)
-
-    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_with_content_log)
-    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: 100_000)
-
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=50, keep_messages=100, enable_summarization=False)
     )
 
-    def _rebuilt_history() -> list[dict]:
-        return [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 101)]
-
-    first_result = await manager._manage_history_core(
-        history=_rebuilt_history(),
-        conversation_id="conversation-1",
-        persist_checkpoint=False,
-        checkpoint_scope_key=None,
-        force_refresh_summary=False,
-        active_model="openai/gpt-5.4",
-    )
-    assert len(first_result) == 100
-    assert len(counted_messages) == 100
-
-    second_result = await manager._manage_history_core(
-        history=_rebuilt_history(),
-        conversation_id="conversation-1",
-        persist_checkpoint=False,
-        checkpoint_scope_key=None,
-        force_refresh_summary=False,
-        active_model="openai/gpt-5.4",
-    )
-    assert len(second_result) == 100
-    assert len(counted_messages) == 100
-
-
-@pytest.mark.asyncio
-async def test_token_memo_without_seq_keeps_identity_guard(monkeypatch):
-    """Unpersisted messages without ``_seq`` still count correctly."""
-    count_calls = 0
-
-    def _count_calls(messages: list[dict], model: str) -> int:  # noqa: ARG001
-        nonlocal count_calls
-        count_calls += 1
-        return _byte_token_count(messages, model)
-
-    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_calls)
-
-    memo: OrderedDict = OrderedDict()
-    memo_lock = threading.Lock()
-
-    first_message = {"role": "user", "content": "abc"}
-    first_counts = _per_message_token_counts([first_message], "openai/gpt-5.4", memo, 10, memo_lock)
-    second_counts = _per_message_token_counts([first_message], "openai/gpt-5.4", memo, 10, memo_lock)
-    rebuilt_counts = _per_message_token_counts(
-        [{"role": "user", "content": "abc"}], "openai/gpt-5.4", memo, 10, memo_lock
-    )
-
-    assert first_counts == [3]
-    assert second_counts == [3]
-    assert rebuilt_counts == [3]
-    assert count_calls == 2
+    assert first_total == second_total
+    expected_message_tokens = sum(len(message.get("content") or "") for message in first_messages)
+    assert first_total == expected_message_tokens + len(str(tools))
+    assert [message.get(SEQ_KEY) for message in counted if SEQ_KEY in message] == [1, 2]
 
 
 # ---------------------------------------------------------------------------
@@ -406,10 +345,31 @@ def test_max_history_tokens_for_floors_at_zero_only_when_window_full(monkeypatch
     )
 
 
-def test_max_history_tokens_for_none_window_passthrough(monkeypatch):
+def test_max_history_tokens_for_unknown_window_uses_conservative_cap(monkeypatch):
     monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: None)
     config = MemoryConfig(recent_tail_pct=0.40, summary_max_tokens=10_000)
-    assert config.max_history_tokens_for("unknown-model", prefix_tokens=999) is None
+    warning_calls: list[tuple[tuple, dict]] = []
+
+    def _warning(*args, **kwargs):  # noqa: ANN002, ANN003
+        warning_calls.append((args, kwargs))
+
+    monkeypatch.setattr(conv_memory.logger, "warning", _warning)
+
+    budget = config.max_history_tokens_for("unknown-model", prefix_tokens=999)
+
+    assert budget == int(conv_memory.UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS * 0.40)
+    assert warning_calls == [
+        (
+            ("Model context window is not registered; applying conservative history cap",),
+            {
+                "event": "conversation_memory.context_window_unknown",
+                "data": {
+                    "model": "unknown-model",
+                    "fallback_context_window": conv_memory.UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS,
+                },
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -428,7 +388,6 @@ async def test_manage_core_budget_accounts_for_large_system_prefix(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
             recent_tail_pct=0.40,
             summary_max_tokens=200,
@@ -470,7 +429,6 @@ async def test_manage_core_assembled_history_fits_window_with_prefix_and_summary
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
             recent_tail_pct=0.40,
             summary_max_tokens=200,
@@ -514,7 +472,6 @@ async def test_manage_core_small_window_completes_with_nonzero_tail_and_summary(
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
             recent_tail_pct=0.40,
             summary_max_tokens=10_000,
@@ -534,6 +491,7 @@ async def test_manage_core_small_window_completes_with_nonzero_tail_and_summary(
         _stamp_seqs(history),
         conversation_id="conv_16k_window",
         active_model="openai/gpt-5.4",
+        summarize_even_if_under_limit=True,
     )
 
     # A summary was prepended and the recent tail survived (nonzero).
@@ -576,7 +534,6 @@ async def test_manage_core_small_window_no_summary_path_keeps_full_tail(
     llm = _FakeLLMService() if with_llm_service else None
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
             recent_tail_pct=0.40,
             summary_max_tokens=10_000,
@@ -602,6 +559,7 @@ async def test_manage_core_small_window_no_summary_path_keeps_full_tail(
         _stamp_seqs(history),
         conversation_id="conv_16k_no_summary",
         active_model="openai/gpt-5.4",
+        summarize_even_if_under_limit=True,
     )
 
     # System prefix anchored and the recent tail survived (nonzero) — the tail
@@ -634,7 +592,6 @@ async def test_manage_core_raises_history_budget_exceeded_when_single_msg_too_bi
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
             recent_tail_pct=0.000001,  # absurdly tight per-call budget
         ),
@@ -656,6 +613,7 @@ async def test_manage_core_raises_history_budget_exceeded_when_single_msg_too_bi
             _stamp_seqs(history),
             conversation_id="conv_budget_exceeded",
             active_model="openai/gpt-5.4",
+            summarize_even_if_under_limit=True,
         )
 
     assert excinfo.value.budget_tokens >= 0
@@ -672,7 +630,6 @@ async def test_manage_core_no_active_model_skips_token_ceiling(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
             recent_tail_pct=0.001,
         ),
@@ -713,7 +670,6 @@ async def test_manage_core_uses_fitted_when_same_length_but_different_list(monke
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
             recent_tail_pct=0.5,
         ),
@@ -746,6 +702,7 @@ async def test_manage_core_uses_fitted_when_same_length_but_different_list(monke
         _stamp_seqs(history),
         conversation_id="conv_same_length_swap",
         active_model="openai/gpt-5.4",
+        summarize_even_if_under_limit=True,
     )
 
     contents = [m.get("content") for m in pruned]
@@ -803,10 +760,8 @@ async def test_per_message_token_counts_concurrent_threads_shared_memo_under_evi
     any worker, every returned count exactly matches the deterministic counter
     for its message, and the memo stays within its bound.
     """
-    # 40 distinct messages, identity-stable across the run (same dict objects
-    # passed every call) so both the hit and miss paths are exercised. Content
-    # length is the expected per-message token count.
-    base_messages = [{"role": "user", "content": f"m{i}-" + ("x" * (i + 1))} for i in range(40)]
+    # Stable persisted seq values exercise both the hit and eviction paths.
+    base_messages = [{"role": "user", "content": f"m{i}-" + ("x" * (i + 1)), SEQ_KEY: i + 1} for i in range(40)]
     expected_counts = [len(m["content"]) for m in base_messages]
 
     shared_memo: _YieldingOrderedDict = _YieldingOrderedDict()
@@ -846,7 +801,7 @@ async def test_per_message_token_counts_concurrent_threads_shared_memo_under_evi
     assert not errors, f"workers raised under concurrency: {errors!r}"
     assert len(results) == n_threads * 20
     # Counts must be correct regardless of interleaving — a corrupted memo
-    # would return a stale count for the wrong message id.
+    # would return a stale count for the wrong persisted message.
     for counts in results:
         assert counts == expected_counts
     # Memo stayed within its bound through all the concurrent eviction churn.

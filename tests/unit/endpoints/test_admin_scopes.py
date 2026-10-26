@@ -3,23 +3,30 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+import app.asgi as asgi
 from app.asgi import app
-from app.endpoints import admin_scopes
+from app.endpoints import admin_scopes, budget
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.plugins.contracts import (
     AuthPrincipal,
+    ScopeDirectoryError,
+    ScopeDirectoryLoadingError,
     ScopeOption,
     ScopePath,
     ScopeRef,
     TenantMapping as PluginTenantMapping,
 )
 from framework.plugins.registry import plugin_registry
-from framework.services.scoped_config_override_service import ScopedConfigOverride
+from framework.services.scoped_config_override_service import (
+    ScopedConfigConflictError,
+    ScopedConfigOverride,
+)
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from framework.services.tenant_mapping_service import TenantMapping
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -70,6 +77,27 @@ class _FakeScopeResolver:
         principal: AuthPrincipal,
         scope: ScopeRef,
     ) -> ScopePath | None:
+        if scope.scope_id == "unresolved":
+            return None
+        if scope.scope_type in {"hq", "account"}:
+            refs = [
+                ScopeRef(provider=scope.provider, scope_type="product", scope_id="product-a"),
+                ScopeRef(provider=scope.provider, scope_type="hq", scope_id="hq-1"),
+            ]
+            if scope.scope_type == "account":
+                refs.append(scope)
+            else:
+                refs[-1] = scope
+            segments: list[ScopeOption] = []
+            for index, ref in enumerate(refs):
+                segments.append(
+                    ScopeOption(
+                        ref=ref,
+                        display_name=ref.scope_id,
+                        parent_ref=refs[index - 1] if index else None,
+                    )
+                )
+            return ScopePath(segments=tuple(segments))
         return ScopePath(
             segments=(
                 ScopeOption(
@@ -83,6 +111,27 @@ class _FakeScopeResolver:
                 ),
             )
         )
+
+    async def resolve_validated_scope_path(
+        self,
+        *,
+        principal: AuthPrincipal,
+        path: tuple[ScopeRef, ...],
+    ) -> ScopePath:
+        resolved = await self.resolve_scope_path(principal=principal, scope=path[-1])
+        assert resolved is not None
+        return resolved
+
+
+class _RejectingValidatedScopeResolver(_FakeScopeResolver):
+    async def resolve_validated_scope_path(
+        self,
+        *,
+        principal: AuthPrincipal,
+        path: tuple[ScopeRef, ...],
+    ) -> ScopePath:
+        _ = (principal, path)
+        raise ValueError("scope ancestry changed")
 
 
 class _FakeTenantMappingProvider:
@@ -100,6 +149,7 @@ class _FakeTenantMappingProvider:
 class _FakeOverrideService:
     def __init__(self) -> None:
         self.upserts: list[dict[str, Any]] = []
+        self.patches: list[dict[str, Any]] = []
         self.clears: list[tuple[str, str, str]] = []
 
     async def get_override(self, *, provider: str, scope_type: str, scope_id: str) -> ScopedConfigOverride | None:
@@ -166,6 +216,8 @@ class _FakeOverrideService:
         override_document: dict[str, Any],
         display_name: str | None = None,
         user_id: str | None = None,
+        request_id: str | None = None,
+        reason: str = "Administrative scoped configuration update",
     ) -> ScopedConfigOverride:
         self.upserts.append(
             {
@@ -190,17 +242,72 @@ class _FakeOverrideService:
             updated_at=None,
         )
 
-    async def clear_override(self, *, provider: str, scope_type: str, scope_id: str) -> bool:
+    async def clear_override(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        user_id: str | None = None,
+        request_id: str | None = None,
+        reason: str = "Administrative scoped configuration removal",
+    ) -> bool:
+        self.last_clear_audit = (user_id, request_id, reason)
         self.clears.append((provider, scope_type, scope_id))
         return True
+
+    async def patch_override_section(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        section: str,
+        fields: dict[str, Any],
+        expected_lock_version: int,
+        display_name: str | None = None,
+        user_id: str | None = None,
+        request_id: str | None = None,
+        reason: str = "Administrative scoped budget update",
+    ) -> ScopedConfigOverride:
+        self.last_patch_audit = (user_id, request_id, reason)
+        if expected_lock_version == 99:
+            raise ScopedConfigConflictError("Scoped configuration changed; reload before saving")
+        self.patches.append(
+            {
+                "provider": provider,
+                "scope_type": scope_type,
+                "scope_id": scope_id,
+                "section": section,
+                "fields": fields,
+                "expected_lock_version": expected_lock_version,
+                "display_name": display_name,
+                "user_id": user_id,
+            }
+        )
+        return ScopedConfigOverride(
+            id="override-budget",
+            provider=provider,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            display_name=display_name,
+            override_document={section: fields},
+            created_by_user_id=user_id,
+            updated_by_user_id=user_id,
+            created_at=None,
+            updated_at=None,
+            lock_version=expected_lock_version + 1,
+        )
 
 
 class _FakeBindingService:
     def __init__(self) -> None:
         self.upserts: list[dict[str, Any]] = []
         self.deletes: list[tuple[str, str, str, str, str]] = []
+        self.lists: list[dict[str, Any]] = []
 
-    async def list_bindings(self, *, provider: str, scope_type: str, scope_id: str, **_: Any):
+    async def list_bindings(self, *, provider: str, scope_type: str, scope_id: str, **filters: Any):
+        self.lists.append({"provider": provider, "scope_type": scope_type, "scope_id": scope_id, **filters})
         if (provider, scope_type, scope_id) != ("teams", "user", "avery"):
             return []
         return [
@@ -362,6 +469,7 @@ _MISSING = object()
 
 @pytest.fixture
 async def scope_api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]:
+    monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant_a")
     registry_snapshot = plugin_registry.snapshot()
     directory_provider = _FakeScopeDirectoryProvider()
     override_service = _FakeOverrideService()
@@ -485,6 +593,102 @@ async def test_list_providers_and_options_use_configured_registry_provider(scope
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/v1/admin/scopes/options", "/api/v1/scopes/options"])
+@pytest.mark.parametrize("structured_errors", [False, True])
+async def test_cold_directory_is_retryable_and_recovers_without_changing_selection(
+    scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    structured_errors: bool,
+) -> None:
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", str(structured_errors).lower())
+    asgi._structured_errors_enabled.cache_clear()
+    parent = ScopeRef(provider="teams", scope_type="team", scope_id="engineering")
+    option = ScopeOption(
+        ref=ScopeRef(provider="teams", scope_type="user", scope_id="avery"),
+        display_name="Avery",
+        parent_ref=parent,
+    )
+    monkeypatch.setattr(
+        scope_api_client.directory_provider,
+        "list_scope_options",
+        AsyncMock(side_effect=[ScopeDirectoryLoadingError(retry_after_seconds=1.2), [option]]),
+    )
+    params = {
+        "provider_id": "teams",
+        "level_id": "user",
+        "parent_level_id": "team",
+        "parent_value": "engineering",
+    }
+    try:
+        response = await scope_api_client.client.get(route, params=params, headers={"Origin": "http://localhost:3000"})
+        assert response.status_code == 503
+        assert response.headers["retry-after"] == "2"
+        assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+        expected = {
+            "error": "scope_directory_loading",
+            "error_source": "agentflow",
+            "error_category": "scope_directory",
+            "retryable": True,
+            "message": "Scope directory options are still loading. Retry shortly.",
+        }
+        if structured_errors:
+            expected.update(
+                code="scope_directory_loading",
+                request_id=response.headers["x-request-id"],
+                retry_after_seconds=2,
+                detail=expected["message"],
+            )
+        assert response.json() == expected
+
+        recovered = await scope_api_client.client.get(route, params=params)
+        assert recovered.status_code == 200
+        assert recovered.json()["items"] == recovered.json()["options"]
+        assert len(recovered.json()["items"]) == 1
+        item = recovered.json()["items"][0]
+        assert item["ref"] == {"provider": "teams", "scope_type": "user", "scope_id": "avery"}
+        assert item["parent_ref"] == {"provider": "teams", "scope_type": "team", "scope_id": "engineering"}
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/v1/admin/scopes/options", "/api/v1/scopes/options"])
+async def test_real_directory_failure_is_not_mislabeled_as_loading(
+    scope_api_client: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    monkeypatch.setattr(
+        scope_api_client.directory_provider,
+        "list_scope_options",
+        AsyncMock(side_effect=ScopeDirectoryError("Directory request failed")),
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            route,
+            params={"provider_id": "teams", "parent_level_id": "team", "parent_value": "engineering"},
+        )
+    assert response.status_code == 500
+    assert "retry-after" not in response.headers
+    assert "scope_directory_loading" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent_level,parent_value", [("team", ""), ("", "engineering"), ("team", "  ")])
+async def test_empty_parent_scope_returns_client_error_without_directory_lookup(
+    scope_api_client: SimpleNamespace, parent_level: str, parent_value: str
+) -> None:
+    response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/options",
+        params={"provider_id": "teams", "parent_level_id": parent_level, "parent_value": parent_value},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Parent scope fields must be non-empty when provided"
+    assert scope_api_client.directory_provider.calls == []
+
+
+@pytest.mark.asyncio
 async def test_path_and_effective_config_use_resolver_and_scoped_storage(scope_api_client: SimpleNamespace) -> None:
     path_response = await scope_api_client.client.get(
         "/api/v1/admin/scopes/path",
@@ -524,6 +728,44 @@ async def test_path_and_effective_config_use_resolver_and_scoped_storage(scope_a
             "updated_at": None,
         }
     ]
+    assert body["resource_decisions"] == [
+        {
+            "version": "v1",
+            "resource_type": "knowledge_base",
+            "resource_id": "kb-user",
+            "strategy": "catalog",
+            "binding_action": "add",
+            "enabled": True,
+            "binding_document": {},
+            "source_type": "local",
+            "provider": "teams",
+            "scope_type": "user",
+            "scope_id": "avery",
+            "binding_id": "binding-user",
+            "registered": True,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_effective_config_rejects_explicit_path_that_differs_from_resolver(
+    scope_api_client: SimpleNamespace,
+) -> None:
+    response = await scope_api_client.client.post(
+        "/api/v1/admin/scopes/effective-config",
+        json={
+            "provider_id": "teams",
+            "scope": {"scope_type": "account", "scope_id": "account-1"},
+            "path": [
+                {"scope_type": "product", "scope_id": "product-a"},
+                {"scope_type": "hq", "scope_id": "wrong-hq"},
+                {"scope_type": "account", "scope_id": "account-1"},
+            ],
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Effective-config path must exactly match the resolved scope path."
 
 
 @pytest.mark.asyncio
@@ -661,12 +903,188 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
     assert delete_response.status_code == 200
     assert delete_response.json() == {"deleted": True}
     assert scope_api_client.override_service.clears == [("teams", "team", "engineering")]
+    assert scope_api_client.override_service.last_clear_audit[0] == canonical_test_user_id("auth0|admin")
+    assert scope_api_client.override_service.last_clear_audit[2] == "Administrative scoped configuration removal"
+
+
+@pytest.mark.asyncio
+async def test_budget_patch_uses_section_cas_and_reports_stale_writes(
+    scope_api_client: SimpleNamespace,
+) -> None:
+    response = await scope_api_client.client.patch(
+        "/api/v1/admin/scopes/overrides/budget",
+        json={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "expected_lock_version": 2,
+            "display_name": "Account One",
+            "fields": {"monthly_budget_usd": 250, "pool_enabled": False},
+            "reason": "Account approved independent funding",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["lock_version"] == 3
+    assert scope_api_client.override_service.last_patch_audit[0] == canonical_test_user_id("auth0|admin")
+    assert scope_api_client.override_service.last_patch_audit[2] == "Account approved independent funding"
+    assert scope_api_client.override_service.patches == [
+        {
+            "provider": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "section": "budget",
+            "fields": {"monthly_budget_usd": 250, "pool_enabled": False},
+            "expected_lock_version": 2,
+            "display_name": "Account One",
+            "user_id": canonical_test_user_id("auth0|admin"),
+        }
+    ]
+
+    stale = await scope_api_client.client.patch(
+        "/api/v1/admin/scopes/overrides/budget",
+        json={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "expected_lock_version": 99,
+            "fields": {"monthly_budget_usd": 300},
+        },
+    )
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "Scoped configuration changed; reload before saving"
+
+
+@pytest.mark.asyncio
+async def test_budget_patch_rejects_noncanonical_account_ancestry(
+    scope_api_client: SimpleNamespace,
+) -> None:
+    plugin_registry.register_scope_resolver(
+        "teams",
+        _RejectingValidatedScopeResolver(),
+        replace=True,
+    )
+
+    response = await scope_api_client.client.patch(
+        "/api/v1/admin/scopes/overrides/budget",
+        json={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "sibling-account",
+            "expected_lock_version": 2,
+            "fields": {"monthly_budget_usd": 250},
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Scope path is invalid."}
+    assert scope_api_client.override_service.patches == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "request_kwargs"),
+    [
+        (
+            "GET",
+            "/api/v1/admin/scopes/resource-bindings",
+            {
+                "params": {
+                    "provider_id": "teams",
+                    "scope_type": "account",
+                    "scope_id": "sibling-account",
+                    "resource_type": "knowledge_base",
+                }
+            },
+        ),
+        (
+            "PUT",
+            "/api/v1/admin/scopes/overrides",
+            {
+                "json": {
+                    "provider_id": "teams",
+                    "scope_type": "account",
+                    "scope_id": "sibling-account",
+                    "override_document": {"budget": {"monthly_budget_usd": 250}},
+                }
+            },
+        ),
+        (
+            "DELETE",
+            "/api/v1/admin/scopes/overrides",
+            {
+                "params": {
+                    "provider_id": "teams",
+                    "scope_type": "account",
+                    "scope_id": "sibling-account",
+                }
+            },
+        ),
+        (
+            "PUT",
+            "/api/v1/admin/scopes/resource-bindings",
+            {
+                "json": {
+                    "provider_id": "teams",
+                    "scope_type": "account",
+                    "scope_id": "sibling-account",
+                    "resource_type": "knowledge_base",
+                    "resource_id": "kb-sibling",
+                }
+            },
+        ),
+        (
+            "DELETE",
+            "/api/v1/admin/scopes/resource-bindings",
+            {
+                "params": {
+                    "provider_id": "teams",
+                    "scope_type": "account",
+                    "scope_id": "sibling-account",
+                    "resource_type": "knowledge_base",
+                    "resource_id": "kb-sibling",
+                }
+            },
+        ),
+    ],
+)
+async def test_scoped_mutations_reject_noncanonical_ancestry(
+    scope_api_client: SimpleNamespace,
+    method: str,
+    path: str,
+    request_kwargs: dict[str, Any],
+) -> None:
+    plugin_registry.register_scope_resolver(
+        "teams",
+        _RejectingValidatedScopeResolver(),
+        replace=True,
+    )
+
+    response = await scope_api_client.client.request(method, path, **request_kwargs)
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Scope path is invalid."}
+    assert scope_api_client.override_service.upserts == []
+    assert scope_api_client.override_service.clears == []
+    assert scope_api_client.binding_service.upserts == []
+    assert scope_api_client.binding_service.deletes == []
 
 
 @pytest.mark.asyncio
 async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
     scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        admin_scopes,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                id="11111111-1111-1111-1111-111111111111",
+                owner_scope=ScopeRef(provider="teams", scope_type="hq", scope_id="hq-1"),
+            )
+        ),
+    )
     list_response = await scope_api_client.client.get(
         "/api/v1/admin/scopes/resource-bindings",
         params={"provider_id": "teams", "scope_type": "user", "scope_id": "avery"},
@@ -691,13 +1109,32 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
         }
     ]
 
+    filtered_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/resource-bindings",
+        params={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "resource_type": "knowledge-base",
+            "resource_id": "kb-account",
+        },
+    )
+    assert filtered_response.status_code == 200
+    assert scope_api_client.binding_service.lists[-1] == {
+        "provider": "teams",
+        "scope_type": "account",
+        "scope_id": "account-1",
+        "resource_type": "knowledge_base",
+        "resource_id": "11111111-1111-1111-1111-111111111111",
+    }
+
     upsert_response = await scope_api_client.client.put(
         "/api/v1/admin/scopes/resource-bindings",
         json={
             "provider_id": "teams",
             "scope_type": "account",
             "scope_id": "account-1",
-            "resource_type": "knowledge_base",
+            "resource_type": "knowledge-base",
             "resource_id": "kb-account",
             "binding": "override",
             "binding_document": {"mode": "selected"},
@@ -714,7 +1151,7 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
             "scope_type": "account",
             "scope_id": "account-1",
             "resource_type": "knowledge_base",
-            "resource_id": "kb-account",
+            "resource_id": "11111111-1111-1111-1111-111111111111",
             "binding_action": "override",
             "binding_document": {"mode": "selected"},
             "inheritance_policy": "inherit",
@@ -737,8 +1174,123 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
     assert delete_response.status_code == 200
     assert delete_response.json() == {"deleted": True}
     assert scope_api_client.binding_service.deletes == [
-        ("teams", "account", "account-1", "knowledge_base", "kb-account")
+        ("teams", "account", "account-1", "knowledge_base", "11111111-1111-1111-1111-111111111111")
     ]
+
+
+@pytest.mark.asyncio
+async def test_resource_binding_list_and_delete_can_clean_up_an_unresolvable_kb_identity(
+    scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        admin_scopes,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(return_value=None),
+    )
+    params = {
+        "provider_id": "teams",
+        "scope_type": "account",
+        "scope_id": "account-1",
+        "resource_type": "knowledge-base",
+        "resource_id": "deleted-kb-id",
+    }
+
+    list_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/resource-bindings",
+        params=params,
+    )
+    delete_response = await scope_api_client.client.delete(
+        "/api/v1/admin/scopes/resource-bindings",
+        params=params,
+    )
+
+    assert list_response.status_code == 200
+    assert scope_api_client.binding_service.lists[-1]["resource_type"] == "knowledge_base"
+    assert scope_api_client.binding_service.lists[-1]["resource_id"] == "deleted-kb-id"
+    assert delete_response.status_code == 200
+    assert scope_api_client.binding_service.deletes[-1] == (
+        "teams",
+        "account",
+        "account-1",
+        "knowledge_base",
+        "deleted-kb-id",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource_type", ["knowledge_base", "knowledge-base"])
+async def test_resource_binding_cannot_grant_sibling_knowledge_base(
+    scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    resource_type: str,
+) -> None:
+    monkeypatch.setattr(
+        admin_scopes,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                id="kb-sibling",
+                owner_scope=ScopeRef(provider="teams", scope_type="hq", scope_id="hq-2"),
+            )
+        ),
+    )
+
+    response = await scope_api_client.client.put(
+        "/api/v1/admin/scopes/resource-bindings",
+        json={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "resource_type": resource_type,
+            "resource_id": "kb-sibling",
+        },
+    )
+
+    assert response.status_code == 404
+    assert scope_api_client.binding_service.upserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "payload"),
+    [
+        (
+            "PUT",
+            "/api/v1/admin/scopes/overrides",
+            {
+                "provider_id": "teams",
+                "scope_type": "account",
+                "scope_id": "unresolved",
+                "override_document": {"memoryPolicy": {"archival_limit": 2}},
+            },
+        ),
+        (
+            "PUT",
+            "/api/v1/admin/scopes/resource-bindings",
+            {
+                "provider_id": "teams",
+                "scope_type": "account",
+                "scope_id": "unresolved",
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-account",
+                "binding_action": "add",
+            },
+        ),
+    ],
+)
+async def test_scoped_mutations_reject_unresolved_leaf(
+    scope_api_client: SimpleNamespace,
+    method: str,
+    path: str,
+    payload: dict[str, Any],
+) -> None:
+    response = await scope_api_client.client.request(method, path, json=payload)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Scoped mutation target must resolve to an exact canonical path."
+    assert scope_api_client.override_service.upserts == []
+    assert scope_api_client.binding_service.upserts == []
 
 
 @pytest.mark.asyncio

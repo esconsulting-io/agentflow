@@ -59,8 +59,8 @@ async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
         subset_agent = await _create(db, parent_id, guardrail_ids=[PII_GUARDRAIL_ID])
         empty_agent = await _create(db, parent_id, guardrail_ids=[])
 
-        subset_plan = await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)
-        empty_plan = await resolve_guardrail_execution_plan(empty_agent.id, is_first_message=True)
+        subset_plan = await resolve_guardrail_execution_plan(subset_agent.id)
+        empty_plan = await resolve_guardrail_execution_plan(empty_agent.id)
         assert _prompt_slugs(subset_plan) == {PII_GUARDRAIL_ID}
         assert _prompt_slugs(empty_plan) == set()
 
@@ -68,10 +68,8 @@ async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
             await seed_default_guardrails_for_agent(db, subset_agent.id, session=session)
             await seed_default_guardrails_for_agent(db, empty_agent.id, session=session)
             await session.commit()
-        assert _prompt_slugs(await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)) == {
-            PII_GUARDRAIL_ID
-        }
-        assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id, is_first_message=True)) == set()
+        assert _prompt_slugs(await resolve_guardrail_execution_plan(subset_agent.id)) == {PII_GUARDRAIL_ID}
+        assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id)) == set()
 
         adherence = await db.get_db_guardrail(slug=ADHERENCE_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
@@ -94,7 +92,7 @@ async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
         pii = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
         assert await db.unassign_guardrail(subset_agent.id, pii["slug"]) is True
         assert await db.unassign_guardrail(subset_agent.id, pii["slug"]) is False
-        detached = await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)
+        detached = await resolve_guardrail_execution_plan(subset_agent.id)
         assert PII_GUARDRAIL_ID not in _prompt_slugs(detached)
 
 

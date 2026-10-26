@@ -34,7 +34,7 @@ Better next step:
 
 Example response:
 
-"The invite is scheduled for Thursday at 9:00 AM ET. Justin has not accepted yet, so I am going to wait until tomorrow morning and check again before deciding whether a follow-up is needed."
+"The invite is scheduled for Thursday at 9:00 AM ET. The recipient has not accepted yet, so I am going to wait until tomorrow morning and check again before deciding whether a follow-up is needed."
 
 ## Email Or Message Follow-Up
 

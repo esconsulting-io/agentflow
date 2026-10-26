@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from typing import Any
+import uuid
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,6 +18,7 @@ from framework.attachments import ingest_bytes
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
@@ -186,8 +188,20 @@ async def regenerate_podcast_episode_audio(
 
     try:
         await _set_progress(artifact_id, index=1)
-        api_key = await podcast_tool._resolve_xai_api_key(current_user.tenant_name)
-        chunks = await podcast_tool._synthesize_segments(content, api_key=api_key, language=language)
+        execution_plan = await podcast_tool._resolve_xai_tts_execution_plan(current_user.tenant_name)
+        dispatch_id = uuid.uuid4().hex
+        chunks = await podcast_tool._synthesize_segments(
+            content,
+            execution_plan=execution_plan,
+            language=language,
+            tenant_id=current_user.tenant_name,
+            usage_context=LLMUsageContext(
+                agent_name=SYSTEM_USAGE_AGENT_NAME,
+                conversation_id=artifact.conversation_id,
+                call_id=f"podcast_regeneration:{dispatch_id}",
+            ),
+            usage_event_key_prefix=f"xai_tts:{artifact_id}:regeneration:{dispatch_id}",
+        )
 
         await _set_progress(artifact_id, index=2)
         audio_bytes, duration_seconds = await asyncio.to_thread(podcast_tool._stitch_mp3_segments, chunks)

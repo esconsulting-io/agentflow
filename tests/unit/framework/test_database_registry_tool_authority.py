@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -16,6 +17,7 @@ from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+from framework.tools.integration_dependencies import ToolIntegrationDependency
 
 pytestmark = pytest.mark.unit
 
@@ -150,7 +152,7 @@ async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agen
     build_started = asyncio.Event()
     release_build = asyncio.Event()
 
-    async def build_agent(_agent_id, *, llm_service=None):  # noqa: ARG001
+    async def build_agent(_agent_id, *, llm_service=None, **_kwargs):  # noqa: ARG001
         build_started.set()
         await release_build.wait()
         return built
@@ -601,18 +603,98 @@ async def test_assignment_snapshots_do_not_special_case_internal_capability_name
 
 
 @pytest.mark.asyncio
-async def test_cached_runtime_rebuilds_when_required_tool_integration_disappears() -> None:
-    cached = _agent("MainAgent", "root", {"send_email"})
-    cached._integration_dependent_tool_names = frozenset({"send_email"})
-    cached._active_available_tool_names = frozenset({"send_email"})
-    live = _snapshot("root", "MainAgent", "send_email")
+@pytest.mark.parametrize("persisted_count", [1, 70])
+async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_tool_precedence(
+    monkeypatch: pytest.MonkeyPatch, persisted_count: int
+) -> None:
+    from framework.services.tool_service import ToolService
 
+    code_tool = SimpleNamespace(name="code_tool", integration_dependencies=())
+    names = [f"persisted_{index}" for index in range(persisted_count)]
+    persisted = [SimpleNamespace(name=name, integration_dependencies=()) for name in names]
+    load = AsyncMock(return_value=list(reversed(persisted)))
+    monkeypatch.setattr(
+        "framework.tools.assigned_catalog.tool_registry.get_tool",
+        lambda name: code_tool if name == "code_tool" else None,
+    )
+    monkeypatch.setattr(ToolService, "list_tools_by_names", load)
+    monkeypatch.setattr(
+        ToolService, "get_tool_by_name", AsyncMock(side_effect=AssertionError("unbatched catalog read"))
+    )
+    monkeypatch.setattr("framework.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
+    agent = _agent("ColdAgent", "cold", set(names))
+
+    resolved = await AgentFactory._resolve_assignment_tools(agent, [names[0], "code_tool", *names[1:]])
+
+    assert resolved == [persisted[0], code_tool, *persisted[1:]]
+    load.assert_awaited_once_with(names)
+    load.return_value = []
+    with pytest.raises(ValueError, match="has no catalog tool"):
+        await AgentFactory._resolve_assignment_tools(agent, ["missing_tool"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_count", [1, 70])
+@pytest.mark.parametrize("availability_changed", [False, True])
+@pytest.mark.parametrize("initially_available", [False, True])
+async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_catalog(
+    monkeypatch: pytest.MonkeyPatch, tool_count: int, availability_changed: bool, initially_available: bool
+) -> None:
+    """A warm chat must not reopen one catalog transaction per assigned tool.
+
+    Exercise actual construction and cache validation; only persisted catalog
+    data, authority reads, and external integration availability are substitutes.
+    Revoking the integration must still force reconstruction.
+    """
+    from framework.integrations import availability
+    from framework.services.tool_service import ToolService
+
+    names = {f"persisted_tool_{index}" for index in range(tool_count)}
+    tools = {
+        name: SimpleNamespace(
+            name=name,
+            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+        )
+        for name in names
+    }
+    catalog_read = AsyncMock(side_effect=lambda names: [tools[name] for name in names])
+    integration_read = AsyncMock(return_value=SimpleNamespace(available=initially_available))
+    monkeypatch.setattr("framework.agents.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    monkeypatch.setattr("framework.tools.assigned_catalog.tool_registry.get_tool", lambda _name: None)
+    monkeypatch.setattr(ToolService, "list_tools_by_names", catalog_read)
+    monkeypatch.setattr("framework.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
+    monkeypatch.setattr(availability, "get_integration_dependency_availability", integration_read)
+
+    registry = DatabaseBackedRegistry()
+    cached = _agent("MainAgent", "root", names)
+    available_names = names if initially_available else set()
+    resolved_tools = await AgentFactory._resolve_assignment_tools(cached, sorted(names))
+    assert {tool.name for tool in resolved_tools} == available_names
+    _warm(registry, cached)
+    catalog_read.reset_mock()
+    integration_read.reset_mock()
+    integration_read.return_value = SimpleNamespace(available=initially_available != availability_changed)
+    rebuilt = _agent("MainAgent", "root", names)
     with (
-        patch("framework.agents.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True),
-        patch.object(AgentFactory, "_resolve_assignment_tools", AsyncMock(return_value=[])),
-        patch.object(AgentFactory, "_filter_available_sub_agents", AsyncMock(return_value=[])),
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch(
+            "framework.agents.database_registry.get_active_agent_tool_assignments",
+            AsyncMock(return_value={"root": _snapshot("root", "MainAgent", *names)}),
+        ),
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_relationships",
+            AsyncMock(return_value=_relationships(root=())),
+        ),
+        patch.object(AgentFactory, "create_from_db", AsyncMock(return_value=rebuilt)),
     ):
-        assert not await _cached_agent_integration_availability_is_current(cached, live, ())
+        result = await registry.get_agent_by_id("root")
+
+    assert result is (rebuilt if availability_changed else cached)
+    assert catalog_read.await_count == 0
+    assert integration_read.await_count == 1
+    # Validation must not mutate a runtime another in-flight request can use.
+    assert cached._active_available_tool_names == available_names
 
 
 @pytest.mark.asyncio

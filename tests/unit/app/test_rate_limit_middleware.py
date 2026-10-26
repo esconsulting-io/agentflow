@@ -90,6 +90,7 @@ async def test_bucket_identity_anonymous_without_client(monkeypatch):
 
 def test_route_template_matches_heavy_routes_only():
     assert _route_template("POST", "/api/v1/batches") == "/api/v1/batches"
+    assert _route_template("POST", "/api/v1/llm/config/test-key") == "/api/v1/llm/config/test-key"
     assert (
         _route_template("POST", "/api/v1/mcp/servers/server-123/discover") == "/api/v1/mcp/servers/{server_id}/discover"
     )
