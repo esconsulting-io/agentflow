@@ -9,15 +9,18 @@ import pytest
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
-from framework.tools import result_serialization
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
-from tools.internal.cached_result import get_cached_result
 from tools.internal.read_artifact import read_artifact
 
 
-def _runtime(conversation_id="conv_qa"):
-    return build_tool_runtime_context(call_id="call_read", conversation_id=conversation_id, user_id="reader")
+def _runtime(conversation_id="conv_qa", result_budget_chars=60_000):
+    return build_tool_runtime_context(
+        call_id="call_read",
+        conversation_id=conversation_id,
+        user_id="reader",
+        result_budget_chars=result_budget_chars,
+    )
 
 
 @pytest.fixture
@@ -50,9 +53,6 @@ async def test_large_artifact_pages_reconstruct_every_value_without_history_trun
         "rows": [{"label": f"Account {i}", "value": i / 100} for i in range(100)],
         "metadata": {"preserved": True, "nullable": None},
     }
-    with pytest.raises(ToolError) as error:
-        await get_cached_result(artifact.id, runtime=_runtime())
-    assert error.value.error_type == "CachedResultTooLarge"
     fragments = []
     offset = 0
     content_hash = None
@@ -71,7 +71,7 @@ async def test_large_artifact_pages_reconstruct_every_value_without_history_trun
             break
     assert json.loads("".join(fragments)) == artifact.content
     assert len("".join(fragments)) == page["total_chars"]
-    assert lookups == [artifact.id] * (len(fragments) + 1)
+    assert lookups == [artifact.id] * len(fragments)
 
 
 @pytest.mark.asyncio
@@ -141,14 +141,13 @@ async def test_continuation_requires_a_hash_and_rejects_offsets_after_the_end(sa
 
 
 @pytest.mark.asyncio
-async def test_page_that_exceeds_history_budget_is_rejected_instead_of_silently_truncated(saved_artifact, monkeypatch):
+async def test_page_that_exceeds_the_model_result_budget_is_rejected_instead_of_silently_truncated(saved_artifact):
     artifact, _ = saved_artifact
     artifact.content["html"] = "x" * 3000
-    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
     with pytest.raises(ToolError) as error:
-        await read_artifact(artifact.id, limit=1024, runtime=_runtime())
+        await read_artifact(artifact.id, limit=1024, runtime=_runtime(result_budget_chars=1000))
     assert error.value.error_type == "ArtifactPageTooLarge"
-    page = await read_artifact(artifact.id, limit=128, runtime=_runtime())
+    page = await read_artifact(artifact.id, limit=128, runtime=_runtime(result_budget_chars=1000))
     assert page["next_offset"] == 128
     assert json.loads(tool_result_to_json_string(page)) == page
 
@@ -159,7 +158,9 @@ async def test_missing_or_revoked_reader_cannot_load_artifact(saved_artifact, mo
     verify = AsyncMock(return_value=False)
     database = AsyncMock(return_value=SimpleNamespace(verify_conversation_access=verify))
     monkeypatch.setattr("tools.internal.read_artifact.get_database", database)
-    runtime = build_tool_runtime_context(call_id="call_denied", conversation_id="conv_qa", user_id=user_id)
+    runtime = build_tool_runtime_context(
+        call_id="call_denied", conversation_id="conv_qa", user_id=user_id, result_budget_chars=60_000
+    )
     with pytest.raises(ToolError) as error:
         await read_artifact(artifact.id, runtime=runtime)
     assert error.value.error_type == "ArtifactReadForbidden"

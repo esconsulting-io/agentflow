@@ -4,16 +4,21 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from app.asgi import app
 from app.endpoints import attachments as attachments_endpoints, document_viewer as document_viewer_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.models.agent_models import AgentConfig
+import framework.services.agent_catalog_service as catalog_service
 import framework.services.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -59,6 +64,16 @@ def attachments_harness(monkeypatch):
         "s3_service_tenants": [],
     }
 
+    @asynccontextmanager
+    async def session_scope():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    monkeypatch.setattr(
+        attachments_endpoints,
+        "get_database",
+        AsyncMock(return_value=SimpleNamespace(async_session_factory=session_scope)),
+    )
+
     previous_user_override = app.dependency_overrides.get(get_current_user)
 
     async def _current_user() -> AuthenticatedPrincipal:
@@ -69,7 +84,7 @@ def attachments_harness(monkeypatch):
             name="Attachment Tester",
         )
 
-    async def _get_agent_by_id(agent_id: str):
+    async def _get_agent_by_id(agent_id: str, *, session=None):
         if agent_id not in state["known_agents"]:
             raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
         db_agent_id = state["agent_db_ids"].get(agent_id)
@@ -112,6 +127,7 @@ def attachments_harness(monkeypatch):
         tenant: str,
         offset: int,
         viewer_user_id: str | None,
+        session=None,
     ) -> list[dict[str, Any]]:
         state["search_calls"].append(
             {
@@ -138,6 +154,7 @@ def attachments_harness(monkeypatch):
         agent_id: str,
         viewer_user_id: str | None,
         tenant: str,
+        session=None,
     ) -> int:
         state["count_calls"].append(
             {
@@ -179,7 +196,7 @@ def attachments_harness(monkeypatch):
         state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
         return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
 
-    async def _allow_conversation_access(_conversation_id: str, _user_id: str) -> None:
+    async def _allow_conversation_access(_conversation_id: str, _user_id: str, *, session=None) -> None:
         return None
 
     async def _is_tenant_admin_principal(*_args, **_kwargs) -> bool:
@@ -196,6 +213,7 @@ def attachments_harness(monkeypatch):
 
     app.dependency_overrides[get_current_user] = _current_user
     monkeypatch.setattr(attachments_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(attachments_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(attachments_endpoints.ConversationService, "get_conversation", _get_conversation)
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
     monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
@@ -207,7 +225,7 @@ def attachments_harness(monkeypatch):
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
     monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _allow_conversation_access)
     monkeypatch.setattr(attachments_endpoints, "is_tenant_admin_principal", _is_tenant_admin_principal)
-    monkeypatch.setattr(document_viewer_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(document_viewer_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(
         document_viewer_endpoints,
@@ -372,6 +390,21 @@ async def test_list_attachments_rejects_unknown_size_category(api_client: AsyncC
 
     assert response.status_code == 400
     assert response.json()["detail"] == "size_category must be one of: small, medium, large"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"size_category": "bogus"}, {"conversation_id": "  convo-1  "}],
+    ids=["size-category", "padded-conversation-id"],
+)
+async def test_list_attachments_reports_unknown_agent_before_invalid_query(
+    api_client: AsyncClient, attachments_harness, params
+):
+    response = await api_client.get("/api/v1/agents/missing-agent/attachments", params=params)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Agent with ID 'missing-agent' not found"
+    assert attachments_harness["search_calls"] == []
 
 
 async def test_list_attachments_returns_500_for_invalid_metadata(api_client: AsyncClient, attachments_harness):
@@ -546,3 +579,52 @@ async def test_download_attachment_requires_s3_key(api_client: AsyncClient, atta
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment file-no-key has no S3 key"
+
+
+def _unregistered_system_agent(agent_id: str, **_kwargs) -> AgentConfig:
+    return AgentConfig(id=agent_id, name="UnregisteredSystemAgent", is_system_agent=True, is_active=True)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", ""),
+        ("GET", "/file-1"),
+        ("DELETE", "/file-1"),
+        ("GET", "/file-1/download"),
+    ],
+    ids=["list", "detail", "delete", "download"],
+)
+@pytest.mark.parametrize(
+    ("get_agent", "detail"),
+    [
+        (
+            AsyncMock(side_effect=OperationalError("SELECT agents", {}, ConnectionResetError("reset"))),
+            "Agent registry could not load the requested agent.",
+        ),
+        (AsyncMock(side_effect=_unregistered_system_agent), "Agent registry could not build the requested agent."),
+    ],
+    ids=["database-error", "missing-implementation"],
+)
+async def test_agent_lookup_failures_stay_registry_unavailable(
+    attachments_harness, monkeypatch, method, path, get_agent, detail
+):
+    """The metadata lookup keeps the 503 the registry lookup gave these routes."""
+
+    @asynccontextmanager
+    async def lease():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    catalog_db = SimpleNamespace(async_session_factory=lease, get_agent=get_agent)
+    monkeypatch.setattr(catalog_service, "get_database", AsyncMock(return_value=catalog_db))
+    monkeypatch.setattr(
+        attachments_endpoints, "get_active_agent_catalog_entry", catalog_service.get_active_agent_catalog_entry
+    )
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.request(method, f"/api/v1/agents/{AGENT_ID}/attachments{path}")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == detail
+    assert attachments_harness["search_calls"] == []

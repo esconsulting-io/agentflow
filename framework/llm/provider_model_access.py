@@ -17,6 +17,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     OPENROUTER_PROVIDER_ID,
     ResolvedLiteLLMCredentials,
+    TenantProviderConfigurationSnapshot,
     provider_entitlement_reason,
     resolve_tenant_litellm_credentials,
 )
@@ -384,14 +385,21 @@ def remember_target_model_access(
 
 
 async def _cached_target_model_access(
-    tenant_id: str, provider: str, model_ids: list[str], credential_mode: ProviderCredentialMode
+    tenant_id: str,
+    provider: str,
+    model_ids: list[str],
+    credential_mode: ProviderCredentialMode,
+    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
 ) -> dict[str, ProviderModelAccess]:
     result = {model_id: ProviderModelAccess(accessible=None) for model_id in model_ids}
     if not any(key[0][0] == tenant_id and key[0][1] == provider for key in _target_model_access_cache):
         return result
     try:
         credentials = await resolve_tenant_litellm_credentials(
-            tenant_id, f"{provider}/probe", credential_mode=credential_mode
+            tenant_id,
+            f"{provider}/probe",
+            credential_mode=credential_mode,
+            provider_snapshot=provider_snapshot,
         )
     except (RuntimeError, ValueError):
         return result
@@ -463,6 +471,7 @@ async def _cached_provider_model_ids(
     tenant_id: str,
     provider: str,
     credential_mode: ProviderCredentialMode,
+    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
 ) -> set[str] | None:
     if provider not in _PROVIDER_LIST_URLS:
         return None
@@ -472,6 +481,7 @@ async def _cached_provider_model_ids(
             tenant_id,
             f"{provider}/probe",
             credential_mode=credential_mode,
+            provider_snapshot=provider_snapshot,
         )
     except (RuntimeError, ValueError):
         return None
@@ -514,6 +524,7 @@ async def _cached_only_provider_model_ids(
     tenant_id: str,
     provider: str,
     credential_mode: ProviderCredentialMode,
+    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
 ) -> set[str] | None:
     """Read one provider's model list from cache without ever probing.
 
@@ -534,6 +545,7 @@ async def _cached_only_provider_model_ids(
             tenant_id,
             f"{provider}/probe",
             credential_mode=credential_mode,
+            provider_snapshot=provider_snapshot,
         )
     except (RuntimeError, ValueError):
         return None
@@ -553,6 +565,7 @@ async def resolve_provider_model_access(
     credential_mode: ProviderCredentialMode = "active",
     cached_only: bool = False,
     deadline_s: float | None = None,
+    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
 ) -> dict[str, ProviderModelAccess]:
     """Return provider access annotations for ``model_ids``.
 
@@ -581,12 +594,14 @@ async def resolve_provider_model_access(
                 provider,
                 [model_id for model_id in model_ids if _provider_name_for_model(model_id) == provider],
                 credential_mode,
+                provider_snapshot,
             )
             if provider == "bedrock"
             else probe(
                 tenant_id=tenant_id,
                 provider=provider,
                 credential_mode=credential_mode,
+                provider_snapshot=provider_snapshot,
             )
         )
         for provider in sorted_providers
@@ -650,6 +665,7 @@ async def resolve_scope_provider_access(
     tenant_id: str,
     model_ids: list[str],
     credential_mode: Literal["platform", "byo"],
+    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
 ) -> dict[str, ProviderModelAccess]:
     """Resolve credential-scoped inventory, including exact Bedrock inference targets."""
     from framework.services.bedrock_llm import BedrockModelDiscoveryError
@@ -659,6 +675,7 @@ async def resolve_scope_provider_access(
         tenant_id=tenant_id,
         model_ids=model_ids,
         credential_mode=credential_mode,
+        provider_snapshot=provider_snapshot,
         deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     )
     bedrock_model_ids = [
@@ -671,6 +688,7 @@ async def resolve_scope_provider_access(
             tenant_id,
             model_ids=bedrock_model_ids,
             credential_mode=credential_mode,
+            provider_snapshot=provider_snapshot,
             deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
         )
     except (BedrockModelDiscoveryError, RuntimeError, ValueError):

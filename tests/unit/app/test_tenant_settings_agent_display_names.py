@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
@@ -23,6 +24,18 @@ EMPTY_CONFIG_SCHEMA = {
 }
 
 
+@pytest.fixture(autouse=True)
+def display_name_database(monkeypatch):
+    @asynccontextmanager
+    async def session_factory():
+        yield object()
+
+    async def database():
+        return SimpleNamespace(async_session_factory=session_factory)
+
+    monkeypatch.setattr(tenant_settings, "get_database", database)
+
+
 class _FakeRegistry:
     def __init__(self) -> None:
         self.configs = [
@@ -30,9 +43,8 @@ class _FakeRegistry:
             SimpleNamespace(id=RESEARCH_AGENT_ID, name="ResearchAgent", label="Research"),
         ]
 
-    async def list_active_agents(self, include_system_agents: bool = True):  # noqa: FBT001, FBT002
-        assert include_system_agents is True
-        return self.configs
+    async def list_active_agent_display_names(self, *, agent_id=None, session=None):
+        return [config for config in self.configs if agent_id is None or config.id == agent_id]
 
 
 @pytest.mark.asyncio

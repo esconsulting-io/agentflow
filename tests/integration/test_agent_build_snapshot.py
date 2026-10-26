@@ -1,6 +1,7 @@
 """Execution graph reads stay bounded and release leases before remote work."""
 
 import asyncio
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
@@ -10,6 +11,10 @@ from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
 from framework.registry import tool_registry
+from framework.services.agent_relationship_authority_service import (
+    get_active_sub_agent_relationships,
+    require_active_sub_agent_relationships,
+)
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -83,6 +88,15 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         assert engine.pool.checkedout() == 0, "Configuration validation held a DB lease"
         return original_mapping(row)
 
+    from framework.services import agent_relationship_authority_service
+
+    original_fingerprint = agent_relationship_authority_service._relationship_fingerprint
+
+    def fingerprint_without_lease(row):
+        assert engine.pool.checkedout() == 0, "Relationship policy validation held a DB lease"
+        return original_fingerprint(row)
+
+    monkeypatch.setattr(agent_relationship_authority_service, "_relationship_fingerprint", fingerprint_without_lease)
     monkeypatch.setattr(db, "_agent_to_data", map_without_lease)
     monkeypatch.setattr("framework.integrations.availability.filter_required_integration_tools", availability)
     event.listen(engine, "before_cursor_execute", query)
@@ -104,7 +118,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
             assert len(root.list_sub_agent_ids()) == count - 1
             assert root.tool_manager.get_tool(name) is runtime_tool
             assert root.tool_manager._approval_overrides[name].enabled is True
-            assert len(statements) == 4
+            assert len(statements) == 3
             assert all(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements)
             assert len(checkouts) == 1 and opens == []
             assert engine.pool.checkedout() == 0
@@ -129,6 +143,125 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": ids})
             await session.execute(text("DELETE FROM tools WHERE id = :id"), {"id": tool_id})
+            await session.commit()
+
+
+async def test_snapshot_preserves_shared_edges_and_excludes_inactive_nodes_and_edges(processing_tenant):
+    from framework.services.agent_build_snapshot import load_agent_build_snapshot
+
+    db = await get_database()
+    root, left, right, leaf, inactive, unlinked = [str(uuid4()) for _ in range(6)]
+    ids = [root, left, right, leaf, inactive, unlinked]
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [
+                Agent(
+                    id=agent_id,
+                    name=f"SharedEdges{uuid4().hex}",
+                    is_system_agent=False,
+                    is_active=agent_id != inactive,
+                    extra_metadata={"policy": {"version": 1}},
+                )
+                for agent_id in ids
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                AgentSubagents(parent_id=parent, child_id=child, is_active=active)
+                for parent, child, active in [
+                    (root, left, True),
+                    (root, right, True),
+                    (left, leaf, True),
+                    (right, leaf, True),
+                    (root, inactive, True),
+                    (left, unlinked, False),
+                ]
+            ]
+        )
+        await session.commit()
+    try:
+        snapshot = await load_agent_build_snapshot(db, root)
+        assert set(snapshot.configs) == {root, left, right, leaf}
+        assert [edge.child_id for edge in snapshot.relationships[root]] == sorted([left, right])
+        (left_edge,) = snapshot.relationships[left]
+        (right_edge,) = snapshot.relationships[right]
+        assert left_edge.child_id == right_edge.child_id == leaf
+        assert left_edge.fingerprint == right_edge.fingerprint
+        assert snapshot.relationships[leaf] == ()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE agents SET extra_metadata=CAST(:metadata AS json) WHERE id=:id"),
+                {"id": leaf, "metadata": '{"policy":{"version":2}}'},
+            )
+            await session.commit()
+        fresh = await load_agent_build_snapshot(db, root)
+        assert fresh.relationships[left][0].fingerprint != left_edge.fingerprint
+        assert fresh.relationships[left][0].fingerprint == fresh.relationships[right][0].fingerprint
+        assert db.engine.sync_engine.pool.checkedout() == 0
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": ids})
+            await session.commit()
+
+
+async def test_snapshot_relationship_fingerprints_equal_the_live_recheck(processing_tenant):
+    """The snapshot hashes child policy from ORM node rows, the live recheck from raw SQL rows.
+
+    Cache validation and dispatch compare the two, so they must stay byte-equal.
+    """
+    from framework.services.agent_build_snapshot import load_agent_build_snapshot
+
+    db = await get_database()
+    metadata = [
+        {"policy": {"version": 1}},
+        None,
+        {},
+        {"unicode": "caf\u00e9 \u2603", "float": 0.1, "big": 12345678901234567890, "exp": 1e-7},
+        {"nested": {"b": [1, 2.5, None, True, {"z": "y"}], "a": ""}, "zeta": 1, "alpha": 2},
+    ]
+    root, leaf = str(uuid4()), str(uuid4())
+    children = [str(uuid4()) for _ in metadata]
+    ids = [root, *children, leaf]
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=root, name=f"Fingerprint{uuid4().hex}", is_system_agent=False))
+        session.add(
+            Agent(id=leaf, name=f"Fingerprint{uuid4().hex}", is_system_agent=False, extra_metadata={"leaf": True})
+        )
+        session.add_all(
+            [
+                Agent(id=child, name=f"Fingerprint{uuid4().hex}", is_system_agent=False, extra_metadata=value)
+                for child, value in zip(children, metadata, strict=True)
+            ]
+        )
+        await session.flush()
+        session.add_all([AgentSubagents(parent_id=root, child_id=child) for child in children])
+        session.add_all([AgentSubagents(parent_id=child, child_id=leaf) for child in children[:2]])
+        await session.commit()
+        # Whole-second and microsecond timestamps both go through str().
+        for child, stamp in [
+            (children[0], datetime(2026, 1, 2, 3, 4, 5)),
+            (children[1], datetime(2026, 1, 2, 3, 4, 5, 100)),
+        ]:
+            await session.execute(
+                text("UPDATE agents SET updated_at = :stamp WHERE id = :id"), {"id": child, "stamp": stamp}
+            )
+        await session.commit()
+    try:
+        snapshot = await load_agent_build_snapshot(db, root)
+        live = await get_active_sub_agent_relationships(db, ids)
+        assert set(snapshot.relationships) == set(ids)
+        assert len(snapshot.relationships[root]) == len(metadata)
+        for parent in ids:
+            assert snapshot.relationships[parent] == live[parent], parent
+        # The dispatch-time recheck accepts the fingerprints a built agent carries.
+        agent = await AgentFactory.create_from_db(root)
+        assert set(agent._active_sub_agent_fingerprints) == set(children)
+        await require_active_sub_agent_relationships(db, root, set(children), agent._active_sub_agent_fingerprints)
+        assert db.engine.sync_engine.pool.checkedout() == 0
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": ids})
             await session.commit()
 
 
@@ -463,7 +596,7 @@ async def test_all_build_callers_work_without_catalog_revision_selection(rollbac
                 event.remove(engine, "before_cursor_execute", query)
                 event.remove(engine, "checkout", checkout)
             assert agent._db_agent_id == agent_id
-            assert len(statements) == 4 and len(checkouts) == 1
+            assert len(statements) == 3 and len(checkouts) == 1
             assert not any("system_catalog_state" in statement for statement in statements)
         elif caller == "follow_up":
             monkeypatch.setattr(AgentFactory, "create_from_db", classmethod(build_without_llm))

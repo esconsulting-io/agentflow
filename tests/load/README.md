@@ -326,3 +326,10 @@ without parsing content or reading object storage. Its ID is recorded as
 content, excerpt and download routes retain their separate coverage requirements.
 The first local read-profile run measured one checkout per metadata request with
 all requests successful; it stays within the existing default budget.
+
+The usage-metrics endpoint executes 29 queries for finite ranges: 28 dashboard queries plus
+one aggregate query for all four previous-period headline comparisons. This count is independent
+of returned users, agents and events; query concurrency is capped at four. Managed tenant admission
+holds one lease per query (29 checkouts); plain pooled sessions bundle up to two queries (15
+checkouts). All-history requests omit the comparison query and use 28 queries, with 28 managed
+checkouts or 14 plain-pool checkouts. The load budget permits at most 29 checkouts.
