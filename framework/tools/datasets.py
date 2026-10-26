@@ -10,6 +10,8 @@ model sees only ``profile_dataset``'s bounded profile.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import html
+import json
 import math
 from typing import Any, Literal, NamedTuple, get_args
 
@@ -132,6 +134,11 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def series_entry(name: str) -> str:
+    """One ``series`` entry for a column, escaped to paste unchanged inside a single-quoted attribute."""
+    return html.escape(json.dumps({"key": name, "label": name}, ensure_ascii=False), quote=False).replace("'", "&apos;")
+
+
 def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[str, Any]:
     values = [row.get(column.name) for row in rows]
     present = [value for value in values if value is not None]
@@ -143,6 +150,7 @@ def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[s
     if column.currency is not None:
         profile["currency"] = column.currency
     if column.type_family == "numeric":
+        profile["series_entry"] = series_entry(column.name)
         numbers = [value for value in present if _is_number(value)]
         profile["non_numeric_count"] = len(present) - len(numbers)
         if numbers:
@@ -233,4 +241,5 @@ __all__ = [
     "period_coverage",
     "parse_dataset",
     "profile_dataset",
+    "series_entry",
 ]

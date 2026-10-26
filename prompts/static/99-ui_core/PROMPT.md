@@ -38,15 +38,17 @@ with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` fo
 **Rules**
 - Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. A `line_chart` bound by `ref` is the
   exception: it may bind a long series directly, so aggregate it only when the question needs a coarser grain.
-  Series must be numeric columns.
+  Series must be numeric columns. Each numeric column in a dataset profile carries a `series_entry`, already escaped
+  for the single-quoted attribute: paste it into `series='[…]'` exactly as given.
 - A total for a named period (a year, quarter or month) must bind a dataset whose `covered_range` is exactly that
   period; query the tool for that range rather than reusing a wider or shifted one.
 - One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;
   draw separate charts.
 - Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
+- Describe a spike or dip by when, how much and how unusual it is. Name a cause only when the user or a tool gave
+  it; otherwise say the data doesn't show the cause and offer to check specific possibilities.
 - Mark events, periods or goals on a line or bar chart with `annotations='[{"type":"event","at":"2025-06-03","label":"Outage"},{"type":"target","value":50000,"label":"Goal"}]'`
-  (`range` takes `from`/`to`). Annotate only with events, causes and targets the user or a tool gave you; never
-  attribute a cause to a spike or dip you were not told about.
+  (`range` takes `from`/`to`). Annotate only with events, causes and targets the user or a tool gave you.
 - To forecast, query all available history up to the end of `available_range` (at least 2 full seasons when the
   source has them, e.g. 2 years of weekly data) unless the user names a window, call forecast_timeseries on it, and
   show the `view_tag` from its summary as-is; never invent forecasts or intervals.

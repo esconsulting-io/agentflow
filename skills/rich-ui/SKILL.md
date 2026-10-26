@@ -85,7 +85,7 @@ to a spike or dip you weren't told about.
 
 | Feedback | Fix |
 |---|---|
-| Unknown field | Use a column name exactly as it appears in the profile. |
+| Unknown field | Paste the column's `series_entry` from the profile unchanged, or use the name exactly as listed. |
 | Annotation shape or range | Use the shapes above with dates or labels from the data. |
 | Unsupported attribute | Use only the valid attributes the feedback lists. |
 | Repeated label_key value | Add `group_key` for long-format rows, or aggregate in the tool. |

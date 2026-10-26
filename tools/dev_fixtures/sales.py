@@ -37,7 +37,7 @@ _BASE = (1200, 950, 700, 1500, 1100)
 _WEEKDAY_LIFT = (0, 50, 80, 60, 120, 200, -150)
 
 Grain = Literal["hour", "day", "week", "month", "total"]
-GroupBy = Literal["none", "region", "region_columns"]
+GroupBy = Literal["none", "region"]
 TIMESERIES_TOOL_NAME = "get_sales_timeseries"
 ORDERS_TOOL_NAME = "get_sales_orders"
 SALES_FIXTURE_TOOL_NAMES = frozenset({TIMESERIES_TOOL_NAME, ORDERS_TOOL_NAME})
@@ -202,7 +202,7 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
         ]
         columns = [("period", period_family), ("revenue", "numeric"), ("orders", "numeric")]
         monetary = {"revenue"}
-    elif group_by == "region":
+    else:
         rows = [
             {"period": period, "region": name, "revenue": revenue[(period, r)], "orders": orders[(period, r)]}
             for period in periods
@@ -210,12 +210,6 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
         ]
         columns = [("period", period_family), ("region", "string"), ("revenue", "numeric"), ("orders", "numeric")]
         monetary = {"revenue"}
-    else:
-        rows = [
-            {"period": period, **{name: revenue[(period, r)] for r, name in enumerate(REGIONS)}} for period in periods
-        ]
-        columns = [("period", period_family), *((name, "numeric") for name in REGIONS)]
-        monetary = set(REGIONS)
     if edge_cases:
         # Nulls and negatives on fixed positions; never zero-filled.
         for index, row in enumerate(rows):
@@ -348,8 +342,8 @@ async def get_sales_timeseries(
         grain: Time bucket: hour (YYYY-MM-DDTHH:00), day, week (labelled by its Monday), month (YYYY-MM), or total.
         start: First date to include, YYYY-MM-DD.
         end: Last date to include, YYYY-MM-DD.
-        group_by: none for all regions combined; region for one row per period and region; region_columns
-            for one numeric column per region (use for multi-series or stacked charts).
+        group_by: none for all regions combined; region for one row per period and region (chart it per region
+            with group_key="region").
         edge_cases: Inject null and negative revenue values for edge-case testing.
     """
     return sales_timeseries(grain, start, end, group_by, edge_cases)

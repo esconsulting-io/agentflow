@@ -88,6 +88,28 @@ _GENERATED_ARTIFACT_ERRORS = (
 )
 
 
+# The user-facing fallback names only the kind of problem; the validator text stays in agent feedback and logs.
+_VIEW_FAILURE_CAUSES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("Unknown field", "is missing series", "is missing label_key"), "one of the column names couldn't be referenced"),
+    (("cannot contain more than", "exceeded"), "the data has more rows or groups than this view can show"),
+    (("annotation",), "one of the requested markers didn't fit the data"),
+    (("JSON", "self-closing", "quote", "requires attributes"), "the chart's settings were incomplete"),
+    (("must differ", "distinct", "unique"), "the same column was used for more than one part of the chart"),
+    (("cached result", "dataset", "data source"), "the data it needed isn't available to chart"),
+)
+
+
+def _view_failure_explanation(tag_name: str, issue: str) -> str:
+    cause = next(
+        (text for markers, text in _VIEW_FAILURE_CAUSES if any(marker in issue for marker in markers)),
+        "some values don't fit this kind of chart",
+    )
+    return (
+        f"I couldn't draw the {tag_name.replace('_', ' ')} because {cause}. "
+        "I can summarize the data in words or try a different view instead."
+    )
+
+
 # Memo namespace for dataset lookups: every view tag over one cr_… shares one fetch.
 _DATA_VIEW_MEMO_KEY = "_data_view"
 
@@ -849,11 +871,7 @@ class ArtifactMiddleware:
                 "reason": redact_text(issue, max_chars=4096),
             },
         )
-        reason = redact_text(issue, max_chars=600).split("\n")[0]
-        self.generation_failure_explanation = (
-            f"I couldn't draw the requested {tag_name.replace('_', ' ')}, so I'm answering without it. "
-            f"The view could not be built from this data: {reason}"
-        )
+        self.generation_failure_explanation = _view_failure_explanation(tag_name, issue)
         self.generation_feedback = (
             f"The <{tag_name}> tag could not be rendered and was not shown to the user.\n"
             f"Validation issue:\n{redact_text(issue, max_chars=4096)}\n"
