@@ -14,12 +14,21 @@ from framework.prompts.system_context import named_context_block
 async def prepare_delegated_knowledge(agent_id: str | None, query: str, context: RuntimeContext) -> None:
     # Reuse the explicit tool's assignment/read/scope checks. Authorization
     # failures stay fatal; only the search itself is best effort.
-    from tools.internal.retrieval import _get_available_kbs
+    from tools.internal.retrieval import _resolve_searchable_knowledge_bases
 
     if agent_id is None or context.knowledge_bases == []:
         context.knowledge_bases = []
         return
-    available = await _get_available_kbs(kb_filter=context.knowledge_bases, agent_id=agent_id)
+    resolution = await _resolve_searchable_knowledge_bases(context.knowledge_bases, agent_id=agent_id)
+    available = resolution.knowledge_bases
+    if resolution.load_failures:
+        context.add_user_prompt_blocks(
+            reminders=[
+                named_context_block(
+                    "context_loading_warning", "Some knowledge bases could not be loaded for this turn."
+                )
+            ]
+        )
     if context.knowledge_bases is not None:
         available = [kb for kb in available if kb.id in context.knowledge_bases]
     context.knowledge_bases = [kb.id for kb in available]
