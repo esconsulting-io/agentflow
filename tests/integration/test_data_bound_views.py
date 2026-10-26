@@ -1543,3 +1543,94 @@ async def test_forecast_bounds_stay_non_negative_and_zero_series_are_clipped_wit
     lowers = [row[key] for row in zeros["rows"] for key in ("lo80", "lo95") if row[key] is not None]
     assert min(lowers) == 0
     assert "additive error" in zeros["note"] and zeros["note"].endswith("lower bounds clipped at 0")
+
+
+# ---------------------------------------------------------------------------
+# Phase C: annotations on line and bar charts
+# ---------------------------------------------------------------------------
+
+
+def _annotations(entries: list[dict[str, Any]]) -> str:
+    return "annotations='" + json.dumps(entries, separators=(",", ":")).replace("'", "&apos;") + "'"
+
+
+async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+    timeline = _annotations(
+        [
+            {"type": "event", "at": "2025-06-02", "label": "Checkout outage", "detail": "Reported by the ops tool"},
+            {"type": "range", "from": "2025-11-24", "to": "2025-12-22", "label": "Holiday promo"},
+            {"type": "target", "value": 60000, "label": "Weekly goal"},
+        ]
+    )
+    rows = json.dumps(
+        [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}],
+        separators=(",", ":"),
+    )
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+    categories = _annotations(
+        [
+            {"type": "event", "at": "South", "label": "New rep"},
+            {"type": "range", "from": "North", "to": "West", "label": "Pilot regions"},
+            {"type": "target", "value": 14, "label": "Quota"},
+        ]
+    )
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f"<bar_chart rows='{rows}' {deals} {categories} />",
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly 2025 revenue with the outage, promo and goal marked.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == tags[:2] and tags[2] in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        ([{"type": "event", "at": "2026-03-02", "label": "Launch"}], "is outside the data's range"),
+        ([{"type": "range", "from": "2025-06-02", "to": "2025-03-03", "label": "Promo"}], "needs from before to"),
+        ([{"type": "target", "value": 10_000_000, "label": "Goal"}], "is far outside the data"),
+        ([{"type": "event", "at": "2025-06-02", "label": "x" * 41}], "label must be plain text of 1-40 characters"),
+        ([{"type": "note", "at": "2025-06-02", "label": "Hmm"}], 'Chart annotations must be one of: {"type":"event"'),
+        (
+            [{"type": "event", "at": "2025-06-02", "label": "Launch", "color": "red"}],
+            "Chart annotations must be one of",
+        ),
+    ],
+    ids=["at_out_of_range", "from_not_before_to", "far_target", "label_too_long", "unknown_type", "extra_key"],
+)
+async def test_invalid_annotations_are_fed_back(harness, entries, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the annotations out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly 2025 revenue with markers.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {_annotations(entries)} />'
+            )
+        ),
+        explain,
+    )
+    assert expected in feedback[0]

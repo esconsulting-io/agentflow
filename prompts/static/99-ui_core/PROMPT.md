@@ -44,6 +44,9 @@ with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` fo
 - One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;
   draw separate charts.
 - Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
+- Mark events, periods or goals on a line or bar chart with `annotations='[{"type":"event","at":"2025-06-03","label":"Outage"},{"type":"target","value":50000,"label":"Goal"}]'`
+  (`range` takes `from`/`to`). Annotate only with events, causes and targets the user or a tool gave you; never
+  attribute a cause to a spike or dip you were not told about.
 - To forecast, query all available history up to the end of `available_range` (at least 2 full seasons when the
   source has them, e.g. 2 years of weekly data) unless the user names a window, call forecast_timeseries on it, and
   show the `view_tag` from its summary as-is; never invent forecasts or intervals.

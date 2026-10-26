@@ -45,6 +45,22 @@ Chart a `forecast_timeseries` result: give series a `role` (`actual` or `forecas
   narrower ones; the forecast starts at the last actual row with the same value. The tool's output already does this.
 - A chart with bands keeps the 2,000-row limit. Quote the tool's `note` (model and holdout error) when you describe it.
 
+## Annotations (line_chart, bar_chart)
+
+`annotations` is a JSON array of up to 12 entries, with ref or inline rows, alongside group_key, forecasts and long
+series:
+
+- `{"type":"event","at":<label value>,"label":<1–40 chars>,"detail":<optional, ≤160 chars>}`
+- `{"type":"range","from":<label value>,"to":<label value>,"label":<1–40 chars>,"detail":<optional>}`
+- `{"type":"target","value":<number>,"label":<1–40 chars>}`
+
+On a date axis, `at`/`from`/`to` are dates within the data's range; on a category axis they are existing
+`label_key` values. `from` comes before `to`. A target lies within the data's range extended by half of it. Labels
+are plain text. Annotate only with events, causes and targets the user or a tool provided; never attribute a cause
+to a spike or dip you weren't told about.
+
+`<line_chart ref="cr_…" label_key="period" series='[{"key":"revenue","label":"Revenue"}]' annotations='[{"type":"event","at":"2025-06-03","label":"Checkout outage","detail":"Reported by the ops tool"},{"type":"range","from":"2025-11-24","to":"2025-12-01","label":"Holiday promo"},{"type":"target","value":60000,"label":"Weekly goal"}]' />`
+
 ## Tables and metrics
 
 - `sortable` defaults to `true`, `searchable` to `false`; `caption` is a short note. `row_key` names a column of
@@ -70,6 +86,7 @@ Chart a `forecast_timeseries` result: give series a `role` (`actual` or `forecas
 | Feedback | Fix |
 |---|---|
 | Unknown field | Use a column name exactly as it appears in the profile. |
+| Annotation shape or range | Use the shapes above with dates or labels from the data. |
 | Unsupported attribute | Use only the valid attributes the feedback lists. |
 | Repeated label_key value | Add `group_key` for long-format rows, or aggregate in the tool. |
 | Series differ by more than 50× | Put each measure in its own chart (one unit or scale per chart). |

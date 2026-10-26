@@ -48,8 +48,20 @@ _ATTRIBUTES: dict[str, set[str]] = {
         "horizontal",
         "value_format",
         "currency",
+        "annotations",
     },
-    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key", "value_format", "currency", "bands"},
+    "LineChart": {
+        "id",
+        "title",
+        "rows",
+        "series",
+        "label_key",
+        "group_key",
+        "value_format",
+        "currency",
+        "bands",
+        "annotations",
+    },
     "ScatterChart": {
         "id",
         "title",
@@ -772,6 +784,99 @@ def _validate_band_rows(name: str, bands: list[_Band], roles: dict[str, str], ro
                 )
 
 
+_ANNOTATION_SHAPES = {
+    "event": ({"type", "at", "label"}, {"detail"}),
+    "range": ({"type", "from", "to", "label"}, {"detail"}),
+    "target": ({"type", "value", "label"}, set()),
+}
+_ANNOTATION_SHAPE_TEXT = (
+    '{"type":"event","at":<label value>,"label":<1-40 chars>,"detail"?:<=160 chars}, '
+    '{"type":"range","from":<label value>,"to":<label value>,"label":<1-40 chars>,"detail"?:<=160 chars}, or '
+    '{"type":"target","value":<number>,"label":<1-40 chars>}'
+)
+_MONTH = re.compile(r"^\d{4}-\d{2}$")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _axis_moment(value: JsonValue) -> datetime | None:
+    """Timestamp of a temporal axis label: an ISO date or date-time, or a YYYY-MM month."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(f"{value}-01" if _MONTH.match(value) else value)
+    except ValueError:
+        return None
+
+
+def _annotation_text(value: JsonValue, field: str, limit: int) -> None:
+    if not isinstance(value, str) or not 1 <= len(value) <= limit or _CONTROL_CHARS.search(value):
+        raise ValueError(f"Chart annotation {field} must be plain text of 1-{limit} characters")
+
+
+def _validate_annotations(
+    name: str, raw: str, rows: list[dict[str, JsonValue]], label_key: str, value_keys: set[str]
+) -> None:
+    """Events, ranges and targets drawn over a line or bar chart, checked against the chart's own data."""
+    if "{{" in raw:
+        raise ValueError(f"{name}.annotations must be literal presentation metadata")
+    annotations = _array(raw, f"{name}.annotations")
+    if len(annotations) > 12:
+        raise ValueError(f"{name}.annotations can contain at most 12 annotations")
+    labels = [row.get(label_key) for row in rows if label_key in row]
+    moments = [_axis_moment(label) for label in labels]
+    temporal = bool(labels) and all(moment is not None for moment in moments)
+    order = {label: index for index, label in reversed(list(enumerate(labels))) if isinstance(label, (str, int, float))}
+    values = [
+        float(row[key])
+        for row in rows
+        for key in value_keys
+        if isinstance(row.get(key), (int, float)) and not isinstance(row.get(key), bool)
+    ]
+
+    def position(point: JsonValue, field: str) -> float:
+        if temporal:
+            moment = _axis_moment(point)
+            known = [m for m in moments if m is not None]
+            if moment is None:
+                raise ValueError(f"Chart annotation {field} {point!r} is not a date on this time axis")
+            if not min(known) <= moment <= max(known):
+                raise ValueError(
+                    f"Chart annotation {field} {point!r} is outside the data's range "
+                    f"{min(labels, key=_axis_moment)}..{max(labels, key=_axis_moment)}"
+                )
+            return moment.timestamp()
+        if point not in order:
+            raise ValueError(f"Chart annotation {field} {point!r} must equal an existing {label_key} value")
+        return float(order[point])
+
+    for item in annotations:
+        if not isinstance(item, dict):
+            raise ValueError(f"Chart annotations must be one of: {_ANNOTATION_SHAPE_TEXT}")
+        annotation: dict[str, JsonValue] = item
+        kind = annotation.get("type")
+        shape = _ANNOTATION_SHAPES.get(kind) if isinstance(kind, str) else None
+        if shape is None or not shape[0] <= set(annotation) <= shape[0] | shape[1]:
+            raise ValueError(f"Chart annotations must be one of: {_ANNOTATION_SHAPE_TEXT}")
+        _annotation_text(annotation["label"], "label", 40)
+        if "detail" in annotation:
+            _annotation_text(annotation["detail"], "detail", 160)
+        if kind == "event":
+            position(annotation["at"], "at")
+        elif kind == "range":
+            if position(annotation["from"], "from") >= position(annotation["to"], "to"):
+                raise ValueError("Chart annotation range needs from before to")
+        else:
+            target = _number(annotation["value"], "Chart annotation target value")
+            if values:
+                low, high = min(values), max(values)
+                margin = 0.5 * (high - low) if high > low else 0.5 * max(abs(high), 1.0)
+                if not low - margin <= target <= high + margin:
+                    raise ValueError(
+                        f"Chart annotation target {target:g} is far outside the data ({low:g} to {high:g}); "
+                        "a target must lie within the data's range extended by half of it"
+                    )
+
+
 def _validate_chart_series(
     name: str,
     attributes: dict[str, str],
@@ -851,6 +956,8 @@ def _validate_chart_series(
                 per_group.setdefault(record.get(group_key), []).append(record)
             for group_records in per_group.values():
                 _validate_band_rows(name, bands, roles, group_records)
+    if "annotations" in attributes:
+        _validate_annotations(name, attributes["annotations"], records, label_key, keys)
     for row in records:
         group: str | None = None
         if group_key is not None:
