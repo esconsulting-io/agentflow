@@ -80,6 +80,7 @@ class WarehouseQueryResultContent(BaseModel):
     default_export_format="xlsx",
     description="A SQL-aware table card for cached warehouse query rows. Surface it by emitting the ref tag after a warehouse SQL tool returns a cache_id.",
     content_schema=WarehouseQueryResultContent,
+    cache_ref_sources=("execute_sql",),
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
