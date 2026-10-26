@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -30,7 +30,7 @@ from framework.services.bedrock_llm import (
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
-from framework.services.tenant_llm_service import ResolvedModelPricing
+from framework.services.tenant_llm_service import ResolvedModelPricing, TenantProviderConfigurationSnapshot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _MACHINE_USER_ID = PrincipalRef(
@@ -44,7 +44,10 @@ _HELPER_MODELS = default_agentflow_helper_models()
 
 @pytest.fixture(autouse=True)
 def _stub_provider_model_access(monkeypatch):
-    async def resolve_access(*, model_ids, **_kwargs):
+    async def resolve_access(*, model_ids, provider_snapshot=None, **_kwargs):
+        # Full catalog reads reuse provider rows; the rerank-only picker has its own narrow probe.
+        if provider_snapshot is not None:
+            assert isinstance(provider_snapshot, TenantProviderConfigurationSnapshot)
         return {
             model_id: llm.ProviderModelAccess(
                 accessible=True if is_provider_model_access_probe_supported(model_id) else None,
@@ -1369,6 +1372,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_scoped_pricing_except(tenant_service, {"openai/example-unpriced"})
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
@@ -1560,7 +1564,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert {model["provider"] for model in embedding_models} == {"openai", "bedrock", "openrouter"}
     assert "use_cases" not in body
     assert "use_case_options" not in body
-    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")
+    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a", provider_snapshot=ANY)
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
@@ -1569,6 +1573,7 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_scoped_pricing_except(tenant_service, {"openai/example-unpriced"})
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(return_value=frozenset())
@@ -1627,6 +1632,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     titan = "bedrock/amazon.titan-embed-text-v2:0"
 
@@ -1731,6 +1737,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_all_scoped_pricing(tenant_service)
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(
         return_value=frozenset(
@@ -1767,7 +1774,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     assert any(
         model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" for model in body["agentflow_catalog_models"]
     )
-    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")
+    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a", provider_snapshot=ANY)
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
@@ -1784,6 +1791,7 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_all_scoped_pricing(tenant_service)
     tenant_service.discover_tenant_bedrock_models = AsyncMock(
         return_value=[
@@ -1816,7 +1824,9 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
     assert bedrock_model["provider"] == "bedrock"
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
-    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with("tenant-a", refresh=True)
+    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with(
+        "tenant-a", refresh=True, provider_snapshot=ANY
+    )
 
 
 def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypatch):
@@ -1824,6 +1834,7 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_tenant_bedrock_models = AsyncMock(
         side_effect=ValueError("Bedrock model discovery failed for AWS credentials.")
     )
@@ -1833,7 +1844,9 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Bedrock model discovery failed for AWS credentials."}
-    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with("tenant-a", refresh=True)
+    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with(
+        "tenant-a", refresh=True, provider_snapshot=ANY
+    )
 
 
 def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
@@ -1841,6 +1854,7 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[
             BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
@@ -1969,6 +1983,7 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")]
     )
@@ -2005,6 +2020,7 @@ def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatc
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
@@ -2035,6 +2051,7 @@ def test_test_api_key_rejects_bedrock_model_outside_supported_catalog(monkeypatc
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
@@ -2065,6 +2082,7 @@ def test_test_api_key_requires_discovered_bedrock_model_to_be_in_supported_catal
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
