@@ -3118,34 +3118,27 @@ async def get_conversation_timeline(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
-    metrics, attachments, conv_parts, markers, runs = await asyncio.gather(
-        db.get_conversation_metrics(conversation_id),
-        db.get_conversation_attachments(conversation_id),
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
-        ConversationService.list_markers(
-            conversation_id,
-            user_id=current_user.user_id,
-            state="active",
-            limit=None,
-        ),
-        ConversationService.list_runs(conversation_id, limit=None),
+    timeline = await db.get_conversation_timeline_data(
+        conversation_id,
+        user_id=current_user.user_id,
+        run_limit=None,
     )
     ui_messages = _build_timeline_from_parts(
-        parts=conv_parts,
-        metrics=metrics,
-        attachments=attachments,
+        parts=timeline.parts,
+        metrics=timeline.metrics,
+        attachments=timeline.attachments,
         conversation_metadata=conversation.metadata,
-        runs=runs,
+        runs=timeline.runs,
         memory_recall_viewer_user_id=current_user.user_id,
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)
-    conversation_payload["attention_status"] = _attention_status_from_active_markers(markers)
+    conversation_payload["attention_status"] = _attention_status_from_active_markers(timeline.markers)
 
     return {
         "conversation": conversation_payload,
         "messages": ui_messages,
-        "markers": [_conversation_marker_to_response(marker) for marker in markers],
+        "markers": [_conversation_marker_to_response(marker) for marker in timeline.markers],
     }
 
 

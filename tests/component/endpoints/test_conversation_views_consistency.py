@@ -11,6 +11,7 @@ import pytest
 from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import history_rebuilder
+from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.database.base import ConversationPartData
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -188,8 +189,14 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         async def get_conversation_metrics(self, _conversation_id: str):
             return [_metric("a1"), _metric("a2")]
 
-        async def get_conversation_attachments(self, _conversation_id: str):
-            return []
+        async def get_conversation_timeline_data(self, _conversation_id: str, *, user_id: str, run_limit: int):
+            return ConversationTimelineData(
+                metrics=await self.get_conversation_metrics(_conversation_id),
+                attachments=[],
+                parts=parts,
+                markers=[],
+                runs=[],
+            )
 
     get_parts_mock = AsyncMock(return_value=parts)
 
@@ -208,16 +215,6 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             conversations.ConversationService,
             "get_attention_status",
             new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "list_markers",
-            new=AsyncMock(return_value=[]),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "list_runs",
-            new=AsyncMock(return_value=[]),
         ),
         patch.object(
             conversations,
@@ -275,7 +272,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     )
     assert tool_start_idx < tool_end_idx
 
-    assert len(get_parts_mock.await_args_list) == 3
+    assert len(get_parts_mock.await_args_list) == 2
     assert all(call.kwargs.get("limit") is None for call in get_parts_mock.await_args_list)
 
 
@@ -328,8 +325,14 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
         async def get_conversation_metrics(self, _conversation_id: str):
             return [_metric("a1")]
 
-        async def get_conversation_attachments(self, _conversation_id: str):
-            return []
+        async def get_conversation_timeline_data(self, _conversation_id: str, *, user_id: str, run_limit: int):
+            return ConversationTimelineData(
+                metrics=await self.get_conversation_metrics(_conversation_id),
+                attachments=[],
+                parts=parts,
+                markers=[],
+                runs=[],
+            )
 
     with (
         patch.object(
@@ -346,16 +349,6 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             conversations.ConversationService,
             "get_attention_status",
             new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "list_markers",
-            new=AsyncMock(return_value=[]),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "list_runs",
-            new=AsyncMock(return_value=[]),
         ),
         patch.object(
             conversations,
