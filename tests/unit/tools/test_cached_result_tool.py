@@ -265,10 +265,11 @@ async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch)
     [
         ({"cache_id": "a" * (MAX_CACHE_LOOKUP_ID_CHARS + 1)}, "at most 256 characters"),
         ({"cache_id": "call_persisted", "path": "a" * (MAX_RESULT_PATH_CHARS + 1)}, "at most 1024 characters"),
+        *[({"cache_id": "call_persisted", "path_indices": [index]}, "path_indices") for index in [-1, True, 1.5, "0"]],
     ],
-    ids=["cache-id", "result-path"],
+    ids=["cache-id", "result-path", "negative-index", "boolean-index", "fractional-index", "string-index"],
 )
-async def test_get_cached_result_framework_rejects_oversized_input_before_body(monkeypatch, arguments, error_message):
+async def test_get_cached_result_framework_rejects_invalid_input_before_body(monkeypatch, arguments, error_message):
     async def _unexpected_response_lookup(_conversation_id: str, _call_id: str):
         raise AssertionError("execution response lookup should not run for invalid IDs")
 

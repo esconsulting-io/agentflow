@@ -18,7 +18,6 @@ from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstra
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_catalog_service as catalog
-from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = pytest.mark.unit
@@ -26,27 +25,56 @@ pytestmark = pytest.mark.unit
 MAIN_ID = "00000000-0000-0000-0000-000000000001"
 
 
-class _UnconvergedDb:
-    """A tenant whose system agents only exist after bootstrap has run."""
+class _Result:
+    def __init__(self, rows) -> None:
+        self._rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _CatalogDb:
+    """Catalog rows served from memory; every read shares the caller's lease."""
 
     def __init__(self) -> None:
         self.rows: list[AgentConfig] = []
+        self.children: dict[str, list[str]] = {}
         self.sessions = 0
+        self.tool_rows = []
 
     @asynccontextmanager
     async def async_session_factory(self):
         self.sessions += 1
-        yield object()
+        yield self
+
+    async def connection(self, **_kwargs):
+        return self
 
     async def list_agents(self, **_kwargs):
         return list(self.rows)
 
-    async def get_knowledge_bases_by_agent_ids(self, agent_ids, **_kwargs):
-        return {agent_id: [] for agent_id in agent_ids}
+    async def execute(self, _statement, _params=None):
+        """Answer projected agents or the bounded child-name read."""
+        if _params is not None:
+            return _Result([(parent, child, False) for parent, children in self.children.items() for child in children])
+        return _Result(
+            [
+                {
+                    **row.model_dump(),
+                    "tool_rows": self.tool_rows,
+                    "kb_count": 0,
+                    "skill_count": 0,
+                }
+                for row in await self.list_agents()
+            ]
+        )
 
 
-def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_UnconvergedDb, list[int]]:
-    db = _UnconvergedDb()
+def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_CatalogDb, list[int]]:
+    db = _CatalogDb()
     bootstraps: list[int] = []
 
     async def get_database():
@@ -61,24 +89,12 @@ def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_U
         target.rows.append(AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True))
         return BootstrapResult(agents_upserted=1)
 
-    async def no_assignments(_db, agent_ids, **_kwargs):
-        return {agent_id: ActiveAgentToolAssignments(agent_id=agent_id, agent_name="") for agent_id in agent_ids}
-
-    async def no_relationships(_db, agent_ids, **_kwargs):
-        return dict.fromkeys(agent_ids, ())
-
-    async def no_skills(_db, agent_ids, **_kwargs):
-        return dict.fromkeys(agent_ids, 0)
-
     async def no_overrides(**_kwargs):
         return {}
 
     monkeypatch.setattr(registry_module, "get_database", get_database)
-    monkeypatch.setattr(catalog, "get_database", get_database)
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)
-    monkeypatch.setattr(catalog, "get_active_agent_tool_assignments", no_assignments)
-    monkeypatch.setattr(catalog, "get_active_sub_agent_relationships", no_relationships)
-    monkeypatch.setattr(catalog, "count_skills_by_agent_ids", no_skills)
+    monkeypatch.setattr(catalog, "get_database", get_database)
     monkeypatch.setattr(catalog, "get_agent_display_name_overrides", no_overrides)
     return db, bootstraps
 
@@ -100,7 +116,11 @@ async def test_first_listing_bootstraps_the_tenant_once_before_its_lease(monkeyp
 
 @pytest.mark.asyncio
 async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch):
-    _wire_unconverged_tenant(monkeypatch)
+    db, _ = _wire_unconverged_tenant(monkeypatch)
+    db.tool_rows = [
+        {"name": n, "source": "custom", "assignment_valid": True, "catalog_valid": True}
+        for n in ["visible_tool", "hidden_tool"]
+    ]
     assignments = ActiveAgentToolAssignments(
         agent_id=MAIN_ID,
         agent_name="MainAgent",
@@ -108,10 +128,6 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
         tool_fingerprints=(("visible_tool", "visible"), ("hidden_tool", "hidden")),
     )
 
-    async def load_assignments(_db, _agent_ids, **_kwargs):
-        return {MAIN_ID: assignments}
-
-    monkeypatch.setattr(catalog, "get_active_agent_tool_assignments", load_assignments)
     monkeypatch.setattr(
         extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"hidden_tool"})
     )
@@ -213,7 +229,7 @@ async def test_agent_lookup_reports_invalid_metadata_as_registry_unavailable(mon
 
 
 @pytest.mark.asyncio
-async def test_listing_skips_only_the_parent_whose_child_availability_check_fails(monkeypatch):
+async def test_listing_skips_only_the_parent_whose_child_availability_check_fails(monkeypatch, caplog):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     db.rows = [
         AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True),
@@ -222,19 +238,19 @@ async def test_listing_skips_only_the_parent_whose_child_availability_check_fail
         AgentConfig(id="healthy", name="custom_healthy", is_system_agent=False),
     ]
 
-    async def relationships(_db, agent_ids, **_kwargs):
-        edges = {"parent": (ActiveSubAgentRelationship(child_id="child", child_name="custom_child", fingerprint="f"),)}
-        return {agent_id: edges.get(agent_id, ()) for agent_id in agent_ids}
+    db.children = {"parent": ["custom_child"]}
 
     async def availability(child_name, **_kwargs):
-        raise RuntimeError(f"availability resolver failed for {child_name}")
+        raise RuntimeError(f"availability resolver failed for {child_name}: synthetic-secret-do-not-log")
 
-    monkeypatch.setattr(catalog, "get_active_sub_agent_relationships", relationships)
     monkeypatch.setattr(catalog, "agent_available_for_integrations", availability)
     monkeypatch.setattr(catalog, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
 
     listed = await catalog.list_agent_catalog(_ReadyRegistry())
     assert [entry.name for entry, _payload in listed] == ["MainAgent", "custom_child", "custom_healthy"]
+    assert "Skipping agent 'parent'" in caplog.text
+    assert "synthetic-secret-do-not-log" not in caplog.text
+    assert not any(record.exc_info for record in caplog.records if "Skipping agent" in record.message)
 
 
 @pytest.mark.asyncio

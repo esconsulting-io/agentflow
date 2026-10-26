@@ -200,7 +200,13 @@ def _bound_payload_for_history(
     budget_chars = STORED_RESULT_MAX_CHARS - artifact_chars
     if budget_chars < 4:
         raise ToolResultContractError("artifact_ids exceed the stored tool-result ceiling")
-    bounded, truncations = bound_result(payload_to_bound, budget_chars=budget_chars)
+    bounded, truncations = bound_result(
+        payload_to_bound,
+        budget_chars=budget_chars,
+        # Reserved IDs are carried separately in the preview, but ordinal paths
+        # must address the original stored object, including those IDs.
+        root_keys=sorted(payload) if artifact_ids is not None else None,
+    )
     if not truncations:
         if artifact_ids is not None:
             bounded["artifact_ids"] = artifact_ids
