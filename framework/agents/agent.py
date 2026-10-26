@@ -171,6 +171,7 @@ from framework.streaming.artifact_middleware import (
     supersede_streamed_artifacts,
 )
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
+from framework.tools.result_bounding import fit_tool_messages_to_model
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
 from framework.tools.tool_manager import ToolManager
@@ -1729,6 +1730,7 @@ class Agent(PromptMixin, Executable):
             raise ValueError("Agent LLM config must include a non-empty model")
         requested_model = target_model
         effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
+        working_messages = fit_tool_messages_to_model(working_messages, model=effective_model)
 
         chain = response_chain or ResponseChainManager(
             context=context,

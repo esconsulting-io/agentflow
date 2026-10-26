@@ -113,9 +113,13 @@ async def list_artifacts(
     scope: list[str] | None = None,
     include_unavailable: bool = False,
     include_archived: bool = False,
+    include_body: bool = True,
     session: AsyncSession | None = None,
 ) -> list[Artifact]:
     """Artifacts visible to an agent, sorted by name.
+
+    ``include_body=False`` omits the teaching prompt for metadata-only callers.
+    Other render fields remain available. Full bodies are loaded by default.
 
     Use this full-record API when callers need artifact content or metadata.
     Callers that only need available artifact identifiers and names should use
@@ -133,8 +137,9 @@ async def list_artifacts(
         if agent_id:
             availability_filter = "" if include_unavailable else "AND a.available = true"
             sql = (
-                "SELECT a.id, a.name, a.description, a.label, a.icon, a.body, "
-                "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
+                "SELECT a.id, a.name, a.description, a.label, a.icon, "
+                + ("a.body, " if include_body else "'' AS body, ")
+                + "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
                 "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name, "
                 "a.render_spec, a.example_content, a.mdx_source, a.example_data, "
                 "a.available, a.is_active, "
@@ -149,8 +154,9 @@ async def list_artifacts(
         else:
             availability_filter = "" if include_unavailable else "AND available = true"
             active_filter = "true" if include_archived else "is_active = true"
+            projection = _SELECT if include_body else _SELECT.replace("icon, body,", "icon, '' AS body,")
             result = await scoped_session.execute(
-                sa_text(f"{_SELECT} WHERE {active_filter} {availability_filter} ORDER BY name")
+                sa_text(f"{projection} WHERE {active_filter} {availability_filter} ORDER BY name")
             )
         rows = result.all()
 

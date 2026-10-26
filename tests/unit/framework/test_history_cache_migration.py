@@ -500,7 +500,7 @@ async def test_none_structural_version_forces_full_requery_and_skips_stale_snaps
     # the regenerated turn is the only active row at the same seq.
     fresh = [_part(1, "agent_text", "regenerated", call_id="a1")]
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         # Every read takes the full (min_seq=None) active-rows query.
         if min_seq is None:
             return fresh if get_conversation.await_count >= 2 else stale
@@ -918,7 +918,13 @@ async def test_rebuild_full_replays_late_tool_response_instead_of_cached_placeho
     all_parts = [*request_parts, response]
     min_seqs: list[int | None] = []
 
-    async def _get_parts(conversation_id: str, *, limit: int | None = None, min_seq: int | None = None):  # noqa: ARG001
+    async def _get_parts(
+        conversation_id: str,
+        *,
+        limit: int | None = None,
+        min_seq: int | None = None,
+        hydrate_trace_payloads: bool = True,
+    ):  # noqa: ARG001
         min_seqs.append(min_seq)
         if len(min_seqs) == 1:
             return request_parts
@@ -959,7 +965,13 @@ async def test_rebuild_full_replays_out_of_order_append_below_cached_max_seq(mon
     ]
     min_seqs: list[int | None] = []
 
-    async def _get_parts(conversation_id: str, *, limit: int | None = None, min_seq: int | None = None):  # noqa: ARG001
+    async def _get_parts(
+        conversation_id: str,
+        *,
+        limit: int | None = None,
+        min_seq: int | None = None,
+        hydrate_trace_payloads: bool = True,
+    ):  # noqa: ARG001
         min_seqs.append(min_seq)
         if len(min_seqs) == 1:
             return initial
@@ -1182,7 +1194,7 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
 
     get_parts_call_count = {"n": 0}
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         get_parts_call_count["n"] += 1
         if tenant["current"] == "tenant-a":
             return parts_a
@@ -1667,9 +1679,7 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
     ]
 
     with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(result_serialization, "STORED_RESULT_MAX_CHARS", 1000)
         with patch(
             "framework.services.conversation_service.ConversationService.get_conversation_parts",
             new=AsyncMock(return_value=parts),
@@ -1679,14 +1689,15 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
     decoded = json.loads(history[2]["content"])
 
     assert decoded["tool_result_type"] == "tool_result_truncated_preview"
-    assert decoded["tool_result_schema_version"] == 1
+    assert decoded["tool_result_schema_version"] == 2
     assert decoded["tool_result_truncated"] is True
-    assert decoded["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": "tool_response",
-        "cache_id": "tool_1",
-    }
-    assert decoded["preview"]["records"]["total_items"] == 100
+    assert decoded["retrieval"]["cache_id"] == "tool_1"
+    assert decoded["retrieval"]["source"] == "tool_response"
+    [records_cut] = decoded["truncations"]
+    assert records_cut["path"] == "records"
+    assert records_cut["kind"] == "list"
+    assert records_cut["total"] == 100
+    assert len(decoded["preview"]["records"]) == records_cut["shown"]
 
 
 def _rebuild_sync(parts: list) -> list[dict[str, Any]]:
@@ -1791,7 +1802,7 @@ async def test_pre_sidecar_root_snapshot_is_invalidated(monkeypatch):
     ]
     calls: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         calls.append(min_seq)
         return full_parts
 
@@ -1819,7 +1830,7 @@ async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
 
     call_log: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         call_log.append(min_seq)
         # First call: empty conversation
         if len(call_log) == 1:
@@ -2062,7 +2073,7 @@ async def test_pre_stamp_root_snapshot_is_invalidated(monkeypatch):
     ]
     calls: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         calls.append(min_seq)
         return full_parts
 

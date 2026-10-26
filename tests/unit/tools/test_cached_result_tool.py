@@ -6,10 +6,9 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
-from framework.tools import result_serialization
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result as cached_result_module
-from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, get_cached_result
+from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, MAX_RESULT_PATH_CHARS, get_cached_result
 
 
 @dataclass
@@ -24,6 +23,7 @@ def _runtime(conversation_id: str = "conv_current", history: list[dict[str, Any]
         call_id="call_cached_result_test",
         conversation_id=conversation_id,
         conversation_history=history,
+        result_budget_chars=60_000,
     )
 
 
@@ -170,10 +170,6 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
             _missing,
         )
         return
-    if outcome == "too_large":
-        monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-        _install_resolved_payload(monkeypatch, cache_id="call_refetch", payload={"text": "x" * 301})
-        return
 
     async def _error(_conversation_id: str, _call_id: str):
         raise RuntimeError("lookup failed")
@@ -189,7 +185,6 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
     [
         ("not_ready", ToolError),
         ("not_found", ToolError),
-        ("too_large", ToolError),
         ("error", RuntimeError),
     ],
 )
@@ -226,89 +221,6 @@ async def test_metrics_failure_never_changes_successful_refetch(monkeypatch):
         "call_metrics_down",
         runtime=_runtime(history=_active_eviction_history("call_metrics_down")),
     ) == {"rows": [1]}
-
-
-@pytest.mark.parametrize(
-    ("cache_id", "source_class", "recovery_phrase"),
-    [
-        ("cr_123456abcdef", "cr_", "narrower filters"),
-        ("art_123", "art_", "artifact viewer"),
-        ("call_persisted", "call_", "durable timeline"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_get_cached_result_rejects_oversized_payload_for_every_source_class(
-    monkeypatch,
-    cache_id,
-    source_class,
-    recovery_phrase,
-):
-    payload = {"text": "x" * 301}
-    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-    _install_resolved_payload(monkeypatch, cache_id=cache_id, payload=payload)
-    log_calls: list[tuple[str, dict[str, Any]]] = []
-    monkeypatch.setattr(
-        cached_result_module.logger,
-        "info",
-        lambda message, **kwargs: log_calls.append((message, kwargs)),
-    )
-
-    with pytest.raises(ToolError) as exc_info:
-        await get_cached_result(cache_id, runtime=_runtime())
-
-    error = exc_info.value
-    assert error.error_type == "CachedResultTooLarge"
-    assert error.is_retryable is False
-    assert error.tool_name == "get_cached_result"
-    assert error.details == {}
-    assert recovery_phrase in error.message
-    assert "retry this get_cached_result call with that same ID" not in error.message
-    assert log_calls == [
-        (
-            "Resolved cached result cannot fit in one tool-history result",
-            {
-                "event": "cached_result.too_large",
-                "data": {"source_class": source_class},
-            },
-        )
-    ]
-
-
-@pytest.mark.asyncio
-async def test_active_eviction_too_large_emits_outcome_and_preserves_error(monkeypatch):
-    payload = {"text": "x" * 301}
-    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-    _install_resolved_payload(monkeypatch, cache_id="call_too_large", payload=payload)
-    calls = _capture_refetch_metrics(monkeypatch)
-
-    with pytest.raises(ToolError) as exc_info:
-        await get_cached_result(
-            "call_too_large",
-            runtime=_runtime(history=_active_eviction_history("call_too_large")),
-        )
-
-    assert exc_info.value.error_type == "CachedResultTooLarge"
-    assert calls == [
-        (
-            "context_ledger.events",
-            ["decision:refetch", "outcome:too_large"],
-            {"include_tenant": False},
-        )
-    ]
-
-
-@pytest.mark.asyncio
-async def test_oversized_persisted_call_error_never_recommends_replaying_the_operation(monkeypatch):
-    payload = {"text": "x" * 301}
-    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-    _install_resolved_payload(monkeypatch, cache_id="call_mutating_operation", payload=payload)
-
-    with pytest.raises(ToolError) as exc_info:
-        await get_cached_result("call_mutating_operation", runtime=_runtime())
-
-    message = exc_info.value.message.lower()
-    assert "do not replay" in message
-    assert "read-only or idempotent" in message
 
 
 @pytest.mark.asyncio
@@ -348,7 +260,15 @@ async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_get_cached_result_framework_rejects_oversized_id_before_body(monkeypatch):
+@pytest.mark.parametrize(
+    ("arguments", "error_message"),
+    [
+        ({"cache_id": "a" * (MAX_CACHE_LOOKUP_ID_CHARS + 1)}, "at most 256 characters"),
+        ({"cache_id": "call_persisted", "path": "a" * (MAX_RESULT_PATH_CHARS + 1)}, "at most 1024 characters"),
+    ],
+    ids=["cache-id", "result-path"],
+)
+async def test_get_cached_result_framework_rejects_oversized_input_before_body(monkeypatch, arguments, error_message):
     async def _unexpected_response_lookup(_conversation_id: str, _call_id: str):
         raise AssertionError("execution response lookup should not run for invalid IDs")
 
@@ -360,14 +280,14 @@ async def test_get_cached_result_framework_rejects_oversized_id_before_body(monk
     events = [
         event
         async for event in get_cached_result.get().run(
-            {"cache_id": "a" * (MAX_CACHE_LOOKUP_ID_CHARS + 1)},
+            arguments,
             runtime=_runtime(),
         )
     ]
 
     error_event = next(event for event in events if event.type == EventType.ERROR)
     assert error_event.content["error_type"] == "ToolValidationError"
-    assert "at most 256 characters" in error_event.content["error_message"]
+    assert error_message in error_event.content["error_message"]
 
 
 @pytest.mark.asyncio
@@ -868,24 +788,3 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
     assert result == {"rows": [1]}
     assert waits["count"] == 1
     assert lookups["count"] == 3
-
-
-@pytest.mark.asyncio
-async def test_get_cached_result_rejects_offset_limit_kwargs_before_lookup(monkeypatch):
-    class _Cache:
-        async def get(self, *_args, **_kwargs):
-            raise AssertionError("cache lookup should not run for unknown arguments")
-
-    monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
-
-    events = [
-        event
-        async for event in get_cached_result.get().run(
-            {"cache_id": "cr_123456abcdef", "offset": 10, "limit": 25},
-            runtime=_runtime(),
-        )
-    ]
-
-    error_event = next(event for event in events if event.type == EventType.ERROR)
-    assert error_event.content["error_type"] == "ToolValidationError"
-    assert "Unknown parameter 'offset'" in error_event.content["error_message"]

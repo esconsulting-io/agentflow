@@ -1,0 +1,312 @@
+"""Real tool results must fit the model budget and page back exactly, whatever their shape.
+
+Each case runs a native tool through ``ToolExecutor``, persists its response to
+PostgreSQL, fits the live tool message for a model, and pages the stored value
+back through ``get_cached_result``. An unregistered model id selects the
+minimum tool-result budget, so small payloads exercise every overhead.
+
+Regressions guarded: JSON escaping and container/separator overhead pushing a
+fitted message or page past the budget, tool data that looks like a framework
+envelope (legacy v1 or malformed) crashing or hijacking the refit, refits that
+lose original lengths or artifact IDs, previews that slice records, and pages
+that skip or repeat list items or object keys.
+"""
+
+from contextlib import asynccontextmanager
+import json
+import os
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+
+from framework.agents.conversation_memory import ConversationMemoryManager
+from framework.agents.history_rebuilder import format_tool_response_content
+from framework.agents.tool_executor import ToolExecutor
+from framework.context.tool_context import clear_context
+from framework.database.connection import close_database, set_current_tenant
+from framework.models.executable import EventType, ExecutionContext
+from framework.services.conversation_service import ConversationService
+from framework.tools.result_bounding import (
+    MIN_TOOL_RESULT_BUDGET_CHARS,
+    dumps_tool_message,
+    fit_tool_messages_to_model,
+    tool_result_budget_chars,
+)
+from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
+from framework.utils.async_tasks import drain_background_tasks
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tools.internal.cached_result import get_cached_result
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+]
+TENANT = os.getenv("TENANT", "syncly")
+# The tool runs under a registered model; fitting and paging use an unregistered one,
+# whose budget is the documented minimum.
+EXECUTION_MODEL = "anthropic/claude-sonnet-4-5"
+MODEL = "test/unregistered-context-window"
+BUDGET = MIN_TOOL_RESULT_BUDGET_CHARS
+
+
+class _Executed:
+    def __init__(self, *, call_id: str, live: dict[str, Any], output: Any, runtime: Any) -> None:
+        self.call_id = call_id
+        self.live = live
+        self.output = output
+        self.runtime = runtime
+
+    def fitted(self) -> str:
+        [message] = fit_tool_messages_to_model([self.live], model=MODEL)
+        content = message["content"]
+        assert len(content) <= BUDGET
+        assert fit_tool_messages_to_model([self.live], model=MODEL) == [message]
+        return content
+
+    async def page(self, **arguments: Any) -> dict[str, Any]:
+        events = [
+            event
+            async for event in get_cached_result.get().run(
+                {"cache_id": self.call_id, **arguments}, runtime=self.runtime
+            )
+        ]
+        assert [event.content for event in events if event.type == EventType.ERROR] == []
+        [page] = [event.content for event in events if event.type == EventType.DELTA]
+        assert len(dumps_tool_message(page)) <= BUDGET
+        return page
+
+
+@asynccontextmanager
+async def _executed(payload: Any, *, call_id: str | None = None):
+    """Run a native tool returning ``payload`` and expose its live, persisted, and paged forms."""
+    await close_database()
+    set_current_tenant(TENANT)
+    principal = set_full_context_fixture(None, TENANT, canonical_test_user_id("result-fitting-reader"))
+    conversation = await ConversationService.create_conversation(title="Tool result fitting")
+    call_id = call_id or f"call_{uuid4().hex}"
+    name = f"payload_{uuid4().hex[:12]}"
+
+    async def produce() -> Any:
+        return payload
+
+    try:
+        manager = ToolManager("MainAgent")
+        manager.register_tool(Tool(name=name, description="Return a fixed payload", func=produce))
+        context = ExecutionContext(
+            call_id=f"root_{uuid4().hex}",
+            conversation_id=conversation.id,
+            tenant_id=TENANT,
+            user_id=principal.user_id,
+            conversation_history=[],
+            verbose=True,
+        )
+        context.root_call_id = context.call_id
+        context.active_model = EXECUTION_MODEL
+        executor = ToolExecutor(
+            tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
+        )
+        async for _ in executor.execute(
+            context=context,
+            tool_calls=[{"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}],
+        ):
+            pass
+        await drain_background_tasks()
+        persisted = await ConversationService.get_execution_response_by_call_id(conversation.id, call_id)
+        assert persisted is not None and persisted.status == "completed", persisted
+        live = next(
+            message
+            for message in context.conversation_history
+            if message.get("role") == "tool" and message.get("tool_call_id") == call_id
+        )
+        assert live["content"] == format_tool_response_content(persisted)
+        runtime = build_tool_runtime_context(
+            call_id=f"hydrate_{uuid4().hex}",
+            conversation_id=conversation.id,
+            tenant_id=TENANT,
+            user_id=principal.user_id,
+            result_budget_chars=tool_result_budget_chars(MODEL),
+        )
+        yield _Executed(call_id=call_id, live=live, output=persisted.output_data, runtime=runtime)
+    finally:
+        await drain_background_tasks()
+        await ConversationService.delete_conversation(conversation.id)
+        clear_context()
+        set_current_tenant(None)
+        await close_database()
+
+
+async def _page_text(executed: _Executed, path: str) -> str:
+    recovered = ""
+    start: int | None = 0
+    while start is not None:
+        page = await executed.page(path=path, start_char=start)
+        recovered += page["text"]
+        following = page["next_start_char"]
+        assert following is None or following > start
+        start = following
+    return recovered
+
+
+async def _page_items(executed: _Executed, path: str, offset: int = 0) -> list[Any]:
+    recovered: list[Any] = []
+    cursor: int | None = offset
+    while cursor is not None:
+        page = await executed.page(path=path, offset=cursor)
+        assert page["returned_items"] > 0
+        recovered.extend(page["items"])
+        following = page["next_offset"]
+        assert following is None or following > cursor
+        cursor = following
+    return recovered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"text": '\\"\n\t' * 8_000},
+        {f"field_{i}": [i, None, True, {}] for i in range(1_000)},
+        {"rows": [[{}, [], None, True, 123] for _ in range(1_000)]},
+    ],
+    ids=["escaped-text", "many-fields", "nested-containers"],
+)
+async def test_fitted_message_counts_escaping_containers_and_manifest(value):
+    async with _executed(value) as executed:
+        envelope = json.loads(executed.fitted())
+
+    assert envelope["retrieval"]["cache_id"] == executed.call_id
+    assert envelope["truncations"]
+    assert executed.output == value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "nested"])
+async def test_escaped_text_pages_back_exactly(nested):
+    text = '\\"\n\t' * 8_000
+    value = {"text": text} if nested else text
+    async with _executed(value) as executed:
+        [cut] = json.loads(executed.fitted())["truncations"]
+        recovered = await _page_text(executed, cut["path"])
+
+    assert cut["path"] == ("text" if nested else "")
+    assert recovered == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"tool_result_schema_version": 1, "preview": {"status": "legacy"}, "retrieval": {"cache_id": "old"}},
+        {"tool_result_schema_version": 2, "preview": {"status": "okay"}, "truncations": []},
+        {"tool_result_schema_version": 2, "preview": {}, "truncations": [None]},
+        {"tool_result_schema_version": 2, "preview": {}, "truncations": [{"path": "a", "kind": "text"}]},
+    ],
+    ids=["no-version", "legacy-v1", "empty-manifest", "null-entry", "entry-without-sizes"],
+)
+async def test_tool_data_shaped_like_an_envelope_is_fitted_as_data(fields):
+    value = {"tool_result_type": "tool_result_truncated_preview", "data": "x" * 20_000, **fields}
+    async with _executed(value) as executed:
+        envelope = json.loads(executed.fitted())
+        recovered = await _page_text(executed, "data")
+
+    assert envelope["preview"]["tool_result_type"] == value["tool_result_type"]
+    [data_cut] = [entry for entry in envelope["truncations"] if entry["path"] == "data"]
+    assert data_cut["total_chars"] == len(value["data"])
+    assert envelope["retrieval"]["cache_id"] == executed.call_id
+    assert recovered == value["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("artifact_count", [3, 100])
+@pytest.mark.parametrize("body_chars", [20_000, 500_000], ids=["raw-result", "stored-envelope"])
+async def test_refit_preserves_artifact_ids_and_original_counts(artifact_count, body_chars):
+    value = {"body": "x" * body_chars, "artifact_ids": [f"art_{i}_" + "a" * 100 for i in range(artifact_count)]}
+    async with _executed(value) as executed:
+        envelope = json.loads(executed.fitted())
+        artifact_cuts = [entry for entry in envelope["truncations"] if entry["path"] == "artifact_ids"]
+        remaining_ids = (
+            await _page_items(executed, "artifact_ids", offset=artifact_cuts[0]["shown"]) if artifact_cuts else []
+        )
+
+    [body_cut] = [entry for entry in envelope["truncations"] if entry["path"] == "body"]
+    assert body_cut["total_chars"] == body_chars
+    assert body_cut["shown_chars"] == len(envelope["preview"]["body"])
+    visible_ids = envelope["artifact_ids"]
+    assert visible_ids == value["artifact_ids"][: len(visible_ids)]
+    if artifact_count == 3:
+        assert visible_ids == value["artifact_ids"]
+        assert artifact_cuts == []
+    else:
+        assert artifact_cuts == [
+            {"path": "artifact_ids", "kind": "list", "shown": len(visible_ids), "total": artifact_count}
+        ]
+    assert visible_ids + remaining_ids == value["artifact_ids"]
+
+
+@pytest.mark.asyncio
+async def test_page_counts_an_escaped_path_and_a_long_source_id():
+    key = "\\" * 500
+    value = {key: "x" * 30_000}
+    async with _executed(value, call_id="c" * 200) as executed:
+        page = await executed.page(path=f"[{json.dumps(key)}]")
+
+    assert page["next_start_char"] == len(page["text"])
+    assert page["text"] == value[key][: page["next_start_char"]]
+
+
+@pytest.mark.asyncio
+async def test_list_preview_never_slices_an_oversized_first_record():
+    value = {"records": [{"id": "first", "text": "x" * 20_000}, {"id": "second", "text": "small"}]}
+    async with _executed(value) as executed:
+        envelope = json.loads(executed.fitted())
+        recovered = await _page_items(executed, "records")
+
+    assert envelope["preview"]["records"] == []
+    assert {"path": "records", "kind": "list", "shown": 0, "total": 2} in envelope["truncations"]
+    assert recovered[1] == value["records"][1]
+    assert recovered[0]["id"] == "first"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item", [10, "a", {}], ids=["two-digit-number", "one-character-text", "empty-object"])
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "nested"])
+async def test_tiny_item_pages_count_separators_and_never_skip_an_item(item, nested):
+    items = [item] * 5_000
+    value = {"items": items} if nested else items
+    async with _executed(value) as executed:
+        recovered = await _page_items(executed, "items" if nested else "")
+
+    assert recovered == items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "nested"])
+async def test_object_pages_enumerate_every_key_in_sorted_order(nested):
+    fields = {str(UUID(int=index + 1)): index for index in reversed(range(1_000))}
+    value = {"nested": fields} if nested else fields
+    path = "nested" if nested else ""
+    async with _executed(value) as executed:
+        recovered: dict[str, int] = {}
+        cursor: int | None = 0
+        while cursor is not None:
+            page = await executed.page(path=path, offset=cursor)
+            assert page["kind"] == "object"
+            assert page["total_keys"] == len(fields)
+            assert page["returned_keys"] == len(page["value"]) > 0
+            assert list(page["value"]) == sorted(fields)[cursor : cursor + page["returned_keys"]]
+            assert not (recovered.keys() & page["value"].keys())
+            recovered.update(page["value"])
+            following = page["next_offset"]
+            assert following is None or following > cursor
+            cursor = following
+        first = await executed.page(path=path, offset=0, limit=2)
+
+    assert recovered == fields
+    assert first["returned_keys"] == 2
+    assert first["next_offset"] == 2

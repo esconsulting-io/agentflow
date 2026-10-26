@@ -326,7 +326,19 @@ async def test_create_mcp_server_normalizes_legacy_ambiguous_scopes_to_no_auth(
     assert captured["default_credential_scope"] == "tenant"
 
 
+def _patch_catalog_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    @asynccontextmanager
+    async def session_factory():
+        yield object()
+
+    async def get_database():
+        return SimpleNamespace(async_session_factory=session_factory)
+
+    monkeypatch.setattr(mcp_endpoint_module, "get_database", get_database)
+
+
 async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_catalog_database(monkeypatch)
     servers = [_server(name=f"server_{index}", display_name=f"Server {index}") for index in range(5)]
     principal = _principal()
     imported_counts = {server.id: index for index, server in enumerate(servers)}
@@ -347,15 +359,15 @@ async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pyt
     count_calls: list[list[str]] = []
     credential_calls: list[tuple[list[str], str | None]] = []
 
-    async def _list_servers() -> list[McpServerRecord]:
+    async def _list_servers(*, session=None) -> list[McpServerRecord]:
         return servers
 
-    async def _count_imported_tools(server_ids: list[str]) -> dict[str, int]:
+    async def _count_imported_tools(server_ids: list[str], *, session=None) -> dict[str, int]:
         count_calls.append(server_ids)
         return imported_counts
 
     async def _list_visible_credentials(
-        *, server_ids: list[str], user_id: str | None
+        *, server_ids: list[str], user_id: str | None, session=None
     ) -> dict[str, list[McpCredentialSummaryRecord]]:
         credential_calls.append((server_ids, user_id))
         return credential_summaries
@@ -363,7 +375,7 @@ async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pyt
     async def _unexpected_scalar_lookup(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("the list endpoint must not issue per-server lookups")
 
-    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(McpService, "list_server_summaries", _list_servers)
     monkeypatch.setattr(McpService, "count_imported_tools_by_server", _count_imported_tools)
     monkeypatch.setattr(McpService, "list_visible_credential_summaries_by_server", _list_visible_credentials)
     monkeypatch.setattr(McpService, "list_imported_tools", _unexpected_scalar_lookup)
@@ -385,6 +397,7 @@ async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pyt
 async def test_list_mcp_connections_exposes_only_current_user_connection_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _patch_catalog_database(monkeypatch)
     principal = _principal(
         principal_type="user",
         scopes=["tools:read"],
@@ -408,17 +421,17 @@ async def test_list_mcp_connections_exposes_only_current_user_connection_state(
         refreshable=True,
     )
 
-    async def _list_servers() -> list[McpServerRecord]:
+    async def _list_servers(*, include_catalog_count=True, session=None) -> list[McpServerRecord]:
         return [server]
 
     async def _list_visible_credentials(
-        *, server_ids: list[str], user_id: str | None
+        *, server_ids: list[str], user_id: str | None, session=None
     ) -> dict[str, list[McpCredentialSummaryRecord]]:
         assert server_ids == [server.id]
         assert user_id == principal.user_id
         return {server.id: [own_summary]}
 
-    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(McpService, "list_server_summaries", _list_servers)
     monkeypatch.setattr(
         McpService,
         "list_visible_credential_summaries_by_server",
@@ -454,6 +467,7 @@ async def test_list_mcp_connections_exposes_only_current_user_connection_state(
 
 @pytest.mark.parametrize("disabled", [False, True])
 async def test_unavailable_mcp_cannot_start_oauth_and_scoped_denials_are_hidden(monkeypatch, disabled):
+    _patch_catalog_database(monkeypatch)
     server = _server(
         auth_type="oauth",
         status="disabled" if disabled else "active",
@@ -486,7 +500,7 @@ async def test_unavailable_mcp_cannot_start_oauth_and_scoped_denials_are_hidden(
             }
         )
     monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
-    monkeypatch.setattr(McpService, "list_servers", AsyncMock(return_value=[server]))
+    monkeypatch.setattr(McpService, "list_server_summaries", AsyncMock(return_value=[server]))
     monkeypatch.setattr(
         McpService, "list_visible_credential_summaries_by_server", AsyncMock(return_value={server.id: []})
     )
