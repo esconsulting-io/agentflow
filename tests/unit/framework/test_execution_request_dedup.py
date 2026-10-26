@@ -93,7 +93,6 @@ class _FakeAgent:
         self.config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -618,7 +617,6 @@ def _patch_direct_subagent_lock_dependencies(
         config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -1421,7 +1419,6 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -1552,8 +1549,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
-            automatic_kb_search=False,
+            retrieval_mode="tool_calls",
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -2870,6 +2866,7 @@ async def test_chat_keeps_sub_agent_prompt_block_work_off_the_response_path(monk
     from app.endpoints import execution as exec_mod
 
     fake_agent = _FakeAgent()
+    fake_agent.config.retrieval_mode = "tool_calls"
     fake_agent._db_agent_id = "root-agent-db-id"
     child_agent = SimpleNamespace(name="ChildAgent", role=ExecutionType.SUB_AGENT, _db_agent_id="child-agent-db-id")
     fake_agent.list_sub_agent_ids = Mock(return_value=["child-agent"])  # type: ignore[attr-defined]
@@ -3437,12 +3434,13 @@ async def test_chat_stream_emits_run_started_event_with_run_id_after_accepted(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("automatic_kb_search", [False, True])
-async def test_chat_stream_emits_preparation_progress_before_run_started(monkeypatch, automatic_kb_search):
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_chat_stream_emits_preparation_progress_before_run_started(monkeypatch, automatic):
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    _patch_common_chat_dependencies.last_agent.config.automatic_kb_search = automatic_kb_search
+    _patch_common_chat_dependencies.last_agent.config.retrieval_mode = "both" if automatic else "tool_calls"
+    _patch_common_chat_dependencies.last_agent.available_tool_names.add("retrieval")
     _patch_common_chat_dependencies.last_agent.config.kb_retrieval_options = KBRetrievalOptions(
         limit=3, neighboring_chunks_count=2, query_count=4, search_type="keyword"
     )
@@ -3496,7 +3494,7 @@ async def test_chat_stream_emits_preparation_progress_before_run_started(monkeyp
     ]
 
     search = prep_mod.search_knowledge_bases_by_ids
-    if automatic_kb_search:
+    if automatic:
         search.assert_awaited_once()
         params = search.await_args.kwargs["params"]
         assert params.top_k == 3
@@ -3505,11 +3503,8 @@ async def test_chat_stream_emits_preparation_progress_before_run_started(monkeyp
         assert params.query_processor_config["multi_query"]["num_queries"] == 3
     else:
         search.assert_not_awaited()
-    assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events) is automatic_kb_search
-    assert (
-        any(event["content"]["status"] == "Searching knowledge bases..." for event in progress_events)
-        is automatic_kb_search
-    )
+    assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events) is automatic
+    assert any(event["content"]["status"] == "Searching knowledge bases..." for event in progress_events) is automatic
     assert all(event["metadata"]["live_output"] is True for event in progress_events)
     assert all(event["metadata"]["show_in_timeline"] is False for event in progress_events)
 
@@ -3711,6 +3706,7 @@ async def test_chat_conversation_run_metadata_uses_conversation_agent_scope(monk
     from app.endpoints import execution as exec_mod
 
     fake_agent = _FakeAgent()
+    fake_agent.config.retrieval_mode = "tool_calls"
     fake_agent._db_agent_id = "agent-db-id"
     _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
 
@@ -3767,7 +3763,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
             return ["allowed-kb"]
 
     fake_agent = _CapturingAgent()
-    fake_agent.config.automatic_kb_search = True
+    fake_agent.config.retrieval_mode = "both"
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
 
     async def _fake_get_database():
@@ -4036,7 +4032,7 @@ async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_re
             return ["allowed-kb"]
 
     fake_agent = _FakeAgent()
-    fake_agent.config.automatic_kb_search = True
+    fake_agent.config.retrieval_mode = "both"
     fake_agent._db_agent_id = "agent-db-id"
     _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
 
@@ -4095,7 +4091,7 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
 
     build_runtime_kwargs = exec_mod._build_runtime_kwargs
     fake_agent = _CapturingAgent()
-    fake_agent.config.automatic_kb_search = True
+    fake_agent.config.retrieval_mode = "both"
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
 
     async def _fake_get_database():
@@ -4974,7 +4970,7 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    _patch_common_chat_dependencies.last_agent.config.automatic_kb_search = True
+    _patch_common_chat_dependencies.last_agent.config.retrieval_mode = "both"
 
     # Agent has a default KB, but the search hangs past the timeout.
     monkeypatch.setattr(
@@ -5106,7 +5102,6 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -5174,7 +5169,6 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -5266,7 +5260,6 @@ def _patch_direct_subagent_execution_deps(
         config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
         )
 

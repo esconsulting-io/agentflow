@@ -2117,7 +2117,6 @@ async def promote_agent_lab_lane(
         guardrail_ids=await db.get_guardrails(candidate.agent_id),
         llm_config=llm_config,
         memory_policy=memory_policy,
-        automatic_kb_search=source_agent.automatic_kb_search,
         kb_retrieval_options=source_agent.kb_retrieval_options,
         retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
         enable_reflection=enable_reflection,

@@ -817,10 +817,9 @@ async def _search_knowledge_bases_best_effort(
     message: str | None = None,
     conversation_history_for_rewrite: list[dict[str, Any]] | None,
     failure_label: str,
-    automatic_kb_search: bool,
     image_contents: list[dict[str, Any]] | None = None,
 ) -> KnowledgeSearchOutcome:
-    if not automatic_kb_search or not allowed_kb_ids:
+    if not allowed_kb_ids:
         return KnowledgeSearchOutcome(None, [])
     try:
         message_text = message if message is not None else request.message
@@ -1373,14 +1372,13 @@ async def _prepare_agent_chat_run(
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
-    if agent.config.automatic_kb_search:
-        request.retrieval_options = resolve_agent_retrieval_options(
-            agent.config.kb_retrieval_options,
-            request.retrieval_options,
-            explicit_query_rewrite=(
-                request.enable_query_rewrite if "enable_query_rewrite" in request.model_fields_set else None
-            ),
-        )
+    request.retrieval_options = resolve_agent_retrieval_options(
+        agent.config.kb_retrieval_options,
+        request.retrieval_options,
+        explicit_query_rewrite=(
+            request.enable_query_rewrite if "enable_query_rewrite" in request.model_fields_set else None
+        ),
+    )
 
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
@@ -1429,7 +1427,7 @@ async def _prepare_agent_chat_run(
         if preparation_progress_callback is not None and name not in emitted_preparation_progress:
             emitted_preparation_progress.add(name)
             status = _PREPARATION_PROGRESS_STATUSES.get(name)
-            if status is not None and (name != "kb_search" or (agent.config.automatic_kb_search and allowed_kb_ids)):
+            if status is not None:
                 progress_task = asyncio.create_task(
                     preparation_progress_callback(name, status),
                     name=f"{gather_label}_{name}_progress",
@@ -1462,9 +1460,7 @@ async def _prepare_agent_chat_run(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    defer_kb_search_until_history = bool(
-        agent.config.automatic_kb_search and allowed_kb_ids and _effective_enable_query_rewrite(request)
-    )
+    defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
 
     seq_reservation_task = create_preparation_task(
         "seq_reservation",
@@ -1582,7 +1578,6 @@ async def _prepare_agent_chat_run(
                 conversation_history_for_rewrite=conversation_history_for_rewrite,
                 image_contents=image_contents,
                 failure_label=kb_failure_label,
-                automatic_kb_search=agent.config.automatic_kb_search,
             ),
             _GATHER_TIMEOUT_KB_SEARCH,
             _kb_search_timeout_outcome(),

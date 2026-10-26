@@ -1824,7 +1824,6 @@ class AgentConfigResponse(BaseModel):
     prompt_chips: list[PromptChip]
     prompt_chips_source: PromptChipSource
     default_prompt_chips: list[PromptChip]
-    automatic_kb_search: bool = False
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     enable_reflection: bool
     max_reflection_attempts: int
@@ -1859,7 +1858,6 @@ class AgentConfigUpdate(BaseModel):
     style: str | SkipJsonSchema[None] = None
     verbosity: str | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
-    automatic_kb_search: StrictBool | SkipJsonSchema[None] = None
     kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
     enable_reflection: bool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
@@ -2128,8 +2126,8 @@ class AgentPromptPreviewDefinition(BaseModel):
     voice: str
     style: str
     verbosity: str
+    retrieval_mode: RetrievalMode = "both"
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
-    automatic_kb_search: StrictBool = False
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     tool_ids: list[str] = Field(default_factory=list)
     kb_ids: list[str] = Field(default_factory=list)

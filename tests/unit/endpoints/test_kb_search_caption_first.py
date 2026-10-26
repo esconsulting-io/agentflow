@@ -52,7 +52,6 @@ async def test_image_caption_is_embedded_in_kb_search_query(monkeypatch, _captur
         _request(attachment_ids=[TEST_ATTACHMENT_ID]),
         ["kb-1"],
         conversation_history_for_rewrite=None,
-        automatic_kb_search=True,
         image_contents=[_image_content()],
         failure_label="KB search",
     )
@@ -72,7 +71,6 @@ async def test_text_only_query_searches_with_plain_message(monkeypatch, _capture
         _request(message="quarterly revenue"),
         ["kb-1"],
         conversation_history_for_rewrite=None,
-        automatic_kb_search=True,
         image_contents=None,
         failure_label="KB search",
     )

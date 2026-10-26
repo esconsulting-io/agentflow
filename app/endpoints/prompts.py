@@ -856,7 +856,7 @@ async def _build_draft_preview_agent(
         voice=definition.voice,
         style=definition.style,
         verbosity=definition.verbosity,
-        automatic_kb_search=definition.automatic_kb_search,
+        retrieval_mode=definition.retrieval_mode,
         kb_retrieval_options=definition.kb_retrieval_options,
         memory_policy=definition.memory_policy,
     )
@@ -957,7 +957,7 @@ async def _preview_system_prompt_for_agent(
                 agent_name=agent.name,
                 requested_kb_ids=request.knowledge_bases,
                 current_user=current_user,
-                resolve_default_catalog=agent.config.automatic_kb_search,
+                resolve_default_catalog=retrieval_mode != "tool_calls",
             )
 
             if request.skills is not None:
@@ -977,12 +977,7 @@ async def _preview_system_prompt_for_agent(
                 return ContextRefResolution([], [])
 
         async def _search_kb() -> dict[str, Any] | None:
-            if (
-                retrieval_mode == "tool_calls"
-                or not agent.config.automatic_kb_search
-                or not allowed_kb_ids
-                or not request.message
-            ):
+            if retrieval_mode == "tool_calls" or not allowed_kb_ids or not request.message:
                 return None
             try:
                 search_params = resolve_agent_retrieval_options(

@@ -1,15 +1,15 @@
 """Persist agent-owned automatic KB retrieval settings.
 
-Revision ID: 0259_kb_retrieval_options
-Revises: 0258_merge_kb_automatic_search
+Revision ID: 0264_agent_kb_retrieval_options
+Revises: 0263_agent_retrieval_mode
 """
 
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = "0259_kb_retrieval_options"
-down_revision = "0258_merge_kb_automatic_search"
+revision = "0264_agent_kb_retrieval_options"
+down_revision = "0263_agent_retrieval_mode"
 branch_labels = None
 depends_on = None
 

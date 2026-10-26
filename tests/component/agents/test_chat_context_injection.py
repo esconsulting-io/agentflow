@@ -316,7 +316,7 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
-    fake_agent.config.automatic_kb_search = True
+    fake_agent.config.retrieval_mode = "both"
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     search = AsyncMock(return_value={"results": [], "total_results": 0})
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search)
@@ -564,7 +564,7 @@ async def test_kb_only_context_injected(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
-    fake_agent.config.automatic_kb_search = True
+    fake_agent.config.retrieval_mode = "both"
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
     async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
@@ -645,7 +645,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
-    fake_agent.config.automatic_kb_search = True
+    fake_agent.config.retrieval_mode = "both"
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
@@ -833,7 +833,7 @@ async def test_llm_receives_combined_context(monkeypatch):
     # Create a real Agent so the normal LLM message construction is used
     from framework.agents.agent import Agent
 
-    agent = Agent(name="CombinedCtxAgent", automatic_kb_search=True)
+    agent = Agent(name="CombinedCtxAgent", retrieval_mode="both")
 
     # Patch agent lookup to return our agent instance
     from app.endpoints import execution as exec_mod

@@ -84,7 +84,7 @@ class _DbAgent:
     style: str = "default"
     verbosity: str = "medium"
     kb_retrieval_options: dict[str, Any] = field(default_factory=dict)
-    automatic_kb_search: bool = False
+    automatic: bool = False
     enable_reflection: bool = False
     retrieval_mode: str = "both"
     max_reflection_attempts: int = 3

@@ -543,7 +543,6 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             style="default",
             verbosity="medium",
             prompt_chips=None,
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
             enable_reflection=False,
             max_reflection_attempts=3,

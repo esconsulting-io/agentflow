@@ -99,7 +99,6 @@ class FakeAgent:
         self.config = SimpleNamespace(
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
-            automatic_kb_search=False,
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -1478,7 +1477,7 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monk
 async def test_full_prompt_preview_is_deterministic(prompt_api_harness, mode, search_count):
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
-    agent.config.automatic_kb_search = True
+    agent.config.retrieval_mode = "both"
     agent.config.retrieval_mode = mode
 
     captures = prompt_api_harness["captures"]
@@ -1767,9 +1766,9 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
 
 @pytest.mark.parametrize("preview_kind", ["prospective", "agent", "sub_agent"])
 @pytest.mark.parametrize("invocation_mode", ["direct", "delegated"])
-@pytest.mark.parametrize("automatic_kb_search", [False, True])
+@pytest.mark.parametrize("automatic", [False, True])
 async def test_full_preview_renders_staged_resource_assignments(
-    prompt_api_harness, monkeypatch, preview_kind, invocation_mode, automatic_kb_search
+    prompt_api_harness, monkeypatch, preview_kind, invocation_mode, automatic
 ):
     from framework.context.tool_context import get_skills, get_tools
     from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -1856,7 +1855,7 @@ async def test_full_preview_renders_staged_resource_assignments(
         "skill_ids": skill_ids,
         "artifact_ids": [artifact_id],
         "kb_ids": [kb_id],
-        "automatic_kb_search": automatic_kb_search,
+        "retrieval_mode": "both" if automatic else "tool_calls",
         "kb_retrieval_options": {
             "limit": 3,
             "neighboring_chunks_count": 2,
@@ -1872,7 +1871,9 @@ async def test_full_preview_renders_staged_resource_assignments(
     else:
         saved_type = SubAgent if preview_kind == "sub_agent" else Agent
         agent_id = prompt_api_harness["subagent_id"] if preview_kind == "sub_agent" else prompt_api_harness["agent_id"]
-        saved = saved_type(name="SavedAgent", memory_policy=MemoryPolicy(), automatic_kb_search=not automatic_kb_search)
+        saved = saved_type(
+            name="SavedAgent", memory_policy=MemoryPolicy(), retrieval_mode="tool_calls" if automatic else "both"
+        )
         saved._db_agent_id = agent_id
         saved_config = saved.config.model_dump()
         monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
@@ -1898,7 +1899,7 @@ async def test_full_preview_renders_staged_resource_assignments(
     assert body["invocation_mode"] == invocation_mode
     assert saved_resource_reads == []
     kb_calls = prompt_api_harness["captures"]["kb_calls"]
-    if automatic_kb_search:
+    if automatic:
         assert len(kb_calls) == 1
         assert kb_calls[0]["kb_ids"] == [kb_id]
         assert kb_calls[0]["limit"] == 3
@@ -1972,7 +1973,7 @@ async def test_full_preview_renders_staged_resource_assignments(
         assert saved_resource_reads == []
         assert saved.config.model_dump() == saved_config
         assert saved.resolve_selected_tool_names(None) == set()
-        assert len(prompt_api_harness["captures"]["kb_calls"]) == int(automatic_kb_search)
+        assert len(prompt_api_harness["captures"]["kb_calls"]) == int(automatic)
         assert prompt_api_harness["prompt_config_service"].publish_calls == []
 
 
@@ -1982,7 +1983,6 @@ async def test_full_preview_renders_staged_resource_assignments(
         ({"system_prompt": "Retired free-form prompt"}, "system_prompt"),
         ({"voice": "not-a-supported-voice"}, "voice"),
         ({"tool_ids": ["not-a-uuid"]}, "tool_ids"),
-        *[({"automatic_kb_search": value}, "automatic_kb_search") for value in (None, "true", 1)],
     ],
 )
 async def test_saved_full_preview_rejects_malformed_agent_draft(prompt_api_harness, draft_fields, error_field):
@@ -2356,9 +2356,9 @@ async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(
     }
 
 
-@pytest.mark.parametrize("automatic_kb_search", [False, True])
-async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, monkeypatch, automatic_kb_search):
-    prompt_api_harness["primary_agent"].config.automatic_kb_search = automatic_kb_search
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, monkeypatch, automatic):
+    prompt_api_harness["primary_agent"].config.retrieval_mode = "both" if automatic else "tool_calls"
     agent_id = prompt_api_harness["agent_id"]
     captures = prompt_api_harness["captures"]
 
@@ -2391,7 +2391,7 @@ async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, mon
     )
 
     assert resp.status_code == 200
-    if automatic_kb_search:
+    if automatic:
         assert captures["kb_calls"][0]["kb_ids"] == ["kb-1", "kb-3"]
     else:
         assert captures["kb_calls"] == []

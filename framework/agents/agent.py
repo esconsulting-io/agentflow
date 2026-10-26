@@ -6955,4 +6955,5 @@ class Agent(PromptMixin, Executable):
             "llm_config": self.config.llm_config,
             "memory_policy": self.config.memory_policy.model_dump(),
             "retrieval_mode": self.config.retrieval_mode,
+            "kb_retrieval_options": self.config.kb_retrieval_options.model_dump(),
         }
