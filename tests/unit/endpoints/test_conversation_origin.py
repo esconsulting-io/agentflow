@@ -41,7 +41,7 @@ def test_authoring_origin_metadata_obeys_catalog_limits_before_conversation_crea
                 origin_metadata={**metadata, "custom_artifact_authoring": {**context, field: "x" * (maximum + 1)}},
             )
         error = exc.value.errors()[0]
-        assert error["loc"] == ("origin_metadata", field)
+        assert error["loc"] == ("origin_metadata", "custom_artifact_authoring", field)
         assert error["type"] == "string_too_long"
         assert error["ctx"] == {"max_length": maximum}
 
