@@ -9,7 +9,6 @@ full data is stored in ResultCache and a compact summary is returned to the LLM.
 import asyncio
 from collections.abc import Callable
 import json
-import sys
 import threading
 from typing import Any, Literal, NamedTuple
 
@@ -204,7 +203,6 @@ class _CacheConfig(NamedTuple):
     periods: DatasetPeriods | None = None
     note_key: str | None = None
     forecast_levels_key: str | None = None
-    declared_in: str | None = None
 
 
 class DatasetDeclaration(NamedTuple):
@@ -292,9 +290,8 @@ def register_cached_tool(
     ``framework.artifacts.forecast_views``) and names its list of interval levels; line charts over it
     must then draw the forecast with its bands.
 
-    The registering module is recorded: an ``@artifact`` type in the same
-    ``ARTIFACT.py`` accepts ``ref="cr_…"`` only from the tools registered
-    beside it, so a cache id from an unrelated tool cannot fill it.
+    Which artifact types may expand this tool's cache ids is declared by each
+    type's ``@artifact(cache_ref_sources=...)``, not by where this call lives.
 
     Raises on duplicate registration — two sources of truth for one tool's
     caching behaviour is a bug.
@@ -316,7 +313,6 @@ def register_cached_tool(
             "Remove the static _REGISTRY entry above or rename the tool."
         )
     _REGISTRY[tool_name] = _CacheConfig(
-        declared_in=sys._getframe(1).f_globals.get("__name__"),
         summarizer=summarizer,
         items_key=items_key,
         ttl_seconds=ttl_seconds,
@@ -329,12 +325,6 @@ def register_cached_tool(
         forecast_levels_key=dataset_forecast_levels_key,
     )
     _apply_cached_result_description_hint_to_registered_tool(tool_name)
-
-
-def cached_tools_declared_in(module: str) -> frozenset[str]:
-    """Cached tools registered from ``module`` (an ``ARTIFACT.py``): the sources its artifact type accepts."""
-    ensure_artifact_result_summarizers_initialized()
-    return frozenset(name for name, config in _REGISTRY.items() if config.declared_in == module)
 
 
 def dataset_declaration(tool_name: str) -> DatasetDeclaration | None:
@@ -529,7 +519,6 @@ __all__ = [
     "TTL_REALTIME",
     "apply_cached_result_description_hint",
     "cache_large_result",
-    "cached_tools_declared_in",
     "DatasetDeclaration",
     "dataset_declaration",
     "dataset_profile_summarizer",
