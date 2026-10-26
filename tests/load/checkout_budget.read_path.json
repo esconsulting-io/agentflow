@@ -20,7 +20,7 @@
     "get_conversation_artifacts_api_v1_artifacts_conversation__conversation_id__get": 2.0,
     "get_conversation_info_view_api_v1_conversations__conversation_id__info_get": 2.0,
     "get_conversation_llm_format_api_v1_conversations__conversation_id__llm_format_get": 3.0,
-    "get_conversation_timeline_api_v1_conversations__conversation_id__timeline_get": 7.0,
+    "get_conversation_timeline_api_v1_conversations__conversation_id__timeline_get": 1.0,
     "get_conversation_trace_view_api_v1_conversations__conversation_id__trace_get": 5.0,
     "get_full_conversation_api_v1_agent_conversations__conversation_id__get": 4.0,
     "get_mcp_server_api_v1_mcp_servers__server_id__get": 3.0,

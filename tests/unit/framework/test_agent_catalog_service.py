@@ -57,14 +57,14 @@ class _CatalogDb:
         return list(self.rows)
 
     async def execute(self, _statement, _params=None):
-        """Answer projected agents or the bounded child-name read."""
-        if _params is not None:
-            return _Result([(parent, child, False) for parent, children in self.children.items() for child in children])
+        """Answer the catalog projection."""
         return _Result(
             [
                 {
                     **row.model_dump(),
                     "tool_rows": self.tool_rows,
+                    "child_names": self.children.get(row.id, []),
+                    "child_malformed": False,
                     "kb_count": 0,
                     "skill_count": 0,
                 }
