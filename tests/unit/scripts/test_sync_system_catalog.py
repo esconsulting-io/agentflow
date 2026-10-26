@@ -12,6 +12,7 @@ from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstra
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.extensions import extension_registry
 from framework.extensions.contributions import extension_contribution_registry
+from framework.plugins import plugin_registry
 from framework.registry import tool_registry
 from scripts import sync_system_catalog
 
@@ -32,7 +33,7 @@ def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pyte
 
     extensions_snapshot = extension_registry.snapshot()
     contributions_snapshot = extension_contribution_registry.snapshot()
-    tools_snapshot = tool_registry.list_all_tools()
+    providers_snapshot = plugin_registry.snapshot()
     try:
         sync_system_catalog.register_runtime_catalog_modules()
 
@@ -40,11 +41,15 @@ def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pyte
         assert probe is not None
         assert probe.name == "catalog_probe"
     finally:
-        tool_registry.clear()
-        for registered_tool in tools_snapshot:
-            tool_registry.register_tool(registered_tool)
+        # Built-in tools the call imported stay registered, matching their cached
+        # modules; only the extension's own registration is withdrawn.
+        with tool_registry._lock:
+            removed = tool_registry._tools_by_name.pop("catalog_probe", None)
+            if removed is not None:
+                tool_registry._tools_by_id.pop(removed.id, None)
         extension_contribution_registry.restore(contributions_snapshot)
         extension_registry.restore(extensions_snapshot)
+        plugin_registry.restore(providers_snapshot)
         sys.modules.pop("catalog_probe", None)
 
 

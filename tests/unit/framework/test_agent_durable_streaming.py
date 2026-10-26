@@ -276,9 +276,11 @@ async def test_completion_phase_covers_chat_payload_handoff_before_assessment(mo
         and event.metadata.additional_data.get("phase_name") == "assess_final_response"
     )
 
-    assert phase_start.seq < phase_end.seq < assessment_start.seq
+    assert phase_start.seq < phase_end.seq
+    # The completion phase stays open across the payload handoff and closes as the very
+    # next traced step begins, leaving no untraced gap before the assessment.
+    assert assessment_start.seq == phase_end.seq + 1
     assert phase_end.timestamp <= assessment_start.timestamp
-    assert (assessment_start.timestamp - phase_end.timestamp).total_seconds() < 0.005
 
 
 @pytest.mark.asyncio

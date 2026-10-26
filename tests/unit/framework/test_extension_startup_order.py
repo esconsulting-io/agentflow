@@ -4,12 +4,16 @@ from pathlib import Path
 import sys
 import textwrap
 
+import litellm
 import pytest
 
 from config import settings as config_settings
 from framework.bootstrap.startup import Application
 from framework.extensions import extension_registry
 from framework.extensions.contributions import extension_contribution_registry
+from framework.llm import http_client
+from framework.llm.litellm_service import close_litellm_request_cache
+from framework.plugins import plugin_registry
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401
 
@@ -73,17 +77,29 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
 
     extensions_snapshot = extension_registry.snapshot()
     contributions_snapshot = extension_contribution_registry.snapshot()
-    blocks_snapshot = dict(prompt_block_registry._blocks)
+    providers_snapshot = plugin_registry.snapshot()
+    shared_http_client_before = http_client._shared_client
+    request_cache_before = litellm.cache
+    application = Application()
     try:
-        await Application().startup()
+        await application.startup()
 
         block = prompt_block_registry.get_block(_PROMPT_NAME)
         assert block is not None
         assert block.agents == ["MainAgent"]
         assert block.content == "Extension content loaded after its descriptor."
     finally:
-        prompt_block_registry._blocks.clear()
-        prompt_block_registry._blocks.update(blocks_snapshot)
+        # Tear down what the lifespan would, but only the LiteLLM process clients this
+        # startup installed; ones another test installed earlier stay as they were.
+        await application.shutdown()
+        if shared_http_client_before is None:
+            await http_client.close_shared_http_client()
+        if request_cache_before is None:
+            await close_litellm_request_cache()
+        # Built-in content the real startup imported stays registered, matching its
+        # cached modules; only the extension's own block is withdrawn.
+        prompt_block_registry._blocks.pop(_PROMPT_NAME, None)
         extension_contribution_registry.restore(contributions_snapshot)
         extension_registry.restore(extensions_snapshot)
+        plugin_registry.restore(providers_snapshot)
         sys.modules.pop(_MODULE_NAME, None)
