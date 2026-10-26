@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
+from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
 from app.endpoints.shared import (
     AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_ALREADY_PROCESSED,
@@ -63,6 +64,7 @@ from framework.goals.turn_context import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import SearchParams
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
@@ -1120,6 +1122,7 @@ class ChatRunPreparation(NamedTuple):
     active_goal_id: str | None = None
     active_goal_version: int | None = None
     user_turn_started_at: datetime | None = None
+    regenerated_root_agent_event: ConversationPartData | None = None
 
 
 def _resolve_checkpoint_window(
@@ -1162,17 +1165,19 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     origin_type: str,
     current_user: AuthenticatedPrincipal,
-) -> tuple[Any, tuple[str, str, str] | None, str | None, bool]:
+) -> tuple[Any, tuple[str, str, str] | None, str | None, bool, ConversationPartData | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
     Each returned message carries its source part seq under ``_seq``.
 
-    The trailing flag reports whether a memory checkpoint made this a *window*
+    The history-window flag reports whether a memory checkpoint made this a *window*
     of the conversation rather than its full history. Only this function knows
     it — ``_resolve_checkpoint_window`` hands it the window right here — so it
-    is returned rather than inferred later from the shape of the messages.
+    is returned rather than inferred later from the shape of the messages. The
+    final value carries a selector notice removed by the regeneration cascade.
     """
     checkpoint_invalidated = False
+    regenerated_root_agent_event = None
     conversation_metadata = getattr(conversation, "metadata", None)
     if not isinstance(conversation_metadata, dict):
         conversation_metadata = {}
@@ -1217,6 +1222,9 @@ async def _rebuild_chat_history_for_request(
                 },
             )
 
+        regenerated_root_agent_event = await load_regenerated_root_agent_event_best_effort(
+            source_user=target_part, target_agent_id=agent._db_agent_id
+        )
         replaced_count = await ConversationService.mark_parts_replaced_from_seq(
             conversation_id=conversation_id,
             from_seq=target_part.seq,
@@ -1288,13 +1296,19 @@ async def _rebuild_chat_history_for_request(
                     "content": conversation_summary_event(summary_text),
                 }
                 history.insert(0, summary_msg)
-            return history, preloaded_last_response, conversation_origin_type, checkpoint_min_seq is not None
+            return (
+                history,
+                preloaded_last_response,
+                conversation_origin_type,
+                checkpoint_min_seq is not None,
+                regenerated_root_agent_event,
+            )
         except ValueError as e:
             logger.warning(
                 f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
             )
 
-    return [], preloaded_last_response, conversation_origin_type, False
+    return [], preloaded_last_response, conversation_origin_type, False, regenerated_root_agent_event
 
 
 async def _build_conversation_recall_body(
@@ -1418,6 +1432,20 @@ async def _prepare_agent_chat_run(
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
+    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    request.retrieval_mode = retrieval_mode
+    if retrieval_mode == "tool_calls" and allowed_kb_ids:
+        try:
+            validate_retrieval_tool_access(
+                retrieval_mode,
+                allowed_kb_ids,
+                agent.resolve_selected_tool_names(
+                    request.selected_tools,
+                    request_context=RuntimeContext(retrieval_mode=retrieval_mode, eval_fixture_set=eval_fixture_set),
+                ),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
     seq_reservation_task = create_preparation_task(
         "seq_reservation",
@@ -1547,7 +1575,9 @@ async def _prepare_agent_chat_run(
         return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(conversation_history))
 
     kb_search_awaitable = (
-        _search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None)
+        (_search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None))
+        if retrieval_mode != "tool_calls"
+        else None
     )
     context_refs_task = create_preparation_task(
         "context_refs",
@@ -1572,7 +1602,9 @@ async def _prepare_agent_chat_run(
             timeout_label("context_refs"),
         ),
     )
-    kb_search_task = create_preparation_task("kb_search", kb_search_awaitable)
+    kb_search_task = (
+        create_preparation_task("kb_search", kb_search_awaitable) if kb_search_awaitable is not None else None
+    )
     # Auto-recall is opt-in: when the request carries no memory policy, or the
     # matching flag is off, the recall coroutine is never created — no task, no
     # awaitable, zero work. ``recall_*_for_memory_policy`` keeps its own
@@ -1616,7 +1648,7 @@ async def _prepare_agent_chat_run(
         history_task,
         file_contents_task,
         context_refs_task,
-        kb_search_task,
+        *([kb_search_task] if kb_search_task is not None else []),
         user_profile_task,
     ]
     # Gathered for cancel-drain safety, but their results are read back from the
@@ -1665,13 +1697,13 @@ async def _prepare_agent_chat_run(
         conv_history_result,
         file_contents,
         context_resolution,
-        kb_search,
         user_profile,
         prompt_configs,
         all_db_prompt_blocks,
         prompt_block_sources,
         _reserved_seq,
-    ) = gathered[: len(fixed_tasks)]
+    ) = [result for task, result in zip(fixed_tasks, gathered, strict=False) if task is not kb_search_task]
+    kb_search = kb_search_task.result() if kb_search_task is not None else KnowledgeSearchOutcome(None, [])
     archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
     fire_and_forget(
@@ -1684,6 +1716,7 @@ async def _prepare_agent_chat_run(
         preloaded_last_response,
         conversation_origin_type,
         history_windowed,
+        regenerated_root_agent_event,
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     automated_turn = _resolve_automated_turn(request, conversation_origin_type)
@@ -1769,6 +1802,7 @@ async def _prepare_agent_chat_run(
     record_preparation_timing("build_request_context", step_start)
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
     request_context.knowledge_base_scope = get_knowledge_base_scope()
+    request_context.retrieval_mode = retrieval_mode
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn
@@ -1874,6 +1908,7 @@ async def _prepare_agent_chat_run(
         root_call_id=root_call_id,
         user_turn_metadata=user_turn_metadata,
         turn_input=persisted_turn_input,
+        extra_metadata={"retrieval_mode": retrieval_mode},
         attachment_ids=request.attachment_ids,
         reserved_seq_task=seq_reservation_task,
         eval_fixture_set=request_context.eval_fixture_set,
@@ -1893,4 +1928,5 @@ async def _prepare_agent_chat_run(
         active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
         active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
         user_turn_started_at=user_turn_started_at,
+        regenerated_root_agent_event=regenerated_root_agent_event,
     )

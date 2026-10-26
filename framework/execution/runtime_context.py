@@ -10,6 +10,7 @@ from typing import Any
 
 from framework.budget.context import BudgetContext
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
+from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
 
@@ -37,6 +38,7 @@ class RuntimeContext:
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
+    retrieval_mode: RetrievalMode | None = None
     memory_enabled: bool = True
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     browser_location: dict[str, Any] | None = None
@@ -85,6 +87,8 @@ class RuntimeContext:
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
+        if self.retrieval_mode is not None:
+            self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
         self.memory_enabled = _bool_or_default(self.memory_enabled, "memory_enabled", default=True)
         self.set_archival_recall_items(self.archival_recall_items)
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
@@ -172,6 +176,7 @@ class RuntimeContext:
             "runtime_prompt_blocks",
             "prompt_configs",
             "memory_policy",
+            "retrieval_mode",
             "archival_recall_items",
             "browser_location",
             "prompt_block_overrides",
@@ -304,6 +309,10 @@ class RuntimeContext:
         """Copy context while removing state that belongs only to the parent agent."""
         child = self.copy()
         child.agent_invocation_mode = AgentInvocationMode.DELEGATED
+        child.retrieval_mode = None
+        child.user_prompt_prefix_blocks = _exclude_prompt_blocks_by_opening_tag(
+            child.user_prompt_prefix_blocks, {"<delegated_knowledge>"}
+        )
         # User profile context belongs to the directly invoked agent. A parent
         # must explicitly include any relevant user facts in its delegation
         # payload; delegated children must not inherit ambient personalization.

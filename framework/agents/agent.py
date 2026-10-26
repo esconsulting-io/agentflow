@@ -93,6 +93,11 @@ from framework.guardrails.execution import (
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
+from framework.knowledge.retrieval_mode import (
+    KB_RETRIEVAL_TOOL_NAMES,
+    resolve_retrieval_mode,
+    validate_retrieval_tool_access,
+)
 from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
@@ -159,6 +164,7 @@ from framework.streaming.artifact_middleware import (
     supersede_streamed_artifacts,
 )
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
+from framework.tools.result_bounding import fit_tool_messages_to_model
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
 from framework.tools.tool_manager import ToolManager
@@ -1411,6 +1417,7 @@ class Agent(PromptMixin, Executable):
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
         from framework.extensions.contributions import extension_contribution_registry
+        from framework.mcp.connection_prompt import McpConnectionPromptTool
 
         fixture_set = request_context.eval_fixture_set if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
@@ -1429,6 +1436,9 @@ class Agent(PromptMixin, Executable):
         )
 
         resource_decisions = runtime_resource_decisions(get_auth_principal())
+        retrieval_mode = resolve_retrieval_mode(
+            self.config.retrieval_mode, request_context.retrieval_mode if request_context is not None else None
+        )
         filtered: list[dict[str, Any]] = []
         for definition in tools:
             function = definition.get("function") if isinstance(definition, dict) else None
@@ -1437,7 +1447,13 @@ class Agent(PromptMixin, Executable):
                 filtered.append(definition)
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
+            if retrieval_mode == "automatic" and tool_name in KB_RETRIEVAL_TOOL_NAMES:
+                continue
             tool = self.tool_manager.get_tool(tool_name)
+            # Connection prompts are rebuilt from this request's authorized
+            # selection, never carried forward from a previous user's run.
+            if isinstance(tool, McpConnectionPromptTool):
+                continue
             if (tool is None or tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)) and not (
                 extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
@@ -1638,6 +1654,9 @@ class Agent(PromptMixin, Executable):
         """
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        request_context.retrieval_mode = resolve_retrieval_mode(
+            self.config.retrieval_mode, request_context.retrieval_mode
+        )
 
         def _persist_aborted_phase(phase: TracePhase | None, exc: BaseException) -> None:
             if phase is None:
@@ -1711,6 +1730,7 @@ class Agent(PromptMixin, Executable):
             raise ValueError("Agent LLM config must include a non-empty model")
         requested_model = target_model
         effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
+        working_messages = fit_tool_messages_to_model(working_messages, model=effective_model)
 
         chain = response_chain or ResponseChainManager(
             context=context,
@@ -3788,6 +3808,14 @@ class Agent(PromptMixin, Executable):
         trace_recorder = TracePhaseRecorder(context)
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        request_context.retrieval_mode = resolve_retrieval_mode(
+            self.config.retrieval_mode, request_context.retrieval_mode
+        )
+
+        if request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED:
+            from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
+
+            await prepare_delegated_knowledge(self._db_agent_id, input, request_context)
 
         request_context_result: dict[str, Any] = {}
         with trace_recorder.capture(
@@ -3802,14 +3830,29 @@ class Agent(PromptMixin, Executable):
             # through ``RuntimeContext.copy()`` unchanged, so re-resolving
             # afterwards reproduced this exact list over the full catalog every turn.
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            validate_retrieval_tool_access(
+                request_context.retrieval_mode,
+                request_context.knowledge_bases,
+                self._tool_names_from_definitions(cached_tools),
+            )
             visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
                 cached_tools,
                 user_id=get_user_id(),
+            )
+            from framework.mcp.connection_prompt import add_mcp_connection_prompts
+
+            connection_prompts = await add_mcp_connection_prompts(
+                manager=self.tool_manager,
+                selected_definitions=cached_tools,
+                visible_names=visible_mcp_tool_names,
+                user_id=get_user_id(),
+                request_context=request_context,
             )
             cached_tools = self._filter_mcp_tool_definitions_by_name(
                 cached_tools,
                 visible_mcp_tool_names=visible_mcp_tool_names,
             )
+            cached_tools = [*cached_tools, *connection_prompts]
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
@@ -6914,4 +6957,5 @@ class Agent(PromptMixin, Executable):
             "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
             "memory_policy": self.config.memory_policy.model_dump(),
+            "retrieval_mode": self.config.retrieval_mode,
         }

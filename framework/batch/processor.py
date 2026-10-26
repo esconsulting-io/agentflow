@@ -164,6 +164,7 @@ from framework.tools.clean_validation import (
 )
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from framework.tools.tool import get_full_tool_result
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 from framework.utils.validation import require_non_empty_str
@@ -3302,7 +3303,7 @@ async def _consume_background_runner_events(
         if event.call_id not in {tool_call_id, root_call_id}:
             continue
         if event.type == EventType.END and isinstance(event.content, dict):
-            background_result = event.content.get("result")
+            background_result = get_full_tool_result(event.content.get("result"))
             _, metadata_status = terminal_outcome_from_metadata(
                 event.metadata.additional_data if event.metadata else None
             )

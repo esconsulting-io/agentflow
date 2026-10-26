@@ -55,7 +55,7 @@ from framework.context.tool_context import (
     set_personalization,
     set_tools,
 )
-from framework.exceptions import ToolError, ToolExecutionError
+from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
@@ -74,6 +74,7 @@ from framework.services.execution_contract import (
 )
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.result_bounding import RESULT_PAGE_OVERHEAD_CHARS, STORED_RESULT_MAX_CHARS, retrieval_hint
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     sub_agent_result_for_parent,
@@ -785,7 +786,7 @@ def test_sub_agent_history_preserves_selected_artifacts_after_long_text():
         for artifact_id in artifact_ids
     )
 
-    history_result = sub_agent_result_for_parent(f"{'x' * 20_000}{markers}")
+    history_result = sub_agent_result_for_parent(f"{'x' * (STORED_RESULT_MAX_CHARS + 1)}{markers}")
     serialized = json.loads(tool_result_to_json_string(history_result, tool_name="researcher"))
 
     assert serialized["artifact_ids"] == artifact_ids
@@ -795,7 +796,7 @@ def test_sub_agent_history_preserves_selected_artifacts_after_long_text():
 def test_sub_agent_history_rebuild_preserves_selected_artifacts_after_long_text():
     part = SimpleNamespace(
         part_type="sub_agent_response",
-        output_data={"result": "x" * 20_000, "artifact_ids": ["art_replayed"]},
+        output_data={"result": "x" * (STORED_RESULT_MAX_CHARS + 1), "artifact_ids": ["art_replayed"]},
         status="completed",
         tool_name="researcher",
         call_id="call_researcher",
@@ -2545,7 +2546,7 @@ class _TerminalStringSubAgent:
     args_schema = _NoArgs
     control_field_names = frozenset()
     approval_config = None
-    config = SimpleNamespace(memory_policy=MemoryPolicy())
+    config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
     _db_agent_id = None
 
     def __init__(self, *, name: str, result: str) -> None:
@@ -2833,9 +2834,7 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
     }
 
     with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(result_serialization, "STORED_RESULT_MAX_CHARS", 1000)
 
         ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
             monkeypatch=budget_patch,
@@ -2860,21 +2859,16 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
 
     assert live_payload == rebuilt_payload
     assert live_payload["tool_result_truncated"] is True
-    assert live_payload["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": response_part_type_for_kind("tool"),
-        "cache_id": "call_1",
-    }
+    assert live_payload["retrieval"] == retrieval_hint("call_1", source=response_part_type_for_kind("tool"))
+    assert [cut["path"] for cut in live_payload["truncations"]] == ["records"]
 
 
 @pytest.mark.asyncio
-async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_hint(monkeypatch):
+async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monkeypatch):
     oversized = "alpha " + ("x" * 5_000) + " omega"
 
     with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(result_serialization, "STORED_RESULT_MAX_CHARS", 1000)
 
         executor = _CapturingToolExecutor(
             tool_manager=_SingleToolManager(  # type: ignore[arg-type]
@@ -2915,22 +2909,24 @@ async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_h
         )
         from tools.internal.cached_result import get_cached_result
 
-        with pytest.raises(ToolError) as exc_info:
-            await get_cached_result(
-                "call_subagent",
-                runtime=build_tool_runtime_context(call_id="hydrate_test", conversation_id="conv_1"),
+        runtime = build_tool_runtime_context(
+            call_id="hydrate_test", conversation_id="conv_1", result_budget_chars=RESULT_PAGE_OVERHEAD_CHARS + 2_000
+        )
+        first = await get_cached_result("call_subagent", runtime=runtime)
+        pages = [first]
+        while pages[-1]["next_start_char"] is not None:
+            pages.append(
+                await get_cached_result("call_subagent", start_char=pages[-1]["next_start_char"], runtime=runtime)
             )
 
     assert live_payload["tool_result_truncated"] is True
     assert live_payload["tool_name"] == "writer_agent"
     assert live_payload["preview"].startswith("alpha ")
-    assert live_payload["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": response_part_type_for_kind("sub_agent"),
-        "cache_id": "call_subagent",
-    }
-    assert exc_info.value.error_type == "CachedResultTooLarge"
-    assert exc_info.value.is_retryable is False
+    assert live_payload["retrieval"] == retrieval_hint("call_subagent", source=response_part_type_for_kind("sub_agent"))
+    assert first["kind"] == "text"
+    assert first["path"] == ""
+    assert first["total_chars"] == len(oversized)
+    assert "".join(page["text"] for page in pages) == oversized
 
 
 @pytest.mark.asyncio

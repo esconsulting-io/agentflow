@@ -89,7 +89,7 @@ class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
         self.role = ExecutionType.AGENT
-        self.config = SimpleNamespace(memory_policy=MemoryPolicy())
+        self.config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
         self.run_kwargs: list[dict] = []
@@ -615,7 +615,7 @@ def _patch_direct_subagent_lock_dependencies(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
 
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
@@ -1413,7 +1413,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -1540,7 +1540,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -5050,7 +5050,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -5113,7 +5113,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -5200,7 +5200,7 @@ def _patch_direct_subagent_execution_deps(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
 
         def resolve_selected_tool_names(self, selected_tools, *, request_context=None):  # noqa: ANN001
             return set(selected_tools or [])

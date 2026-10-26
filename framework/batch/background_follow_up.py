@@ -9,6 +9,7 @@ from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, K
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.execution_contract import TERMINAL_OUTCOMES
+from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
@@ -23,13 +24,7 @@ def background_follow_up_call_id(job_id: str) -> str:
 
 
 def background_result_output_data(result: Any) -> dict[str, Any] | None:
-    if isinstance(result, dict):
-        return result
-    if isinstance(result, str):
-        return {"result": result, "type": "string"}
-    if result is not None:
-        return {"result": str(result), "type": "other"}
-    return None
+    return tool_result_to_storage(result)
 
 
 def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
@@ -40,18 +35,19 @@ def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
     validated contract surface, and a stray key in a tool's own payload must
     not strand job finalization or stale-job recovery.
     """
+    metadata = tool_result_storage_metadata(result)
     if not isinstance(result, dict):
-        return None
+        return metadata or None
     raw_terminal_outcome = result.get("terminal_outcome")
     if raw_terminal_outcome is None:
-        return None
+        return metadata or None
     if not isinstance(raw_terminal_outcome, str) or raw_terminal_outcome not in TERMINAL_OUTCOMES:
         logger.warning(
             "Ignoring non-contract terminal_outcome in background result body",
             data={"terminal_outcome": redact_value(raw_terminal_outcome)},
         )
-        return None
-    return {"terminal_outcome": raw_terminal_outcome}
+        return metadata or None
+    return {**metadata, "terminal_outcome": raw_terminal_outcome}
 
 
 def build_background_completion_follow_up_payload(

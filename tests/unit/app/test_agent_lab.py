@@ -146,6 +146,7 @@ async def test_agent_lab_promotion_passes_request_scope_assignment_authorizer(mo
         llm_config={},
         enable_reflection=False,
         memory_policy=MemoryPolicy(),
+        retrieval_mode="automatic",
         knowledge_bases=["foreign-kb"],
         max_reflection_attempts=1,
         reflection_model=None,
@@ -226,6 +227,7 @@ async def test_agent_lab_promotion_maps_assignment_validation_to_non_disclosing_
         llm_config={},
         enable_reflection=False,
         memory_policy=MemoryPolicy(),
+        retrieval_mode="automatic",
         knowledge_bases=["manageable-kb"],
         max_reflection_attempts=1,
         reflection_model=None,
@@ -3063,6 +3065,7 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
         display_name="Main Agent",
         description="Main",
         is_system_agent=True,
+        retrieval_mode="tool_calls",
     )
     slack_agent = AgentConfig(
         id="agent-slack",
@@ -3153,6 +3156,7 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
         "agent-custom-sub",
     ]
     assert candidates_by_id["agent-main"].kind == "agent"
+    assert candidates_by_id["agent-main"].runtime_defaults.retrieval_mode == "tool_calls"
     assert candidates_by_id["agent-slack"].kind == "agent"
     assert candidates_by_id["agent-custom"].kind == "agent"
     assert candidates_by_id["agent-custom"].display_name == "Fresh Customer Agent Override"
@@ -3162,6 +3166,84 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
     assert candidates_by_id["agent-custom-sub"].parent_agent_id == "agent-main"
     assert "agent-disabled-sub" not in candidates_by_id
     assert "agent-council" not in candidates_by_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides,expected", [({}, "automatic"), ({"retrieval_mode": "tool_calls"}, "tool_calls")])
+async def test_promoting_lane_preserves_its_retrieval_policy(monkeypatch, overrides, expected):
+    from app.endpoints import agent_lab
+
+    source = AgentConfig(id="agent-main", name="Source", retrieval_mode="automatic")
+    session = ConversationData(
+        id="lab-session",
+        owner_user_id="auth0|user",
+        created_at=datetime(2026, 10, 23, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 10, 23, tzinfo=timezone.utc),
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            candidates=[
+                {
+                    "id": "agent-main",
+                    "agent_id": "agent-main",
+                    "kind": "agent",
+                    "name": "Source",
+                    "display_name": "Source",
+                }
+            ],
+            lanes=[],
+        ),
+    )
+    part = SimpleNamespace(
+        extra_metadata={
+            "lanes": [
+                {
+                    "candidate_id": "agent-main",
+                    "conversation_id": "lane-conversation",
+                    "message_id": "lane-message",
+                    "runtime_overrides": overrides,
+                }
+            ]
+        }
+    )
+    db = SimpleNamespace(
+        get_agent=AsyncMock(return_value=source),
+        get_skills=AsyncMock(return_value=[]),
+        get_artifacts=AsyncMock(return_value=[]),
+        get_knowledge_bases=AsyncMock(return_value=[]),
+        get_guardrails=AsyncMock(return_value=[]),
+    )
+    create = AsyncMock(return_value=AgentConfig(id="promoted", name="Promoted", description="Tested agent"))
+    monkeypatch.setattr(agent_lab, "_require_agent_lab_session", AsyncMock(return_value=session))
+    monkeypatch.setattr(agent_lab, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_part", AsyncMock(return_value=part))
+    monkeypatch.setattr(
+        agent_lab.ConversationService, "list_runs", AsyncMock(return_value=[SimpleNamespace(status="completed")])
+    )
+    monkeypatch.setattr(
+        agent_lab,
+        "get_prompt_config_service",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                get_effective_prompt_config=AsyncMock(return_value={"block_ids": []}),
+            )
+        ),
+    )
+    monkeypatch.setattr(agent_lab.SubAgentService, "create_sub_agent", create)
+    monkeypatch.setattr(agent_lab, "bind_knowledge_base_scope_authority", AsyncMock())
+    monkeypatch.setattr(agent_lab, "runtime_knowledge_base_assignment_authorizer", AsyncMock(return_value=None))
+
+    result = await promote_agent_lab_lane(
+        AgentLabPromotionRequest(name="Promoted", description="Tested agent"),
+        Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
+        session_id="lab-session",
+        message_id="lab-message",
+        candidate_id="agent-main",
+        current_user=SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert result.agent_id == "promoted"
+    assert create.await_args.kwargs["retrieval_mode"] == expected
 
 
 @pytest.mark.asyncio

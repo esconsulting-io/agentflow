@@ -41,6 +41,7 @@ from framework.execution.scoped_runtime import runtime_resource_decisions, runti
 from framework.knowledge.search_contract import score_kind_for_search
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 
 router = APIRouter(tags=["knowledge-bases"])
 
@@ -89,18 +90,21 @@ async def get_agent_knowledge_bases(
     id: Annotated[str, Path(description="The agent ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> list[dict[str, Any]]:
-    agent = await get_agent_by_id(id)
-    agent_db_id = _require_agent_db_id(agent, id)
+    include_private = await _is_agent_kb_admin(current_user)
     db = await get_database()
-    kbs = await list_knowledge_bases(
-        db=db,
-        agent_id=agent_db_id,
-        user_id=current_user.user_id,
-        include_private=await _is_agent_kb_admin(current_user),
-        enforce_read_policy=True,
-    )
+    async with agent_metadata_read_session(db, agent_id=id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        agent_db_id = _require_agent_db_id(agent, id)
+        kbs = await list_knowledge_bases(
+            db=db,
+            agent_id=agent_db_id,
+            user_id=current_user.user_id,
+            include_private=include_private,
+            enforce_read_policy=True,
+            session=session,
+        )
     scope_context = await resolve_knowledge_base_scope_context(request, current_user)
-    visible = []
+    visible: list[dict] = []
     for kb in kbs:
         if not runtime_resource_is_enabled(
             current_user,

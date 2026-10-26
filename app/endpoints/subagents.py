@@ -25,6 +25,7 @@ from app.endpoints.knowledge_bases.helpers import (
     knowledge_base_assignment_authorizer,
     visible_knowledge_base_ids,
 )
+from app.endpoints.management import _materialize_tool_catalog, _read_tool_catalogs
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     PromptBlockCreateMutation,
@@ -52,6 +53,7 @@ from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     build_llm_config,
@@ -214,6 +216,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     enabled: StrictBool = Field(default=True, description="Initial parent relationship availability")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
+    retrieval_mode: RetrievalMode = "both"
     icon: str | None = Field(default="group", description="UI icon name")
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
@@ -335,6 +338,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     description: str | SkipJsonSchema[None] = None
     llm_config: dict[str, Any] | SkipJsonSchema[None] = None
     memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
+    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
     icon: str | SkipJsonSchema[None] = None
     icon_type: str | SkipJsonSchema[None] = None
     icon_color: str | SkipJsonSchema[None] = None
@@ -434,6 +438,7 @@ class SubAgentResponse(BaseModel):
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
     enable_reflection: bool
+    retrieval_mode: RetrievalMode = "both"
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
     reflection_criteria: str | None
@@ -462,6 +467,7 @@ class SubAgentConfigResponse(BaseModel):
     icon: str | None
     llm_config: dict[str, Any]
     memory_policy: MemoryPolicy
+    retrieval_mode: RetrievalMode = "both"
     max_turns: int
     voice: str
     style: str
@@ -532,6 +538,7 @@ async def _build_sub_agent_response(
         tool_count=len(visible_tool_ids),
         enabled=enabled,
         enable_reflection=agent.enable_reflection,
+        retrieval_mode=agent.retrieval_mode,
         reflection_model=agent.reflection_model,
         reflection_criteria=agent.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
@@ -754,6 +761,7 @@ async def create_sub_agent(
             label=request.label,
             llm_config=request.llm_config,
             memory_policy=request.memory_policy,
+            retrieval_mode=request.retrieval_mode,
             icon=request.icon,
             icon_type=request.icon_type,
             icon_color=request.icon_color,
@@ -918,6 +926,7 @@ async def get_sub_agent_config(
         icon=agent.icon,
         llm_config=config_to_dict(sub_config.llm_config),
         memory_policy=sub_config.memory_policy,
+        retrieval_mode=sub_config.retrieval_mode,
         max_turns=sub_config.max_turns,
         voice=sub_config.voice,
         style=sub_config.style,
@@ -1058,13 +1067,15 @@ async def list_subagent_tools(
 ):
     """List the sub-agent's direct tool assignments."""
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-    db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(db, [subagent_id])
-    assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, subagent_id).tool_names)
+    entries, assignment_sets, _persisted = await _read_tool_catalogs(id, child_id=subagent_id)
+    child_id = next(key for key in entries if key != id)
+    child = entries[child_id]
+    source = id if getattr(child.implementation, "_inherit_parent_tools", False) else child_id
+    manager = await _materialize_tool_catalog(entries[source], assignment_sets[source])
+    assignment_names = {name for name, state in assignment_sets[child_id].items() if state.enabled}
     return [
         tool
-        for tool in sub_agent.tool_manager.list_tools(format="api")
+        for tool in manager.list_tools(format="api")
         if tool["name"] in assignment_names and is_tool_exposed_in_catalog(tool["name"])
     ]
 
@@ -1208,16 +1219,16 @@ async def get_available_tools(
     Get catalog of parent-agent tools available for assignment to sub-agent.
     """
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    db = await get_database()
-    parent_agent, _ = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-    assignments_by_agent_id = await get_active_agent_tool_assignments(db, [id, subagent_id])
-    parent_assignments = require_active_agent_tool_assignments(assignments_by_agent_id, id)
-    current_assignments = require_active_agent_tool_assignments(assignments_by_agent_id, subagent_id)
-    parent_tool_ids = set(parent_assignments.tool_ids)
-    assigned_tool_ids = set(current_assignments.tool_ids)
+    entries, assignment_sets, _persisted = await _read_tool_catalogs(
+        id, child_id=subagent_id, include_parent_tools=True
+    )
+    child_id = next(key for key in entries if key != id)
+    manager = await _materialize_tool_catalog(entries[id], assignment_sets[id])
+    parent_tool_ids = {state.tool_id for state in assignment_sets[id].values() if state.enabled}
+    assigned_tool_ids = {state.tool_id for state in assignment_sets[child_id].values() if state.enabled}
     tools = [
         tool
-        for tool in parent_agent.tool_manager.list_tools(format="api")
+        for tool in manager.list_tools(format="api")
         if tool.get("role") == "tool"
         and tool.get("id") in parent_tool_ids
         and is_tool_exposed_in_catalog(tool.get("name", ""))

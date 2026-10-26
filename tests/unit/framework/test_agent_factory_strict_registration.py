@@ -8,28 +8,31 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_build_snapshot import AgentBuildSnapshot
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
 
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _execution_catalog(monkeypatch):
+    async def snapshot(db, root_id, **_kwargs):
+        from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+
+        config = await db.get_agent(root_id)
+        assignments = await get_active_agent_tool_assignments(db, [root_id]) if isinstance(config, AgentConfig) else {}
+        return AgentBuildSnapshot(
+            {root_id: config}, assignments, {root_id: ()}, {root_id: []}, {}, {root_id: []}, {root_id: {}}
+        )
+
+    monkeypatch.setattr("framework.agents.agent_factory.load_agent_build_snapshot", snapshot)
+
+
 class FactoryGateAgent(Agent):
     """Minimal implementation used to exercise DB-backed factory loading."""
-
-
-class _ApprovalToolManager:
-    def __init__(self) -> None:
-        self.removed: list[str] = []
-        self.overrides: dict[str, object] = {}
-        self.tools: dict[str, object] = {}
-
-    def set_approval_override(self, tool_name: str, config: object | None) -> None:
-        self.overrides[tool_name] = config
-
-    def remove_tool(self, tool_name: str) -> None:
-        self.removed.append(tool_name)
 
 
 @pytest.mark.asyncio
@@ -159,7 +162,7 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
@@ -231,7 +234,7 @@ async def test_create_from_db_keeps_enabled_capability_internal_without_tenant_a
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
@@ -280,7 +283,9 @@ async def test_create_from_db_keeps_enabled_capability_internal_without_tenant_a
 
 @pytest.mark.asyncio
 async def test_load_tool_config_overrides_disables_tools_with_malformed_policy():
-    tool_manager = _ApprovalToolManager()
+    tool_manager = ToolManager("policy-test")
+    for name in ("send_email", "approval_calc", "unsafe_tool", "string_timeout", "short_timeout", "bad_shape"):
+        tool_manager.register_tool(Tool(name=name, description="Policy fixture", func=lambda: None))
     agent = SimpleNamespace(tool_manager=tool_manager)
     mock_db = SimpleNamespace(
         get_agent_tool_configs=AsyncMock(
@@ -297,21 +302,17 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy()
 
     await AgentFactory._load_tool_config_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
 
-    assert tool_manager.overrides["send_email"].enabled is True
-    assert tool_manager.overrides["send_email"].timeout_seconds == 120
-    assert tool_manager.overrides["approval_calc"] is None
-    assert set(tool_manager.removed) == {"unsafe_tool", "string_timeout", "short_timeout", "bad_shape"}
+    assert tool_manager.get_approval_override("send_email").enabled is True
+    assert tool_manager.get_approval_override("send_email").timeout_seconds == 120
+    assert tool_manager.get_approval_override("approval_calc") is None
+    assert set(tool_manager.tools) == {"send_email", "approval_calc"}
 
 
 @pytest.mark.asyncio
 async def test_catalog_approval_defaults_load_before_assignment_overrides():
-    tool_manager = _ApprovalToolManager()
-    tool_manager.tools = {
-        "send_email": object(),
-        "approval_calc": object(),
-        "short_timeout": object(),
-        "bad_shape": object(),
-    }
+    tool_manager = ToolManager("policy-test")
+    for name in ("send_email", "approval_calc", "short_timeout", "bad_shape"):
+        tool_manager.register_tool(Tool(name=name, description="Policy fixture", func=lambda: None))
     agent = SimpleNamespace(tool_manager=tool_manager)
 
     class FakeRows:
@@ -353,17 +354,17 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides():
             return {"approval_calc": {"require_approval": False}}
 
     await AgentFactory._load_tool_catalog_approval_defaults(FakeDB(), agent, "agent_123")  # type: ignore[arg-type]
-    assert tool_manager.overrides["send_email"].enabled is True
-    assert tool_manager.overrides["send_email"].timeout_seconds == 120
-    assert tool_manager.overrides["approval_calc"].enabled is True
-    assert tool_manager.overrides["approval_calc"].timeout_seconds == 90
-    assert tool_manager.removed == ["short_timeout", "bad_shape"]
+    assert tool_manager.get_approval_override("send_email").enabled is True
+    assert tool_manager.get_approval_override("send_email").timeout_seconds == 120
+    assert tool_manager.get_approval_override("approval_calc").enabled is True
+    assert tool_manager.get_approval_override("approval_calc").timeout_seconds == 90
+    assert set(tool_manager.tools) == {"send_email", "approval_calc"}
 
     await AgentFactory._load_tool_config_overrides(FakeDB(), agent, "agent_123")  # type: ignore[arg-type]
 
-    assert tool_manager.overrides["send_email"].enabled is True
-    assert tool_manager.overrides["send_email"].timeout_seconds == 120
-    assert tool_manager.overrides["approval_calc"] is None
+    assert tool_manager.get_approval_override("send_email").enabled is True
+    assert tool_manager.get_approval_override("send_email").timeout_seconds == 120
+    assert tool_manager.get_approval_override("approval_calc") is None
 
 
 def test_apply_metadata_approval_config_rejects_falsey_non_object_metadata():
@@ -375,21 +376,20 @@ def test_apply_metadata_approval_config_rejects_falsey_non_object_metadata():
 
 @pytest.mark.asyncio
 async def test_load_tool_config_overrides_fails_closed_on_db_failure():
-    tool_manager = _ApprovalToolManager()
+    tool_manager = ToolManager("policy-test")
     agent = SimpleNamespace(tool_manager=tool_manager)
     mock_db = SimpleNamespace(get_agent_tool_configs=AsyncMock(side_effect=RuntimeError("db unavailable")))
 
     with pytest.raises(RuntimeError, match="hydrate assigned tool policy"):
         await AgentFactory._load_tool_config_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
 
-    assert tool_manager.overrides == {}
-    assert tool_manager.removed == []
+    assert not tool_manager.has_approval_override("send_email")
 
 
 @pytest.mark.asyncio
 async def test_load_tool_catalog_approval_defaults_fails_closed_on_db_failure():
-    tool_manager = _ApprovalToolManager()
-    tool_manager.tools = {"send_email": object()}
+    tool_manager = ToolManager("policy-test")
+    tool_manager.register_tool(Tool(name="send_email", description="Policy fixture", func=lambda: None))
     agent = SimpleNamespace(tool_manager=tool_manager)
 
     class FailingSession:
@@ -407,8 +407,7 @@ async def test_load_tool_catalog_approval_defaults_fails_closed_on_db_failure():
     with pytest.raises(RuntimeError, match="hydrate tool catalog approval policy"):
         await AgentFactory._load_tool_catalog_approval_defaults(mock_db, agent, "agent_123")  # type: ignore[arg-type]
 
-    assert tool_manager.overrides == {}
-    assert tool_manager.removed == []
+    assert not tool_manager.has_approval_override("send_email")
 
 
 @pytest.mark.asyncio
@@ -460,7 +459,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(

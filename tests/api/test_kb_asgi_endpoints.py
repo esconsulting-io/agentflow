@@ -184,6 +184,7 @@ class FakeSession:
                         "chunk_count": record.chunk_count,
                         "document_count": record.document_count,
                         "file_count": record.document_count,
+                        "source_processing_status": "completed",
                         "total_characters": 0,
                         "total_words": 0,
                         "average_chunk_size": 0,
@@ -323,7 +324,7 @@ def _browse_pgvector_db(*, table_name: str, kb_id: str, rows: list[dict[str, Any
 
 class FakeChatAgent:
     name = "ChatKBTestAgent"
-    config = SimpleNamespace(memory_policy=MemoryPolicy())
+    config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
     _db_agent_id = "agent-db-id"
 
     def __init__(self) -> None:

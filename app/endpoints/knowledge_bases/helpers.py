@@ -559,10 +559,12 @@ async def visible_knowledge_base_ids(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
     kb_ids: list[str],
+    *,
+    session: Any | None = None,
 ) -> list[str]:
     """Project assigned IDs through selected/runtime read authority in one query."""
     if not kb_ids:
         return []
     authorizer = await _knowledge_base_scope_authorizer(request, current_user)
-    authorization = await authorizer(list(dict.fromkeys(kb_ids)), None)
+    authorization = await authorizer(list(dict.fromkeys(kb_ids)), session)
     return [kb_id for kb_id in kb_ids if kb_id in authorization.readable_ids]

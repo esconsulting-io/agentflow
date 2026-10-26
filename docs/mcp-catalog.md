@@ -49,3 +49,83 @@ removed-tool filtering, repeat refresh, concurrent user edits, rollback, and del
 | PostHog | https://registry.modelcontextprotocol.io/v0/servers?search=posthog, https://posthog.com/docs | `https://mcp.posthog.com/mcp` | Streamable HTTP | Static headers | Yes | OAuth metadata probes, but registry contract is bearer PAT; tool discovery returns 401 without token | High: personal API key can include read/write operations | supported |
 | Unleash | https://registry.modelcontextprotocol.io/v0/servers?search=unleash, https://github.com/Unleash/unleash-mcp | None | stdio/local package | Unsupported | No | No hosted endpoint to probe | High: feature flag changes are production-sensitive | unsupported |
 | Snowflake | https://registry.modelcontextprotocol.io/v0/servers?search=snowflake, https://github.com/Snowflake-Labs/mcp | None | stdio/local package | Unsupported | No | No hosted endpoint to probe | High: SQL/warehouse access; AgentFlow already has native SnowflakeAgent guards | unsupported |
+
+## X (Twitter) public queries
+
+The `x_api` catalog entry uses X's official hosted API MCP at `https://api.x.com/mcp`, classified as a
+core-supported integration through the existing generic MCP runtime. Authenticated discovery and funded public-post retrieval have been verified; the entry remains beta.
+The separate `https://docs.x.com/mcp` server searches developer documentation, not public posts.
+
+1. Sign in to the [X Developer Console](https://console.x.com/) with the account that should own the app.
+2. Complete developer enrollment and create a dedicated app. Review X's current API pricing and credit requirements
+   in the console before funding it.
+3. Obtain the app-only Bearer token from the app's **Keys and tokens** page.
+4. Install **X (Twitter)** from AgentFlow's MCP catalog and save a tenant-scoped static header named
+   `Authorization` with value `Bearer <app-only token>` using the existing credential form. Do not put tokens in
+   the endpoint URL or commit them to source control. The existing native X integration credential field does not
+   automatically populate MCP server credentials.
+5. Discover the remote tools, import the desired public-read tools, and assign them to the test agent.
+6. Run a small public-post search, such as `from:XDevelopers`, using the discovered tool's exact schema. Verify
+   returned post IDs and URLs. Authentication success alone does not prove search entitlement or credit availability.
+
+App-only tokens allow public reads without a local bridge or user OAuth. Discovery also lists user-context
+and mutation tools; import only the public-read tools needed by the agent. This entry does not enable account
+mutations, bookmarks, or other user-context actions. Those require a separate OAuth integration. See the
+[official X MCP setup](https://docs.x.com/tools/mcp) for the distinction.
+
+On 2026-10-19, AgentFlow authenticated with an app-only token and validated 76 definitions from `xmcp`.
+The initial `search_posts_all` query returned status 402 (`credits depleted`). After funding, rerunning
+`from:XDevelopers -is:retweet` returned `isError=false` and eight public posts. Returned post IDs, X URLs,
+author IDs, and timestamps were validated. A subsequent authenticated local-app UI test installed the provider,
+discovered all 76 tools without assigning any to MainAgent, and explicitly assigned 16 public-read tools.
+Repeating discovery through the UI preserved exactly those 16 assignments and their approval requirements.
+GPT-5.4 then requested `search_posts_all` through agent chat; after UI approval it returned eight posts and
+summarized the latest three with dates and direct X links. The tool input contained only `query`, `max_results`,
+`sort_order`, and `post.fields`, with no empty optional arguments. These fixes have not been deployed.
+This catalog addition creates no tenant server, credentials, or tool assignments
+until an administrator installs it. Removing the entry reverses the catalog change; tenant installations are
+managed separately through the existing MCP settings.
+
+## Discovery and model arguments
+
+Successful discovery and credential reconnects import new tools into the tenant catalog, but never assign
+those tools to MainAgent or any other agent. Administrators choose the tools each agent can use. Existing
+assignments are preserved; this change does not revoke tools assigned by previous discovery runs.
+
+The Responses API adapter explicitly sends `strict: false` for function tools unless the caller opts into
+strict mode. This preserves optional fields in remote MCP schemas. Omitted date, ID, and pagination arguments
+stay omitted rather than being forced into empty placeholders. MCP still validates supplied arguments against
+the remote JSON Schema before execution; invalid strings and disallowed nulls are not repaired or dropped.
+
+Regression coverage protects catalog-only imports (no agent assignments), preservation of existing imports,
+and Responses conversion with omitted, false, and true strict settings while retaining optional parameters.
+
+## Resources
+
+Agents read MCP resources with two tools. `list_mcp_resources(server, kind, cursor)` lists either the
+resources or the URI templates (`kind="templates"`) a server publishes. `read_mcp_resource(server, uri)` reads one
+URI. A server counts as connected for a run only when at least one enabled tool imported from it is in that run's
+tool catalog. That catalog already applies agent assignment, scoped-runtime `mcp_server` enablement, and per-user
+OAuth visibility. The resource request then goes through that tool's server record and credential path: OAuth
+refresh, interactive-only enforcement, grant access checks, and marking the credential `needs_reauth` on a 401.
+A server that has no tools assigned to the agent is unreachable. Assign both resource tools to an agent explicitly;
+they are not default assignments.
+
+The URI must be sent exactly as the server listed it, or exactly as expanded from a listed template. The MCP SDK
+serializes URIs canonically, so a non-canonical URI (for example an uppercase scheme) is rejected before any request
+is sent. Servers that do not advertise the `resources` capability return `resources_supported: false` from
+`list_mcp_resources` without sending a list request. Listings keep only `uri`/`uriTemplate`, `name`, `title`,
+`description`, `mimeType`, and `size`; icons (often inline `data:` images), annotations, and `_meta` are client UI
+hints. Read contents keep `uri`, `mimeType`, and `text`; binary (`blob`) contents are described by MIME type and size
+instead of being returned as base64. `list_mcp_resources` takes an optional `query` that keeps only entries whose
+URI, name, title, or description contains it (case-insensitive). The filter applies to the returned page, and the
+response reports `page_item_count`. The hosted Svelte server, for example, publishes 204 resources in one page
+(about 46 KB), and `query="routing"` narrows that to the routing docs. Neither tool caches, chunks, or caps its
+output: size is handled by the framework's generic tool-result budget (see `AGENTS.md`, "Tool result size"), so a
+listing or document larger than the model's budget arrives as a truncation envelope whose paths page back through
+`get_cached_result`.
+
+Of the catalog servers, Notion documents static reference resources (for example `notion://docs/memory`).
+Metabase and PostHog also document resources. Linear, Datadog, Atlassian, Amplitude, Asana, and HubSpot document
+tools only. An authenticated `initialize` call is the authoritative check: it reports whether a server advertises
+the `resources` capability.
