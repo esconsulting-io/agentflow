@@ -332,7 +332,11 @@ async def get_skills(
     if include_disabled:
         await _require_skill_admin(current_user)
     db = await get_database()
-    skills = await list_skills(db=db, include_disabled=include_disabled)
+    async with db.async_session_factory() as session:
+        skills = await list_skills(db=db, include_disabled=include_disabled, session=session)
+        skill_ids = [skill.id for skill in skills]
+        agents_map = await db.get_agent_names_by_skill(skill_ids, session=session)
+        file_entries_by_skill = await list_skill_file_entries(db, skill_ids, session=session) if include_files else {}
     is_admin = bool(
         any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
         and await is_tenant_admin_principal(
@@ -340,8 +344,6 @@ async def get_skills(
             detail="Tenant admin permission required for skill changes.",
         )
     )
-    agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
-    file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills]) if include_files else {}
     result = []
     for skill in skills:
         result.append(

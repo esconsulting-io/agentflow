@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -19,6 +20,11 @@ from framework.skills.defaults import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@asynccontextmanager
+async def _catalog_session():
+    yield object()
 
 
 def _skill(*, id: str, name: str, enabled: bool = True, created_by_user_id: str | None = None) -> Skill:
@@ -122,7 +128,9 @@ def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> 
     returns the supplied mapping (empty list for ids not present)."""
 
     class _FakeDB:
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async_session_factory = staticmethod(_catalog_session)
+
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: list(agents.get(sid, [])) for sid in skill_ids}
 
     fake = _FakeDB()
@@ -139,7 +147,7 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
     unbound = _skill(id="22222222-3333-4444-5555-666666666666", name="email-drafting")
     multi = _skill(id="33333333-4444-5555-6666-777777777777", name="meeting-recap")
 
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         assert include_disabled is False
         return [bound, unbound, multi]
 
@@ -178,7 +186,7 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
 
     skills = [_skill(id=skill_id_for(name), name=name) for name in (*expected, "meeting-recap")]
 
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         return skills
 
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
@@ -194,11 +202,11 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
 async def test_list_endpoint_can_include_registered_support_files(monkeypatch: pytest.MonkeyPatch) -> None:
     skill = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
 
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         assert include_disabled is False
         return [skill]
 
-    async def _list_skill_file_entries(db, skill_ids: list[str]) -> dict[str, list[dict[str, int | str]]]:
+    async def _list_skill_file_entries(db, skill_ids: list[str], session=None) -> dict[str, list[dict[str, int | str]]]:
         assert skill_ids == [skill.id]
         return {skill.id: [{"path": "references/voice.md", "size": 42}]}
 
@@ -235,20 +243,21 @@ async def test_list_endpoint_file_query_count_is_constant(
     query_counts = {"catalog": 0, "agents": 0, "files": 0}
 
     class _FakeDB:
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async_session_factory = staticmethod(_catalog_session)
+
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             query_counts["agents"] += 1
             return {skill_id: [] for skill_id in skill_ids}
 
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    async def _list_skills(*, db: _FakeDB, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db: _FakeDB, include_disabled: bool = False, session=None) -> list[Skill]:
         query_counts["catalog"] += 1
         return skills
 
     async def _list_skill_file_entries(
-        db: _FakeDB,
-        skill_ids: list[str],
+        db: _FakeDB, skill_ids: list[str], session=None
     ) -> dict[str, list[dict[str, int | str]]]:
         query_counts["files"] += 1
         assert skill_ids == [skill.id for skill in skills]
@@ -271,7 +280,7 @@ async def test_list_endpoint_file_query_count_is_constant(
 
 @pytest.mark.asyncio
 async def test_list_endpoint_returns_empty_list_when_no_skills(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         assert include_disabled is False
         return []
 
@@ -297,7 +306,7 @@ async def test_list_endpoint_passes_include_disabled_after_admin_guard(monkeypat
         nonlocal admin_checks
         admin_checks += 1
 
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         assert include_disabled is True
         return [disabled]
 
@@ -327,12 +336,14 @@ async def test_update_skill_availability_toggles_catalog_row(monkeypatch: pytest
     set_calls: list[tuple[str, bool]] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def set_db_skill_available(self, skill_id: str, available: bool):
             set_calls.append((skill_id, available))
             skill.is_available_in_catalog = available
             return {"id": skill_id, "enabled": available}
 
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: [] for sid in skill_ids}
 
     async def _get_database():
@@ -404,11 +415,13 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
     update_calls: list[dict] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def update_db_skill(self, skill_id: str, **kwargs):
             update_calls.append({"skill_id": skill_id, **kwargs})
             return {"id": skill_id}
 
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: [] for sid in skill_ids}
 
     async def _require_skill_mutation(_skill, _current_user) -> bool:
@@ -631,7 +644,7 @@ async def test_read_paths_expose_sorted_required_tools(monkeypatch: pytest.Monke
         required_tools=frozenset({"search_web", "read_url"}),
     )
 
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         return [skill]
 
     async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
@@ -663,7 +676,7 @@ async def test_read_paths_expose_sorted_required_tools(monkeypatch: pytest.Monke
 async def test_read_paths_serialize_empty_required_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     skill = _skill(id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name="plain-skill")
 
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         return [skill]
 
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
@@ -730,11 +743,13 @@ async def test_create_skill_forwards_required_tools(monkeypatch: pytest.MonkeyPa
     )
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def create_db_skill(self, **kwargs):
             create_calls.append(kwargs)
             return {"id": created.id}
 
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: [] for sid in skill_ids}
 
     fake = _FakeDB()
@@ -786,11 +801,13 @@ def _stub_update_convergence(
     update_calls: list[dict] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def update_db_skill(self, skill_id: str, **kwargs):
             update_calls.append({"skill_id": skill_id, **kwargs})
             return {"id": skill_id}
 
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: [] for sid in skill_ids}
 
         async def get_agent_ids_by_skill(self, skill_ids: list[str]) -> list[str]:
@@ -984,7 +1001,7 @@ async def test_list_marks_editable_only_for_admin(monkeypatch: pytest.MonkeyPatc
         created_by_user_id="auth0|other",
     )
 
-    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         return [owned, other]
 
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
@@ -1021,6 +1038,8 @@ async def test_creator_cannot_update_or_delete_own_skill_without_admin(monkeypat
     delete_calls: list[str] = []
 
     class _FakeDB:
+        async_session_factory = staticmethod(_catalog_session)
+
         async def update_db_skill(self, skill_id: str, **kwargs):
             update_calls.append({"skill_id": skill_id, **kwargs})
             return {"id": skill_id}
@@ -1028,7 +1047,7 @@ async def test_creator_cannot_update_or_delete_own_skill_without_admin(monkeypat
         async def delete_db_skill(self, skill_id: str) -> None:
             delete_calls.append(skill_id)
 
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: [] for sid in skill_ids}
 
     async def _get_database():

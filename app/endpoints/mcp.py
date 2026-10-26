@@ -1055,15 +1055,16 @@ async def create_mcp_server(
 @router.get("/servers", response_model=list[McpServerResponse])
 async def list_mcp_servers(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[McpServerResponse]:
     await _require_mcp_admin(current_user)
-    servers = await McpService.list_servers()
-    server_ids = [server.id for server in servers]
-    imported_tool_counts, credential_summaries = await asyncio.gather(
-        McpService.count_imported_tools_by_server(server_ids),
-        McpService.list_visible_credential_summaries_by_server(
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        servers = await McpService.list_servers(session=session)
+        server_ids = [server.id for server in servers]
+        imported_tool_counts = await McpService.count_imported_tools_by_server(server_ids, session=session)
+        credential_summaries = await McpService.list_visible_credential_summaries_by_server(
             server_ids=server_ids,
             user_id=current_user.user_id if current_user.user_id else None,
-        ),
-    )
+            session=session,
+        )
     return [
         _server_response(
             server,
@@ -1083,20 +1084,23 @@ async def list_mcp_connections(
         detail="MCP connections require an authenticated user principal",
     )
     user_id = current_user.user_id
-    servers = [
-        server
-        for server in await McpService.list_servers()
-        if runtime_resource_is_enabled(
-            current_user,
-            resource_type="mcp_server",
-            resource_id=server.id,
-            resource_name=server.name,
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        servers = [
+            server
+            for server in await McpService.list_servers(session=session)
+            if runtime_resource_is_enabled(
+                current_user,
+                resource_type="mcp_server",
+                resource_id=server.id,
+                resource_name=server.name,
+            )
+        ]
+        summaries = await McpService.list_visible_credential_summaries_by_server(
+            server_ids=[server.id for server in servers],
+            user_id=user_id,
+            session=session,
         )
-    ]
-    summaries = await McpService.list_visible_credential_summaries_by_server(
-        server_ids=[server.id for server in servers],
-        user_id=user_id,
-    )
     return [
         McpConnectionResponse(
             id=server.id,
