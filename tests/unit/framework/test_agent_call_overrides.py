@@ -53,11 +53,14 @@ async def test_model_request_projects_display_markers_without_mutating_transcrip
         '<artifact-marker type="report" id="art_failed" stream_status="error" '
         'has_renderable_payload="false" failure_reason="artifact_persistence_failed" />'
     )
+    unrenderable = (
+        '<artifact-marker type="report" id="art_empty" stream_status="complete" has_renderable_payload="false" />'
+    )
     messages = [
         {"role": "user", "content": marker},
         {
             "role": "assistant",
-            "content": f"Here is the report. {marker}\nFailed: {failed}\nExample: `{example}`",
+            "content": f"Here is the report. {marker}\nFailed: {failed}\nEmpty: {unrenderable}\nExample: `{example}`",
             "_seq": 2,
         },
         {"role": "user", "content": "Create a new report."},
@@ -83,12 +86,11 @@ async def test_model_request_projects_display_markers_without_mutating_transcrip
             "renderable": "false",
             "failure_reason": "artifact_persistence_failed",
         },
+        {"artifact_type": "report", "artifact_id": "art_empty", "stream_status": "complete", "renderable": "false"},
     ]
     assert sent[2]["content"] == marker
     assert sent[3]["content"] == (
-        'Here is the report. <artifact ref="art_report" />'
-        '\nFailed: <artifact ref="art_failed" />'
-        f"\nExample: `{example}`"
+        f'Here is the report. <artifact ref="art_report" />\nFailed: \nEmpty: \nExample: `{example}`'
     )
     assert sent[4]["content"] == "Create a new report."
     assert messages == original
