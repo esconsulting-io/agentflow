@@ -5,14 +5,16 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import String, func, select, text
+from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.orm import aliased
 
 from framework.database.connection import get_current_tenant
-from framework.database.migration_models import Agent as AgentRow
+from framework.database.migration_models import Agent as AgentRow, AgentSubagents
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
-    get_active_sub_agent_relationships,
+    sub_agent_relationships_from_rows,
 )
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
@@ -21,6 +23,40 @@ from framework.services.agent_tool_assignment_service import (
     agent_tool_catalog_from_rows,
 )
 from framework.services.tool_service import ToolData
+
+_REACHABLE_AGENT_IDS = (
+    text("""
+    WITH RECURSIVE reachable(id) AS (
+        SELECT id FROM agents WHERE id = :root_id AND is_active = true
+        UNION
+        SELECT child.id FROM reachable parent
+        JOIN agent_subagents rel ON rel.parent_id = parent.id AND rel.is_active = true
+        JOIN agents child ON child.id = rel.child_id AND child.is_active = true
+    ) SELECT id FROM reachable
+""")
+    .columns(id=String)
+    .cte("reachable_agent_ids")
+)
+_CHILD_AGENT = aliased(AgentRow)
+_ACTIVE_CHILD_IDS = (
+    select(
+        AgentSubagents.parent_id,
+        func.array_agg(aggregate_order_by(_CHILD_AGENT.id, _CHILD_AGENT.id)).label("child_ids"),
+    )
+    .join(_CHILD_AGENT, _CHILD_AGENT.id == AgentSubagents.child_id)
+    .where(
+        AgentSubagents.is_active,
+        _CHILD_AGENT.is_active,
+        AgentSubagents.parent_id.in_(select(_REACHABLE_AGENT_IDS.c.id)),
+    )
+    .group_by(AgentSubagents.parent_id)
+    .subquery()
+)
+_AGENT_GRAPH_QUERY = (
+    select(AgentRow, _ACTIVE_CHILD_IDS.c.child_ids)
+    .outerjoin(_ACTIVE_CHILD_IDS, _ACTIVE_CHILD_IDS.c.parent_id == AgentRow.id)
+    .where(AgentRow.id.in_(select(_REACHABLE_AGENT_IDS.c.id)))
+)
 
 
 @dataclass(frozen=True)
@@ -75,7 +111,7 @@ async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot
 
 
 async def _read_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
-    """Four bounded reads on one lease.
+    """Three bounded reads on one lease.
 
     REPEATABLE READ prevents a mix of assignment/policy versions across the
     reads. The transaction is released before tool materialization, integration
@@ -85,43 +121,34 @@ async def _read_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapsho
     async with db.async_session_factory() as session:
         # The level rides on BEGIN, so it adds no statement.
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        reachable = text("""
-            WITH RECURSIVE reachable(id) AS (
-                SELECT id FROM agents WHERE id = :root_id AND is_active = true
-                UNION
-                SELECT child.id FROM reachable parent
-                JOIN agent_subagents rel ON rel.parent_id = parent.id AND rel.is_active = true
-                JOIN agents child ON child.id = rel.child_id AND child.is_active = true
-            ) SELECT id FROM reachable
-        """)
-        rows = (
-            (await session.execute(select(AgentRow).where(AgentRow.id.in_(reachable)).params(root_id=root_id)))
-            .scalars()
-            .all()
-        )
-        ids = [row.id for row in rows]
+        rows = (await session.execute(_AGENT_GRAPH_QUERY, {"root_id": root_id})).all()
+        ids = [row.id for row, _children in rows]
         if not ids:
             return AgentBuildSnapshot({}, {}, {}, {}, {}, {}, {})
         tool_rows = await _load_active_agent_tool_rows(db, ids, session=session, include_catalog=True)
-        errors: dict[str, str] = {}
-        try:
-            relationships = await get_active_sub_agent_relationships(db, ids, session=session)
-        except ValueError:
-            # One malformed child row fails the set-wise projection. Re-read per
-            # parent on this lease so only that parent's build is refused.
-            relationships = {}
-            for agent_id in ids:
-                try:
-                    relationships.update(await get_active_sub_agent_relationships(db, [agent_id], session=session))
-                except ValueError as exc:
-                    errors[agent_id] = str(exc)
         knowledge_bases = await db.get_knowledge_bases_by_agent_ids(ids, session=session)
-    configs: dict[str, AgentConfig] = {}
-    for row in rows:
+    # Nodes and active edges share one read. Child policy data already belongs
+    # to these detached node rows; do not fetch/deserialize it a second time.
+    agent_rows = {row.id: row for row, _children in rows}
+    errors: dict[str, str] = {}
+    relationships: dict[str, tuple[ActiveSubAgentRelationship, ...]] = {}
+    for parent, children in rows:
+        relationship_rows = []
+        for child_id in children or ():
+            child = agent_rows[child_id]
+            relationship_rows.append((parent.id, child_id, child.name, child.extra_metadata, child.updated_at))
+        # Projected per parent so one malformed child row refuses only that
+        # parent's build; the rows are already in memory, so this adds no read.
         try:
-            configs[row.id] = db._agent_to_data(row)
+            relationships.update(sub_agent_relationships_from_rows([parent.id], relationship_rows))
+        except ValueError as exc:
+            errors[parent.id] = str(exc)
+    configs: dict[str, AgentConfig] = {}
+    for agent_id, row in agent_rows.items():
+        try:
+            configs[agent_id] = db._agent_to_data(row)
         except (AttributeError, TypeError, ValueError) as exc:
-            errors.setdefault(row.id, f"Agent '{row.id}' has a malformed configuration row: {exc}")
+            errors.setdefault(agent_id, f"Agent '{agent_id}' has a malformed configuration row: {exc}")
     try:
         catalog = agent_tool_catalog_from_rows(tool_rows)
     except ValueError:
@@ -129,9 +156,9 @@ async def _read_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapsho
         rows_by_agent: dict[str, list[Any]] = {}
         for tool_row in tool_rows:
             rows_by_agent.setdefault(str(tool_row.agent_id), []).append(tool_row)
-        for agent_id, agent_rows in rows_by_agent.items():
+        for agent_id, agent_tool_rows in rows_by_agent.items():
             try:
-                agent_catalog = agent_tool_catalog_from_rows(agent_rows)
+                agent_catalog = agent_tool_catalog_from_rows(agent_tool_rows)
             except ValueError as exc:
                 errors.setdefault(agent_id, str(exc))
                 continue

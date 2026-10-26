@@ -1,7 +1,7 @@
 """Read-only agent metadata; executable graphs belong to execution loading."""
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -198,17 +198,11 @@ async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None
     return (await get_active_agent_catalog_entry(agent_id, session=session)).config
 
 
-@asynccontextmanager
-async def agent_metadata_lease(db: Any, agent_id: str) -> AsyncIterator[AsyncSession]:
-    """Hold one metadata lease and report its failures as the registry lookup did.
-
-    The reads that follow the identity lookup on the same lease (assignments,
-    relationships, overrides) used to run inside the registry build, which
-    reported database and invariant failures as a retryable 503.
-    """
+@contextmanager
+def registry_error_contract(agent_id: str) -> Iterator[None]:
+    """Report failures of a metadata read as the registry lookup it replaced did (503)."""
     try:
-        async with agent_metadata_read_session(db, agent_id=agent_id) as session:
-            yield session
+        yield
     except AgentRegistryUnavailable:
         raise
     except ValueError as exc:
@@ -217,6 +211,25 @@ async def agent_metadata_lease(db: Any, agent_id: str) -> AsyncIterator[AsyncSes
             operation="get_agent_by_id",
             agent_id=agent_id,
         ) from exc
+    except DATABASE_UNAVAILABLE_ERRORS as exc:
+        raise AgentRegistryUnavailable(
+            "Agent registry could not load the requested agent.",
+            operation="get_agent_by_id",
+            agent_id=agent_id,
+        ) from exc
+
+
+@asynccontextmanager
+async def agent_metadata_lease(db: Any, agent_id: str) -> AsyncIterator[AsyncSession]:
+    """Hold one metadata lease and report its failures as the registry lookup did.
+
+    The reads that follow the identity lookup on the same lease (assignments,
+    relationships, overrides) used to run inside the registry build, which
+    reported database and invariant failures as a retryable 503.
+    """
+    with registry_error_contract(agent_id):
+        async with agent_metadata_read_session(db, agent_id=agent_id) as session:
+            yield session
 
 
 async def _authority_by_agent(read: Any, db: Any, agent_ids: list[str], session: AsyncSession) -> dict[str, Any]:

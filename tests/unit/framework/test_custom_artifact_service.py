@@ -10,7 +10,7 @@ import pytest
 from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext, validate_custom_artifact_runtime_data
 from framework.services import custom_artifact_service
 from framework.streaming.artifact_parsers import parse_artifact_xml
-from framework.tools.result_serialization import tool_result_fits_history
+from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, dumps_tool_message
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -37,7 +37,9 @@ def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     start = prompt.index(f"<{name}>\n")
     end = prompt.index(f"</{name}>", start) + len(f"</{name}>")
     content = parse_artifact_xml(name, prompt[start:end])
-    assert tool_result_fits_history(prompt), "The model must receive the complete creation contract"
+    assert len(dumps_tool_message(prompt)) <= MIN_TOOL_RESULT_BUDGET_CHARS, (
+        "The model must receive the complete creation contract"
+    )
     validate_custom_artifact_runtime_data(example, content, mdx_source=mdx_source)
     assert content == {**example, "records": example["records"][:1]}
     assert example == before
