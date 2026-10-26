@@ -20,7 +20,11 @@ from framework.database.migration_models import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.trace_phase_payloads import encode_trace_phase_payload
-from framework.tools.result_bounding import fit_tool_messages_to_model, tool_result_budget_chars
+from framework.tools.result_bounding import (
+    count_tool_message_tokens,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
+)
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
@@ -228,12 +232,15 @@ async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_rea
         if large_array:
             assert isinstance(json.loads(tool_messages[0]["content"])["preview"], list)
             model = "anthropic/claude-sonnet-4-5"
-            budget = tool_result_budget_chars(model)
+            budget = tool_result_budget_tokens(model)
             [fitted] = fit_tool_messages_to_model(tool_messages, model=model)
-            assert len(fitted["content"]) <= budget
+            assert count_tool_message_tokens(fitted, model=model) <= budget
             assert json.loads(fitted["content"])["retrieval"]["cache_id"] == call_id
             runtime = build_tool_runtime_context(
-                call_id="late-replay-page", conversation_id=conversation_id, result_budget_chars=budget
+                call_id="late-replay-page",
+                conversation_id=conversation_id,
+                result_model=model,
+                result_budget_tokens=budget,
             )
             chunks = []
             cursor = 0

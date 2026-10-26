@@ -111,7 +111,7 @@ from framework.tools.clean_validation import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
-from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, tool_result_budget_chars
+from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     fit_kb_document_result_to_context_window,
@@ -370,10 +370,6 @@ def _validate_dispatch_role(role: str) -> Literal["tool", "sub_agent"]:
 
 def _response_part_type_for_dispatch_role(role: str) -> str:
     return response_part_type_for_kind(_validate_dispatch_role(role))
-
-
-def _result_budget_chars(model: str | None) -> int:
-    return tool_result_budget_chars(model) if model else MIN_TOOL_RESULT_BUDGET_CHARS
 
 
 def _tool_result_retrieval_source_or_none(tool_call_id: str, result: dict[str, Any]) -> str | None:
@@ -2244,6 +2240,7 @@ class ToolExecutor:
                             tool_call_id=tool_call_id,
                             error_result=not result.get("success", True),
                             retrieval_source=retrieval_source,
+                            retrieval_view="summary" if cached is not None else "result",
                         )
                         history_message: dict[str, Any] = {
                             "role": MessageRole.TOOL,
@@ -3032,6 +3029,7 @@ class ToolExecutor:
         one runner-factory assignment per branch and no nested setup logic.
         """
         context = batch.context
+        result_model = context.active_model or batch.params.model
         runtime = build_tool_runtime_context(
             call_id=tool_call_id,
             parent_call_id=context.call_id,
@@ -3045,7 +3043,8 @@ class ToolExecutor:
             cancellation_token=context.cancellation_token,
             request_context=batch.request_context,
             mcp_use_user_credential=batch.mcp_use_user_credential,
-            result_budget_chars=_result_budget_chars(context.active_model or batch.params.model),
+            result_model=result_model,
+            result_budget_tokens=tool_result_budget_tokens(result_model) if result_model is not None else None,
         )
         run_kwargs: dict[str, Any] = {
             "input": raw_args,

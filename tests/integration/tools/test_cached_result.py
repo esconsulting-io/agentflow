@@ -28,11 +28,11 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.result_bounding import (
-    RESULT_PAGE_OVERHEAD_CHARS,
     TRUNCATED_TOOL_RESULT_TYPE,
+    count_tool_message_tokens,
     dumps_tool_message,
     fit_tool_messages_to_model,
-    tool_result_budget_chars,
+    tool_result_budget_tokens,
 )
 from framework.tools.result_cache import get_result_cache
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -58,11 +58,24 @@ def _encode_payload(payload: dict) -> tuple[str, int]:
     return encoded, len(encoded.encode("utf-8"))
 
 
-def _runtime(conversation_id: str, *, budget_chars: int = 60_000):
+def _runtime(conversation_id: str, *, budget_tokens: int = 50_000):
     return build_tool_runtime_context(
         call_id=f"call_hydrate_{uuid.uuid4().hex}",
         conversation_id=conversation_id,
-        result_budget_chars=budget_chars,
+        result_model="anthropic/claude-sonnet-4-5",
+        result_budget_tokens=budget_tokens,
+    )
+
+
+def _page_tokens(page):
+    return count_tool_message_tokens(
+        {
+            "role": "tool",
+            "name": "get_cached_result",
+            "tool_call_id": "call_hydrate",
+            "content": dumps_tool_message(page),
+        },
+        model="anthropic/claude-sonnet-4-5",
     )
 
 
@@ -302,12 +315,12 @@ async def test_call_id_resolves_to_tool_response_output_data():
 
 @pytest.mark.asyncio
 async def test_oversized_value_pages_back_completely_for_every_source_class():
-    long_text = "".join(f"line {index}: " + "x" * 40 + "\n" for index in range(400))
+    long_text = "".join(f"line {index}: " + "x" * 40 + "\n" for index in range(1_500))
     rows = [{"id": f"row_{index}", "note": "y" * 60} for index in range(150)]
     fields = {str(uuid.UUID(int=index + 1)): index for index in range(1_000)}
     short_items = [10] * 5_000
     payload = {**fields, "content": long_text, "rows": rows, "short_items": short_items, "status": "ok"}
-    budget_chars = RESULT_PAGE_OVERHEAD_CHARS + 4_000
+    budget_tokens = 2_000
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_oversized_{suffix}"
@@ -357,7 +370,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
 
         for source_id in (cache_id, artifact.id, call_id):
             source_payload = persisted_artifact_content if source_id == artifact.id else payload
-            runtime = _runtime(conversation_id, budget_chars=budget_chars)
+            runtime = _runtime(conversation_id, budget_tokens=budget_tokens)
             first = await get_cached_result(source_id, runtime=runtime)
             object_pages = [first]
             while object_pages[-1]["next_offset"] is not None:
@@ -370,7 +383,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
             assert {key: recovered_fields[key] for key in fields} == fields
             assert recovered_fields["status"] == "ok"
             assert all(page["kind"] == "object" and page["total_keys"] == len(source_payload) for page in object_pages)
-            assert all(len(dumps_tool_message(page)) <= budget_chars for page in object_pages)
+            assert all(_page_tokens(page) <= budget_tokens for page in object_pages)
 
             short_pages = [await get_cached_result(source_id, path="short_items", runtime=runtime)]
             while short_pages[-1]["next_offset"] is not None:
@@ -380,7 +393,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
                     )
                 )
             assert [item for page in short_pages for item in page["items"]] == short_items
-            assert all(len(dumps_tool_message(page)) <= budget_chars for page in short_pages)
+            assert all(_page_tokens(page) <= budget_tokens for page in short_pages)
 
             text_pages = [await get_cached_result(source_id, path="content", runtime=runtime)]
             while text_pages[-1]["next_start_char"] is not None:
@@ -390,7 +403,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
                     )
                 )
             assert "".join(page["text"] for page in text_pages) == long_text
-            assert all(len(dumps_tool_message(page)) <= budget_chars for page in text_pages)
+            assert all(_page_tokens(page) <= budget_tokens for page in text_pages)
 
             row_pages = [await get_cached_result(source_id, path="rows", runtime=runtime)]
             while row_pages[-1]["next_offset"] is not None:
@@ -400,7 +413,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
                     )
                 )
             assert [row for page in row_pages for row in page["items"]] == rows
-            assert all(len(dumps_tool_message(page)) <= budget_chars for page in row_pages)
+            assert all(_page_tokens(page) <= budget_tokens for page in row_pages)
 
             limited = await get_cached_result(source_id, path="rows", offset=10, limit=3, runtime=runtime)
             assert limited["items"] == rows[10:13]
@@ -425,10 +438,10 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
 @pytest.mark.asyncio
 async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persisted_result():
     model = "anthropic/claude-sonnet-4-5"
-    budget_chars = tool_result_budget_chars(model)
+    budget_tokens = tool_result_budget_tokens(model)
     output_data = {
-        "summary": "x" * (budget_chars // 2),
-        "records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(400)],
+        "summary": "x" * (budget_tokens // 2),
+        "records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(1_500)],
     }
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
@@ -482,7 +495,7 @@ async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persis
 
         [tool_message] = [message for message in fitted if message["role"] == "tool"]
         envelope = json.loads(tool_message["content"])
-        assert len(tool_message["content"]) <= budget_chars
+        assert count_tool_message_tokens(tool_message, model=model) <= budget_tokens
         assert envelope["tool_result_truncated"] is True
         assert envelope["tool_name"] == "any_tool"
         assert envelope["retrieval"]["cache_id"] == call_id
@@ -491,12 +504,12 @@ async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persis
             "path": "records",
             "kind": "list",
             "shown": len(envelope["preview"]["records"]),
-            "total": 400,
+            "total": 1_500,
         }
         assert envelope["preview"]["summary"] == output_data["summary"]
         assert envelope["preview"]["records"] == output_data["records"][: records_cut["shown"]]
 
-        runtime = _runtime(conversation_id, budget_chars=budget_chars)
+        runtime = _runtime(conversation_id, budget_tokens=budget_tokens)
         pages = [
             await get_cached_result(
                 envelope["retrieval"]["cache_id"],
@@ -537,8 +550,8 @@ def _v1_envelope_tool_message(*, tool_name: str, call_id: str, seq: int, preview
 @pytest.mark.asyncio
 async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not_served():
     model = "anthropic/claude-sonnet-4-5"
-    budget_chars = tool_result_budget_chars(model)
-    output_data = {"records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(400)]}
+    budget_tokens = tool_result_budget_tokens(model)
+    output_data = {"records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(1_500)]}
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_v1_{suffix}"
@@ -600,7 +613,7 @@ async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not
                     message
                     if message.get("role") != "tool"
                     else _v1_envelope_tool_message(
-                        tool_name="any_tool", call_id=call_id, seq=message["_seq"], preview_chars=budget_chars * 2
+                        tool_name="any_tool", call_id=call_id, seq=message["_seq"], preview_chars=budget_tokens * 2
                     )
                     for message in snapshot["history"]
                 ],

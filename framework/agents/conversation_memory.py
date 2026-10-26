@@ -605,6 +605,19 @@ class ConversationMemoryManager:
         )
         return sum(counts) - base * (len(messages) - 1)
 
+    async def fit_tool_messages_to_model(self, messages: list[dict[str, Any]], *, model: str) -> list[dict[str, Any]]:
+        """Fit in one worker hop, warming the same memo used by the final outbound guard."""
+        from framework.tools.result_bounding import fit_tool_messages_to_model
+
+        if not any(message.get("role") == "tool" and isinstance(message.get("content"), str) for message in messages):
+            return messages
+        return await asyncio.to_thread(
+            fit_tool_messages_to_model,
+            messages,
+            model=model,
+            count_tokens=lambda message: self._history_tokens([message], model),
+        )
+
     async def count_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
         """Count ``messages`` as LiteLLM would in one call, reusing the memo.
 

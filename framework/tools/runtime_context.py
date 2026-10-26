@@ -33,8 +33,9 @@ class ToolExecutionContext:
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
-    # Characters one tool result may occupy for the calling model; None outside an agent run.
-    result_budget_chars: int | None = None
+    # Local token budget for the receiving model; absent outside an agent run.
+    result_model: str | None = None
+    result_budget_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,7 +267,8 @@ def build_tool_runtime_context(
     cancellation_token: asyncio.Event | None = None,
     request_context: RuntimeContext | None = None,
     mcp_use_user_credential: bool = False,
-    result_budget_chars: int | None = None,
+    result_model: str | None = None,
+    result_budget_tokens: int | None = None,
 ) -> ToolRuntimeContext:
     """Project agent/request state into the strict tool-facing contract."""
 
@@ -278,6 +280,11 @@ def build_tool_runtime_context(
     agent_id = _optional_exact_id(agent_id, "agent_id")
     tenant_id = _optional_exact_id(tenant_id, "tenant_id")
     user_id = _optional_exact_id(user_id, "user_id")
+    result_model = _optional_exact_id(result_model, "result_model")
+    if (result_model is None) != (result_budget_tokens is None):
+        raise ValueError("result_model and result_budget_tokens must be supplied together")
+    if result_budget_tokens is not None and (type(result_budget_tokens) is not int or result_budget_tokens <= 0):
+        raise ValueError("result_budget_tokens must be a positive integer")
     resources, client, budget_context = _project_request_context(
         request_context,
         mcp_use_user_credential=mcp_use_user_credential,
@@ -287,7 +294,8 @@ def build_tool_runtime_context(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
-            result_budget_chars=result_budget_chars,
+            result_model=result_model,
+            result_budget_tokens=result_budget_tokens,
         ),
         conversation=ToolConversationContext(
             conversation_id=conversation_id,

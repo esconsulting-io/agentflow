@@ -186,6 +186,7 @@ def _bound_payload_for_history(
     tool_name: str | None,
     tool_call_id: str | None,
     retrieval_source: str | None,
+    retrieval_view: str,
 ) -> Any:
     """Bound a payload to the stored ceiling; requests later fit it to their model's budget."""
     if retrieval_source is not None:
@@ -229,6 +230,7 @@ def _bound_payload_for_history(
         tool_name=tool_name,
         tool_call_id=tool_call_id,
         retrieval_source=retrieval_source,
+        retrieval_view=retrieval_view,
     )
     encoded = dumps_tool_message(envelope)
     if len(encoded) > budget_chars:
@@ -354,6 +356,7 @@ def tool_result_to_json_string(
     tool_call_id: str | None = None,
     retrieval_source: str | None = None,
     error_result: bool = False,
+    retrieval_view: str = "result",
 ) -> str:
     """
     Serialize tool results/errors consistently into a JSON string suitable for
@@ -405,6 +408,7 @@ def tool_result_to_json_string(
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
                 retrieval_source=retrieval_source,
+                retrieval_view=retrieval_view,
             )
             return dumps_tool_message(payload)
 
@@ -418,6 +422,7 @@ def tool_result_to_json_string(
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
                 retrieval_source=retrieval_source,
+                retrieval_view=retrieval_view,
             )
         return dumps_tool_message(payload)
 

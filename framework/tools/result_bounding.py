@@ -19,6 +19,7 @@ input and budget, so a live tool message and its rebuild render the same bytes.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
 import re
@@ -32,9 +33,7 @@ from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
 
-TOOL_RESULT_CONTEXT_FRACTION = 0.10
-TOOL_RESULT_CHARS_PER_TOKEN = 3
-MIN_TOOL_RESULT_BUDGET_CHARS = 8_000
+TOOL_RESULT_CONTEXT_FRACTION = 0.25
 STORED_RESULT_MAX_CHARS = 400_000
 MAX_RESULT_DEPTH = 12
 MAX_MANIFEST_ENTRIES = 25
@@ -50,18 +49,26 @@ _IDENTIFIER_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PATH_TOKEN = re.compile(r'\.?([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]')
 
 
-def tool_result_budget_chars(model: str) -> int:
-    """Characters one tool result may occupy in a request to ``model``."""
+class ToolResultBudgetUnavailable(ValueError):
+    """The receiving model could not be measured safely."""
+
+
+def tool_result_budget_tokens(model: str) -> int:
+    """One result may use at most 25% of the receiving model's context."""
     context_window = get_model_context_window(model)
     if context_window is None:
-        logger.warning(
-            f"No context window registered for model {model!r}; using the minimum tool-result budget",
-            event="tool_result.budget_unknown_model",
-            data={"model": model, "budget_chars": MIN_TOOL_RESULT_BUDGET_CHARS},
-        )
-        return MIN_TOOL_RESULT_BUDGET_CHARS
-    budget = int(context_window * TOOL_RESULT_CONTEXT_FRACTION * TOOL_RESULT_CHARS_PER_TOKEN)
-    return max(MIN_TOOL_RESULT_BUDGET_CHARS, min(STORED_RESULT_MAX_CHARS, budget))
+        raise ToolResultBudgetUnavailable(f"No context window registered for tool-result model {model!r}")
+    return int(context_window * TOOL_RESULT_CONTEXT_FRACTION)
+
+
+def count_tool_message_tokens(message: dict[str, Any], *, model: str) -> int:
+    """Use the existing local model-aware estimator; never accept an unavailable zero count."""
+    from framework.agents.conversation_memory import _count_message_tokens
+
+    tokens = _count_message_tokens([message], model)
+    if tokens <= 0:
+        raise ToolResultBudgetUnavailable(f"Token counting is unavailable for tool-result model {model!r}")
+    return tokens
 
 
 def child_path(base: str, key: str | int) -> str:
@@ -297,7 +304,7 @@ def _manifest(truncations: list[dict[str, Any]]) -> dict[str, Any]:
     return manifest
 
 
-def retrieval_hint(cache_id: str, *, source: str | None = None) -> dict[str, Any]:
+def retrieval_hint(cache_id: str, *, source: str | None = None, view: str = "result") -> dict[str, Any]:
     hint: dict[str, Any] = {
         "tool": "get_cached_result",
         "cache_id": cache_id,
@@ -307,6 +314,8 @@ def retrieval_hint(cache_id: str, *, source: str | None = None) -> dict[str, Any
             "the key name. Follow next_offset or next_start_char until null."
         ),
     }
+    if view != "result":
+        hint["view"] = view
     if source is not None:
         hint["source"] = source
     return hint
@@ -327,6 +336,7 @@ def truncated_envelope(
     tool_name: str | None,
     tool_call_id: str | None,
     retrieval_source: str | None,
+    retrieval_view: str = "result",
 ) -> dict[str, Any]:
     envelope: dict[str, Any] = {
         "tool_result_type": TRUNCATED_TOOL_RESULT_TYPE,
@@ -339,7 +349,7 @@ def truncated_envelope(
         **_manifest(truncations),
     }
     if tool_call_id:
-        envelope["retrieval"] = retrieval_hint(tool_call_id, source=retrieval_source)
+        envelope["retrieval"] = retrieval_hint(tool_call_id, source=retrieval_source, view=retrieval_view)
     else:
         envelope["retrieval_unavailable"] = "This result has no tool call id, so the full value cannot be retrieved."
     return envelope
@@ -357,6 +367,7 @@ def _is_envelope(value: Any) -> bool:
             "tool_result_truncated",
             "reason",
             "budget_chars",
+            "budget_tokens",
             "tool_name",
             "preview",
             "truncations",
@@ -424,9 +435,23 @@ def fit_tool_message_content(
     budget_chars: int,
     tool_call_id: str | None,
     tool_name: str | None,
+    retrieval_view: str = "result",
+    budget_tokens: int | None = None,
+    count_tokens: Callable[[str], int] | None = None,
 ) -> str:
     """Fit one serialized tool message to a model's budget; content that fits is returned unchanged."""
-    if len(content) <= budget_chars:
+
+    def measured_tokens(value: str) -> int:
+        if count_tokens is None:
+            return 0
+        tokens = count_tokens(value)
+        if tokens <= 0:
+            raise ToolResultBudgetUnavailable("Tool-result token counting must return a positive count")
+        return tokens
+
+    if (budget_tokens is None) != (count_tokens is None):
+        raise ValueError("A token budget and token counter must be supplied together")
+    if len(content) <= budget_chars and (budget_tokens is None or measured_tokens(content) <= budget_tokens):
         return content
     parsed: Any
     try:
@@ -462,7 +487,14 @@ def fit_tool_message_content(
             tool_name=tool_name,
             tool_call_id=tool_call_id,
             retrieval_source=None,
+            retrieval_view=retrieval_view,
         )
+        if budget_tokens is not None:
+            envelope["budget_tokens"] = budget_tokens
+            envelope["reason"] = (
+                f"The result was shortened to fit the {budget_tokens}-token tool-result budget "
+                "and stored-message character ceiling."
+            )
         if artifact_ids is not None:
             envelope["artifact_ids"] = visible_ids
         if stored_envelope is not None:
@@ -474,11 +506,15 @@ def fit_tool_message_content(
                         envelope[key] = stored_envelope[key]
         encoded = dumps_tool_message(envelope)
         overflow = len(encoded) - budget_chars
-        if overflow <= 0:
+        tokens = measured_tokens(encoded) if budget_tokens is not None else 0
+        if overflow <= 0 and (budget_tokens is None or tokens <= budget_tokens):
             return encoded
-        preview_budget -= overflow
-        if preview_budget < 4:
+        if preview_budget == 4:
             raise ValueError("Tool-result metadata exceeds the model tool-result budget")
+        next_budget = preview_budget - max(1, overflow)
+        if budget_tokens is not None and tokens > budget_tokens:
+            next_budget = min(next_budget, int(min(preview_budget, len(encoded)) * budget_tokens / tokens * 0.9))
+        preview_budget = max(4, next_budget)
 
 
 def _result_page(
@@ -587,8 +623,13 @@ def result_page(
     limit: int | None,
     start_char: int | None,
     path_indices: list[ResultPathIndex] | None = None,
+    budget_tokens: int | None = None,
+    count_tokens: Callable[[str], int] | None = None,
+    retrieval_view: str = "result",
 ) -> dict[str, Any]:
     """Fit a complete retrieval page, including its source ID and continuation metadata."""
+    if (budget_tokens is None) != (count_tokens is None):
+        raise ValueError("A token budget and token counter must be supplied together")
     if path_indices is not None:
         if path:
             raise ValueError("Pass either path or path_indices, not both")
@@ -596,10 +637,12 @@ def result_page(
         indices = path_indices
     else:
         target, indices = _resolve_named_path(value, path)
+
     page_budget = max(4, budget_chars - RESULT_PAGE_OVERHEAD_CHARS)
     while True:
         page = {
             "cache_id": cache_id,
+            **({"view": retrieval_view} if retrieval_view != "result" else {}),
             **_result_page(
                 target,
                 path=None if path_indices is not None else path,
@@ -610,29 +653,50 @@ def result_page(
                 start_char=start_char,
             ),
         }
-        overflow = len(dumps_tool_message(page)) - budget_chars
-        if overflow <= 0:
+        encoded = dumps_tool_message(page)
+        overflow = len(encoded) - budget_chars
+        tokens = count_tokens(encoded) if count_tokens is not None else 0
+        if count_tokens is not None and tokens <= 0:
+            raise ToolResultBudgetUnavailable("Tool-result token counting must return a positive count")
+        if overflow <= 0 and (budget_tokens is None or tokens <= budget_tokens):
             return page
-        page_budget -= overflow
-        if page_budget < 4:
+        if page_budget == 4:
             raise ValueError("Tool-result page metadata exceeds the model tool-result budget")
+        next_budget = page_budget - max(1, overflow)
+        if budget_tokens is not None and tokens > budget_tokens:
+            next_budget = min(next_budget, int(min(page_budget, len(encoded)) * budget_tokens / tokens * 0.9))
+        page_budget = max(4, next_budget)
 
 
-def fit_tool_messages_to_model(messages: list[dict[str, Any]], *, model: str) -> list[dict[str, Any]]:
-    """Fit every tool message in an LLM request to ``model``'s tool-result budget."""
-    budget_chars = tool_result_budget_chars(model)
+def fit_tool_messages_to_model(
+    messages: list[dict[str, Any]],
+    *,
+    model: str,
+    count_tokens: Callable[[dict[str, Any]], int] | None = None,
+) -> list[dict[str, Any]]:
+    """Fit complete tool messages using local model-aware token counts and the storage ceiling."""
+    from framework.models.enums import CACHED_TOOL_RESULT_KEY
+
+    budget_tokens = None
+    counter = (
+        count_tokens if count_tokens is not None else lambda message: count_tool_message_tokens(message, model=model)
+    )
     fitted: list[dict[str, Any]] = []
     for message in messages:
         content = message.get("content")
-        if message.get("role") == "tool" and isinstance(content, str) and len(content) > budget_chars:
-            message = {
-                **message,
-                "content": fit_tool_message_content(
-                    content,
-                    budget_chars=budget_chars,
-                    tool_call_id=message.get("tool_call_id"),
-                    tool_name=message.get("name"),
-                ),
-            }
+        if message.get("role") == "tool" and isinstance(content, str):
+            if budget_tokens is None:
+                budget_tokens = tool_result_budget_tokens(model)
+            bounded = fit_tool_message_content(
+                content,
+                budget_chars=STORED_RESULT_MAX_CHARS,
+                budget_tokens=budget_tokens,
+                count_tokens=lambda candidate, original=message: counter({**original, "content": candidate}),
+                tool_call_id=message.get("tool_call_id"),
+                tool_name=message.get("name"),
+                retrieval_view="summary" if message.get(CACHED_TOOL_RESULT_KEY) else "result",
+            )
+            if bounded != content:
+                message = {**message, "content": bounded}
         fitted.append(message)
     return fitted

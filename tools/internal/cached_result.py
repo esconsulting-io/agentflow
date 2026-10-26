@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
@@ -21,9 +21,17 @@ from framework.agents.hydration_retention import is_active_eviction_stub
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_bounding import ResultPathIndex, dumps_tool_message, result_page
+from framework.tools.result_bounding import (
+    STORED_RESULT_MAX_CHARS,
+    ResultPathIndex,
+    ToolResultBudgetUnavailable,
+    count_tool_message_tokens,
+    dumps_tool_message,
+    result_page,
+)
 from framework.tools.result_cache import get_result_cache
 from framework.tools.result_serialization import model_visible_tool_result, tool_result_from_storage
 from framework.utils.conversation_stream_notifications import (
@@ -57,7 +65,6 @@ CacheLookupId = Annotated[
     Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
 ]
 MAX_RESULT_PATH_CHARS = 1024
-# Empty path addresses the stored root, including text, arrays, and objects.
 ResultPath = Annotated[str, Field(min_length=0, max_length=MAX_RESULT_PATH_CHARS)]
 PageOffset = Annotated[int, Field(ge=0)]
 PageLimit = Annotated[int, Field(ge=1)]
@@ -91,8 +98,14 @@ def _response_source(part: Any, *, tool_call_id: str) -> str:
     return retrieval_source
 
 
-def _model_visible_output(part: Any) -> Any:
+def _model_visible_output(part: Any, *, view: str = "result") -> Any:
     """A response row's output as the model reads it; a failed call's output is its error."""
+    if view == "summary":
+        metadata = getattr(part, "extra_metadata", None)
+        summary = metadata.get(CACHED_TOOL_RESULT_KEY) if isinstance(metadata, dict) else None
+        if not isinstance(summary, dict) or not summary:
+            raise ToolError("This tool response has no saved summary.", tool_name="get_cached_result")
+        return summary
     if part.status == "failed":
         return part.output_data
     return model_visible_tool_result(
@@ -139,6 +152,7 @@ async def _resolve_cached_result(
     cache_id: CacheLookupId,
     *,
     runtime: ToolRuntimeContext,
+    view: str = "result",
 ) -> Any:
     """Retrieve full data by ID.
 
@@ -154,6 +168,9 @@ async def _resolve_cached_result(
             "get_cached_result requires a conversation context.",
             tool_name="get_cached_result",
         )
+
+    if view == "summary" and cache_id.startswith(("art_", "cr_")):
+        raise ToolError("Summary retrieval requires a tool call id.", tool_name="get_cached_result")
 
     if cache_id.startswith("art_"):
         if not _ARTIFACT_ID_RE.fullmatch(cache_id):
@@ -210,7 +227,7 @@ async def _resolve_cached_result(
     if part is not None:
         retrieval_source = _response_source(part, tool_call_id=tool_call_id)
         if part.output_data is not None:
-            return _model_visible_output(part)
+            return _model_visible_output(part, view=view)
         # Response exists with null output — not an outbox race.
         raise _tool_result_not_ready_error(
             tool_call_id=tool_call_id,
@@ -246,7 +263,7 @@ async def _resolve_cached_result(
     if request_status in _TERMINAL_REQUEST_STATUSES:
         waited = await _wait_for_execution_response(conversation_id, tool_call_id)
         if waited is not None:
-            return _model_visible_output(waited)
+            return _model_visible_output(waited, view=view)
 
     raise _tool_result_not_ready_error(
         tool_call_id=tool_call_id,
@@ -288,6 +305,7 @@ def _emit_refetch_outcome(outcome: str) -> None:
         "object key or a list position. Append 'key' to read that object key's name. This addresses long keys "
         "without repeating them. Object pages count entries whose oversized key is omitted and provide a "
         "path_indices truncation for retrieving their value. "
+        "Follow view=summary only when the retrieval hint specifies it; the default retrieves original data. "
         "If a tool_call_id result is not ready, this raises retryable "
         "error_type='ToolResultNotReady' with source and tool_call_id; "
         "retry the same get_cached_result call."
@@ -305,6 +323,7 @@ async def get_cached_result(
     limit: PageLimit | None = None,
     start_char: PageOffset | None = None,
     path_indices: list[ResultPathIndex] | None = None,
+    view: Literal["result", "summary"] = "result",
     *,
     runtime: ToolRuntimeContext,
 ) -> Any:
@@ -312,15 +331,17 @@ async def get_cached_result(
 
     Args:
         cache_id: cr_/art_ id or a prior tool call id.
-        path: Path into the stored value, as reported by a truncation entry; empty selects the root.
+        path: Path into the stored value, as reported by a truncation entry.
         offset: First list item or sorted object key to return.
         limit: Maximum list items or object keys to return.
         start_char: First character to return (text only).
-        path_indices: Sorted object-key/list positions; final 'key' reads an object key's name. Exclusive with path.
+        path_indices: Sorted object-key/list positions; final key reads an object key name. Exclusive with path.
+        view: Use summary only when a shortened-summary retrieval hint requests it.
     """
     active_refetch = is_active_eviction_stub(runtime.conversation.history, cache_id)
-    budget_chars = runtime.execution.result_budget_chars
-    if budget_chars is None:
+    model = runtime.execution.result_model
+    budget_tokens = runtime.execution.result_budget_tokens
+    if model is None or budget_tokens is None:
         raise ToolError(
             "get_cached_result requires an agent run with a resolved model tool-result budget.",
             tool_name="get_cached_result",
@@ -334,35 +355,56 @@ async def get_cached_result(
                 is_retryable=False,
                 error_type="CachedResultPathInvalid",
             )
-        stored = await _resolve_cached_result(cache_id, runtime=runtime)
-        paging = (
-            path is not None
-            or path_indices is not None
-            or offset is not None
-            or limit is not None
-            or start_char is not None
-        )
-        if not paging and len(dumps_tool_message(stored)) <= budget_chars:
-            result = stored
-        else:
-            try:
-                result = result_page(
-                    stored,
-                    cache_id=cache_id,
-                    path=path or "",
-                    budget_chars=budget_chars,
-                    offset=offset,
-                    limit=limit,
-                    start_char=start_char,
-                    path_indices=path_indices,
+        stored = await _resolve_cached_result(cache_id, runtime=runtime, view=view)
+
+        def fit_page() -> Any:
+            def count_tokens(content: str) -> int:
+                return count_tool_message_tokens(
+                    {
+                        "role": "tool",
+                        "name": "get_cached_result",
+                        "tool_call_id": runtime.execution.call_id,
+                        "content": content,
+                    },
+                    model=model,
                 )
-            except (LookupError, ValueError) as exc:
-                raise ToolError(
-                    str(exc),
-                    tool_name="get_cached_result",
-                    is_retryable=False,
-                    error_type="CachedResultPathInvalid",
-                ) from exc
+
+            paging = (
+                path is not None
+                or path_indices is not None
+                or offset is not None
+                or limit is not None
+                or start_char is not None
+            )
+            if not paging:
+                encoded = dumps_tool_message(stored)
+                if len(encoded) <= STORED_RESULT_MAX_CHARS and count_tokens(encoded) <= budget_tokens:
+                    return stored
+            return result_page(
+                stored,
+                cache_id=cache_id,
+                path=path or "",
+                budget_chars=STORED_RESULT_MAX_CHARS,
+                budget_tokens=budget_tokens,
+                count_tokens=count_tokens,
+                retrieval_view=view,
+                path_indices=path_indices,
+                offset=offset,
+                limit=limit,
+                start_char=start_char,
+            )
+
+        try:
+            result = await asyncio.to_thread(fit_page)
+        except ToolResultBudgetUnavailable as exc:
+            raise ToolError(str(exc), tool_name="get_cached_result", error_type="ContextBudgetUnavailable") from exc
+        except (LookupError, ValueError) as exc:
+            raise ToolError(
+                str(exc),
+                tool_name="get_cached_result",
+                is_retryable=False,
+                error_type="CachedResultPathInvalid",
+            ) from exc
     except ToolError as error:
         if active_refetch:
             _emit_refetch_outcome(_refetch_outcome(error))

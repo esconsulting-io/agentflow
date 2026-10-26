@@ -2,8 +2,8 @@
 
 Each case runs a native tool through ``ToolExecutor``, persists its response to
 PostgreSQL, fits the live tool message for a model, and pages the stored value
-back through ``get_cached_result``. An unregistered model id selects the
-minimum tool-result budget, so small payloads exercise every overhead.
+back through ``get_cached_result``. A controlled context window exercises
+the 25% token budget with small payloads, including all retrieval metadata.
 
 Regressions guarded: JSON escaping and container/separator overhead pushing a
 fitted message or page past the budget, tool data that looks like a framework
@@ -28,10 +28,10 @@ from framework.database.connection import close_database, set_current_tenant
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import (
-    MIN_TOOL_RESULT_BUDGET_CHARS,
+    count_tool_message_tokens,
     dumps_tool_message,
     fit_tool_messages_to_model,
-    tool_result_budget_chars,
+    tool_result_budget_tokens,
 )
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -47,11 +47,14 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 TENANT = os.getenv("TENANT", "syncly")
-# The tool runs under a registered model; fitting and paging use an unregistered one,
-# whose budget is the documented minimum.
 EXECUTION_MODEL = "anthropic/claude-sonnet-4-5"
-MODEL = "test/unregistered-context-window"
-BUDGET = MIN_TOOL_RESULT_BUDGET_CHARS
+MODEL = EXECUTION_MODEL
+BUDGET = 2_000
+
+
+@pytest.fixture(autouse=True)
+def _small_result_budget(monkeypatch):
+    monkeypatch.setattr("framework.tools.result_bounding.get_model_context_window", lambda _model: BUDGET * 4)
 
 
 class _Executed:
@@ -64,7 +67,7 @@ class _Executed:
     def fitted(self) -> str:
         [message] = fit_tool_messages_to_model([self.live], model=MODEL)
         content = message["content"]
-        assert len(content) <= BUDGET
+        assert count_tool_message_tokens(message, model=MODEL) <= BUDGET
         assert fit_tool_messages_to_model([self.live], model=MODEL) == [message]
         return content
 
@@ -77,7 +80,18 @@ class _Executed:
         ]
         assert [event.content for event in events if event.type == EventType.ERROR] == []
         [page] = [event.content for event in events if event.type == EventType.DELTA]
-        assert len(dumps_tool_message(page)) <= BUDGET
+        assert (
+            count_tool_message_tokens(
+                {
+                    "role": "tool",
+                    "name": "get_cached_result",
+                    "tool_call_id": self.runtime.execution.call_id,
+                    "content": dumps_tool_message(page),
+                },
+                model=MODEL,
+            )
+            <= BUDGET
+        )
         return page
 
 
@@ -129,7 +143,8 @@ async def _executed(payload: Any, *, call_id: str | None = None):
             conversation_id=conversation.id,
             tenant_id=TENANT,
             user_id=principal.user_id,
-            result_budget_chars=tool_result_budget_chars(MODEL),
+            result_model=MODEL,
+            result_budget_tokens=tool_result_budget_tokens(MODEL),
         )
         yield _Executed(call_id=call_id, live=live, output=persisted.output_data, runtime=runtime)
     finally:
@@ -229,6 +244,7 @@ async def test_refit_preserves_artifact_ids_and_original_counts(artifact_count, 
     value = {"body": "x" * body_chars, "artifact_ids": [f"art_{i}_" + "a" * 100 for i in range(artifact_count)]}
     async with _executed(value) as executed:
         envelope = json.loads(executed.fitted())
+        assert await _page_text(executed, "body") == value["body"]
         artifact_cuts = [entry for entry in envelope["truncations"] if entry["path"] == "artifact_ids"]
         remaining_ids = (
             await _page_items(executed, "artifact_ids", offset=artifact_cuts[0]["shown"]) if artifact_cuts else []
@@ -236,7 +252,10 @@ async def test_refit_preserves_artifact_ids_and_original_counts(artifact_count, 
 
     [body_cut] = [entry for entry in envelope["truncations"] if entry["path"] == "body"]
     assert body_cut["total_chars"] == body_chars
-    assert body_cut["shown_chars"] == len(envelope["preview"]["body"])
+    if "body" in envelope["preview"]:
+        assert body_cut["shown_chars"] == len(envelope["preview"]["body"])
+    else:
+        assert body_cut["shown_chars"] == 0
     visible_ids = envelope["artifact_ids"]
     assert visible_ids == value["artifact_ids"][: len(visible_ids)]
     if artifact_count == 3:

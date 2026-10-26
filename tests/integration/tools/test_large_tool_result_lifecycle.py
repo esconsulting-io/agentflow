@@ -25,7 +25,12 @@ from framework.mcp.service import McpService
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
-from framework.tools.result_bounding import dumps_tool_message, fit_tool_messages_to_model, tool_result_budget_chars
+from framework.tools.result_bounding import (
+    count_tool_message_tokens,
+    dumps_tool_message,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
+)
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
@@ -235,9 +240,9 @@ async def test_real_tool_execution_replays_and_pages_the_complete_result(kind, d
             )
             assert live["content"] == format_tool_response_content(persisted)
             [fitted] = fit_tool_messages_to_model([live], model=MODEL)
-            budget = tool_result_budget_chars(MODEL)
-            assert len(fitted["content"]) <= budget
-            if document_chars > budget:
+            budget = tool_result_budget_tokens(MODEL)
+            assert count_tool_message_tokens(fitted, model=MODEL) <= budget
+            if document_chars > 400_000:
                 assert json.loads(fitted["content"])["retrieval"]["cache_id"] == call_id
             else:
                 assert fitted["content"] == live["content"]
@@ -246,13 +251,25 @@ async def test_real_tool_execution_replays_and_pages_the_complete_result(kind, d
                 conversation_id=conversation.id,
                 tenant_id=TENANT,
                 user_id=principal.user_id,
-                result_budget_chars=budget,
+                result_model=MODEL,
+                result_budget_tokens=budget,
             )
             recovered = []
             start = 0
             while start is not None:
                 page = await get_cached_result(call_id, path=path, start_char=start, runtime=runtime)
-                assert len(dumps_tool_message(page)) <= budget
+                assert (
+                    count_tool_message_tokens(
+                        {
+                            "role": "tool",
+                            "name": "get_cached_result",
+                            "tool_call_id": runtime.execution.call_id,
+                            "content": dumps_tool_message(page),
+                        },
+                        model=MODEL,
+                    )
+                    <= budget
+                )
                 recovered.append(page["text"])
                 following = page["next_start_char"]
                 assert following is None or following > start
