@@ -939,6 +939,8 @@ class _ConversationPartsMixin:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        *,
+        hydrate_trace_payloads: bool = True,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
 
@@ -956,6 +958,9 @@ class _ConversationPartsMixin:
             part_type: If provided, only return parts with this exact type.
             part_types: If provided, only return parts whose type is in this set.
             root_call_id: If provided, only return parts for this root call.
+            hydrate_trace_payloads: Load diagnostic phase payloads. LLM replay
+                retains the lightweight rows for sequence accounting but skips
+                their unused compressed payloads.
             include_replaced: If true, bypass the active-view filter and
                 return rows whose turn has been superseded. Cancellation
                 cares about runtime execution state regardless of UI
@@ -1000,7 +1005,9 @@ class _ConversationPartsMixin:
                 result = await session.execute(stmt)
                 parts = result.scalars().all()
                 part_data = [self._conversation_part_to_data(p) for p in parts]
-                return await self._hydrate_trace_phase_payloads(session, part_data)
+                if hydrate_trace_payloads:
+                    return await self._hydrate_trace_phase_payloads(session, part_data)
+                return part_data
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise

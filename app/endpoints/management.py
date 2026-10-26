@@ -568,11 +568,10 @@ async def _mcp_server_name_map() -> dict[str, str]:
     tools can name their source server without an N+1 lookup per tool.
     """
     try:
-        servers = await McpService.list_servers()
+        return await McpService.list_server_display_names()
     except Exception as exc:  # noqa: BLE001 - display enrichment must never break the tool catalog
         logger.warning(f"Could not resolve MCP server names for tool catalog: {exc}")
         return {}
-    return {server.id: server.display_name for server in servers}
 
 
 def _mcp_server_id_for_tool(tool, persisted_tool: ToolData | None) -> str | None:
