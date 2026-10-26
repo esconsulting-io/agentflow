@@ -317,6 +317,13 @@ async def test_five_hundred_contenders_cannot_overbook_one_pool(authority):
         finally:
             timings.append((time.perf_counter() - started) * 1000)
 
+    # Open every pooled connection first so the burst measures reservation
+    # contention rather than lazy socket setup racing the connect timeout.
+    pool = engine.redis.connection_pool
+    connections = [await pool.get_connection() for _ in range(pool.max_connections)]
+    for connection in connections:
+        await pool.release(connection)
+
     results = await asyncio.gather(*(reserve(attempt) for attempt in attempts))
     assert results.count("applied") == 100
     assert results.count("denied") == 400

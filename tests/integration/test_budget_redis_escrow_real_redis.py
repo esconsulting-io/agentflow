@@ -160,6 +160,12 @@ async def test_real_redis_hard_stops_five_hundred_concurrent_hot_subject_attempt
             ),
         )
         escrow = RedisBudgetEscrow(redis)
+        # Open every pooled connection first so the burst measures admission
+        # contention rather than lazy socket setup racing the connect timeout.
+        pool = redis.connection_pool
+        connections = [await pool.get_connection() for _ in range(pool.max_connections)]
+        for connection in connections:
+            await pool.release(connection)
 
         async def reserve(operation_id: uuid.UUID) -> bool:
             try:
