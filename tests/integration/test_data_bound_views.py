@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import html
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
+from tools.dev_fixtures import sales as sales_fixture
 from tools.dev_fixtures.sales import (
     REGIONS,
     register_sales_fixture_tools,
@@ -608,7 +610,114 @@ async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
         ttl_seconds=60,
     )
     detail = (await harness.dataset(conversation_id, broken, status=422))["detail"]
-    assert "does not match its declared dataset" in detail
+    assert "Re-run get_sales_orders" in detail
+
+
+async def _tool_response_part(conversation_id: str, call_status: str) -> Any:
+    for _ in range(100):
+        parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+        if parts and parts[-1].status == call_status:
+            return parts[-1]
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"no {call_status} tool_response part was persisted")
+
+
+async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
+    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await durable_tool_response(conversation_id, cache_id)
+    preview = {"truncated": True, "original_type": "dict", "preview": '{"rows": [', "omitted_chars": 400_000}
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_parts SET output_data = CAST(:output AS jsonb) "
+                "WHERE conversation_id = :conversation_id AND part_type = 'tool_response' "
+                "AND (extra_metadata -> 'cached_tool_result' ->> 'cache_id') = :cache_id"
+            ),
+            {"output": json.dumps(preview), "conversation_id": conversation_id, "cache_id": cache_id},
+        )
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+
+    def re_run(messages):
+        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        assert f"{cache_id} came from get_sales_timeseries before its rows were stored" in feedback
+        assert "Re-run get_sales_timeseries" in feedback
+        return "I need to re-run the sales query to chart it again.", None
+
+    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None), re_run)
+    assert bar not in await agent_text(conversation_id)
+    assert "Re-run get_sales_timeseries" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
+
+
+async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_response(harness):
+    migration_path = Path(__file__).parents[2] / "migrations" / "versions" / "0264_dataset_source_lookup.py"
+    spec = importlib.util.spec_from_file_location("migration_0264_dataset_source_lookup", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await durable_tool_response(conversation_id, cache_id)
+    (part,) = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(CACHED_RESULTS_TABLE)
+            .where(CACHED_RESULTS_TABLE.c.id == cache_id)
+            .values(tool_name=None, tool_call_id=None)
+        )
+        await session.commit()
+    cache = get_result_cache()
+    assert await cache.get_source(conversation_id, cache_id) is None
+
+    async with db.async_session_factory() as session:
+        await session.execute(migration.BACKFILL_CACHE_PROVENANCE)
+        await session.commit()
+    source = await cache.get_source(conversation_id, cache_id)
+    assert source is not None
+    assert (source.tool_name, source.tool_call_id) == ("get_sales_timeseries", part.call_id)
+
+
+async def test_dataset_violating_its_declared_schema_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {**orders, "rows": [{**row, "margin": 1} for row in orders["rows"]]}
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "get_sales_orders returned a result that violates its declared dataset schema" in tool_output
+        assert "undeclared columns: ['margin']" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+        return "The order query failed, so I cannot list the orders.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+    assert_no_rows_leak(json.dumps(harness.llm.requests[-1]), orders["rows"], numeric_key="revenue")
 
 
 # ---------------------------------------------------------------------------
