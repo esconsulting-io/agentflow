@@ -53,13 +53,10 @@ async def run_goal_progress_follow_up(
     if current.goal.status != "in_progress" and not (allow_waiting_start and current.goal.status == "waiting"):
         return current
 
-    context_kwargs: dict[str, Any] = {}
-    if fallback_knowledge_base_scope is not None:
-        context_kwargs["fallback_knowledge_base_scope"] = fallback_knowledge_base_scope
     context = await load_goal_follow_up_context(
         conversation_id=current.goal.conversation_id,
         goal_id=current.goal.id,
-        **context_kwargs,
+        fallback_knowledge_base_scope=fallback_knowledge_base_scope,
     )
     if context is None:
         return current

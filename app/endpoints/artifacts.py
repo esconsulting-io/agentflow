@@ -577,15 +577,12 @@ async def record_artifact_action(
         )
     else:
         knowledge_base_scope = get_knowledge_base_scope()
-        progress_kwargs: dict[str, Any] = {}
-        if knowledge_base_scope is not None:
-            progress_kwargs["knowledge_base_scope"] = knowledge_base_scope
         await _try_queue_goal_progress_after_artifact_action(
             conversation_id=artifact.conversation_id,
             user_id=current_user.user_id,
             artifact_action_part_id=part_id,
             source="event_action",
-            **progress_kwargs,
+            knowledge_base_scope=knowledge_base_scope,
         )
     return ArtifactActionResponse(
         ok=True,

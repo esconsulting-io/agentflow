@@ -236,6 +236,7 @@ async def test_kb_attachment_is_atomic_and_leaves_capability_rows_to_the_marker_
         agent_id="agent-research",
         session=db.session,
         lock_for_assignment=True,
+        authorize_assignment=None,
     )
 
 

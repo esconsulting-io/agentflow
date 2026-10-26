@@ -74,7 +74,6 @@ async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_s
         )
     try:
         authorizer = await runtime_knowledge_base_assignment_authorizer()
-        assert authorizer is not None
         authorization = await authorizer(
             [HQ_KB, ACCOUNT_KB, SIBLING_KB, OWNERLESS_KB],
             _Session(),
@@ -92,7 +91,6 @@ async def test_strict_worker_without_saved_scope_denies_every_knowledge_base(mon
     clear_context()
 
     authorizer = await runtime_knowledge_base_assignment_authorizer()
-    assert authorizer is not None
     authorization = await authorizer([HQ_KB, ACCOUNT_KB])
 
     assert authorization.readable_ids == frozenset()
@@ -105,7 +103,6 @@ async def test_compatible_worker_without_saved_scope_only_sees_ownerless_legacy(
     monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
     clear_context()
     authorizer = await runtime_knowledge_base_assignment_authorizer()
-    assert authorizer is not None
     authorization = await authorizer([HQ_KB, ACCOUNT_KB, SIBLING_KB, OWNERLESS_KB], _Session())
     assert authorization.readable_ids == frozenset({OWNERLESS_KB})
     assert authorization.manageable_ids == frozenset({OWNERLESS_KB})
@@ -139,3 +136,19 @@ async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypat
         assert [kb.id for kb in await agent.list_knowledge_bases()] == [ACCOUNT_KB]
     finally:
         clear_context()
+
+
+@pytest.mark.asyncio
+async def test_authorization_rejects_malformed_ids_before_database_access(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from framework.services import knowledge_base_scope_service
+
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "compatible")
+    clear_context()
+    database = AsyncMock(side_effect=AssertionError("Malformed IDs must fail before checkout"))
+    monkeypatch.setattr(knowledge_base_scope_service, "get_database", database)
+    authorizer = await runtime_knowledge_base_assignment_authorizer()
+    with pytest.raises(ValueError, match="badly formed hexadecimal UUID string"):
+        await authorizer([OWNERLESS_KB, "malformed"])
+    database.assert_not_awaited()

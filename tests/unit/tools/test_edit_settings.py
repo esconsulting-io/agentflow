@@ -111,8 +111,7 @@ async def test_tool_contract_requires_framework_approval_and_has_no_confirmation
 async def test_explicit_kb_selection_does_not_impersonate_scope_authority() -> None:
     set_knowledge_bases([_KB_ID])
     try:
-        authorizer = await edit_settings_module._settings_kb_assignment_authorizer()
-        assert authorizer is not None
+        authorizer = await edit_settings_module.runtime_knowledge_base_assignment_authorizer()
         row = SimpleNamespace(id=_KB_ID, owner_provider="xplor", owner_scope_type="account", owner_scope_id="airport")
         session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
         authorization = await authorizer([_KB_ID], session)

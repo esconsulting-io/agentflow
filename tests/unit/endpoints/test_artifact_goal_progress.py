@@ -82,6 +82,7 @@ async def test_artifact_action_resumes_waiting_goal_progress(monkeypatch: pytest
     assert run_goal_progress.await_args.kwargs == {
         "reason_key": "artifact_action:ctx_action_art_1_sent",
         "allow_waiting_start": True,
+        "fallback_knowledge_base_scope": None,
     }
 
 

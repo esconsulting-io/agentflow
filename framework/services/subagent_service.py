@@ -50,7 +50,6 @@ from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
-    assignment_authorizer_kwargs,
     validate_knowledge_base_ids,
 )
 from framework.services.prompt_config_service import (
@@ -459,7 +458,7 @@ class SubAgentService:
         validated_kb_ids = await validate_knowledge_base_ids(
             db,
             kb_ids,
-            **assignment_authorizer_kwargs(authorize_kb_assignment),
+            authorize_assignment=authorize_kb_assignment,
         )
         validated_skill_ids = await validate_skill_ids(db, skill_ids)
         validated_artifact_ids = await validate_artifact_ids(
@@ -537,7 +536,7 @@ class SubAgentService:
                 validated_kb_ids,
                 session=session,
                 lock_for_assignment=True,
-                **assignment_authorizer_kwargs(authorize_kb_assignment),
+                authorize_assignment=authorize_kb_assignment,
             )
             await db.create_agent_in_session(session, agent_config)
             await session.flush()
@@ -660,7 +659,7 @@ class SubAgentService:
                 db,
                 requested_kb_ids,
                 agent_id=agent_id,
-                **assignment_authorizer_kwargs(authorize_kb_assignment),
+                authorize_assignment=authorize_kb_assignment,
             )
 
         if "label" in updates:
@@ -745,7 +744,7 @@ class SubAgentService:
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,
-                    **assignment_authorizer_kwargs(authorize_kb_assignment),
+                    authorize_assignment=authorize_kb_assignment,
                 )
             if parent_update_requested:
                 await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)

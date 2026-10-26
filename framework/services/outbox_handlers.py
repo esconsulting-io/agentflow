@@ -534,9 +534,6 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
     )
-    enqueue_kwargs: dict[str, Any] = {}
-    if knowledge_base_scope is not None:
-        enqueue_kwargs["knowledge_base_scope"] = knowledge_base_scope
     await enqueue_artifact_action_follow_up_job(
         conversation_id=conversation_id,
         user_id=user_id,
@@ -548,7 +545,7 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         artifact_action_part_id=artifact_action_part_id,
         summary=summary,
         seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
-        **enqueue_kwargs,
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 
@@ -576,14 +573,11 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
     )
-    enqueue_kwargs: dict[str, Any] = {}
-    if knowledge_base_scope is not None:
-        enqueue_kwargs["knowledge_base_scope"] = knowledge_base_scope
     await enqueue_goal_progress_after_artifact_action_job(
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
-        **enqueue_kwargs,
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 
@@ -601,9 +595,6 @@ async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
         else None
     )
 
-    follow_up_kwargs: dict[str, Any] = {}
-    if knowledge_base_scope is not None:
-        follow_up_kwargs["knowledge_base_scope"] = knowledge_base_scope
     await _trigger_agent_background_follow_up(
         job_id=require_non_empty_str(payload.get("job_id"), "job_id"),
         conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
@@ -614,7 +605,7 @@ async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
         result=payload.get("result"),
         trigger_type=require_non_empty_str(payload.get("trigger_type"), "trigger_type"),
         trigger_display=require_non_empty_str(payload.get("trigger_display"), "trigger_display"),
-        **follow_up_kwargs,
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 
@@ -649,9 +640,6 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         if raw_knowledge_base_scope is not None
         else None
     )
-    scope_kwargs: dict[str, Any] = {}
-    if knowledge_base_scope is not None:
-        scope_kwargs["knowledge_base_scope"] = knowledge_base_scope
     wake_job_id = await enqueue_child_message_wake_job(
         session=session,
         tenant_id=tenant_id,
@@ -663,7 +651,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         message=message,
         wants_reply=wants_reply,
         seq=seq,
-        **scope_kwargs,
+        knowledge_base_scope=knowledge_base_scope,
     )
     request_payload = child_message_wake_request_payload(
         conversation_id=conversation_id,
@@ -673,7 +661,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         message=message,
         wants_reply=wants_reply,
         seq=seq,
-        **scope_kwargs,
+        knowledge_base_scope=knowledge_base_scope,
     )
 
     async def _dispatch() -> None:

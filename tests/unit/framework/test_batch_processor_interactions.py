@@ -807,6 +807,7 @@ async def test_delayed_child_message_wake_does_not_claim_completed_child_is_bloc
         wants_reply=False,
         seq=12,
         child_is_terminal=True,
+        knowledge_base_scope=None,
     )
 
 

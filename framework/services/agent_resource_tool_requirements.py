@@ -9,7 +9,6 @@ from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
-    assignment_authorizer_kwargs,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
@@ -205,7 +204,7 @@ async def attach_agent_resource_with_required_tools(
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,
-                    **assignment_authorizer_kwargs(authorize_kb_assignment),
+                    authorize_assignment=authorize_kb_assignment,
                 )
             except ValueError as exc:
                 # The validator also inspects retained assignments that were not

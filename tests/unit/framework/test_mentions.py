@@ -2323,6 +2323,6 @@ async def test_in_memory_mention_resolution_keeps_the_single_row_lookup_preceden
     monkeypatch.setattr(mention_types_endpoint, "filter_available_mention_definitions", available)
     monkeypatch.setattr(mention_types_endpoint, "search_mentions", search)
     await mention_types_endpoint.search_agent_mention_type_options(
-        id="agent-db-id", id_or_key=builtin.key, q="", limit=10, current_user=None, credentials=None
+        _http_request(), id="agent-db-id", id_or_key=builtin.key, q="", limit=10, current_user=None, credentials=None
     )
     assert [item.id for item in searched] == [builtin.id]

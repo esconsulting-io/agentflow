@@ -47,7 +47,6 @@ from framework.services.agent_resource_tool_requirements import (
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
-    assignment_authorizer_kwargs,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
@@ -469,7 +468,7 @@ async def _validate_resource_updates(
             db,
             raw_resources["kb_ids"],
             agent_id=agent_id,
-            **assignment_authorizer_kwargs(authorize_kb_assignment),
+            authorize_assignment=authorize_kb_assignment,
         )
     if "skill_ids" in raw_resources:
         loaders["skill_ids"] = validate_skill_ids(db, raw_resources["skill_ids"])
@@ -482,11 +481,6 @@ async def _validate_resource_updates(
     if not loaders:
         return {}
     return dict(zip(loaders, await asyncio.gather(*loaders.values()), strict=True))
-
-
-async def _settings_kb_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer | None:
-    """Apply the execution's KB ceiling to settings-tool mutations."""
-    return await runtime_knowledge_base_assignment_authorizer()
 
 
 def _agent_updates(
@@ -633,7 +627,7 @@ async def _update_agent_settings(
                 raise ToolError("Cannot edit this system agent setting.", tool_name=_TOOL_NAME)
 
         updates, raw_resources = _agent_updates(agent, changes)
-        authorize_kb_assignment = await _settings_kb_assignment_authorizer()
+        authorize_kb_assignment = await runtime_knowledge_base_assignment_authorizer()
         resource_paths = set(paths) & set(_RESOURCE_FIELD_BY_PATH)
         before_values = _agent_base_values(agent)
         before_values.update(await _load_agent_resource_values(db, agent_id, resource_paths))
@@ -652,7 +646,7 @@ async def _update_agent_settings(
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,
-                    **assignment_authorizer_kwargs(authorize_kb_assignment),
+                    authorize_assignment=authorize_kb_assignment,
                 )
             resolved_tool_ids: list[str] | None = None
             preserve_existing_tool_sources = False

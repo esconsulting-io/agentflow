@@ -110,7 +110,6 @@ from framework.services.agent_tool_assignment_service import (
     session_scope,
 )
 from framework.services.knowledge_base_assignments import (
-    assignment_authorizer_kwargs,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
@@ -1291,7 +1290,7 @@ async def _apply_agent_config_updates(
                 db,
                 raw_kb_ids,
                 agent_id=agent_id,
-                **assignment_authorizer_kwargs(authorize_kb_assignment),
+                authorize_assignment=authorize_kb_assignment,
             )
             if "kb_ids" in resource_fields
             else None
@@ -1340,7 +1339,7 @@ async def _apply_agent_config_updates(
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,
-                    **assignment_authorizer_kwargs(authorize_kb_assignment),
+                    authorize_assignment=authorize_kb_assignment,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc

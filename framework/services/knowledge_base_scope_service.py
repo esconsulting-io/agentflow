@@ -28,7 +28,7 @@ from framework.services.knowledge_base_assignments import (
 )
 
 
-async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer | None:
+async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer:
     """Keep unsaved compatibility work inside the ownerless legacy namespace."""
     projection = get_knowledge_base_scope()
     if projection is None:
@@ -64,15 +64,9 @@ async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignm
         if not kb_ids:
             return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
 
+        uuid_ids = [uuid.UUID(kb_id) for kb_id in dict.fromkeys(kb_ids)]
+
         async def project(active_session: Any) -> KnowledgeBaseAssignmentAuthorization:
-            valid_ids: list[uuid.UUID] = []
-            for kb_id in dict.fromkeys(kb_ids):
-                try:
-                    valid_ids.append(uuid.UUID(kb_id))
-                except ValueError:
-                    continue
-            if not valid_ids:
-                return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
             rows = await active_session.execute(
                 sa.select(
                     KnowledgeBaseModel.id,
@@ -80,7 +74,7 @@ async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignm
                     KnowledgeBaseModel.owner_scope_type,
                     KnowledgeBaseModel.owner_scope_id,
                 ).where(
-                    KnowledgeBaseModel.id.in_(valid_ids),
+                    KnowledgeBaseModel.id.in_(uuid_ids),
                     KnowledgeBaseModel.is_active.is_(True),
                 )
             )
@@ -122,9 +116,9 @@ async def runtime_visible_knowledge_base_scope(
     session: Any | None = None,
 ) -> list[str]:
     """Project IDs through execution authority while preserving input order."""
+    if not kb_ids:
+        return []
     authorizer = await runtime_knowledge_base_assignment_authorizer()
-    if authorizer is None or not kb_ids:
-        return kb_ids
     authorization = await authorizer(list(dict.fromkeys(kb_ids)), session)
     return [kb_id for kb_id in kb_ids if kb_id in authorization.readable_ids]
 

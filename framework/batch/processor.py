@@ -1773,9 +1773,6 @@ async def process_async_job(
                 if raw_knowledge_base_scope is not None
                 else None
             )
-            wake_kwargs: dict[str, Any] = {}
-            if knowledge_base_scope is not None:
-                wake_kwargs["knowledge_base_scope"] = knowledge_base_scope
             await process_child_message_wake_job(
                 job_id=job_id,
                 child_job_id=require_non_empty_str(request_payload.get("child_job_id"), "child_job_id"),
@@ -1785,7 +1782,7 @@ async def process_async_job(
                 message=require_non_empty_str(request_payload.get("message"), "message"),
                 wants_reply=wants_reply,
                 seq=seq,
-                **wake_kwargs,
+                knowledge_base_scope=knowledge_base_scope,
             )
             return
         if operation == "goal_continuation_follow_up":
@@ -2667,9 +2664,6 @@ async def process_artifact_goal_follow_up_job(
                 if raw_knowledge_base_scope is not None
                 else None
             )
-            follow_up_kwargs: dict[str, Any] = {}
-            if knowledge_base_scope is not None:
-                follow_up_kwargs["knowledge_base_scope"] = knowledge_base_scope
             await trigger_artifact_action_follow_up(
                 conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
                 artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
@@ -2682,7 +2676,7 @@ async def process_artifact_goal_follow_up_job(
                 ),
                 summary=summary,
                 seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
-                **follow_up_kwargs,
+                knowledge_base_scope=knowledge_base_scope,
             )
         elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
             raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
@@ -2691,15 +2685,12 @@ async def process_artifact_goal_follow_up_job(
                 if raw_knowledge_base_scope is not None
                 else None
             )
-            progress_kwargs: dict[str, Any] = {}
-            if knowledge_base_scope is not None:
-                progress_kwargs["knowledge_base_scope"] = knowledge_base_scope
             await trigger_goal_progress_after_artifact_action(
                 conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
                 artifact_action_part_id=require_non_empty_str(
                     request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
                 ),
-                **progress_kwargs,
+                knowledge_base_scope=knowledge_base_scope,
             )
         else:
             raise ValueError(f"Unsupported artifact goal operation {operation!r}")
@@ -2813,10 +2804,9 @@ async def _trigger_agent_background_follow_up(
     try:
         from framework.services.goal_follow_up_context import load_goal_follow_up_context
 
-        goal_context_kwargs: dict[str, Any] = {}
-        if knowledge_base_scope is not None:
-            goal_context_kwargs["fallback_knowledge_base_scope"] = knowledge_base_scope
-        goal_context = await load_goal_follow_up_context(conversation_id=conversation_id, **goal_context_kwargs)
+        goal_context = await load_goal_follow_up_context(
+            conversation_id=conversation_id, fallback_knowledge_base_scope=knowledge_base_scope
+        )
     except Exception as exc:  # noqa: BLE001 - background follow-up should still report the async result.
         logger.warning(
             "Failed to load active goal context for background follow-up",
@@ -2995,12 +2985,9 @@ async def wake_parent_with_child_message(
         try:
             from framework.services.goal_follow_up_context import load_goal_follow_up_context
 
-            goal_context_kwargs: dict[str, Any] = {}
-            if knowledge_base_scope is not None:
-                goal_context_kwargs["fallback_knowledge_base_scope"] = knowledge_base_scope
             goal_context = await load_goal_follow_up_context(
                 conversation_id=conversation_id,
-                **goal_context_kwargs,
+                fallback_knowledge_base_scope=knowledge_base_scope,
             )
         except Exception as exc:  # noqa: BLE001 - parent wake should still deliver the child message.
             logger.warning(
@@ -3089,9 +3076,6 @@ async def process_child_message_wake_job(
         child_status = await get_status(child_job_id)
         child_is_terminal = bool(child_status) and is_terminal_async_job_status(child_status.get("status"))
         effective_wants_reply = wants_reply and not child_is_terminal
-        wake_kwargs: dict[str, Any] = {}
-        if knowledge_base_scope is not None:
-            wake_kwargs["knowledge_base_scope"] = knowledge_base_scope
         await wake_parent_with_child_message(
             job_id=child_job_id,
             conversation_id=conversation_id,
@@ -3101,7 +3085,7 @@ async def process_child_message_wake_job(
             wants_reply=effective_wants_reply,
             seq=seq,
             child_is_terminal=child_is_terminal,
-            **wake_kwargs,
+            knowledge_base_scope=knowledge_base_scope,
         )
         await save_results(ownership, _single_result(True, {"status": "completed"}))
         await mark_completed(ownership)
@@ -3933,9 +3917,6 @@ async def _execute_background_job(
                 await heartbeat_task
         try:
             if not scheduler_cancelled:
-                finalize_kwargs: dict[str, Any] = {}
-                if knowledge_base_scope is not None:
-                    finalize_kwargs["knowledge_base_scope"] = knowledge_base_scope
                 await _finalize_background_job(
                     ownership=ownership,
                     tool_call_id=tool_call_id,
@@ -3945,7 +3926,7 @@ async def _execute_background_job(
                     success=success,
                     background_result=background_result,
                     terminal_status=background_terminal_status,
-                    **finalize_kwargs,
+                    knowledge_base_scope=knowledge_base_scope,
                 )
         finally:
             await deregister_call(tool_call_id)

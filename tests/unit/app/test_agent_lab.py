@@ -3231,7 +3231,6 @@ async def test_promoting_lane_preserves_its_retrieval_policy(monkeypatch, overri
     )
     monkeypatch.setattr(agent_lab.SubAgentService, "create_sub_agent", create)
     monkeypatch.setattr(agent_lab, "bind_knowledge_base_scope_authority", AsyncMock())
-    monkeypatch.setattr(agent_lab, "runtime_knowledge_base_assignment_authorizer", AsyncMock(return_value=None))
 
     result = await promote_agent_lab_lane(
         AgentLabPromotionRequest(name="Promoted", description="Tested agent"),

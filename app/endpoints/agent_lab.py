@@ -2111,7 +2111,7 @@ async def promote_agent_lab_lane(
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
     kb_ids = list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id))
     assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
-    if assignment_authorizer is not None and kb_ids:
+    if kb_ids:
         assignment_authorization = await assignment_authorizer(kb_ids, None)
         kb_ids = [kb_id for kb_id in kb_ids if kb_id in assignment_authorization.manageable_ids]
     try:

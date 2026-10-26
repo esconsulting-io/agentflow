@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, NotRequired, TypedDict
+from typing import Any
 import uuid
 
 import sqlalchemy as sa
@@ -21,17 +21,6 @@ class KnowledgeBaseAssignmentAuthorization:
 
 
 KnowledgeBaseAssignmentAuthorizer = Callable[[list[str], Any | None], Awaitable[KnowledgeBaseAssignmentAuthorization]]
-
-
-class KnowledgeBaseAssignmentAuthorizerKwargs(TypedDict):
-    authorize_assignment: NotRequired[KnowledgeBaseAssignmentAuthorizer]
-
-
-def assignment_authorizer_kwargs(
-    authorizer: KnowledgeBaseAssignmentAuthorizer | None,
-) -> KnowledgeBaseAssignmentAuthorizerKwargs:
-    """Preserve compatibility with validators that predate scoped assignment."""
-    return {"authorize_assignment": authorizer} if authorizer is not None else {}
 
 
 def runtime_visible_knowledge_base_ids(

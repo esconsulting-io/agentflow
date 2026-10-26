@@ -328,14 +328,11 @@ async def trigger_goal_progress_after_artifact_action(
     if not _artifact_action_matches_waiting_goal(snapshot, artifact_action_part_id):
         return
     try:
-        progress_kwargs: dict[str, Any] = {}
-        if knowledge_base_scope is not None:
-            progress_kwargs["fallback_knowledge_base_scope"] = knowledge_base_scope
         updated_snapshot = await run_goal_progress_follow_up(
             snapshot,
             reason_key=f"artifact_action:{artifact_action_part_id}",
             allow_waiting_start=True,
-            **progress_kwargs,
+            fallback_knowledge_base_scope=knowledge_base_scope,
         )
     except GoalBackgroundRunInFlightError:
         raise
