@@ -500,7 +500,7 @@ async def test_none_structural_version_forces_full_requery_and_skips_stale_snaps
     # the regenerated turn is the only active row at the same seq.
     fresh = [_part(1, "agent_text", "regenerated", call_id="a1")]
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         # Every read takes the full (min_seq=None) active-rows query.
         if min_seq is None:
             return fresh if get_conversation.await_count >= 2 else stale
@@ -918,7 +918,13 @@ async def test_rebuild_full_replays_late_tool_response_instead_of_cached_placeho
     all_parts = [*request_parts, response]
     min_seqs: list[int | None] = []
 
-    async def _get_parts(conversation_id: str, *, limit: int | None = None, min_seq: int | None = None):  # noqa: ARG001
+    async def _get_parts(
+        conversation_id: str,
+        *,
+        limit: int | None = None,
+        min_seq: int | None = None,
+        hydrate_trace_payloads: bool = True,
+    ):  # noqa: ARG001
         min_seqs.append(min_seq)
         if len(min_seqs) == 1:
             return request_parts
@@ -959,7 +965,13 @@ async def test_rebuild_full_replays_out_of_order_append_below_cached_max_seq(mon
     ]
     min_seqs: list[int | None] = []
 
-    async def _get_parts(conversation_id: str, *, limit: int | None = None, min_seq: int | None = None):  # noqa: ARG001
+    async def _get_parts(
+        conversation_id: str,
+        *,
+        limit: int | None = None,
+        min_seq: int | None = None,
+        hydrate_trace_payloads: bool = True,
+    ):  # noqa: ARG001
         min_seqs.append(min_seq)
         if len(min_seqs) == 1:
             return initial
@@ -1182,7 +1194,7 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
 
     get_parts_call_count = {"n": 0}
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         get_parts_call_count["n"] += 1
         if tenant["current"] == "tenant-a":
             return parts_a
@@ -1790,7 +1802,7 @@ async def test_pre_sidecar_root_snapshot_is_invalidated(monkeypatch):
     ]
     calls: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         calls.append(min_seq)
         return full_parts
 
@@ -1818,7 +1830,7 @@ async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
 
     call_log: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         call_log.append(min_seq)
         # First call: empty conversation
         if len(call_log) == 1:
@@ -2061,7 +2073,7 @@ async def test_pre_stamp_root_snapshot_is_invalidated(monkeypatch):
     ]
     calls: list[int | None] = []
 
-    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None, hydrate_trace_payloads=True):  # noqa: ARG001
         calls.append(min_seq)
         return full_parts
 

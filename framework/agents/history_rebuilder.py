@@ -568,6 +568,7 @@ async def rebuild(
         conversation_id,
         limit=None,
         min_seq=cached_max_seq if cached_history else min_seq,
+        hydrate_trace_payloads=False,
     )
     append_delta = (
         initial_append_seq - cached_append_seq
@@ -600,7 +601,9 @@ async def rebuild(
         # correctly. These windows can only see the later rows — abandon the
         # snapshot and rebuild from all active rows.
         logger.debug("History cache delta requires full rebuild")
-        all_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None, min_seq=min_seq)
+        all_parts = await ConversationService.get_conversation_parts(
+            conversation_id, limit=None, min_seq=min_seq, hydrate_trace_payloads=False
+        )
         cached_history = None
         cached_max_seq = None
         cached_append_seq = None
