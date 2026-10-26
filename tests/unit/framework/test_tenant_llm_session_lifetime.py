@@ -574,6 +574,7 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
         "tenant-a",
         "bedrock/probe",
         credential_mode="platform",
+        provider_snapshot=None,
     )
     cache_owner, payload = service._bedrock_discovery.discover_evidence.await_args.args
     assert cache_owner == "platform:bedrock:shared:credential-v1"

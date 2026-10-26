@@ -124,7 +124,7 @@ async def test_attachment_document_viewer_rejects_padded_agent_id_before_lookup(
         raise AssertionError("agent lookup should not run for padded agent_id")
 
     _patch_attachment_metadata(monkeypatch, metadata)
-    monkeypatch.setattr(document_viewer, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(document_viewer, "get_active_agent_catalog_entry", _get_agent_by_id)
 
     with pytest.raises(HTTPException) as exc_info:
         await document_viewer.get_attachment_document_view(
@@ -180,7 +180,7 @@ async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(
         }
 
     _patch_attachment_metadata(monkeypatch, metadata)
-    monkeypatch.setattr(document_viewer, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(document_viewer, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -213,7 +213,7 @@ async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(mo
         }
 
     _patch_attachment_metadata(monkeypatch, metadata)
-    monkeypatch.setattr(document_viewer, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(document_viewer, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
     payload = await document_viewer.get_attachment_document_view(
