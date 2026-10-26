@@ -15,11 +15,12 @@ from collections.abc import Sequence
 import copy
 from dataclasses import dataclass
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
-from sqlalchemy import text
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,11 +55,13 @@ from app.endpoints.shared import (
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from framework.agent_request_options import validate_exact_non_empty_string
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
 from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import Agent as AgentRow, AgentSubagents
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import (
@@ -83,7 +86,14 @@ from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
 from framework.services.admin_audit_log_service import record_audit_event
-from framework.services.agent_catalog_service import agent_metadata_lease, get_active_agent_catalog_entry
+from framework.services.agent_catalog_service import (
+    AgentCatalogEntry,
+    _require_agent_access,
+    agent_catalog_entry,
+    agent_metadata_lease,
+    get_active_agent_catalog_entry,
+    registry_error_contract,
+)
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_relationships,
@@ -117,6 +127,7 @@ from framework.services.tool_service import (
     ToolService,
     tool_runtime_from_data,
 )
+from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
@@ -126,6 +137,7 @@ from framework.tools.catalog import (
     validate_tool_source,
 )
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
+from framework.tools.tool_manager import ToolManager
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -556,11 +568,10 @@ async def _mcp_server_name_map() -> dict[str, str]:
     tools can name their source server without an N+1 lookup per tool.
     """
     try:
-        servers = await McpService.list_servers()
+        return await McpService.list_server_display_names()
     except Exception as exc:  # noqa: BLE001 - display enrichment must never break the tool catalog
         logger.warning(f"Could not resolve MCP server names for tool catalog: {exc}")
         return {}
-    return {server.id: server.display_name for server in servers}
 
 
 def _mcp_server_id_for_tool(tool, persisted_tool: ToolData | None) -> str | None:
@@ -654,6 +665,7 @@ async def _build_tool_info(
     mcp_server_names: dict[str, str] | None = None,
     assigned_agents: list[ToolAgentInfo] | None = None,
     integration_availability_by_tool_name: dict[str, dict[str, Any] | None] | None = None,
+    tool_manager: ToolManager | None = None,
 ) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides.
 
@@ -662,7 +674,7 @@ async def _build_tool_info(
     the name is resolved with one ``get_server`` lookup. List endpoints likewise
     pass ``integration_availability_by_tool_name`` to avoid per-tool provider reads.
     """
-    tool_manager = getattr(agent, "tool_manager", None)
+    tool_manager = tool_manager if tool_manager is not None else getattr(agent, "tool_manager", None)
     approval_getter = getattr(tool_manager, "get_effective_approval_config", None)
     effective = approval_getter(tool.name) if callable(approval_getter) else getattr(tool, "approval_config", None)
     timeout_getter = getattr(tool_manager, "get_effective_execution_timeout", None)
@@ -891,12 +903,21 @@ async def _resolve_persisted_agent_db_id(agent_ref: str) -> str:
 
 
 def _tool_data_from_assignment_row(row) -> ToolData:
+    catalog_config = {} if row.configuration is None else row.configuration
+    if not isinstance(catalog_config, dict):
+        # Only an enabled assignment of an active tool is materialized. Disabled
+        # and inactive rows are status-only, so legacy data there stays readable.
+        if row.is_active and row.tool_is_active:
+            raise HTTPException(
+                500, detail=f"tools.configuration for tool '{row.persisted_tool_name}' must be a JSON object"
+            )
+        catalog_config = {}
     return ToolData(
         id=str(row.tool_id),
         name=str(row.persisted_tool_name),
         description=row.description,
         function_code=row.function_code,
-        configuration=row.configuration or {},
+        configuration=catalog_config,
         created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
         source=validate_tool_source(row.source),
         created_at=row.created_at,
@@ -906,13 +927,104 @@ def _tool_data_from_assignment_row(row) -> ToolData:
     )
 
 
-async def _get_agent_tool_assignments(agent_id: str) -> dict[str, ToolAssignmentState]:
-    """Return persisted assignment rows for admin/settings tool views."""
+async def _materialize_tool_catalog(
+    agent: AgentCatalogEntry, assignments: dict[str, ToolAssignmentState]
+) -> ToolManager:
+    agent_id = agent.config.id
+    assert agent_id is not None
+    active = {name: state for name, state in assignments.items() if state.enabled}
+    persisted = {name: state.persisted_tool for name, state in active.items() if state.persisted_tool is not None}
+    # The registry build this replaces reported an unbuildable tool as a retryable 503.
+    with registry_error_contract(agent_id):
+        _all_tools, available = await resolve_assigned_tools(agent.name, sorted(active), persisted_tools=persisted)
+        manager = ToolManager(agent.name)
+        for tool in available:
+            manager.register_tool(tool)
+        manager.apply_catalog_policies(
+            agent.config.id,
+            [
+                SimpleNamespace(name=name, configuration=state.persisted_tool.configuration)
+                for name, state in active.items()
+                if state.persisted_tool is not None
+            ],
+        )
+        manager.apply_assignment_policies(agent_id, {name: state.config for name, state in active.items()})
+    return manager
+
+
+async def _read_tool_catalogs(
+    agent_id: str,
+    *,
+    child_id: str | None = None,
+    tool_identifier: str | None = None,
+    include_parent_tools: bool = False,
+) -> tuple[dict[str, AgentCatalogEntry], dict[str, dict[str, ToolAssignmentState]], ToolData | None]:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
+    async with agent_metadata_lease(db, agent_id) as session:
+        parent = await get_active_agent_catalog_entry(agent_id, session=session)
+        entries = {agent_id: parent}
+        child: AgentCatalogEntry | None = None
+        if child_id is not None:
+            try:
+                validate_exact_non_empty_string(child_id, "subagent_id", required=True)
+            except ValueError:
+                raise HTTPException(400, detail="Sub-agent ID is required") from None
+            row = await session.scalar(
+                select(AgentRow)
+                .join(AgentSubagents, AgentSubagents.child_id == AgentRow.id)
+                .where(
+                    AgentSubagents.parent_id == parent.config.id,
+                    or_(AgentRow.id == child_id, AgentRow.name == child_id),
+                    AgentSubagents.is_active.is_(True),
+                    AgentRow.is_active.is_(True),
+                )
+                .order_by((AgentRow.id == child_id).desc(), AgentRow.id)
+                .limit(1)
+            )
+            if row is None:
+                raise HTTPException(404, detail=f"Sub-agent '{child_id}' not found")
+            child = _require_agent_access(agent_catalog_entry(db._agent_to_data(row)))
+            assert child.config.id is not None
+            entries[child.config.id] = child
+        assignment_ids = list(entries)
+        if (
+            child is not None
+            and not include_parent_tools
+            and not getattr(child.implementation, "_inherit_parent_tools", False)
+        ):
+            assert child.config.id is not None
+            assignment_ids = [child.config.id]
+        assignments = await _get_agent_tool_assignments_by_agent_ids(assignment_ids, session=session)
+        persisted = (
+            await ToolService.get_tool(tool_identifier, session=session) if tool_identifier is not None else None
+        )
+    if (
+        child is not None
+        and AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+        and not await agent_available_for_integrations(
+            child.name, parent_agent_name=parent.name, tenant_id=get_current_tenant()
+        )
+    ):
+        raise HTTPException(404, detail=f"Sub-agent '{child_id}' not found")
+    return entries, assignments, persisted
+
+
+async def _get_agent_tool_assignments(
+    agent_id: str, *, session: AsyncSession | None = None
+) -> dict[str, ToolAssignmentState]:
+    return (await _get_agent_tool_assignments_by_agent_ids([agent_id], session=session))[agent_id]
+
+
+async def _get_agent_tool_assignments_by_agent_ids(
+    agent_ids: list[str], *, session: AsyncSession | None = None
+) -> dict[str, dict[str, ToolAssignmentState]]:
+    """Read direct assignments for the requested catalog targets in one query."""
+    db = await get_database()
+    async with session_scope(db, session) as scoped:
+        rows = await scoped.execute(
             text("""
                 SELECT
+                    at.agent_id,
                     at.is_active,
                     at.config,
                     t.id AS tool_id,
@@ -928,11 +1040,11 @@ async def _get_agent_tool_assignments(agent_id: str) -> dict[str, ToolAssignment
                     t.extra_metadata AS metadata
                 FROM agent_tools at
                 JOIN tools t ON t.id = at.tool_id
-                WHERE at.agent_id = :agent_id
+                WHERE at.agent_id = ANY(CAST(:agent_ids AS text[]))
             """),
-            {"agent_id": agent_id},
+            {"agent_ids": agent_ids},
         )
-        assignments: dict[str, ToolAssignmentState] = {}
+        assignments: dict[str, dict[str, ToolAssignmentState]] = {agent_id: {} for agent_id in agent_ids}
         for row in rows.fetchall():
             tool_name = str(row.persisted_tool_name)
             if not isinstance(row.config, dict):
@@ -943,7 +1055,7 @@ async def _get_agent_tool_assignments(agent_id: str) -> dict[str, ToolAssignment
             persisted_tool = _tool_data_from_assignment_row(row)
             if (persisted_tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
                 continue
-            assignments[tool_name] = ToolAssignmentState(
+            assignments[row.agent_id][tool_name] = ToolAssignmentState(
                 enabled=bool(row.is_active and row.tool_is_active),
                 config=row.config,
                 tool_enabled=bool(row.tool_is_active),
@@ -1589,18 +1701,11 @@ async def list_tools(
     if include_disabled:
         await _require_agent_control_plane_admin(current_user)
 
-    agent = await get_agent_by_id(id)
-    agent_id = _resolve_agent_db_id(agent, id)
-    runtime_tools = list(agent.get_tools())
-    db = await get_database()
-    assignment_statuses, assignments_by_agent_id = await asyncio.gather(
-        _get_agent_tool_assignments(agent_id),
-        get_active_agent_tool_assignments(db, [agent_id]),
-    )
-    active_assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, agent_id).tool_names)
-    visible_runtime_tools = [
-        tool for tool in runtime_tools if tool.name in active_assignment_names and is_tool_exposed_in_catalog(tool.name)
-    ]
+    entries, assignment_sets, _persisted = await _read_tool_catalogs(id)
+    agent, assignment_statuses = entries[id], assignment_sets[id]
+    agent_id = id
+    manager = await _materialize_tool_catalog(agent, assignment_statuses)
+    visible_runtime_tools = [tool for tool in manager.tools.values() if is_tool_exposed_in_catalog(tool.name)]
     enabled_names = {tool.name for tool in visible_runtime_tools}
     unloaded_assignments = {
         name: assignment
@@ -1610,10 +1715,14 @@ async def list_tools(
     unloaded_tools = _runtime_tools_for_unloaded_assignments(unloaded_assignments)
 
     all_tools = [*visible_runtime_tools, *unloaded_tools]
-    mcp_server_names, integration_availability_by_tool_name = await asyncio.gather(
-        _mcp_server_name_map(),
-        _tool_integration_availability_map_for_response(all_tools),
-    )
+    if any(_mcp_server_id_for_tool(tool, assignment_statuses[tool.name].persisted_tool) for tool in all_tools):
+        mcp_server_names, integration_availability_by_tool_name = await asyncio.gather(
+            _mcp_server_name_map(),
+            _tool_integration_availability_map_for_response(all_tools),
+        )
+    else:
+        mcp_server_names = {}
+        integration_availability_by_tool_name = await _tool_integration_availability_map_for_response(all_tools)
     tool_infos: list[ToolInfo] = []
     for tool in all_tools:
         assignment = assignment_statuses.get(tool.name)
@@ -1629,6 +1738,7 @@ async def list_tools(
                 persisted_tool=assignment.persisted_tool if assignment is not None else None,
                 mcp_server_names=mcp_server_names,
                 integration_availability_by_tool_name=integration_availability_by_tool_name,
+                tool_manager=manager,
             )
         )
     return tool_infos
@@ -1640,24 +1750,22 @@ async def get_tool_info(
     tool_identifier: str = Path(..., description="The tool ID"),
 ):
     """Get detailed information about a specific tool."""
-    agent = await get_agent_by_id(id)
-    persisted = await ToolService.get_tool(tool_identifier)
-    if persisted is not None:
-        tool = agent.tool_manager.get_tool(persisted.name)
-    else:
-        tool = _get_runtime_tool_by_id(agent, tool_identifier)
-
+    entries, assignment_sets, persisted = await _read_tool_catalogs(id, tool_identifier=tool_identifier)
+    agent = entries[id]
+    manager = await _materialize_tool_catalog(agent, assignment_sets[id])
+    tool = manager.get_tool(persisted.name) if persisted is not None else manager.get_tool_by_id(tool_identifier)
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
     _require_catalog_exposed_tool(tool.name, tool_identifier)
 
-    agent_id = _resolve_agent_db_id(agent, id)
-    assignment = (await _get_agent_tool_assignments(agent_id)).get(tool.name)
+    agent_id = id
+    assignment = assignment_sets[id].get(tool.name)
     return await _build_tool_info(
         tool,
         agent,
         agent_id,
+        tool_manager=manager,
         enabled=assignment.enabled if assignment is not None else True,
         assignment_enabled=assignment.assignment_enabled if assignment is not None else None,
         assignment_config=assignment.config if assignment is not None else None,

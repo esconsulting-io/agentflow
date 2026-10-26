@@ -22,6 +22,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from sqlalchemy.exc import ProgrammingError
 
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -46,6 +47,7 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.billing.provider_billing_identity import byo_billing_scope_id
+from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
@@ -105,6 +107,7 @@ from framework.services.tenant_external_api_key_service import (
 from framework.services.tenant_llm_service import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
     TenantModelPolicyError,
+    TenantProviderConfigurationSnapshot,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
@@ -1183,6 +1186,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         tenant_id=tenant_id,
         model_ids=candidate_model_ids,
         credential_mode=credential_mode,
+        provider_snapshot=TenantProviderConfigurationSnapshot(tenant_id, tuple(configs)),
     )
     invocable_chat_model_ids = {
         option.id
@@ -1332,13 +1336,27 @@ async def _model_options_for_tenant(
                 )
             options.append(option)
         return options, []
+    try:
+        configurations = await service.get_tenant_configurations(tenant_id)
+    except ProgrammingError as exc:
+        if sqlstate(exc) != PG_UNDEFINED_TABLE:
+            raise
+        # The per-provider reads this snapshot replaces treated a missing
+        # llm_configurations table as "no tenant key"; keep listing the catalog.
+        configurations = []
+    provider_snapshot = TenantProviderConfigurationSnapshot(tenant_id, tuple(configurations))
     supported_model_ids = get_supported_byo_model_ids()
     if refresh_bedrock:
         discovered_model_ids = {
-            model.id for model in await service.discover_tenant_bedrock_models(tenant_id, refresh=True)
+            model.id
+            for model in await service.discover_tenant_bedrock_models(
+                tenant_id, refresh=True, provider_snapshot=provider_snapshot
+            )
         }
     else:
-        discovered_model_ids = await service.get_tenant_bedrock_discovered_model_ids(tenant_id)
+        discovered_model_ids = await service.get_tenant_bedrock_discovered_model_ids(
+            tenant_id, provider_snapshot=provider_snapshot
+        )
     credential_candidates = set(supported_model_ids)
     credential_candidates.update(discovered_model_ids)
     supported_order = {model_id: index for index, model_id in enumerate(supported_model_ids)}
@@ -1382,12 +1400,14 @@ async def _model_options_for_tenant(
             tenant_id=tenant_id,
             model_ids=platform_model_ids,
             credential_mode="platform",
+            provider_snapshot=provider_snapshot,
         ),
         resolve_scope_provider_access(
             service,
             tenant_id=tenant_id,
             model_ids=byo_model_ids,
             credential_mode="byo",
+            provider_snapshot=provider_snapshot,
         ),
     )
     return (
