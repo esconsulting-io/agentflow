@@ -69,7 +69,7 @@ async def test_kb_search_http_exception_still_surfaces(monkeypatch):
             _request(knowledge_bases=None),
             ["kb-default"],
             conversation_history_for_rewrite=None,
-                failure_label="Knowledge base search",
+            failure_label="Knowledge base search",
         )
     assert exc_info.value.status_code == 409
 
