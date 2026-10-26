@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import llm
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.providers import tenant_budget_context
@@ -29,7 +30,7 @@ from framework.services.bedrock_llm import (
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
-from framework.services.tenant_llm_service import ResolvedModelPricing
+from framework.services.tenant_llm_service import ResolvedModelPricing, TenantProviderConfigurationSnapshot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _MACHINE_USER_ID = PrincipalRef(
@@ -43,7 +44,10 @@ _HELPER_MODELS = default_agentflow_helper_models()
 
 @pytest.fixture(autouse=True)
 def _stub_provider_model_access(monkeypatch):
-    async def resolve_access(*, model_ids, **_kwargs):
+    async def resolve_access(*, model_ids, provider_snapshot=None, **_kwargs):
+        # Full catalog reads reuse provider rows; the rerank-only picker has its own narrow probe.
+        if provider_snapshot is not None:
+            assert isinstance(provider_snapshot, TenantProviderConfigurationSnapshot)
         return {
             model_id: llm.ProviderModelAccess(
                 accessible=True if is_provider_model_access_probe_supported(model_id) else None,
@@ -120,6 +124,152 @@ async def _user_principal() -> AuthenticatedPrincipal:
         raw_token="user-token",
         runtime_budget_context=tenant_budget_context("tenant-a"),
     )
+
+
+async def _machine_generation_config_principal() -> AuthenticatedPrincipal:
+    principal = await _machine_principal()
+    return principal.model_copy(update={"token_scopes": [*principal.token_scopes, MACHINE_AGENT_CHAT_SCOPE]})
+
+
+def test_validate_generation_configs_accepts_model_and_reasoning_changes_without_provider_calls(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    tenant_service = MagicMock(side_effect=AssertionError("Validation must not resolve tenant credentials"))
+    monkeypatch.setattr(llm, "get_tenant_llm_service", tenant_service)
+
+    response = TestClient(app).post(
+        "/internal/llm/config/validate",
+        json={
+            "configs": [
+                {"model": "openai/gpt-5.4-mini"},
+                {"model": "openai/gpt-5.4-mini", "reasoning_effort": "low"},
+                {"reasoning_effort": "high"},
+                {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "high"}},
+                {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "disabled"}},
+                {
+                    "model": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                    "reasoning": {"mode": "budget", "reasoning_budget_tokens": 2048},
+                },
+                {"reasoning": {"mode": "effort", "effort": "high"}},
+                {"reasoning": None},
+                {},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": []}
+    tenant_service.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"reasoning": "high"}, "llm_config.reasoning is invalid"),
+        ({"reasoning": {"mode": "effort", "effort": "unsupported"}}, "llm_config.reasoning is invalid"),
+        ({"reasoning": {"mode": "disabled", "unexpected": True}}, "llm_config.reasoning is invalid"),
+        (
+            {"model": "openrouter/openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}},
+            "cannot prove support for explicit reasoning controls",
+        ),
+        (
+            {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "budget", "reasoning_budget_tokens": 2048}},
+            "does not support an explicit reasoning token budget",
+        ),
+        (
+            {"reasoning": {"mode": "effort", "effort": "high"}, "reasoning_effort": "low"},
+            "reasoning and legacy reasoning_effort cannot both be supplied",
+        ),
+    ],
+)
+def test_validate_generation_configs_rejects_invalid_canonical_reasoning(config, message):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}, config]})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert len(body["errors"]) == 1
+    assert body["errors"][0]["index"] == 1
+    assert body["errors"][0]["path"] == "config"
+    assert message in body["errors"][0]["message"]
+
+
+def test_validate_generation_configs_preserves_batch_indices_and_canonical_errors():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post(
+        "/internal/llm/config/validate",
+        json={
+            "configs": [
+                {"model": "openai/gpt-5.4-mini", "reasoning_effort": "low"},
+                {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+                {"reasoning_effort": "unsupported"},
+                {"unknown_control": True},
+                {"max_tokens": "100"},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert {error["index"] for error in body["errors"]} == {1, 2, 3, 4}
+    assert all(error["path"] and error["message"] for error in body["errors"])
+    assert "temperature" in body["errors"][0]["message"]
+    assert "reasoning_effort" in body["errors"][1]["message"]
+    assert "unknown_control" in body["errors"][2]["message"]
+    assert "max_tokens" in body["errors"][3]["message"]
+
+
+@pytest.mark.parametrize("configs", [[], [{}] * 101, [None], ["model"]])
+def test_validate_generation_configs_rejects_malformed_or_out_of_bounds_input(configs):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": configs})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][:2] == ["body", "configs"]
+
+
+def test_validate_generation_configs_accepts_maximum_batch():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}] * 100})
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": []}
+
+
+@pytest.mark.parametrize("principal", [_machine_principal, _user_principal])
+def test_validate_generation_configs_requires_scoped_machine(principal):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = principal
+
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}]})
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": (
+            f"Machine token is missing required scope: {MACHINE_AGENT_CHAT_SCOPE}"
+            if principal is _machine_principal
+            else "This endpoint requires a machine principal."
+        )
+    }
+
+
+def test_validate_generation_configs_requires_authentication(monkeypatch):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+
+    response = TestClient(_build_test_app()).post("/internal/llm/config/validate", json={"configs": [{}]})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
 
 
 async def _non_admin_user_principal() -> AuthenticatedPrincipal:
@@ -1246,6 +1396,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_scoped_pricing_except(tenant_service, {"openai/example-unpriced"})
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
@@ -1446,7 +1597,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert {model["provider"] for model in embedding_models} == {"openai", "bedrock", "openrouter"}
     assert "use_cases" not in body
     assert "use_case_options" not in body
-    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")
+    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a", provider_snapshot=ANY)
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
@@ -1455,6 +1606,7 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_scoped_pricing_except(tenant_service, {"openai/example-unpriced"})
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(return_value=frozenset())
@@ -1513,6 +1665,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     titan = "bedrock/amazon.titan-embed-text-v2:0"
 
@@ -1617,6 +1770,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_all_scoped_pricing(tenant_service)
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(
         return_value=frozenset(
@@ -1653,7 +1807,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     assert any(
         model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" for model in body["agentflow_catalog_models"]
     )
-    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")
+    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a", provider_snapshot=ANY)
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
@@ -1670,6 +1824,7 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     _allow_all_scoped_pricing(tenant_service)
     tenant_service.discover_tenant_bedrock_models = AsyncMock(
         return_value=[
@@ -1702,7 +1857,9 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
     assert bedrock_model["provider"] == "bedrock"
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
-    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with("tenant-a", refresh=True)
+    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with(
+        "tenant-a", refresh=True, provider_snapshot=ANY
+    )
 
 
 def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypatch):
@@ -1710,6 +1867,7 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_tenant_bedrock_models = AsyncMock(
         side_effect=ValueError("Bedrock model discovery failed for AWS credentials.")
     )
@@ -1719,7 +1877,9 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Bedrock model discovery failed for AWS credentials."}
-    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with("tenant-a", refresh=True)
+    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with(
+        "tenant-a", refresh=True, provider_snapshot=ANY
+    )
 
 
 def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
@@ -1727,6 +1887,7 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[
             BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
@@ -1855,6 +2016,7 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")]
     )
@@ -1891,6 +2053,7 @@ def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatc
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
@@ -1921,6 +2084,7 @@ def test_test_api_key_rejects_bedrock_model_outside_supported_catalog(monkeypatc
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
@@ -1951,6 +2115,7 @@ def test_test_api_key_requires_discovered_bedrock_model_to_be_in_supported_catal
     client = TestClient(app)
 
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )

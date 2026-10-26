@@ -8,6 +8,7 @@ with mocked ConversationService and database dependencies.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -22,6 +23,7 @@ from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget import tenant_budget_context
 from framework.context_usage import CONTEXT_USAGE_DETAIL_METRIC_KEY, CONTEXT_USAGE_SUMMARY_METRIC_KEY
+from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.metadata import (
@@ -55,6 +57,17 @@ pytestmark = [
 
 def _agent_lab_metadata(record_type: str, **payload):
     return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: record_type, **payload}}
+
+
+@pytest.fixture(autouse=True)
+def _mock_read_session_owner(monkeypatch):
+    @asynccontextmanager
+    async def session_factory():
+        yield AsyncMock()
+
+    monkeypatch.setattr(
+        conversations, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -541,6 +554,7 @@ def test_list_all_conversations_returns_paginated_results():
         access_level=None,
         unread=None,
         viewer_user_id=canonical_test_user_id("auth0|user_test"),
+        session=ANY,
     )
     count_conversations.assert_awaited_once_with(
         user_id=canonical_test_user_id("auth0|user_test"),
@@ -555,6 +569,7 @@ def test_list_all_conversations_returns_paginated_results():
         access_level=None,
         unread=None,
         viewer_user_id=canonical_test_user_id("auth0|user_test"),
+        session=ANY,
     )
 
 
@@ -653,6 +668,7 @@ def test_count_conversation_inbox_route_returns_aggregate_counts():
         access_level="viewer",
         unread=None,
         viewer_user_id=canonical_test_user_id("auth0|user_test"),
+        session=ANY,
     )
 
 
@@ -756,7 +772,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
         ) as mock_count,
         patch.object(
             conversations,
-            "get_agent_by_id",
+            "get_active_agent_catalog_entry",
             new=AsyncMock(return_value=SimpleNamespace(id="agent_1")),
         ) as mock_get_agent,
     ):
@@ -787,6 +803,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
         "relationship": "workflow",
     }
     expected_filters = {
+        "session": ANY,
         "user_id": None,
         "owner_user_id": None,
         "agent_id": "agent_1",
@@ -802,7 +819,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
     }
     assert mock_list.await_args.kwargs == {**expected_filters, "limit": 1, "offset": 0}
     assert mock_count.await_args.kwargs == expected_filters
-    mock_get_agent.assert_awaited_once_with("agent_1")
+    mock_get_agent.assert_awaited_once_with("agent_1", session=ANY)
 
 
 def test_list_tenant_scope_conversations_supports_admin_review_filters_and_summary():
@@ -826,7 +843,7 @@ def test_list_tenant_scope_conversations_supports_admin_review_filters_and_summa
         ) as mock_count,
         patch.object(
             conversations,
-            "get_agent_by_id",
+            "get_active_agent_catalog_entry",
             new=AsyncMock(return_value=SimpleNamespace(id="agent_review")),
         ),
     ):
@@ -1787,11 +1804,6 @@ def test_get_conversation_timeline_returns_correct_structure():
         },
     )
 
-    mock_db = AsyncMock()
-    mock_db.get_conversation_metrics = AsyncMock(return_value=[metric])
-    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
-    list_markers_mock = AsyncMock(return_value=markers)
-    # Identity must survive beyond the old 500-run guardrail display window.
     runs = [
         _make_run(run_id=f"run_recent_{index}", conversation_id="conv_t1", status="completed") for index in range(500)
     ]
@@ -1800,8 +1812,13 @@ def test_get_conversation_timeline_returns_correct_structure():
     older_run.metadata = {"agent_id": "slack-agent"}
     runs.append(older_run)
 
-    async def list_timeline_runs(_conversation_id, *, limit):
-        return runs if limit is None else runs[:limit]
+    async def load_timeline(_conversation_id, *, run_limit, **_kwargs):
+        return ConversationTimelineData(
+            conv, [metric], [], [user_part, agent_part], markers, runs if run_limit is None else runs[:run_limit]
+        )
+
+    mock_db = AsyncMock()
+    mock_db.get_conversation_timeline_data = AsyncMock(side_effect=load_timeline)
 
     with (
         patch.object(
@@ -1821,20 +1838,9 @@ def test_get_conversation_timeline_returns_correct_structure():
         ),
         patch.object(
             conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[user_part, agent_part]),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "list_markers",
-            new=list_markers_mock,
-        ),
-        patch.object(
-            conversations.ConversationService,
             "get_attention_status",
             new=AsyncMock(side_effect=AssertionError("timeline status must derive from returned markers")),
         ),
-        patch.object(conversations.ConversationService, "list_runs", new=list_timeline_runs),
     ):
         response = client.get("/conversations/conv_t1/timeline")
 
@@ -1846,12 +1852,6 @@ def test_get_conversation_timeline_returns_correct_structure():
     assert len(body["markers"]) == 201
     assert body["markers"][0]["id"] == "cm_review_t1_0"
     assert body["markers"][-1]["id"] == "cm_review_t1_200"
-    list_markers_mock.assert_awaited_once_with(
-        "conv_t1",
-        user_id=canonical_test_user_id("auth0|user_test"),
-        state="active",
-        limit=None,
-    )
     assert "messages" in body
     assistant_message = next(msg for msg in body["messages"] if msg["role"] == "assistant")
     assert assistant_message["metadata"]["agent_id"] == "slack-agent"
@@ -1871,8 +1871,7 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
     client = TestClient(app)
     conv = _make_conversation(conversation_id="conv_tenant_timeline")
     mock_db = AsyncMock()
-    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
-    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_timeline_data = AsyncMock(return_value=ConversationTimelineData(conv, [], [], [], [], []))
     tenant_guard = AsyncMock(return_value=None)
     visible_guard = AsyncMock(side_effect=AssertionError("tenant reads must not use user grants"))
 
@@ -1881,9 +1880,6 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
         patch.object(conversations, "require_conversation_access", new=visible_guard),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[])),
-        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
     ):
         response = client.get(
             "/conversations/conv_tenant_timeline/timeline",
@@ -1893,6 +1889,7 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
     assert response.status_code == 200
     tenant_guard.assert_awaited_once()
     visible_guard.assert_not_awaited()
+    assert mock_db.get_conversation_timeline_data.await_args.kwargs["require_user_grant"] is False
 
 
 @pytest.mark.asyncio
@@ -4233,65 +4230,6 @@ def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_
     mock_db.get_execution_metrics.assert_not_awaited()
 
 
-def test_timeline_includes_tool_execution_events_in_correct_order():
-    """Tool request/response children appear nested under the agent message."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    conv = _make_conversation(conversation_id="conv_tools")
-    user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Find accounts")
-    agent_part = _make_part(
-        part_id="p_agent", part_type="agent_text", seq=3, content="Here are the results", call_id="call_agent"
-    )
-    tool_req = _make_part(
-        part_id="p_tool_req",
-        part_type="tool_request",
-        seq=1,
-        call_id="call_tool_1",
-        parent_call_id="call_agent",
-        root_call_id="call_agent",
-        tool_name="search_accounts",
-        display_metadata={"label": "Searching accounts", "icon": "search"},
-        input_data={"query": "test"},
-    )
-    tool_resp = _make_part(
-        part_id="p_tool_resp",
-        part_type="tool_response",
-        seq=2,
-        call_id="call_tool_1",
-        parent_call_id="call_agent",
-        root_call_id="call_agent",
-        tool_name="search_accounts",
-        content='{"results": []}',
-    )
-
-    metric = _make_metric(call_id="p_agent")
-
-    mock_db = AsyncMock()
-    mock_db.get_conversation_metrics = AsyncMock(return_value=[metric])
-    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
-
-    with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(
-            conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[user_part, agent_part, tool_req, tool_resp]),
-        ),
-        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
-    ):
-        response = client.get("/conversations/conv_tools/timeline")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert "messages" in body
-    # Timeline should have messages; tool events are nested under assistant message
-    assert len(body["messages"]) >= 1
-
-
 def test_unauthorized_access_returns_401():
     """Unauthenticated requests are rejected."""
 
@@ -4313,18 +4251,22 @@ def test_unauthorized_access_returns_401():
 
 
 def test_conversation_access_denied_returns_404():
-    """Access control rejects users who don't own the conversation."""
+    """The timeline hides conversations without an active matching grant."""
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
+    mock_db = AsyncMock()
+    mock_db.get_conversation_timeline_data.return_value = None
     with patch.object(
         conversations,
-        "require_conversation_access",
-        new=AsyncMock(side_effect=HTTPException(status_code=404, detail="Conversation not found")),
+        "get_database",
+        new=AsyncMock(return_value=mock_db),
     ):
         response = client.get("/conversations/conv_other_user/timeline")
 
     assert response.status_code == 404
+    assert response.json() == {"detail": "Conversation not found"}
+    assert mock_db.get_conversation_timeline_data.await_args.kwargs["require_user_grant"] is True
 
 
 def test_update_conversation_rejects_empty_updates():
