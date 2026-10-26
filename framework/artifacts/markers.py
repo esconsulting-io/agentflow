@@ -109,13 +109,18 @@ def artifact_marker_ids(content: str) -> list[str]:
 
 
 def project_artifact_history(content: str) -> tuple[str, list[dict[str, str]]]:
-    """Separate historical presentation facts from assistant prose and code examples."""
+    """Separate historical presentation facts from assistant prose and code examples.
+
+    Only complete, renderable markers become artifact refs in prose; failed or partial markers survive as facts alone
+    so the model never re-presents a broken artifact.
+    """
     parts: list[str] = []
     facts: list[dict[str, str]] = []
     cursor = 0
     for marker in _presentation_markers(content):
         parts.append(content[cursor : marker.start()])
-        parts.append(f'<artifact ref="{marker.group("artifact_id")}" />')
+        if marker.group("stream_status") == "complete" and marker.group("renderable") == "true":
+            parts.append(f'<artifact ref="{marker.group("artifact_id")}" />')
         facts.append({key: value for key, value in marker.groupdict().items() if value is not None})
         cursor = marker.end()
     parts.append(content[cursor:])
