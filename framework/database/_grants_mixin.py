@@ -23,6 +23,7 @@ from framework.database.base import (
 )
 from framework.database.migration_models import Conversation, ConversationGrant, ConversationUserState
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -336,6 +337,7 @@ class _GrantsMixin:
         *,
         required_access_level: ConversationGrantAccessLevel = "viewer",
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Verify that a user or tenant grant authorizes access to a conversation."""
         _, validated_user_id, validated_access_level = validate_conversation_grant_values(
@@ -345,7 +347,7 @@ class _GrantsMixin:
             allow_owner_grant=True,
         )
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(Conversation.id).where(Conversation.id == conversation_id)
                 if scope_partition_key is not None:
                     stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
@@ -355,7 +357,7 @@ class _GrantsMixin:
                         required_access_level=validated_access_level,
                     )
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
             logger.error(
@@ -363,6 +365,27 @@ class _GrantsMixin:
                 f"conversation_id={conversation_id} user_id={validated_user_id} error={e}"
             )
             raise
+
+    async def get_accessible_conversation_ids(
+        self,
+        conversation_ids: Sequence[str],
+        user_id: str,
+        *,
+        scope_partition_key: str | None = None,
+        session: AsyncSession,
+    ) -> set[str]:
+        """Check the existing viewer-grant policy once for a bounded attachment batch."""
+        if not conversation_ids:
+            return set()
+        _, validated_user_id, _ = validate_conversation_grant_values("user", user_id, "viewer")
+        stmt = select(Conversation.id).where(
+            Conversation.id.in_(conversation_ids),
+            self._conversation_grant_exists(user_id=validated_user_id, required_access_level="viewer"),
+        )
+        if scope_partition_key is not None:
+            stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
+        result = await session.execute(stmt)
+        return set(result.scalars().all())
 
     async def mark_conversation_read(
         self,

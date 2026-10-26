@@ -33,6 +33,8 @@ class ToolExecutionContext:
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
+    # Characters one tool result may occupy for the calling model; None outside an agent run.
+    result_budget_chars: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +266,7 @@ def build_tool_runtime_context(
     cancellation_token: asyncio.Event | None = None,
     request_context: RuntimeContext | None = None,
     mcp_use_user_credential: bool = False,
+    result_budget_chars: int | None = None,
 ) -> ToolRuntimeContext:
     """Project agent/request state into the strict tool-facing contract."""
 
@@ -284,6 +287,7 @@ def build_tool_runtime_context(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
+            result_budget_chars=result_budget_chars,
         ),
         conversation=ToolConversationContext(
             conversation_id=conversation_id,

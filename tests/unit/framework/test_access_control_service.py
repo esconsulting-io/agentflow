@@ -46,6 +46,7 @@ async def test_verify_conversation_access_requires_and_forwards_validated_identi
         user_id,
         required_access_level="editor",
         scope_partition_key=None,
+        session=None,
     )
 
 

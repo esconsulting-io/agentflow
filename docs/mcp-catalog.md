@@ -99,3 +99,33 @@ the remote JSON Schema before execution; invalid strings and disallowed nulls ar
 
 Regression coverage protects catalog-only imports (no agent assignments), preservation of existing imports,
 and Responses conversion with omitted, false, and true strict settings while retaining optional parameters.
+
+## Resources
+
+Agents read MCP resources with two tools. `list_mcp_resources(server, kind, cursor)` lists either the
+resources or the URI templates (`kind="templates"`) a server publishes. `read_mcp_resource(server, uri)` reads one
+URI. A server counts as connected for a run only when at least one enabled tool imported from it is in that run's
+tool catalog. That catalog already applies agent assignment, scoped-runtime `mcp_server` enablement, and per-user
+OAuth visibility. The resource request then goes through that tool's server record and credential path: OAuth
+refresh, interactive-only enforcement, grant access checks, and marking the credential `needs_reauth` on a 401.
+A server that has no tools assigned to the agent is unreachable. Assign both resource tools to an agent explicitly;
+they are not default assignments.
+
+The URI must be sent exactly as the server listed it, or exactly as expanded from a listed template. The MCP SDK
+serializes URIs canonically, so a non-canonical URI (for example an uppercase scheme) is rejected before any request
+is sent. Servers that do not advertise the `resources` capability return `resources_supported: false` from
+`list_mcp_resources` without sending a list request. Listings keep only `uri`/`uriTemplate`, `name`, `title`,
+`description`, `mimeType`, and `size`; icons (often inline `data:` images), annotations, and `_meta` are client UI
+hints. Read contents keep `uri`, `mimeType`, and `text`; binary (`blob`) contents are described by MIME type and size
+instead of being returned as base64. `list_mcp_resources` takes an optional `query` that keeps only entries whose
+URI, name, title, or description contains it (case-insensitive). The filter applies to the returned page, and the
+response reports `page_item_count`. The hosted Svelte server, for example, publishes 204 resources in one page
+(about 46 KB), and `query="routing"` narrows that to the routing docs. Neither tool caches, chunks, or caps its
+output: size is handled by the framework's generic tool-result budget (see `AGENTS.md`, "Tool result size"), so a
+listing or document larger than the model's budget arrives as a truncation envelope whose paths page back through
+`get_cached_result`.
+
+Of the catalog servers, Notion documents static reference resources (for example `notion://docs/memory`).
+Metabase and PostHog also document resources. Linear, Datadog, Atlassian, Amplitude, Asana, and HubSpot document
+tools only. An authenticated `initialize` call is the authoritative check: it reports whether a server advertises
+the `resources` capability.

@@ -15,9 +15,7 @@ from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
-from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
-from framework.registry import tool_registry
 from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
@@ -48,32 +46,15 @@ class AgentFactory:
         """Resolve one DB-authoritative assignment snapshot to runtime tools."""
         from framework.integrations.availability import (
             _required_integration_dependencies_for_tool,
-            filter_required_integration_tools,
         )
-        from framework.services.tool_service import ToolService, tool_runtime_from_data
+        from framework.tools.assigned_catalog import resolve_assigned_tools
 
-        registered_tools = {name: tool_registry.get_tool(name) for name in tool_names}
-        missing_names = [name for name in tool_names if registered_tools[name] is None]
-        persisted_tools = (
-            snapshot.tools
-            if snapshot is not None
-            else {tool.name: tool for tool in await ToolService.list_tools_by_names(missing_names)}
+        tools, available_tools = await resolve_assigned_tools(
+            agent.name, tool_names, persisted_tools=snapshot.tools if snapshot is not None else None
         )
-        tools = []
-        for tool_name in tool_names:
-            tool = registered_tools[tool_name]
-            if tool is None:
-                persisted_tool = persisted_tools.get(tool_name)
-                tool = tool_runtime_from_data(persisted_tool) if persisted_tool is not None else None
-            if tool is None:
-                raise ValueError(
-                    f"Active assignment for tool '{tool_name}' on agent '{agent.name}' has no catalog tool"
-                )
-            tools.append(tool)
         agent._integration_dependent_tools = tuple(
             tool for tool in tools if _required_integration_dependencies_for_tool(tool)
         )
-        available_tools = await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
         agent._active_available_tool_names = frozenset(tool.name for tool in available_tools)
         return available_tools
 
@@ -387,39 +368,13 @@ class AgentFactory:
 
     @staticmethod
     def _apply_tool_catalog_policies(agent: Agent, agent_id: str, rows) -> None:
-        from framework.models.approval_models import ApprovalConfig
-
-        for row in rows:
-            tool_name = str(row.name)
-            try:
-                cfg = {} if row.configuration is None else row.configuration
-                if not isinstance(cfg, dict):
-                    raise ValueError("tool catalog configuration must be an object")
-                if "require_approval" not in cfg:
-                    continue
-                require_approval = cfg["require_approval"]
-                if not isinstance(require_approval, bool):
-                    raise ValueError("require_approval must be a boolean")
-                if require_approval:
-                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
-                    agent.tool_manager.set_approval_override(
-                        tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
-                    )
-                else:
-                    agent.tool_manager.set_approval_override(tool_name, None)
-            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
-                agent.tool_manager.remove_tool(tool_name)
-                logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its catalog config is invalid: {e}"
-                )
+        agent.tool_manager.apply_catalog_policies(agent_id, rows)
 
     @classmethod
     async def _load_tool_config_overrides(
         cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
     ) -> None:
         """Load per-agent tool execution overrides from agent_tools.config."""
-        from framework.models.approval_models import ApprovalConfig
-
         try:
             tool_configs = (
                 snapshot.assignment_policies[agent_id]
@@ -430,34 +385,7 @@ class AgentFactory:
             logger.error(f"Failed to load tool configs for agent {agent_id}: {e}")
             raise RuntimeError(f"Could not hydrate assigned tool policy for agent '{agent_id}'") from e
 
-        for tool_name, cfg in tool_configs.items():
-            try:
-                if not isinstance(cfg, dict):
-                    raise ValueError("tool config must be an object")
-                if "require_approval" in cfg:
-                    require_approval = cfg["require_approval"]
-                    if not isinstance(require_approval, bool):
-                        raise ValueError("require_approval must be a boolean")
-                    if require_approval:
-                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
-                        agent.tool_manager.set_approval_override(
-                            tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
-                        )
-                    else:
-                        agent.tool_manager.set_approval_override(tool_name, None)
-                if "execution_timeout" in cfg:
-                    timeout = cfg["execution_timeout"]
-                    if timeout is None:
-                        agent.tool_manager.clear_execution_timeout_override(tool_name)
-                    elif isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
-                        raise ValueError("execution_timeout must be a positive number")
-                    else:
-                        agent.tool_manager.set_execution_timeout_override(tool_name, float(timeout))
-            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
-                agent.tool_manager.remove_tool(tool_name)
-                logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
-                )
+        agent.tool_manager.apply_assignment_policies(agent_id, tool_configs)
 
     @staticmethod
     def metadata_requires_approval(agent_data: Any) -> bool | None:
