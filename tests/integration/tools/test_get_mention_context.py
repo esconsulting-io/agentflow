@@ -448,3 +448,50 @@ async def test_mention_catalog_outage_is_a_typed_provider_failure(seeded: Seeded
     [error] = [event.content for event in events if event.type == EventType.ERROR]
     assert (error["error_type"], error["retryable"]) == ("MENTION_PROVIDER_ERROR", True)
     assert "SELECT" not in str(error) and "mention_type_availability" not in str(error)
+
+
+async def test_core_mention_batches_bound_catalog_metadata_and_grant_reads(seeded: Seeded) -> None:
+    """Ten distinct KB and conversation-file refs cost the same five SQL reads as one of each."""
+    from framework.context.entity_resolvers import resolve_entities
+    from framework.services.conversation_service import ConversationService
+
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        conversation = await ConversationService.create_conversation(owner_user_id=_U1, title="Batch mentions")
+        kbs = [_kb_row(seeded.tenant, f"Batch knowledge {index}", owner=_U1) for index in range(10)]
+        files = [_attachment_row(f"batch-{index}.md", owner=_U1) for index in range(10)]
+        for attachment in files:
+            attachment.conversation_id = conversation.id
+        async with db.async_session_factory() as session:
+            session.add_all([*kbs, *files])
+            await session.commit()
+        set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=_U1, agent_id=seeded.agent_x)
+        statements: list[str] = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+
+        try:
+            for count in (1, 10):
+                refs = [
+                    {"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": str(kb.id)}
+                    for kb in kbs[:count]
+                ] + [
+                    {"ref_system": "file", "ref_type": "file", "ref_id": attachment.id} for attachment in files[:count]
+                ]
+                statements.clear()
+                sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+                try:
+                    result = await resolve_entities(refs, db=db)
+                finally:
+                    sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+                assert result.unavailable == []
+                assert {entity["ref_id"] for entity in result.entities} == {ref["ref_id"] for ref in refs}
+                assert all(
+                    entity["searchable_by_you"] is False
+                    for entity in result.entities
+                    if entity["system"] == "knowledge_base"
+                )
+                assert len(statements) == 5, statements
+        finally:
+            clear_context()
