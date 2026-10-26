@@ -6,6 +6,8 @@ current run. These tests run the real tenant catalog against PostgreSQL:
 - a skill that teaches an artifact type is listed in ``<available_skills>`` and
   loadable through ``load_skill`` only while that type is assigned, and
   attaching the skill converges the type it teaches;
+- the HTML template registry needs only the static canvas, so turning the
+  motion canvas off leaves it listed;
 - a tool that produces an artifact type is offered only while that type is
   assigned;
 - the stream middleware removes an unassigned artifact tag (whole tag, cache
@@ -34,6 +36,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockEmpty, invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.skills.defaults import skill_id_for
 from framework.streaming.artifact_middleware import UNASSIGNED_ARTIFACT_NOTE, ArtifactMiddleware
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tools.internal import load_skill as load_skill_module
@@ -43,6 +46,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 _OWNER = "artifact-assignment-enforcement-test"
 _REPORT_ID = artifact_id_for("report")
 _HTML_CANVAS_ID = artifact_id_for("html_canvas")
+_MOTION_HTML_CANVAS_ID = artifact_id_for("motion_html_canvas")
 
 
 @pytest.fixture
@@ -159,6 +163,27 @@ async def test_skill_teaching_an_unassigned_artifact_is_hidden_and_refused(tenan
         assert skill["name"] not in await _rendered_skill_catalog()
     finally:
         await _delete(db, agent_id=agent_id, skill_id=skill_id)
+
+
+async def test_template_registry_needs_only_the_static_canvas(tenant_db) -> None:
+    db = tenant_db
+    agent_id = await _create_agent(db)
+    try:
+        await attach_agent_resource_with_required_tools(
+            db, agent_id, resource_type="skill", resource_id=skill_id_for("html-template-registry")
+        )
+        assigned = await _assigned_artifact_ids(db, agent_id)
+        assert _HTML_CANVAS_ID in assigned
+        assert _MOTION_HTML_CANVAS_ID not in assigned
+
+        _agent, _allowed = await _bind_runtime(agent_id)
+        assert "html-template-registry" in await _rendered_skill_catalog()
+
+        await _set_artifact_assignment(db, agent_id, _HTML_CANVAS_ID, active=False)
+        _agent, _allowed = await _bind_runtime(agent_id)
+        assert "html-template-registry" not in await _rendered_skill_catalog()
+    finally:
+        await _delete(db, agent_id=agent_id)
 
 
 async def test_artifact_producing_tool_requires_its_artifact_assignment(tenant_db) -> None:

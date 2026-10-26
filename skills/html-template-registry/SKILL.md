@@ -1,5 +1,5 @@
 ---
-description: Use this skill when choosing a polished visual template for an html_canvas or motion_html_canvas artifact, especially for beautiful, deck-like, presentation-like, editorial, designed, animated, or open-ended HTML visuals in chat.
+description: Use this skill when choosing a polished visual template for an html_canvas artifact, or a motion_html_canvas artifact when that type is available, especially for beautiful, deck-like, presentation-like, editorial, designed, animated, or open-ended HTML visuals in chat.
 agents:
   - MainAgent
 tags:
@@ -9,13 +9,14 @@ tags:
   - template
 required_artifacts:
   - html_canvas
-  - motion_html_canvas
 ---
 
 # HTML Template Registry
 
 Use this skill to choose a reusable visual system before creating an
-`html_canvas` or `motion_html_canvas` artifact.
+`html_canvas` artifact. The motion guidance below applies only when
+`motion_html_canvas` is listed in `<available_artifacts>`; otherwise ignore it and
+build a static `html_canvas`.
 
 The registry is adapted from
 https://github.com/zarazhangrui/beautiful-html-templates. It includes template
@@ -27,9 +28,10 @@ do not treat them as already-valid AgentFlow canvas HTML.
 
 Load this skill when:
 - the user asks for something polished, beautiful, designed, editorial, deck-like, presentation-like, or template-based
-- the user asks for an HTML video, motion brief, animated explainer, short frame deck, or visual story
+- the user asks for an HTML video, motion brief, animated explainer, short frame deck, or visual story,
+  and `motion_html_canvas` is listed in `<available_artifacts>`
 - the brief has a clear content goal but weak visual direction
-- the artifact needs stronger taste than the default `html_canvas` or `motion_html_canvas` prompt can infer
+- the artifact needs stronger taste than the default canvas prompt can infer
 
 Skip it when:
 - the user gave an exact brand or visual system to follow
@@ -48,7 +50,7 @@ Skip it when:
    only when you need to understand navigation or slide structure; never copy it
    into an artifact.
 6. Convert the selected source template into a compact `style_hint`.
-7. Use `create_html_canvas` or `create_motion_html_canvas` when the matching creator tool is present, then present the chosen returned ID with `<artifact ref="RETURNED_ID" />`. Otherwise load the matching `html_canvas` or `motion_html_canvas` artifact spec and emit its exact tag.
+7. Use the creator tool for the chosen canvas type when it is present (`create_html_canvas`, or `create_motion_html_canvas` for an available motion canvas), then present the returned ID with `<artifact ref="RETURNED_ID" />`. Otherwise load that type's artifact spec and emit its exact tag. Never choose a canvas type that is missing from `<available_artifacts>`.
 
 The `style_hint` should include:
 - selected template name and slug
@@ -64,7 +66,7 @@ The `style_hint` should include:
   decorative motifs, SVG vocabulary, spacing, typography, and data/component patterns.
 - Keep the palette, font families, hierarchy, spacing rhythm, and decorative vocabulary.
 - Adapt slide/deck language into a single chat-sized surface for `html_canvas`.
-- Adapt slide/deck language into timed frames for `motion_html_canvas`.
+- When `motion_html_canvas` is available and chosen, adapt slide/deck language into timed frames instead.
 - Remove or rewrite upstream `<deck-stage>`, navigation scripts, script tags,
   externally loaded CSS files, external images, iframes, forms, and unsupported HTML.
 - Google Fonts stylesheet links are allowed by the canvas validator; other remote assets are not.
