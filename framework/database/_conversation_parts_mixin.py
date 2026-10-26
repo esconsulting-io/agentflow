@@ -7,7 +7,8 @@ from inspect import isawaitable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import and_, bindparam, case, func, select, text
+from sqlalchemy import Select, and_, bindparam, case, func, select, text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -350,14 +351,14 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to persist compressed trace phase payloads: {exc}")
             raise
 
-    async def _hydrate_trace_phase_payloads(
+    async def _get_trace_phase_payload_rows(
         self,
         session: AsyncSession,
-        parts: list[ConversationPartData],
-    ) -> list[ConversationPartData]:
+        parts: Sequence[ConversationPart | ConversationPartData],
+    ) -> Sequence[RowMapping]:
         phase_part_ids = [part.id for part in parts if part.part_type in TRACE_PHASE_PART_TYPES]
         if not phase_part_ids:
-            return parts
+            return []
 
         try:
             result = await session.execute(
@@ -375,10 +376,25 @@ class _ConversationPartsMixin:
                 event="trace_phase_payload.lookup_failed",
                 data={"part_ids": phase_part_ids, "error": str(exc)},
             )
-            return parts
+            return []
 
+        return result.mappings().all()
+
+    async def _hydrate_trace_phase_payloads(
+        self,
+        session: AsyncSession,
+        parts: list[ConversationPartData],
+    ) -> list[ConversationPartData]:
+        rows = await self._get_trace_phase_payload_rows(session, parts)
+        return self._decode_trace_phase_payload_rows(parts, rows)
+
+    @staticmethod
+    def _decode_trace_phase_payload_rows(
+        parts: list[ConversationPartData],
+        rows: Sequence[RowMapping],
+    ) -> list[ConversationPartData]:
         payloads_by_part_id: dict[str, dict[str, Any]] = {}
-        for row in result.mappings().all():
+        for row in rows:
             part_id = str(row["part_id"])
             try:
                 payloads_by_part_id[part_id] = decode_trace_phase_payload(
@@ -930,6 +946,54 @@ class _ConversationPartsMixin:
             )
             raise
 
+    @staticmethod
+    def _conversation_parts_query(
+        conversation_id: str,
+        parent_call_id: str | None = "__unset__",
+        limit: int | None = None,
+        offset: int = 0,
+        min_seq: int | None = None,
+        part_type: str | None = None,
+        part_types: Collection[str] | None = None,
+        root_call_id: str | None = None,
+        extra_metadata_contains: dict[str, Any] | None = None,
+        include_replaced: bool = False,
+    ) -> Select[tuple[ConversationPart]]:
+        stmt = select(ConversationPart).where(
+            ConversationPart.conversation_id == conversation_id,
+        )
+        if not include_replaced:
+            stmt = stmt.where(active_parts_filter())
+        if min_seq is not None:
+            # Strict greater: ``min_seq = max_covered_seq``, so
+            # ``>=`` would re-return the boundary part — duplicating
+            # the last summarised part in the checkpoint window and
+            # always falling the rebuilder through to a full rebuild.
+            stmt = stmt.where(ConversationPart.seq > min_seq)
+        if part_type is not None:
+            stmt = stmt.where(ConversationPart.part_type == part_type)
+        if part_types is not None:
+            stmt = stmt.where(ConversationPart.part_type.in_(part_types))
+        if root_call_id is not None:
+            stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
+        if extra_metadata_contains is not None:
+            stmt = stmt.where(ConversationPart.extra_metadata.contains(extra_metadata_contains))
+        if parent_call_id != "__unset__":
+            if parent_call_id is None:
+                stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
+            else:
+                stmt = stmt.where(ConversationPart.parent_call_id == parent_call_id)
+        stmt = stmt.order_by(
+            ConversationPart.seq,
+            ConversationPart.started_at,
+            ConversationPart.id,
+        )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        if offset:
+            stmt = stmt.offset(offset)
+        return stmt
+
     async def get_conversation_parts(
         self,
         conversation_id: str,
@@ -973,6 +1037,18 @@ class _ConversationPartsMixin:
         """
         try:
             async with self.async_session_factory() as session:
+                stmt = self._conversation_parts_query(
+                    conversation_id,
+                    parent_call_id=parent_call_id,
+                    limit=limit,
+                    offset=offset,
+                    min_seq=min_seq,
+                    part_type=part_type,
+                    part_types=part_types,
+                    root_call_id=root_call_id,
+                    extra_metadata_contains=extra_metadata_contains,
+                    include_replaced=include_replaced,
+                )
                 if omit_summarized_tool_output:
                     # The cached summary renders in place of these outputs, which can hold every
                     # row of a dataset; never transfer them for summary-only readers.
@@ -980,53 +1056,15 @@ class _ConversationPartsMixin:
                         func.jsonb_typeof(ConversationPart.extra_metadata[CACHED_TOOL_RESULT_KEY]["summary"])
                         == "object"
                     )
-                    stmt = select(
-                        ConversationPart,
-                        case((summarized, None), else_=ConversationPart.output_data).label("visible_output_data"),
+                    visible_stmt = stmt.add_columns(
+                        case((summarized, None), else_=ConversationPart.output_data).label("visible_output_data")
                     ).options(defer(ConversationPart.output_data))
-                else:
-                    stmt = select(ConversationPart)
-                stmt = stmt.where(
-                    ConversationPart.conversation_id == conversation_id,
-                )
-                if not include_replaced:
-                    stmt = stmt.where(active_parts_filter())
-                if min_seq is not None:
-                    # Strict greater: ``min_seq = max_covered_seq``, so
-                    # ``>=`` would re-return the boundary part — duplicating
-                    # the last summarised part in the checkpoint window and
-                    # always falling the rebuilder through to a full rebuild.
-                    stmt = stmt.where(ConversationPart.seq > min_seq)
-                if part_type is not None:
-                    stmt = stmt.where(ConversationPart.part_type == part_type)
-                if part_types is not None:
-                    stmt = stmt.where(ConversationPart.part_type.in_(part_types))
-                if root_call_id is not None:
-                    stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
-                if extra_metadata_contains is not None:
-                    stmt = stmt.where(ConversationPart.extra_metadata.contains(extra_metadata_contains))
-                if parent_call_id != "__unset__":
-                    if parent_call_id is None:
-                        stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
-                    else:
-                        stmt = stmt.where(ConversationPart.parent_call_id == parent_call_id)
-                stmt = stmt.order_by(
-                    ConversationPart.seq,
-                    ConversationPart.started_at,
-                    ConversationPart.id,
-                )
-                if limit is not None:
-                    stmt = stmt.limit(limit)
-                if offset:
-                    stmt = stmt.offset(offset)
-                result = await session.execute(stmt)
-                if omit_summarized_tool_output:
                     parts = []
-                    for part, visible_output_data in result.all():
+                    for part, visible_output_data in (await session.execute(visible_stmt)).all():
                         set_committed_value(part, "output_data", visible_output_data)
                         parts.append(part)
                 else:
-                    parts = result.scalars().all()
+                    parts = (await session.execute(stmt)).scalars().all()
                 part_data = [self._conversation_part_to_data(p) for p in parts]
                 if hydrate_trace_payloads:
                     return await self._hydrate_trace_phase_payloads(session, part_data)
