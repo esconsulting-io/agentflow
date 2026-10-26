@@ -69,6 +69,20 @@ PREWARM_TENANTS=agentflow,customer_a
 This runs tenant bootstrap and warms agent/tool registry state before the
 first user request.
 
+## An Agent Is Missing From The Agent List
+
+`GET /api/v1/agents` leaves out an active agent whose per-agent enrichment fails
+(for example malformed assigned-tool metadata) and returns the rest. Stored
+configuration validation still fails the request rather than hiding a corrupt row.
+Each row left out logs at ERROR
+`Skipping agent '<id>' in /agents listing: ...` (for a validation failure: the
+failing field and error type, without the stored value and without a
+traceback) and increments the DogStatsD counter
+`agentflow.agent_catalog.listing.row_skipped` (tags `reason:<exception class>`,
+`tenant:<tenant>`). Alert on that counter being non-zero; repair or deactivate
+the row to clear it. The required `MainAgent` is never left out: if its row is
+invalid the request fails.
+
 ## OpenAPI Route Looks Missing
 
 System probes stay unversioned: `/`, `/health`, `/ready`, `/docs`.
