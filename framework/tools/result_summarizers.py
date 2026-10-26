@@ -126,10 +126,11 @@ def dataset_profile_summarizer(
     """
 
     def summarize(result: Any) -> dict[str, Any]:
-        profile = profile_dataset(parse_dataset(result, items_key=items_key, columns_key=columns_key))
-        if periods is not None:
-            profile.update(period_coverage(result, periods))
-        return profile
+        dataset = parse_dataset(result, items_key=items_key, columns_key=columns_key)
+        if periods is None:
+            return profile_dataset(dataset)
+        coverage = period_coverage(result, periods)
+        return {**profile_dataset(dataset, partial=(periods.column, coverage["partial_periods"])), **coverage}
 
     return summarize
 

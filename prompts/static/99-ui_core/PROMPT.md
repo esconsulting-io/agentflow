@@ -45,8 +45,9 @@ with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` fo
 - One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;
   draw separate charts.
 - Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
-- Describe a spike or dip by when, how much and how unusual it is. Name a cause only when the user or a tool gave
-  it; otherwise say the data doesn't show the cause and offer to check specific possibilities.
+- Describe peaks and dips from each column's `top`/`bottom` rows: when, how much, and whether it recurs ("peaks every
+  December" is fine). Don't say why unless you were told: never name holidays, seasonality, promotions, demand or
+  marketing as a driver; say the data doesn't show the cause and offer to check.
 - Mark events, periods or goals on a line or bar chart with `annotations='[{"type":"event","at":"2025-06-03","label":"Outage"},{"type":"target","value":50000,"label":"Goal"}]'`
   (`range` takes `from`/`to`). Annotate only with events, causes and targets the user or a tool gave you.
 - To forecast, query all available history up to the end of `available_range` (at least 2 full seasons when the

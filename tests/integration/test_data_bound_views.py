@@ -255,10 +255,11 @@ def assert_no_rows_leak(text: str, rows: list[dict[str, Any]], *, numeric_key: s
     """No row values beyond the profile's bounded statistics/samples appear in ``text``.
 
     The profile legitimately shows the first sample rows and the rows holding each column's
-    minimum and maximum, so the probe uses only rows outside those.
+    three highest and lowest values (past any partial boundary periods), so the probe skips the five
+    highest and lowest.
     """
-    values = [row[numeric_key] for row in rows]
-    extremes = {min(values), max(values)}
+    values = sorted(row[numeric_key] for row in rows)
+    extremes = {*values[:5], *values[-5:]}
     hidden = [row for row in rows[5:] if row[numeric_key] not in extremes]
     assert len(hidden) > 10, "the leak probe needs rows outside the profile samples"
     for row in hidden[:: max(1, len(hidden) // 25)]:
@@ -304,7 +305,7 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         assert profile["partial_periods"] == ["2024-12-30", "2025-12-29"]
         revenue_profile = next(column for column in profile["columns"] if column["name"] == "revenue")
         assert revenue_profile["currency"] == "USD"
-        peak = revenue_profile["max_row"]
+        peak = revenue_profile["top"][0]
         tag = line_chart(latest_cache_id(messages))
         emitted.append(tag)
         return f"Weekly revenue peaked at {peak['revenue']} in the week of {peak['period']}.\n\n{tag}", None
@@ -1690,7 +1691,10 @@ async def test_profile_series_entries_paste_unchanged_into_series_for_hostile_co
             if "series_entry" in column
         }
         assert set(entries) == {"revenue", "orders"}
-        assert entries["revenue"] == series_entry("revenue") == '{"key": "revenue", "label": "revenue"}'
+        assert entries == {
+            "revenue": '{"key": "revenue", "label": "Revenue"}',
+            "orders": '{"key": "orders", "label": "Orders"}',
+        }
         series = "[" + ",".join(series_entry(name) for name in names) + "]"
         return f"<bar_chart rows='{rows_attr}' series='{series}' stacked=\"true\" />", None
 
@@ -1705,7 +1709,8 @@ async def test_profile_series_entries_paste_unchanged_into_series_for_hostile_co
     assert not any(_feedbacks(request) for request in harness.llm.requests)
     tag = persisted[persisted.index("<bar_chart") :]
     series_value = html.unescape(re.search(r"series='([^']*)'", tag).group(1))
-    assert [entry["key"] for entry in json.loads(series_value)] == names
+    # Names that are not simple column names keep their own text as the label.
+    assert [(entry["key"], entry["label"]) for entry in json.loads(series_value)] == [(name, name) for name in names]
 
 
 async def test_exhausted_view_repairs_explain_in_plain_words_without_field_names(harness):
@@ -1732,3 +1737,50 @@ async def test_exhausted_view_repairs_explain_in_plain_words_without_field_names
     for text in (streamed, persisted):
         assert expected in text
         assert not any(token in text for token in ("OBrien", "revenue", "period", "[", "]", "{", "'O", "dataset"))
+
+
+async def test_profile_extremes_skip_partial_periods_so_peaks_and_dips_need_no_row_fetch(harness):
+    conversation_id = await harness.new_conversation()
+    weekly = sales_timeseries("week", "2025-01-01", "2025-12-31", "none", False)
+    by_region = sales_timeseries("month", "2025-01-01", "2025-12-31", "region", False)["rows"]
+    profiles: list[dict[str, Any]] = []
+
+    def capture(messages: list[dict[str, Any]]) -> None:
+        profiles.append(json.loads(tool_messages(messages)[-1])["summary"])
+
+    def by_region_next(messages):
+        capture(messages)
+        return None, tool_call(
+            "get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31", "group_by": "region"}
+        )
+
+    def describe(messages):
+        capture(messages)
+        return "Done.", None
+
+    await harness.turn(
+        conversation_id,
+        "When did weekly revenue peak and dip in 2025?",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        by_region_next,
+        describe,
+    )
+    weekly_profile, region_profile = profiles
+    partial = weekly["partial_periods"]
+    assert partial == ["2024-12-30", "2025-12-29"]
+    assert weekly_profile["extremes_note"] == "top/bottom rows exclude the partial_periods"
+    full_weeks = [row for row in weekly["rows"] if row["period"] not in partial]
+    revenue = next(column for column in weekly_profile["columns"] if column["name"] == "revenue")
+    ranked = sorted(full_weeks, key=lambda row: row["revenue"])
+    highest = sorted(full_weeks, key=lambda row: row["revenue"], reverse=True)
+    assert revenue["top"] == [{"period": r["period"], "revenue": r["revenue"]} for r in highest[:3]]
+    assert revenue["bottom"] == [{"period": r["period"], "revenue": r["revenue"]} for r in ranked[:3]]
+    # A partial boundary week is the overall minimum, but never reported as a dip.
+    assert revenue["min"] < ranked[0]["revenue"]
+
+    # Long format: each extreme names its period and region, and no period is partial here.
+    assert "extremes_note" not in region_profile
+    orders = next(column for column in region_profile["columns"] if column["name"] == "orders")
+    top = max(by_region, key=lambda row: row["orders"])
+    assert orders["top"][0] == {"period": top["period"], "region": top["region"], "orders": top["orders"]}
+    assert len(orders["top"]) == len(orders["bottom"]) == 3
