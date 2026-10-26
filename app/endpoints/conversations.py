@@ -97,6 +97,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import fixture_scope
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
@@ -3107,45 +3108,35 @@ async def get_conversation_timeline(
     """
     if scope == "tenant":
         await _require_tenant_scope_conversation_access(current_user)
-    else:
-        await require_conversation_access(
-            conversation_id,
-            current_user.user_id,
-        )
-
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
-    metrics, attachments, conv_parts, markers, runs = await asyncio.gather(
-        db.get_conversation_metrics(conversation_id),
-        db.get_conversation_attachments(conversation_id),
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
-        ConversationService.list_markers(
-            conversation_id,
-            user_id=current_user.user_id,
-            state="active",
-            limit=None,
-        ),
-        ConversationService.list_runs(conversation_id, limit=None),
+    timeline = await db.get_conversation_timeline_data(
+        conversation_id,
+        user_id=current_user.user_id,
+        run_limit=None,
+        require_user_grant=scope == "visible",
+        scope_partition_key=current_runtime_scope_partition(),
     )
+    if timeline is None:
+        detail = "Conversation not found" if scope == "visible" else f"Conversation {conversation_id} not found"
+        raise HTTPException(status_code=404, detail=detail)
+    conversation = timeline.conversation
     ui_messages = _build_timeline_from_parts(
-        parts=conv_parts,
-        metrics=metrics,
-        attachments=attachments,
+        parts=timeline.parts,
+        metrics=timeline.metrics,
+        attachments=timeline.attachments,
         conversation_metadata=conversation.metadata,
-        runs=runs,
+        runs=timeline.runs,
         memory_recall_viewer_user_id=current_user.user_id,
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)
-    conversation_payload["attention_status"] = _attention_status_from_active_markers(markers)
+    conversation_payload["attention_status"] = _attention_status_from_active_markers(timeline.markers)
 
     return {
         "conversation": conversation_payload,
         "messages": ui_messages,
-        "markers": [_conversation_marker_to_response(marker) for marker in markers],
+        "markers": [_conversation_marker_to_response(marker) for marker in timeline.markers],
     }
 
 
