@@ -111,17 +111,21 @@ from framework.tools.clean_validation import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
+from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, tool_result_budget_chars
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     fit_kb_document_result_to_context_window,
     kb_document_context_budget_unavailable,
     sub_agent_result_for_parent,
     tool_result_artifact_ids,
+    tool_result_storage_metadata,
     tool_result_to_json_string,
+    tool_result_to_storage,
     validate_retrieval_source,
 )
-from framework.tools.result_summarizers import cache_large_result, dataset_declaration, unbounded_tool_result
+from framework.tools.result_summarizers import cache_large_result, dataset_declaration
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from framework.tools.tool import get_full_tool_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -366,6 +370,10 @@ def _validate_dispatch_role(role: str) -> Literal["tool", "sub_agent"]:
 
 def _response_part_type_for_dispatch_role(role: str) -> str:
     return response_part_type_for_kind(_validate_dispatch_role(role))
+
+
+def _result_budget_chars(model: str | None) -> int:
+    return tool_result_budget_chars(model) if model else MIN_TOOL_RESULT_BUDGET_CHARS
 
 
 def _tool_result_retrieval_source_or_none(tool_call_id: str, result: dict[str, Any]) -> str | None:
@@ -756,13 +764,7 @@ def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
 
 def _tool_persistence_output_data(result: Any, *, is_sub_agent: bool) -> dict[str, Any] | None:
     persisted_result = sub_agent_result_for_parent(result) if is_sub_agent else result
-    if isinstance(persisted_result, dict):
-        return dict(persisted_result)
-    if isinstance(persisted_result, str):
-        return {"result": persisted_result, "type": "string"}
-    if persisted_result is not None:
-        return {"result": str(persisted_result), "type": "other"}
-    return None
+    return tool_result_to_storage(persisted_result)
 
 
 def _normalize_terminal_tool_dispatch_outcome(
@@ -779,7 +781,7 @@ def _normalize_terminal_tool_dispatch_outcome(
 ) -> _TerminalToolDispatchOutcome:
     """Normalize existing execution signals into one closed dispatch outcome."""
 
-    normalized_result = result
+    normalized_result = get_full_tool_result(result)
     normalized_outcome = terminal_outcome
     normalized_error_seen = terminal_error_seen
     if not terminal_event_seen and normalized_result is None:
@@ -2242,7 +2244,6 @@ class ToolExecutor:
                             tool_name=tool_name,
                             tool_call_id=tool_call_id,
                             error_result=not result.get("success", True),
-                            include_retrieval_hint=retrieval_source is not None,
                             retrieval_source=retrieval_source,
                         )
                         history_message: dict[str, Any] = {
@@ -3045,6 +3046,7 @@ class ToolExecutor:
             cancellation_token=context.cancellation_token,
             request_context=batch.request_context,
             mcp_use_user_credential=batch.mcp_use_user_credential,
+            result_budget_chars=_result_budget_chars(context.active_model or batch.params.model),
         )
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
@@ -3743,7 +3745,10 @@ class ToolExecutor:
                             # is when the tool finished rather than when the outbox
                             # worker got round to applying the write.
                             tool_completed_at = utc_now_naive()
-                            cached_meta: dict[str, Any] = {"tool_timing_ms": tool_timing_ms}
+                            cached_meta: dict[str, Any] = {
+                                "tool_timing_ms": tool_timing_ms,
+                                **tool_result_storage_metadata(dispatch_outcome.llm_result),
+                            }
                             if dispatch_outcome.terminal_outcome is not None:
                                 cached_meta["terminal_outcome"] = dispatch_outcome.terminal_outcome
                             if cached_summary is not None:
@@ -3767,7 +3772,7 @@ class ToolExecutor:
                                             # source ref views bind to, so it keeps every row instead of the
                                             # client-bounded preview; history replays the cached profile.
                                             _tool_persistence_output_data(
-                                                unbounded_tool_result(dispatch_outcome.llm_result),
+                                                get_full_tool_result(dispatch_outcome.llm_result),
                                                 is_sub_agent=is_sub_agent,
                                             )
                                             if cached_summary is not None

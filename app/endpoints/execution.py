@@ -265,6 +265,39 @@ def _chat_request_lock_conversation_id(
     return f"{conversation_key}:agent:{agent_id}"
 
 
+def _bind_authenticated_request_context(
+    current_user: AuthenticatedPrincipal, credentials: HTTPAuthorizationCredentials | None
+) -> None:
+    _set_resolved_request_tool_context(current_user=current_user, credentials=credentials, is_tenant_admin=False)
+    # Bind before spawning tasks so dependency and prompt reads share one request cache.
+    ensure_request_cache()
+
+
+async def _timed_request_dependency(name: str, operation: Awaitable[Any], timings_ms: dict[str, float] | None) -> Any:
+    started = time.perf_counter()
+    try:
+        return await operation
+    finally:
+        if timings_ms is not None:
+            timings_ms[name] = round((time.perf_counter() - started) * 1000.0, 1)
+
+
+async def _load_authenticated_agent(
+    current_user: AuthenticatedPrincipal, agent_id: str, timings_ms: dict[str, float] | None = None
+) -> tuple[Any, bool]:
+    agent, is_tenant_admin = await asyncio.gather(
+        _timed_request_dependency("auth_agent_load", get_agent_by_id(agent_id), timings_ms),
+        _timed_request_dependency(
+            "auth_admin_resolution", _resolve_request_tool_context_admin(current_user), timings_ms
+        ),
+    )
+    if not executable_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(current_user), executable=agent, resource_name=agent.name
+    ):
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+    return agent, is_tenant_admin
+
+
 async def _init_authenticated_request(
     *,
     current_user: AuthenticatedPrincipal,
@@ -272,40 +305,12 @@ async def _init_authenticated_request(
     agent_id: str,
     timings_ms: dict[str, float] | None = None,
 ) -> tuple[dict[str, Any], Any]:
-    """Common request init: bind auth context, then load request dependencies.
-
-    Returns (user_settings, agent).
-    """
-    _set_resolved_request_tool_context(
-        current_user=current_user,
-        credentials=credentials,
-        is_tenant_admin=False,
+    """Bind request context and load settings required by a real chat turn."""
+    _bind_authenticated_request_context(current_user, credentials)
+    user_settings, (agent, is_tenant_admin) = await asyncio.gather(
+        _timed_request_dependency("auth_user_settings", _load_user_settings(current_user.user_id), timings_ms),
+        _load_authenticated_agent(current_user, agent_id, timings_ms),
     )
-    # Child tasks inherit the same dictionary. Creating a ContextVar cache
-    # inside gather would keep hydration's integration reads out of the parent
-    # context, causing prompt preparation to repeat them in the same request.
-    ensure_request_cache()
-
-    async def timed_dependency(name: str, operation: Awaitable[Any]) -> Any:
-        started = time.perf_counter()
-        try:
-            return await operation
-        finally:
-            if timings_ms is not None:
-                timings_ms[name] = round((time.perf_counter() - started) * 1000.0, 1)
-
-    # These overlap inside auth_and_agent; they must not be summed with it.
-    user_settings, agent, is_tenant_admin = await asyncio.gather(
-        timed_dependency("auth_user_settings", _load_user_settings(current_user.user_id)),
-        timed_dependency("auth_agent_load", get_agent_by_id(agent_id)),
-        timed_dependency("auth_admin_resolution", _resolve_request_tool_context_admin(current_user)),
-    )
-    if not executable_is_enabled_by_runtime_decisions(
-        runtime_resource_decisions(current_user),
-        executable=agent,
-        resource_name=agent.name,
-    ):
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     set_is_tenant_admin(is_tenant_admin)
     return user_settings, agent
 
@@ -2481,19 +2486,15 @@ async def _prewarm_agent_cache_impl(
     credentials: HTTPAuthorizationCredentials | None,
 ) -> dict[str, Any]:
     current_user = await get_execution_principal(http_request, current_user)
-    user_settings, agent = await _init_authenticated_request(
-        current_user=current_user,
-        credentials=credentials,
-        agent_id=id,
-    )
+    _bind_authenticated_request_context(current_user, credentials)
+    agent, is_tenant_admin = await _load_authenticated_agent(current_user, id)
+    set_is_tenant_admin(is_tenant_admin)
     agent._ensure_initialized()
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
-    # Resolve the model from the same validated user-settings contract used by
-    # a real first turn. The SPA must warm with — and then send — the same model
-    # for the prefixes to match.
+    # Warm the configured agent model used by the first turn.
     requested_model = agent.config.llm_config["model"]
     tenant_id = get_tenant_id()
     resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
