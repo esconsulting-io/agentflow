@@ -41,6 +41,7 @@ from framework.mcp.models import (
     CredentialScopePolicy,
     McpServerRecord,
     McpServerStatus,
+    McpServerSummaryRecord,
     build_agentflow_tool_name,
     index_imported_mcp_tools,
     validate_allowed_credential_scopes,
@@ -725,6 +726,10 @@ async def _flag_credential_needs_reauth_best_effort(
 
 
 def _catalog_tool_count(server: McpServerRecord) -> int:
+    if isinstance(server, McpServerSummaryRecord):
+        if server.catalog_tool_count is None:
+            raise ValueError("MCP catalog count was not projected for this response")
+        return server.catalog_tool_count
     catalog = server.last_catalog
     if not isinstance(catalog, dict):
         return 0
@@ -1057,7 +1062,7 @@ async def list_mcp_servers(current_user: AuthenticatedPrincipal = Depends(get_cu
     await _require_mcp_admin(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
-        servers = await McpService.list_servers(session=session)
+        servers = await McpService.list_server_summaries(session=session)
         server_ids = [server.id for server in servers]
         imported_tool_counts = await McpService.count_imported_tools_by_server(server_ids, session=session)
         credential_summaries = await McpService.list_visible_credential_summaries_by_server(
@@ -1088,7 +1093,7 @@ async def list_mcp_connections(
     async with db.async_session_factory() as session:
         servers = [
             server
-            for server in await McpService.list_servers(session=session)
+            for server in await McpService.list_server_summaries(include_catalog_count=False, session=session)
             if runtime_resource_is_enabled(
                 current_user,
                 resource_type="mcp_server",
@@ -1131,15 +1136,30 @@ async def get_mcp_server(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpServerResponse:
     await _require_mcp_admin(current_user)
-    try:
-        server = await McpService.get_server(server_id)
-        if server is None:
-            raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
-    except HTTPException:
-        raise
-    except (McpServiceError, TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return await _server_response_with_lookups(server, current_user)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        try:
+            servers = await McpService.list_server_summaries(server_id=server_id, session=session)
+            if not servers:
+                raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
+        except HTTPException:
+            raise
+        except (McpServiceError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        server = servers[0]
+        counts = await McpService.count_imported_tools_by_server([server.id], session=session)
+        # Detail keeps the stored credential status, as the per-server lookup it replaced did.
+        summaries = await McpService.list_visible_credential_summaries_by_server(
+            server_ids=[server.id],
+            user_id=current_user.user_id or None,
+            derive_expired_status=False,
+            session=session,
+        )
+    return _server_response(
+        server,
+        imported_tool_count=counts[server.id],
+        credentials=[_credential_summary_response(summary) for summary in summaries[server.id]],
+    )
 
 
 @router.get("/servers/{server_id}/catalog", response_model=McpDiscoveryResponse)

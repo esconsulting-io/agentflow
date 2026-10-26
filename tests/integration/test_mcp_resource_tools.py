@@ -24,14 +24,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 import mcp.types as mcp_types
 import pytest
 
-from framework.context.tool_context import clear_context, set_tenant_context, set_tools
+from framework.context.tool_context import clear_context, set_auth_principal, set_tenant_context, set_tools
 from framework.database.connection import set_current_tenant
 from framework.mcp import client as mcp_client_module
 from framework.mcp.service import McpService
 from framework.models.executable import Event, EventType
 from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import build_tool_runtime_context
-from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.mcp.resource_tools import list_mcp_resources, read_mcp_resource
 
 pytestmark = [
@@ -277,13 +277,42 @@ async def test_connected_server_lists_resources_and_templates_and_reads_exact_ur
 
 
 @pytest.mark.asyncio
-async def test_resource_tools_reach_only_servers_fronted_by_visible_tools(monkeypatch) -> None:
+@pytest.mark.parametrize("signed_denial", [False, True], ids=["unassigned", "signed-scope-denial"])
+async def test_resource_tools_reach_only_servers_fronted_by_visible_tools(monkeypatch, signed_denial) -> None:
     docs = _docs_server()
     network = _McpNetwork(monkeypatch)
     apps = {"docs": docs.streamable_http_app(), "private": docs.streamable_http_app()}
     async with _connected_servers(network, apps) as tools:
-        (visible_server, visible_tool), (hidden_server, _hidden_tool) = sorted(tools.items())
-        set_tools({visible_tool})
+        (visible_server, visible_tool), (hidden_server, hidden_tool) = sorted(tools.items())
+        set_tools({visible_tool, hidden_tool} if signed_denial else {visible_tool})
+        if signed_denial:
+            records = await McpService.list_servers()
+            server_id = next(record.id for record in records if record.name == hidden_server)
+            set_auth_principal(
+                authenticated_principal_fixture(
+                    user_id=canonical_test_user_id("mcp-resource-reader"),
+                    tenant_name=TENANT,
+                    runtime_provider="external",
+                    runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account"}],
+                    runtime_context={
+                        "effectiveConfigDetail": {
+                            "resourceDecisions": [
+                                {
+                                    "resource_type": "mcp_server",
+                                    "resource_id": server_id,
+                                    "strategy": "enablement",
+                                    "binding_action": "override",
+                                    "enabled": False,
+                                    "registered": True,
+                                    "version": "v1",
+                                    "scope_type": "account",
+                                    "scope_id": "account",
+                                }
+                            ]
+                        }
+                    },
+                )
+            )
         event = await _run(read_mcp_resource, {"server": hidden_server, "uri": "notion://docs/memory"})
 
     assert _error_type(event) == "MCP_SERVER_NOT_CONNECTED"

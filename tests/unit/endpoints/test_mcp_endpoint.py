@@ -375,7 +375,7 @@ async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pyt
     async def _unexpected_scalar_lookup(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("the list endpoint must not issue per-server lookups")
 
-    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(McpService, "list_server_summaries", _list_servers)
     monkeypatch.setattr(McpService, "count_imported_tools_by_server", _count_imported_tools)
     monkeypatch.setattr(McpService, "list_visible_credential_summaries_by_server", _list_visible_credentials)
     monkeypatch.setattr(McpService, "list_imported_tools", _unexpected_scalar_lookup)
@@ -421,7 +421,7 @@ async def test_list_mcp_connections_exposes_only_current_user_connection_state(
         refreshable=True,
     )
 
-    async def _list_servers(*, session=None) -> list[McpServerRecord]:
+    async def _list_servers(*, include_catalog_count=True, session=None) -> list[McpServerRecord]:
         return [server]
 
     async def _list_visible_credentials(
@@ -431,7 +431,7 @@ async def test_list_mcp_connections_exposes_only_current_user_connection_state(
         assert user_id == principal.user_id
         return {server.id: [own_summary]}
 
-    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(McpService, "list_server_summaries", _list_servers)
     monkeypatch.setattr(
         McpService,
         "list_visible_credential_summaries_by_server",
@@ -500,7 +500,7 @@ async def test_unavailable_mcp_cannot_start_oauth_and_scoped_denials_are_hidden(
             }
         )
     monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
-    monkeypatch.setattr(McpService, "list_servers", AsyncMock(return_value=[server]))
+    monkeypatch.setattr(McpService, "list_server_summaries", AsyncMock(return_value=[server]))
     monkeypatch.setattr(
         McpService, "list_visible_credential_summaries_by_server", AsyncMock(return_value={server.id: []})
     )
