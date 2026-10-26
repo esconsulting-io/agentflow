@@ -44,8 +44,10 @@ from app.endpoints import (  # noqa: F401 - internal_evals registers the interna
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.artifacts.report_charts import validate_report_charts
+from framework.artifacts.report_charts import ReportChartError, validate_report_charts
+from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database, tenant_context
 from framework.identity.principal import PrincipalRef
@@ -2032,6 +2034,14 @@ async def test_report_binds_a_forecast_by_ref_and_saves_a_row_snapshot_outside_m
     actuals = [row for row in dataset["rows"] if row["actual"] is not None]
     assert_no_rows_leak(histories[0], actuals, numeric_key="actual")
 
+    # A later @mention of the report hands downstream agents the same elided view.
+    report_id = (await only_report(conversation_id)).id
+    (mention,) = await resolve_agentflow_output_entities(
+        [{"ref_type": ARTIFACT_REF_TYPE, "ref_id": f"{conversation_id}::{report_id}"}]
+    )
+    assert f"rows snapshotted from {forecast_id}; not shown" in mention["content"]
+    assert_no_rows_leak(mention["content"], actuals, numeric_key="actual")
+
 
 async def test_report_charts_keep_annotations_currency_and_inline_categories(harness):
     conversation_id = await harness.new_conversation()
@@ -2157,6 +2167,35 @@ async def test_retired_chart_types_in_the_shared_spec_name_their_replacement(har
     assert saved["type"] == "bar"
 
 
+async def test_report_ref_to_a_pre_deploy_preview_source_is_fed_back_as_a_re_run(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Fetch monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        lambda _messages: ("Fetched.", None),
+    )
+    stale = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, stale)
+    feedback: list[str] = []
+    chart = {"type": "line", "label_key": "period", "series": [{"key": "revenue", "label": "Revenue"}]}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return None, tool_call("get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"})
+
+    await harness.turn(
+        conversation_id,
+        "Write a revenue report from that.",
+        lambda _messages: (report_xml("Revenue", {**chart, "ref": stale}), None),
+        repair,
+        emit(lambda cache_id: report_xml("Revenue", {**chart, "ref": cache_id})),
+    )
+    assert "Chart 1:" in feedback[0] and "Re-run get_sales_timeseries" in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert len(saved["rows"]) == 12 and saved["source"]["cache_id"] != stale
+
+
 async def test_legacy_report_charts_stay_readable_and_agent_saves_convert_them(harness):
     conversation_id = await harness.new_conversation()
     legacy = {
@@ -2193,6 +2232,60 @@ async def test_legacy_report_charts_stay_readable_and_agent_saves_convert_them(h
         "series": [{"key": "Revenue", "label": "Revenue"}, {"key": "Cost", "label": "Cost"}],
         "stacked": True,
     }
+
+
+async def test_saved_report_charts_from_older_rules_stay_editable_and_accept_png_stamps(harness):
+    conversation_id = await harness.new_conversation()
+    conversation = await ConversationService.get_conversation(conversation_id)
+    assert conversation is not None and conversation.owner_user_id is not None
+    # Saved under the earlier report contract: no type (it defaulted to bar), a root key the shared spec does
+    # not accept, and series 1,000x apart, which the chat validators now split into separate charts.
+    old_chart = {
+        "rows": [{"q": "Q1", "deals": 12, "revenue": 12000}, {"q": "Q2", "deals": 15, "revenue": 15500}],
+        "series": [{"key": "deals", "label": "Deals"}, {"key": "revenue", "label": "Revenue"}],
+        "label_key": "q",
+        "colors": ["#2563eb", "#16a34a"],
+    }
+    with pytest.raises(ReportChartError):
+        validate_report_charts("```chart\n" + json.dumps(old_chart) + "\n```", saved_markdown=None)
+    body = "Summary.\n\n```chart\n" + json.dumps(old_chart) + "\n```\n"
+    saved = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Pipeline", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+        validate_content=False,
+    )
+
+    # A user edit elsewhere in the document saves; the untouched chart is not re-judged.
+    edited_body = body.replace("Summary.", "Summary, reviewed by finance.")
+    edited = await ArtifactService.update_artifact_content_for_user(
+        saved.id,
+        {**saved.content, "content": edited_body},
+        RealTestDataFactory.create_unique_id("msg"),
+        conversation.owner_user_id,
+    )
+    assert edited is not None and edited.content["content"] == edited_body
+
+    # The browser's PNG write-back stamps the same block and saves.
+    stamped_chart = {**old_chart, "_rendered_png_file_id": "chart-pipeline-png", "_rendered_png_spec_hash": "9f8e7d6c"}
+    stamped_body = edited_body.replace(json.dumps(old_chart), json.dumps(stamped_chart))
+    stamped = await ArtifactService.update_artifact_content(
+        saved.id, {**edited.content, "content": stamped_body}, RealTestDataFactory.create_unique_id("msg")
+    )
+    assert stamped is not None
+    specs, _html = render_markdown_to_html(stamped.content["content"])
+    assert [extract_chart_file_id(spec) for spec in specs if spec is not None] == ["chart-pipeline-png"]
+
+    # Changing the chart itself holds it to the current contract.
+    changed_body = stamped_body.replace('"label_key": "q"', '"label_key": "quarter"')
+    with pytest.raises(ArtifactContentValidationError) as rejected:
+        await ArtifactService.update_artifact_content_state_with_context(
+            saved.id, {**stamped.content, "content": changed_body}, {}, RealTestDataFactory.create_unique_id("msg")
+        )
+    assert "Chart 1" in rejected.value.feedback
+    current = await ArtifactService.get_artifact(saved.id)
+    assert current is not None and current.content["content"] == stamped_body
 
 
 async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_png(harness):
@@ -2259,7 +2352,7 @@ async def test_consecutive_report_charts_export_as_separate_blocks_within_the_pa
         for file_id in images
     )
     markdown = "Two charts in a row.\n\n" + fences + "\nAfter.\n"
-    validate_report_charts(markdown)
+    validate_report_charts(markdown, saved_markdown=None)
 
     specs, soup = prepare_report_pdf(markdown)
     pdf = pymupdf.open(stream=render_report_pdf(specs, soup, title="Layout", image_bytes_by_id=images), filetype="pdf")

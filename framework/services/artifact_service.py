@@ -205,8 +205,10 @@ def _preserve_server_managed_content(
     return {**next_content, **preserved}
 
 
-def _normalize_content_for_persistence(artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
-    normalized = normalize_artifact_content(artifact_type, content)
+def _normalize_content_for_persistence(
+    artifact_type: str, content: dict[str, Any], *, previous: dict[str, Any] | None
+) -> dict[str, Any]:
+    normalized = normalize_artifact_content(artifact_type, content, previous=previous)
     if artifact_type in {"html_canvas", "magazine"}:
         try:
             validate_html_canvas_document(normalized.get("html"))
@@ -253,10 +255,15 @@ async def _validate_a2mdx_assets_for_content(
 
 
 async def _validate_content_for_persistence(
-    db: Any, artifact_type: str, content: dict[str, Any], *, conversation_id: str
+    db: Any,
+    artifact_type: str,
+    content: dict[str, Any],
+    *,
+    conversation_id: str,
+    previous: dict[str, Any] | None,
 ) -> dict[str, Any]:
     if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
-        normalized = _normalize_content_for_persistence(artifact_type, content)
+        normalized = _normalize_content_for_persistence(artifact_type, content, previous=previous)
         await _validate_a2mdx_assets_for_content(artifact_type, normalized, conversation_id=conversation_id)
         return normalized
     spec = await get_artifact(
@@ -582,7 +589,9 @@ class ArtifactService:
         """
         db = await get_database()
         normalized_content = (
-            await _validate_content_for_persistence(db, artifact_type, content, conversation_id=conversation_id)
+            await _validate_content_for_persistence(
+                db, artifact_type, content, conversation_id=conversation_id, previous=None
+            )
             if validate_content
             else content
         )
@@ -618,7 +627,9 @@ class ArtifactService:
         """Create a new artifact and persist its replay summary in the same transaction."""
         db = await get_database()
         normalized_content = (
-            await _validate_content_for_persistence(db, artifact_type, content, conversation_id=conversation_id)
+            await _validate_content_for_persistence(
+                db, artifact_type, content, conversation_id=conversation_id, previous=None
+            )
             if validate_content
             else content
         )
@@ -989,7 +1000,11 @@ class ArtifactService:
             return None
         if validate_content:
             content = await _validate_content_for_persistence(
-                db, current.artifact_type, content, conversation_id=current.conversation_id
+                db,
+                current.artifact_type,
+                content,
+                conversation_id=current.conversation_id,
+                previous=current.content if isinstance(current.content, dict) else None,
             )
         return await db.update_artifact_content(
             artifact_id,
@@ -1057,7 +1072,11 @@ class ArtifactService:
             content = _preserve_server_managed_content(current.artifact_type, current.content, content, current.state)
         normalized_content = (
             await _validate_content_for_persistence(
-                db, current.artifact_type, content, conversation_id=current.conversation_id
+                db,
+                current.artifact_type,
+                content,
+                conversation_id=current.conversation_id,
+                previous=current.content if isinstance(current.content, dict) else None,
             )
             if validate_content
             else content
@@ -1313,7 +1332,7 @@ class ArtifactService:
         if spec is None:
             raise ArtifactCatalogChangedError("This artifact type is no longer available.")
         normalized_content = (
-            _normalize_content_for_persistence(artifact.artifact_type, safe_content)
+            _normalize_content_for_persistence(artifact.artifact_type, safe_content, previous=current_content)
             if get_content_schema(artifact.artifact_type) is not None
             or get_artifact_default(artifact.artifact_type) is not None
             else _validate_custom_content(spec, safe_content)

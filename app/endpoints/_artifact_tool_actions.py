@@ -257,7 +257,11 @@ async def discard_reviewed_artifact(
     )
     config = require_discardable_artifact_tool_action_config(artifact.artifact_type)
     try:
-        expected_content = normalize_artifact_content(artifact.artifact_type, body.expected_content)
+        expected_content = normalize_artifact_content(
+            artifact.artifact_type,
+            body.expected_content,
+            previous=artifact.content if isinstance(artifact.content, dict) else None,
+        )
     except ArtifactContentValidationError as exc:
         raise HTTPException(
             status_code=400,

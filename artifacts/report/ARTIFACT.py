@@ -1,10 +1,11 @@
 from textwrap import shorten
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from framework.artifacts import StateAction, artifact
 from framework.artifacts.report_charts import validate_report_charts
+from framework.artifacts.specs import PREVIOUS_CONTENT_CONTEXT_KEY
 from framework.services.markdown_render import render_markdown_to_text
 
 
@@ -16,8 +17,12 @@ class ReportContent(BaseModel):
 
     @field_validator("content")
     @classmethod
-    def validate_charts(cls, content: str) -> str:
-        validate_report_charts(content)
+    def validate_charts(cls, content: str, info: ValidationInfo) -> str:
+        if not isinstance(info.context, dict) or PREVIOUS_CONTENT_CONTEXT_KEY not in info.context:
+            raise RuntimeError("Report content is validated through normalize_artifact_content")
+        previous = info.context[PREVIOUS_CONTENT_CONTEXT_KEY]
+        saved = previous.get("content") if isinstance(previous, dict) else None
+        validate_report_charts(content, saved_markdown=saved if isinstance(saved, str) else None)
         return content
 
 
