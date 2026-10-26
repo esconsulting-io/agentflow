@@ -30,8 +30,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.models.executable import ExecutionContext
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import tool_result_fits_history
-from framework.tools.retired import RETIRED_TOOLS
+from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
     InMemoryS3,
@@ -172,7 +171,7 @@ async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_wh
     while True:
         page = tool_result(await _read(world, world.trace_id, cursor))
         pages.append(page)
-        assert tool_result_fits_history(page)
+        assert json.loads(tool_result_to_json_string(page, tool_name="read_attachment")) == page
         cursor = _header_value(page, "Next cursor") or ""
         if not cursor:
             break
@@ -624,18 +623,12 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_list_directory": "ValueError",
         "call_list_kbs": "ValueError",
     }
-    assert results["call_read_file"]["error_message"] == (
-        f'read_file was retired. Read this attachment with read_attachment(file_id="{world.trace_id}", '
-        f'cursor="{stored_cursor}").'
-    )
-    assert results["call_read_kb"]["error_message"] == (
-        "read_file was retired. Read knowledge-base documents with "
-        'read_kb_document(source="kb://550e8400-e29b-41d4-a716-446655440000/doc-1", start_line=40).'
-    )
-    assert results["call_read_workspace"]["error_message"] == (
-        "read_file was retired, and workspace files no longer exist. Files you wrote are attachments: list them "
-        'with search_attachments(origin="generated") and read one with read_attachment(file_id).'
-    )
+    for call_id in ("call_read_file", "call_read_kb", "call_read_workspace"):
+        assert results[call_id]["error_message"] == (
+            "read_file was retired. Use read_attachment(file_id, cursor) for chat attachments or "
+            "read_kb_document(source, start_line) for knowledge-base documents. "
+            'Find generated files with search_attachments(origin="generated").'
+        )
     assert results["call_list_directory"]["error_message"] == (
         "Tool 'list_directory' is not available in this execution scope"
     )
@@ -643,7 +636,6 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "Tool 'list_knowledge_bases' is not available in this execution scope"
     )
     assert all(result["retryable"] is False for call_id, result in results.items() if call_id.startswith("call_read"))
-    assert set(RETIRED_TOOLS) == {"read_file"}
     assert [tool_registry.get_tool(name) for name in ("list_directory", "list_knowledge_bases")] == [None, None]
     assert tool_registry.is_evictable("read_file") is True
 

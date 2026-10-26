@@ -99,6 +99,18 @@ def _positive_finite_float_env(name: str, default: str) -> float:
     return value
 
 
+def _optional_deadline_seconds_env(name: str) -> float | None:
+    """Read an opt-in deadline in seconds; unset, empty, or ``0`` means no deadline.
+
+    A negative or non-finite value is a typo rather than a choice, so it fails
+    fast instead of silently becoming "no deadline" or "expire immediately".
+    """
+    value = float(os.getenv(name) or "0")
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{name} must be a finite number of seconds, or 0 to disable")
+    return value or None
+
+
 # ============ LLM CONFIG DATACLASS ============
 @dataclass(frozen=True)
 class LLMConfig:
@@ -327,6 +339,21 @@ LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEF
     "yes",
     "on",
 }
+# Opt-in deadline for GET /admin/usage/metrics, covering the wait for the
+# reporting gate, the pool wait, and the queries. Disabled by default: a slow
+# or overlapping report completes. When set, a report still unfinished after
+# this many seconds is cancelled and returns 504 with Retry-After.
+USAGE_METRICS_DEADLINE_SECONDS = _optional_deadline_seconds_env("USAGE_METRICS_DEADLINE_SECONDS")
+# Opt-in: overlapping metrics reports for one tenant database share one gate of
+# four sessions in this process, so R dashboards take 4 connections instead of
+# 4R. Disabled by default: each report has its own four sessions, so a fast
+# report is not queued behind a slow one.
+USAGE_METRICS_SHARED_GATE = os.getenv("USAGE_METRICS_SHARED_GATE", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 LLM_BUDGET_RESERVATION_USD = float(os.getenv("LLM_BUDGET_RESERVATION_USD", "1.0"))
 AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS = _positive_int_env(
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
@@ -472,7 +499,7 @@ DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
 
 # ============ AGENT EXECUTION DEFAULTS ============
-DEFAULT_MAX_TURNS = 10
+DEFAULT_MAX_TURNS = 25
 TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches
@@ -866,6 +893,8 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
+    "USAGE_METRICS_DEADLINE_SECONDS",
+    "USAGE_METRICS_SHARED_GATE",
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
     "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",

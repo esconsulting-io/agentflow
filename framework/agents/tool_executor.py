@@ -111,18 +111,22 @@ from framework.tools.clean_validation import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
+from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, tool_result_budget_chars
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     fit_kb_document_result_to_context_window,
     kb_document_context_budget_unavailable,
     sub_agent_result_for_parent,
     tool_result_artifact_ids,
+    tool_result_storage_metadata,
     tool_result_to_json_string,
+    tool_result_to_storage,
     validate_retrieval_source,
 )
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.retired import retired_tool_error
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from framework.tools.tool import get_full_tool_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -245,6 +249,19 @@ def _should_forward_runner_event(
 ) -> bool:
     if context_verbose or is_user_interaction_event or _is_live_stream_event(event):
         return True
+    # User OAuth failures require an inline connection action even when the
+    # caller omits diagnostic tool events. Preserve the child call identity.
+    if event.type == EventType.ERROR and isinstance(event.content, dict):
+        content = event.content
+        error_info = content.get("error_info")
+        details = error_info.get("details") if isinstance(error_info, dict) else content.get("details")
+        if (
+            content.get("error_type") in {"MCP_AUTH_REQUIRED", "MCP_REAUTH_REQUIRED"}
+            and isinstance(details, dict)
+            and details.get("auth_type") == "oauth"
+            and details.get("credential_scope") == "user"
+        ):
+            return True
     return is_sub_agent and _is_nested_reasoning_event(event)
 
 
@@ -354,6 +371,10 @@ def _validate_dispatch_role(role: str) -> Literal["tool", "sub_agent"]:
 
 def _response_part_type_for_dispatch_role(role: str) -> str:
     return response_part_type_for_kind(_validate_dispatch_role(role))
+
+
+def _result_budget_chars(model: str | None) -> int:
+    return tool_result_budget_chars(model) if model else MIN_TOOL_RESULT_BUDGET_CHARS
 
 
 def _tool_result_retrieval_source_or_none(tool_call_id: str, result: dict[str, Any]) -> str | None:
@@ -743,13 +764,7 @@ def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
 
 def _tool_persistence_output_data(result: Any, *, is_sub_agent: bool) -> dict[str, Any] | None:
     persisted_result = sub_agent_result_for_parent(result) if is_sub_agent else result
-    if isinstance(persisted_result, dict):
-        return dict(persisted_result)
-    if isinstance(persisted_result, str):
-        return {"result": persisted_result, "type": "string"}
-    if persisted_result is not None:
-        return {"result": str(persisted_result), "type": "other"}
-    return None
+    return tool_result_to_storage(persisted_result)
 
 
 def _normalize_terminal_tool_dispatch_outcome(
@@ -766,7 +781,7 @@ def _normalize_terminal_tool_dispatch_outcome(
 ) -> _TerminalToolDispatchOutcome:
     """Normalize existing execution signals into one closed dispatch outcome."""
 
-    normalized_result = result
+    normalized_result = get_full_tool_result(result)
     normalized_outcome = terminal_outcome
     normalized_error_seen = terminal_error_seen
     if not terminal_event_seen and normalized_result is None:
@@ -1499,16 +1514,30 @@ class ToolExecutor:
             )
         return str(child_id)
 
+    def _tool_authorization_name(self, tool_name: str) -> str:
+        """Connection-only capabilities retain their selected provider's authority."""
+        from framework.mcp.connection_prompt import McpConnectionPromptTool
+        from framework.mcp.runtime_tool import McpTool
+
+        tool = self.tool_manager.get_tool(tool_name)
+        if isinstance(tool, McpConnectionPromptTool):
+            assigned = self.tool_manager.get_tool(tool.assigned_tool_name)
+            if not isinstance(assigned, McpTool) or assigned.mcp_config.server_id != tool.server_id:
+                raise ValueError(f"Connection capability '{tool_name}' has no assigned MCP tool")
+            return assigned.name
+        return tool_name
+
     def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
         """Callback that revalidates one plain tool after an approval wait."""
         if self.agent_id is None:
             return None
         agent_id = self.agent_id
         expected = self.expected_tool_fingerprints
+        authorization_name = self._tool_authorization_name(tool_name)
 
         async def _recheck() -> None:
             db = await get_database()
-            await require_active_agent_tools(db, agent_id, {tool_name}, expected)
+            await require_active_agent_tools(db, agent_id, {authorization_name}, expected)
 
         return _recheck
 
@@ -1531,7 +1560,7 @@ class ToolExecutor:
             return None
         return execution_guard(
             agent_id=self.agent_id,
-            tool_names={tool_name},
+            tool_names={self._tool_authorization_name(tool_name)},
             expected_tool_fingerprints=self.expected_tool_fingerprints,
         )
 
@@ -1553,7 +1582,7 @@ class ToolExecutor:
     ) -> tuple[Any, tuple[str, str] | None, dict[str, Any] | None]:
         # A retired name replays from stored history; answer it before the scope check so the model is told the
         # replacement call instead of "not available".
-        if self.tool_manager.get_tool(tool_name) is None and (retired_error := retired_tool_error(tool_name, raw_args)):
+        if self.tool_manager.get_tool(tool_name) is None and (retired_error := retired_tool_error(tool_name)):
             raise retired_error
         if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
             raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
@@ -1566,17 +1595,19 @@ class ToolExecutor:
             runtime_resource_decisions,
         )
 
+        authorization_name = self._tool_authorization_name(tool_name)
+        authorization_tool = self.tool_manager.get_tool(authorization_name)
         if not executable_is_enabled_by_runtime_decisions(
             runtime_resource_decisions(get_auth_principal()),
-            executable=tool_obj,
-            resource_name=tool_obj.name,
+            executable=authorization_tool,
+            resource_name=authorization_name,
         ):
             raise ValueError(f"Executable '{tool_name}' is not available in this execution scope")
 
         if tool_obj.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
             from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 
-            require_tool_runtime_enabled(tool_obj.name)
+            require_tool_runtime_enabled(authorization_name)
 
         tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
         return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)
@@ -1664,7 +1695,7 @@ class ToolExecutor:
             if tool_obj.role == ExecutionType.SUB_AGENT:
                 requested_sub_agent_ids.add(self._require_sub_agent_id(tool_obj, name))
             else:
-                requested_tool_names.add(tool_obj.name)
+                requested_tool_names.add(self._tool_authorization_name(tool_obj.name))
 
         recheck_tools = self.agent_id is not None and bool(requested_tool_names)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
@@ -1730,9 +1761,10 @@ class ToolExecutor:
         # text concatenation kept for UI/transcript rendering only.
         assistant_msg: dict[str, Any] = {
             "role": MessageRole.ASSISTANT,
-            "content": content,
             "tool_calls": tool_calls,
         }
+        if content and content.strip():
+            assistant_msg["content"] = content
         if reasoning_content:
             assistant_msg["reasoning_content"] = reasoning_content
         if thinking_blocks:
@@ -2205,7 +2237,6 @@ class ToolExecutor:
                             tool_name=tool_name,
                             tool_call_id=tool_call_id,
                             error_result=not result.get("success", True),
-                            include_retrieval_hint=retrieval_source is not None,
                             retrieval_source=retrieval_source,
                         )
                         history_message: dict[str, Any] = {
@@ -3008,6 +3039,7 @@ class ToolExecutor:
             cancellation_token=context.cancellation_token,
             request_context=batch.request_context,
             mcp_use_user_credential=batch.mcp_use_user_credential,
+            result_budget_chars=_result_budget_chars(context.active_model or batch.params.model),
         )
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
@@ -3706,7 +3738,10 @@ class ToolExecutor:
                             # is when the tool finished rather than when the outbox
                             # worker got round to applying the write.
                             tool_completed_at = utc_now_naive()
-                            cached_meta: dict[str, Any] = {"tool_timing_ms": tool_timing_ms}
+                            cached_meta: dict[str, Any] = {
+                                "tool_timing_ms": tool_timing_ms,
+                                **tool_result_storage_metadata(dispatch_outcome.llm_result),
+                            }
                             if dispatch_outcome.terminal_outcome is not None:
                                 cached_meta["terminal_outcome"] = dispatch_outcome.terminal_outcome
                             if cached_summary is not None:

@@ -1,4 +1,4 @@
-"""PostgreSQL proof for the retired file and KB-catalog tool migration (0251).
+"""PostgreSQL proof for the retired file and KB-catalog tool migration (0264).
 
 A disposable database is migrated to the previous revision, seeded with the assignments and prompt compositions a
 tenant holds before the split, then upgraded through the joined retirement head.
@@ -18,13 +18,13 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, AgentTools, PromptBlock, PromptConfig, ToolModel
+from framework.database.migration_models import AgentTools, PromptBlock, PromptConfig, ToolModel
 from framework.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
-_PREVIOUS_REVISION = "0260_prompt_block_owner_scope"
-_MIGRATION_REVISION = "0261_merge_workspace_file_tools"
+_PREVIOUS_REVISION = "0263_agent_retrieval_mode"
+_MIGRATION_REVISION = "0264_retire_workspace_file_tools"
 _KB_MARKER = {"_managed_by_kb_capability": True}
 
 
@@ -67,8 +67,15 @@ async def _alembic(database_url: str, revision: str) -> None:
 
 
 def _seed(session: Session) -> dict[str, uuid.UUID]:
-    for agent_id in ("custom", "lanes", "system", "no-kb-tool", "conflict"):
-        session.add(Agent(id=agent_id, name=f"agent-{agent_id}", description=agent_id, is_system_agent=False))
+    # Seed the pre-upgrade schema without asking the current ORM to return newer columns.
+    agents = sa.Table("agents", sa.MetaData(), autoload_with=session.connection())
+    session.execute(
+        agents.insert(),
+        [
+            {"id": agent_id, "name": f"agent-{agent_id}", "description": agent_id, "is_system_agent": False}
+            for agent_id in ("custom", "lanes", "system", "no-kb-tool", "conflict")
+        ],
+    )
     tools = {
         name: uuid.uuid4()
         for name in (

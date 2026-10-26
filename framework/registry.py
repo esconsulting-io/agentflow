@@ -698,8 +698,7 @@ class GlobalToolRegistry:
             if user_tool is not None:
                 return bool(user_tool.evictable)
 
-        retired_tool = RETIRED_TOOLS.get(tool_name)
-        return retired_tool is not None and retired_tool.evictable
+        return tool_name in RETIRED_TOOLS
 
     def _code_tool_snapshot(self) -> dict[str, Tool]:
         """Return copied code-tool definitions for tenant-aware resolution."""

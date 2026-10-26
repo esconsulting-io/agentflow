@@ -149,7 +149,7 @@ uv lock                            # regenerate uv.lock after pyproject changes
 uv lock --check                    # verify lockfile is current (CI runs this)
 ```
 
-CI and Docker pin `uv==0.11.7`; keep your local `uv` on the same version
+CI and Docker pin `uv==0.13.4`; keep your local `uv` on the same version
 to avoid lockfile drift.
 
 ## Extending

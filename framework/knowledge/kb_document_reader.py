@@ -43,7 +43,7 @@ from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
-from framework.tools.result_serialization import READ_PAGE_CHARS, largest_fitting_window
+from framework.tools.result_serialization import READ_PAGE_CHARS
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 
 logger = get_logger()
@@ -238,7 +238,6 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
         )
     start_index = start_line - 1
     window = lines[start_index : start_index + max_lines] if max_lines else lines[start_index:]
-    window_text = "\n".join(window)
     name = source_file if web_sourced else Path(reference.get("file_name") or source_file).name
 
     def render(page_lines: list[str]) -> str:
@@ -252,9 +251,15 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
             total_lines=len(lines),
         )
 
-    # The executor's context fit is the history guard for KB pages, so the page is bounded by the cap alone.
-    end = largest_fitting_window(window_text, 0, lambda end: window_text[:end], fits=lambda _page: True)
-    page_lines = window if end >= len(window_text) else window[: max(1, window_text[:end].count("\n"))]
+    # Model-context fitting remains owned by the executor; the source reader only chooses whole lines.
+    page_lines = []
+    used_chars = 0
+    for line in window:
+        next_size = used_chars + len(line) + bool(page_lines)
+        if next_size > READ_PAGE_CHARS:
+            break
+        page_lines.append(line)
+        used_chars = next_size
     return render(page_lines)
 
 

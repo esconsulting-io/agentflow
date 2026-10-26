@@ -35,7 +35,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
-- **uv**: CI and Docker pin `uv==0.11.7`; keep local uv aligned before regenerating `uv.lock`.
+- **uv**: CI and Docker pin `uv==0.13.4`; keep local uv aligned before regenerating `uv.lock`.
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
 - **Datadog LLM Observability**: Keep `ddtrace>=4.8.2` for the W3C baggage-header DoS fix as well as `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
@@ -61,6 +61,13 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
   ambient fallback.
 - **Tool result caching**: `@tool(cache="never" | "threshold" | "always")` owns when caching occurs. Every cached
   tool must register exactly one domain summarizer; retrieval/cache-read tools stay `cache="never"`.
+- **Tool result size**: tools return their natural output; never cap, chunk, or cache a result only to fit the
+  context window. `framework/tools/result_bounding.py` fits every tool and sub-agent result (native, custom, MCP)
+  to the active model's budget (10% of its context window) right before each LLM request. A trimmed result
+  becomes a `tool_result_truncated_preview` envelope listing each cut by path plus a `get_cached_result` retrieval
+  id, and `get_cached_result(cache_id, path, offset/limit | start_char)` pages back the complete stored value for
+  `cr_`, `art_`, and tool-call ids alike. Object pages enumerate sorted keys with `offset`/`limit` and
+  `next_offset`, starting at zero independently of preview order.
 
 ## Decorators Cheat Sheet
 Every extension point is a single decorator or function call, all evaluated at import time. Full details in `.cursor/rules/02-agents-and-tools.mdc`.

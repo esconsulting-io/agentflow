@@ -22,7 +22,7 @@ from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMEN
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
-from framework.tools.result_serialization import largest_fitting_window
+from framework.tools.result_serialization import READ_PAGE_CHARS
 
 logger = get_logger()
 
@@ -169,11 +169,11 @@ async def read_attachment_page(metadata: dict[str, Any], *, cursor: str, tenant_
     text = await load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name)
     if offset > len(text):
         raise _invalid_cursor(tool_name, f"cursor is past the end of this attachment ({len(text)} characters)")
-    end = largest_fitting_window(
-        text,
-        offset,
-        lambda candidate_end: render_attachment_page(metadata=metadata, text=text, offset=offset, end=candidate_end),
-    )
+    end = min(len(text), offset + READ_PAGE_CHARS)
+    if end < len(text):
+        newline = text.rfind("\n", offset + (end - offset) // 2, end)
+        if newline >= 0:
+            end = newline + 1
     return render_attachment_page(metadata=metadata, text=text, offset=offset, end=end)
 
 

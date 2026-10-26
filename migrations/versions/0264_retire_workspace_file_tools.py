@@ -18,8 +18,8 @@ syncs code tools, so the boot-time prune of removed tools never sees an assignme
 No ``tools`` row is deleted: ``agent_tools`` cascades from it, and the deactivated row keeps stored timelines'
 labels and icons resolving.
 
-Revision ID: 0251_retire_workspace_file_tools
-Revises: 0250_conversation_root_turn_leases
+Revision ID: 0264_retire_workspace_file_tools
+Revises: 0263_agent_retrieval_mode
 Create Date: 2026-10-01
 """
 
@@ -30,8 +30,8 @@ import json
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0251_retire_workspace_file_tools"
-down_revision = "0250_conversation_root_turn_leases"
+revision = "0264_retire_workspace_file_tools"
+down_revision = "0263_agent_retrieval_mode"
 branch_labels = None
 depends_on = None
 

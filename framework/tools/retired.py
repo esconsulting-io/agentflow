@@ -1,92 +1,22 @@
-"""Tools removed from the catalog whose stored payloads must stay eligible for history eviction.
-
-A retired name is never executed. Stored calls and results replay as history data; a re-issued call returns a
-``TOOL_RETIRED`` error naming the replacement call, and ``evictable`` keeps old payloads eligible for history
-eviction exactly as when the tool was registered. A deleted tool whose payloads were never evictable needs no entry:
-its stored calls replay as plain history and a re-issued call fails as an unknown tool.
-"""
-
-from __future__ import annotations
-
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-import json
-from typing import Any
-import uuid
+"""Keep stored read_file results evictable and reject reissued calls without executing them."""
 
 from framework.exceptions import ToolError
 
+# read_file shipped with evictable payloads; removing its catalog entry must not pin old results in history.
+RETIRED_TOOLS = frozenset({"read_file"})
 TOOL_RETIRED_ERROR_TYPE = "TOOL_RETIRED"
 
 
-@dataclass(frozen=True, slots=True)
-class RetiredTool:
-    name: str
-    evictable: bool
-    redirect: Callable[[Mapping[str, Any]], str]
-
-
-def _call(name: str, **arguments: Any) -> str:
-    rendered = ", ".join(f"{key}={json.dumps(value)}" for key, value in arguments.items())
-    return f"{name}({rendered})"
-
-
-def _read_file_redirect(arguments: Mapping[str, Any]) -> str:
-    path = arguments.get("path")
-    if isinstance(path, str) and path.startswith("kb://"):
-        start_line = arguments.get("start_line")
-        call = (
-            _call("read_kb_document", source=path, start_line=start_line)
-            if type(start_line) is int and start_line > 1
-            else _call("read_kb_document", source=path)
-        )
-        return f"read_file was retired. Read knowledge-base documents with {call}."
-    if isinstance(path, str):
-        try:
-            file_id = str(uuid.UUID(path))
-        except ValueError:
-            return (
-                "read_file was retired, and workspace files no longer exist. Files you wrote are attachments: list "
-                'them with search_attachments(origin="generated") and read one with read_attachment(file_id).'
-            )
-        cursor = arguments.get("cursor")
-        call = (
-            _call("read_attachment", file_id=file_id, cursor=cursor)
-            if isinstance(cursor, str) and cursor
-            else _call("read_attachment", file_id=file_id)
-        )
-        return f"read_file was retired. Read this attachment with {call}."
-    return (
-        "read_file was retired. Read attachments with read_attachment(file_id, cursor) and knowledge-base "
-        "documents with read_kb_document(source)."
-    )
-
-
-RETIRED_TOOLS: dict[str, RetiredTool] = {
-    tool.name: tool for tool in (RetiredTool(name="read_file", evictable=True, redirect=_read_file_redirect),)
-}
-
-
-def retired_tool_error(tool_name: str, raw_arguments: str) -> ToolError | None:
-    """Return the ``TOOL_RETIRED`` error for a retired name, or ``None`` for any other name.
-
-    The arguments only shape the redirect text; a call whose arguments are not a JSON object still gets the
-    tool's general redirect.
-    """
-    retired = RETIRED_TOOLS.get(tool_name)
-    if retired is None:
+def retired_tool_error(tool_name: str) -> ToolError | None:
+    if tool_name not in RETIRED_TOOLS:
         return None
-    try:
-        parsed = json.loads(raw_arguments) if raw_arguments else {}
-    except json.JSONDecodeError:
-        parsed = {}
-    arguments = parsed if isinstance(parsed, dict) else {}
     return ToolError(
-        message=retired.redirect(arguments),
+        message=(
+            "read_file was retired. Use read_attachment(file_id, cursor) for chat attachments or "
+            "read_kb_document(source, start_line) for knowledge-base documents. "
+            'Find generated files with search_attachments(origin="generated").'
+        ),
         tool_name=tool_name,
         error_type=TOOL_RETIRED_ERROR_TYPE,
         is_retryable=False,
     )
-
-
-__all__ = ["RETIRED_TOOLS", "TOOL_RETIRED_ERROR_TYPE", "RetiredTool", "retired_tool_error"]
