@@ -91,7 +91,9 @@ values). Bind tool data with `"ref"` (the saved report keeps a snapshot of its r
 ```
 ````
 
-For a forecast, use the `report_chart` from the forecast_timeseries summary. Load the report spec for the full contract.
+For an area chart use `line` (it renders with a shaded area) and for a pie use `donut`. Radar charts are not
+available for new reports; use a grouped bar (`group_key`) instead. For a forecast, use the `report_chart` from the
+forecast_timeseries summary. Load the report spec for the full contract.
 
 Use charts when they make a pattern clearer than a table would. Do not add charts just for decoration.
 

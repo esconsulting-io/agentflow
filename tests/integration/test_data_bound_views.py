@@ -1980,6 +1980,36 @@ async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
     assert len(saved["rows"]) == 12 and "ref" not in saved
 
 
+@pytest.mark.parametrize(
+    ("retired", "expected"),
+    [
+        ("area", "type 'area' is not a chart type: use \"line\", which draws a shaded area"),
+        ("pie", "type 'pie' is not a chart type: use \"donut\""),
+        ("radar", "type 'radar' is not a chart type: radar isn't supported; use a grouped \"bar\""),
+    ],
+)
+async def test_retired_chart_types_in_the_shared_spec_name_their_replacement(harness, retired, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    block = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "rows": rows}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return report_xml("Regions", {"type": "bar", **block}), None
+
+    await harness.turn(
+        conversation_id,
+        f"Write a report with a {retired} chart of revenue by region.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        emit(lambda _cache_id: report_xml("Regions", {"type": retired, **block})),
+        repair,
+    )
+    assert expected in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert saved["type"] == "bar"
+
+
 async def test_legacy_report_charts_stay_readable_and_agent_saves_convert_them(harness):
     conversation_id = await harness.new_conversation()
     legacy = {

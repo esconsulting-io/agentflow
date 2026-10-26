@@ -48,7 +48,8 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Do NOT repeat the title as the first heading inside `content` — the title is already displayed separately above the document body.
     Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.
     For charts, embed a fenced code block with language `chart` holding one JSON object: a chat chart tag written
-    as JSON. `type` is line, bar, donut, scatter, bubble or heatmap; add an optional `title` and exactly the
+    as JSON. `type` is line, bar, donut, scatter, bubble or heatmap (an area chart is `line`, which shades its
+    area; a pie is `donut`; radar is not available, so use a grouped bar); add an optional `title` and exactly the
     attributes that tag accepts (label_key, series, group_key, stacked, horizontal, value_format, currency, bands,
     annotations, ...) as JSON values (arrays and booleans, not strings). One data source: `"ref":"cr_…"` binds a
     tool dataset (saving the report snapshots its rows), or `"rows":[...]` for small data you authored. At most

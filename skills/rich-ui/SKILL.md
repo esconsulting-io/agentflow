@@ -64,9 +64,10 @@ to a spike or dip you weren't told about.
 ## Charts in reports
 
 A report's ```` ```chart ```` block is the same chart as one JSON object: `type` (`line`, `bar`, `donut`, `scatter`,
-`bubble`, `heatmap`), optional `title`, and the tag's attributes as JSON values, with `"ref"` or `"rows"`. The saved
-report snapshots a ref's rows, so the 2,000-row limit applies to every report chart: aggregate long series in the
-tool first. A forecast uses the `report_chart` from its summary; annotations follow the rules above.
+`bubble`, `heatmap`; an area chart is `line`, a pie is `donut`, and radar is unavailable, so use a grouped bar),
+optional `title`, and the tag's attributes as JSON values, with `"ref"` or `"rows"`. The saved report snapshots a
+ref's rows, so the 2,000-row limit applies to every report chart: aggregate long series in the tool first.
+A forecast uses the `report_chart` from its summary; annotations follow the rules above.
 
 ## Tables and metrics
 

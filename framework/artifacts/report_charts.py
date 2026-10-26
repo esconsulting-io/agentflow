@@ -29,6 +29,12 @@ REPORT_CHART_VIEWS: dict[str, str] = {
 # browser renders for DOCX/PDF exports.
 _SOURCE_KEYS = frozenset({"cache_id", "tool_name", "cached_at"})
 _METADATA_KEYS = frozenset({"source", "note", "_rendered_png_file_id"})
+# Types the legacy ApexCharts blocks offered that the shared spec draws another way (or not at all).
+_RETIRED_TYPES = {
+    "area": 'use "line", which draws a shaded area',
+    "pie": 'use "donut"',
+    "radar": 'radar isn\'t supported; use a grouped "bar" (group_key) instead',
+}
 _LEGACY_TYPES = {"bar": "bar", "line": "line", "area": "line", "pie": "donut", "donut": "donut"}
 
 
@@ -43,7 +49,12 @@ def _is_shared_spec(spec: dict[str, Any]) -> bool:
 def _view_spec(spec: dict[str, Any]) -> tuple[str, str | None, dict[str, JsonValue]]:
     chart_type = spec.get("type")
     if chart_type not in REPORT_CHART_VIEWS:
-        raise ReportChartError(f'needs "type": one of {", ".join(REPORT_CHART_VIEWS)}')
+        replacement = _RETIRED_TYPES.get(chart_type) if isinstance(chart_type, str) else None
+        raise ReportChartError(
+            f"type {chart_type!r} is not a chart type: {replacement}"
+            if replacement is not None
+            else f'needs "type": one of {", ".join(REPORT_CHART_VIEWS)}'
+        )
     title = spec.get("title")
     if title is not None and not isinstance(title, str):
         raise ReportChartError("title must be a string")
