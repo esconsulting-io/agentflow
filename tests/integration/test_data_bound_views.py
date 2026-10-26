@@ -799,6 +799,27 @@ async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness)
     assert rich_ui["default_for_new_agent"] is True
 
 
+async def test_main_agent_prompt_carries_the_no_invented_causes_rule(harness):
+    conversation_id = await harness.new_conversation()
+    systems: list[str] = []
+
+    def answer(messages):
+        systems.append(" ".join(str(messages[0]["content"]).split()))
+        return "Noted.", None
+
+    await harness.turn(conversation_id, "Why did revenue spike in December?", answer)
+    (system,) = systems
+    for phrase in (
+        "when, how much, how unusual",
+        "Call a pattern recurring only if the data shows it in at least two separate periods",
+        "otherwise say it appears once in the data shown",
+        'Never explain why (no drivers, mechanisms or "likely because") unless the user or a tool gave the cause',
+        "Supporting facts are fine",
+        "offer to check specific causes",
+    ):
+        assert phrase in system, phrase
+
+
 # ---------------------------------------------------------------------------
 # B2 + B3: cache ids in artifact tags become repair feedback, never a failed turn or an empty artifact
 # ---------------------------------------------------------------------------
