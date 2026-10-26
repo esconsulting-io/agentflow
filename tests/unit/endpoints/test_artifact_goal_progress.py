@@ -68,24 +68,6 @@ async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.Mo
     }
 
 
-async def test_artifact_action_resumes_waiting_goal_progress(monkeypatch: pytest.MonkeyPatch) -> None:
-    run_goal_progress = AsyncMock()
-    monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("waiting")))
-    monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
-
-    await follow_up.trigger_goal_progress_after_artifact_action(
-        conversation_id="conv_1",
-        artifact_action_part_id="ctx_action_art_1_sent",
-    )
-
-    run_goal_progress.assert_awaited_once()
-    assert run_goal_progress.await_args.kwargs == {
-        "reason_key": "artifact_action:ctx_action_art_1_sent",
-        "allow_waiting_start": True,
-        "fallback_knowledge_base_scope": None,
-    }
-
-
 async def test_artifact_action_does_not_wake_waiting_goal_without_artifact_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

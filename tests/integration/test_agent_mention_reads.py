@@ -4,7 +4,7 @@ import asyncio
 import json
 from uuid import uuid4
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import event, text
@@ -78,7 +78,13 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
 
     async def request(key=keys[0]):
         return await mention_types.search_agent_mention_type_options(
-            id=agent_id, id_or_key=key, q="Fixture", limit=10, current_user=principal, credentials=None
+            Request({"type": "http", "method": "GET", "path": "/", "headers": []}),
+            id=agent_id,
+            id_or_key=key,
+            q="Fixture",
+            limit=10,
+            current_user=principal,
+            credentials=None,
         )
 
     event.listen(engine, "before_cursor_execute", query)
@@ -209,7 +215,13 @@ async def test_unknown_mention_type_is_not_found_despite_an_unrelated_malformed_
 
     async def request(identity):
         return await mention_types.search_agent_mention_type_options(
-            id=agent_id, id_or_key=identity, q="Fixture", limit=10, current_user=principal, credentials=None
+            Request({"type": "http", "method": "GET", "path": "/", "headers": []}),
+            id=agent_id,
+            id_or_key=identity,
+            q="Fixture",
+            limit=10,
+            current_user=principal,
+            credentials=None,
         )
 
     engine = db.engine.sync_engine
