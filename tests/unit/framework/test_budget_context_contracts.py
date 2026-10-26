@@ -241,6 +241,14 @@ async def test_reporting_entitlement_is_current_and_provider_owned() -> None:
     assert entitlement.attribution_subjects[0].identity_key == _subject().identity_key
 
 
+@pytest.mark.parametrize("partition", ["", "account-a", "scope:v1:sha256:" + "A" * 64])
+def test_reporting_entitlement_rejects_noncanonical_conversation_partitions(partition: str) -> None:
+    with pytest.raises(ValidationError, match="reporting conversation partitions must be canonical scope keys"):
+        BudgetReportingEntitlement.for_attribution_subjects(
+            (_subject(),), conversation_scope_partition_keys=(partition,)
+        )
+
+
 @pytest.mark.asyncio
 async def test_reporting_subject_labels_preserve_opaque_identity() -> None:
     principal = AuthPrincipal(provider="customer", issuer="customer", subject="user-1")

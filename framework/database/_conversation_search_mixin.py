@@ -412,25 +412,46 @@ class _ConversationSearchMixin:
         result = await session.execute(stmt)
         return {row[0] for row in result.all()}
 
-    async def _conversation_message_counts(
+    async def _conversation_message_stats(
         self,
         session: AsyncSession,
         conversation_ids: list[str],
-    ) -> dict[str, int]:
-        """Visible flat user/assistant message counts for a page of conversations."""
+        *,
+        include_message_counts: bool,
+    ) -> tuple[dict[str, int], dict[str, tuple[bool, bool]]]:
+        """Aggregate visible message counts and feedback once per conversation."""
         if not conversation_ids:
-            return {}
-        message_filter = and_(
-            ConversationPart.conversation_id.in_(conversation_ids),
-            *visible_root_message_part_filter(),
-        )
-        stmt = (
-            select(ConversationPart.conversation_id, func.count().label("count"))
-            .where(message_filter)
-            .group_by(ConversationPart.conversation_id)
-        )
-        result = await session.execute(stmt)
-        return {str(conversation_id): int(count) for conversation_id, count in result.all()}
+            return {}, {}
+        columns = [
+            ConversationPart.conversation_id,
+            func.bool_or(
+                and_(ConversationPart.part_type == AGENT_TEXT_PART_TYPE, ConversationPart.feedback == "thumbs_up")
+            ),
+            func.bool_or(
+                and_(ConversationPart.part_type == AGENT_TEXT_PART_TYPE, ConversationPart.feedback == "thumbs_down")
+            ),
+        ]
+        filters = [ConversationPart.conversation_id.in_(conversation_ids), *visible_root_message_part_filter()]
+        if include_message_counts:
+            columns.append(func.count())
+        else:
+            # Search needs feedback badges, not history counts. Keep this path
+            # eligible for the sparse feedback index as unreviewed history grows.
+            filters.extend(
+                (
+                    ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                    ConversationPart.feedback.in_(("thumbs_up", "thumbs_down")),
+                )
+            )
+        result = await session.execute(select(*columns).where(*filters).group_by(ConversationPart.conversation_id))
+        counts: dict[str, int] = {}
+        feedback: dict[str, tuple[bool, bool]] = {}
+        for row in result.all():
+            key = str(row[0])
+            feedback[key] = (bool(row[1]), bool(row[2]))
+            if include_message_counts:
+                counts[key] = int(row[3])
+        return counts, feedback
 
     async def _conversation_attention_statuses(
         self,
@@ -485,30 +506,6 @@ class _ConversationSearchMixin:
             if isinstance(last_read_at, datetime)
         }
 
-    async def _conversation_feedback_summary(
-        self,
-        session: AsyncSession,
-        conversation_ids: list[str],
-    ) -> dict[str, tuple[bool, bool]]:
-        if not conversation_ids:
-            return {}
-        result = await session.execute(
-            select(ConversationPart.conversation_id, ConversationPart.feedback).where(
-                ConversationPart.conversation_id.in_(conversation_ids),
-                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
-                ConversationPart.feedback.in_(("thumbs_up", "thumbs_down")),
-                *visible_root_message_part_filter(),
-            )
-        )
-        summary: dict[str, tuple[bool, bool]] = {}
-        for conversation_id, feedback in result.all():
-            positive, negative = summary.get(str(conversation_id), (False, False))
-            summary[str(conversation_id)] = (
-                positive or feedback == "thumbs_up",
-                negative or feedback == "thumbs_down",
-            )
-        return summary
-
     async def _list_conversation_data_with_run_flags(
         self,
         session: AsyncSession,
@@ -519,7 +516,9 @@ class _ConversationSearchMixin:
     ) -> list[ConversationData]:
         conv_ids = [c.id for c in conversations]
         busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
-        message_counts = await self._conversation_message_counts(session, conv_ids) if include_message_counts else {}
+        message_counts, feedback_summary = await self._conversation_message_stats(
+            session, conv_ids, include_message_counts=include_message_counts
+        )
         read_states = await self._conversation_read_states(session, conv_ids, user_id=attention_user_id)
         access_levels = await self._conversation_access_levels(session, conv_ids, user_id=attention_user_id)
         attention_statuses = await self._conversation_attention_statuses(
@@ -527,7 +526,6 @@ class _ConversationSearchMixin:
             conv_ids,
             user_id=attention_user_id,
         )
-        feedback_summary = await self._conversation_feedback_summary(session, conv_ids)
         return [
             self._conversation_to_data(
                 conv,

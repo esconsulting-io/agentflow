@@ -230,36 +230,36 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
 
 
 def _stub_attachment_authz_seam(monkeypatch):
-    """Stub the DB-backed attachment-authorization seam.
+    """Stub batch persistence while retaining uploader authorization and context construction.
 
-    ``gather_authorized_attachment_contents`` now runs every attachment id
-    through ``get_authorized_attachment_metadata`` → ``get_attachment_metadata``
-    → ``get_database()`` *before* the content read. The content read itself is
-    stubbed per-test (``framework.execution.attachments.get_attachment_content``),
-    but the metadata/authorization fetch is a separate seam that otherwise hits
-    a live Postgres.
-
-    Patching only ``get_attachment_metadata`` keeps the real authorization chain
-    (``gather_attachment_contents`` → ``_authorize_attachment`` →
-    ``require_attachment_access``) and the real context-injection logic
-    (``build_llm_input_with_context_tags`` / ``build_user_content``) exercised:
-    the returned row carries ``uploaded_by_user_id`` matching the test user and
-    no ``conversation_id``, so authorization resolves through the uploader-match
-    branch without a DB round-trip or tenant-admin lookup.
+    Real PostgreSQL grant, partition, snapshot and query-count behavior is owned by
+    test_attachment_catalog_reads; these component cases protect the resulting LLM input.
     """
+    from types import SimpleNamespace
+
     from app.endpoints import attachment_access as authz_mod
 
-    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
-        file_type = ".png" if str(file_id).lower().startswith(("img", "55555555")) else ".pdf"
+    @contextlib.asynccontextmanager
+    async def metadata_session():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    async def database():
+        return SimpleNamespace(async_session_factory=metadata_session)
+
+    async def metadata_batch(file_ids, *, session):
         return {
-            "file_id": file_id,
-            "file_type": file_type,
-            "uploaded_by_user_id": TEST_USER.user_id,
-            "conversation_id": None,
-            "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
+            file_id: {
+                "file_id": file_id,
+                "file_type": ".png" if file_id.startswith("55555555") else ".pdf",
+                "uploaded_by_user_id": TEST_USER.user_id,
+                "conversation_id": None,
+                "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
+            }
+            for file_id in file_ids
         }
 
-    monkeypatch.setattr(authz_mod, "get_attachment_metadata", _fake_get_attachment_metadata)
+    monkeypatch.setattr(authz_mod, "get_database", database)
+    monkeypatch.setattr(authz_mod, "get_attachment_metadata_by_ids", metadata_batch)
 
 
 # Utilities
@@ -282,6 +282,7 @@ class FakeAgent:
                 self.max_reflection_attempts = 0
                 self.keep_messages = 30
                 self.memory_policy = MemoryPolicy()
+                self.retrieval_mode = "both"
 
         self.config = Cfg(self._config_overrides)
         self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()
@@ -290,6 +291,9 @@ class FakeAgent:
 
     def list_tools(self):
         return []
+
+    def resolve_selected_tool_names(self, selected_tools, *, request_context=None):
+        return {"retrieval"} if selected_tools is None else set(selected_tools)
 
     async def run(
         self,
@@ -314,6 +318,47 @@ class FakeAgent:
             if False:
                 yield None
         return
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,search_count", [("both", 1), ("automatic", 1), ("tool_calls", 0)])
+async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, search_count):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = FakeAgent()
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    search = AsyncMock(return_value={"results": [], "total_results": 0})
+    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search)
+    persist = AsyncMock(return_value=(0, None))
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist)
+    monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
+    request = exec_mod.BaseAgentRequest(
+        message="Find the cancellation terms",
+        message_id="kb-mode-test",
+        stream=False,
+        knowledge_bases=["33333333-3333-4333-8333-333333333333"],
+        retrieval_mode=mode,
+    )
+    await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER)
+    assert search.await_count == search_count
+    assert request.knowledge_bases == ["33333333-3333-4333-8333-333333333333"]
+    # The timeline response is the source for retry after reloading the page.
+    from datetime import datetime, timezone
+
+    from framework.database.base import ConversationPartData
+    from framework.services.timeline_service import TimelineBuilder
+
+    part = ConversationPartData(
+        id="kb-mode-test",
+        conversation_id="conversation",
+        part_type="user",
+        seq=1,
+        content=request.message,
+        started_at=datetime(2026, 10, 23, tzinfo=timezone.utc),
+        extra_metadata=persist.await_args.kwargs["extra_metadata"],
+    )
+    assert TimelineBuilder([part], []).build()[0]["metadata"]["retrieval_mode"] == mode
 
 
 @pytest.mark.asyncio

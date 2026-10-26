@@ -18,7 +18,14 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
+from framework.mentions.catalog import (
+    get_mention_type,
+    list_mention_types,
+    mention_type_to_dict,
+    mention_types_from_rows,
+    read_mention_type_rows,
+    resolve_mention_type,
+)
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import (
     DEFAULT_MENTION_TRIGGER,
@@ -286,10 +293,23 @@ def _agent_mention_type_keys(agent: AgentConfig) -> list[str] | None:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-async def _list_agent_mention_types(db: Any, agent: AgentConfig, *, session: Any = None) -> list[MentionDefinition]:
-    definitions = await list_mention_types(db, enabled_only=False, session=session)
-    mention_type_keys = _agent_mention_type_keys(agent)
-    return await _select_agent_mention_types(definitions, mention_type_keys)
+async def _load_agent_mention_catalog(db: Any, agent_id: str) -> tuple[AgentConfig, list[MentionDefinition]]:
+    """Read the agent row and the mention catalog on one lease.
+
+    Rows are validated and projected after the lease is released, so neither
+    model validation nor the provider work that follows holds a connection.
+    """
+    agent, rows, availability = await _read_agent_mention_rows(db, agent_id)
+    return agent, mention_types_from_rows(rows, availability)
+
+
+async def _read_agent_mention_rows(db: Any, agent_id: str) -> tuple[AgentConfig, list[dict[str, Any]], dict[str, bool]]:
+    """The agent row plus the raw, not yet validated mention catalog rows, on one lease."""
+    async with db.async_session_factory() as session:
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        agent = await _get_agent_mention_config(db, agent_id, session=session)
+        rows, availability = await read_mention_type_rows(db, session=session)
+    return agent, rows, availability
 
 
 async def _select_agent_mention_types(
@@ -592,12 +612,18 @@ async def search_agent_mention_type_options(
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     db = await get_database()
-    agent = await _get_agent_mention_config(db, id)
-    definition = await get_mention_type(db, id_or_key)
+    agent, rows, availability = await _read_agent_mention_rows(db, id)
+    # Resolve the requested type first, validating only its own row: an unknown or disabled
+    # type is a 404 even when an unrelated tenant row is malformed, as with the single-row lookup.
+    definition = resolve_mention_type(rows, availability, id_or_key)
     if definition is None or not definition.is_enabled:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
 
-    agent_definition_keys = {item.key for item in await _list_agent_mention_types(db, agent)}
+    definitions = mention_types_from_rows(rows, availability)
+    agent_definition_keys = {
+        item.key for item in await _select_agent_mention_types(definitions, _agent_mention_type_keys(agent))
+    }
+    # Only the requested definition's provider is checked; an unrelated integration cannot fail this search.
     if definition.key not in agent_definition_keys or not await filter_available_mention_definitions([definition]):
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found for agent '{id}'.")
 
@@ -618,10 +644,10 @@ async def get_agent_mention_manifest(
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     db = await get_database()
-    async with db.async_session_factory() as session:
-        agent = await _get_agent_mention_config(db, id, session=session)
-        definitions = await _list_agent_mention_types(db, agent, session=session)
-    definitions = await filter_available_mention_definitions(definitions)
+    agent, definitions = await _load_agent_mention_catalog(db, id)
+    definitions = await filter_available_mention_definitions(
+        await _select_agent_mention_types(definitions, _agent_mention_type_keys(agent))
+    )
     return {
         "agent_id": id,
         "mention_types": [mention_type_to_dict(definition, include_source_config=False) for definition in definitions],

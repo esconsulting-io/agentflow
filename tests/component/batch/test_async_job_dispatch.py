@@ -1374,3 +1374,36 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
     get_conversation.assert_awaited_once_with("conv_scoped")
     assert observed == [(partition, partition)]
     assert current_runtime_scope_partition() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["object", "text", "array"])
+async def test_background_completion_retains_full_client_bounded_result(shape):
+    from framework.batch.background_follow_up import background_result_output_data
+    from framework.tools.tool import _bounded_tool_result_to_jsonable
+
+    document = "x" * 600_000 + "END_OF_DOCUMENT"
+    if shape == "object":
+        payload = {"document": document}
+        expected_output = payload
+    elif shape == "text":
+        payload = document
+        expected_output = {"result": document, "type": "string"}
+    else:
+        payload = [{"document": document}]
+        expected_output = {"result": payload, "type": "other"}
+
+    async def runner():
+        yield Event.end(call_id="background_large", result=_bounded_tool_result_to_jsonable(payload))
+
+    result, status = await _consume_background_runner_events(
+        runner=runner(),
+        conversation_id=None,
+        root_call_id=None,
+        job_id="job_large",
+        role="tool",
+        tool_call_id="background_large",
+    )
+    assert status == "completed"
+    assert result == payload
+    assert background_result_output_data(result) == expected_output
