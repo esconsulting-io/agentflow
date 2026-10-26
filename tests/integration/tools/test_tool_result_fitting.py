@@ -25,7 +25,7 @@ from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, set_current_tenant
-from framework.models.executable import ExecutionContext
+from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import (
     MIN_TOOL_RESULT_BUDGET_CHARS,
@@ -69,7 +69,14 @@ class _Executed:
         return content
 
     async def page(self, **arguments: Any) -> dict[str, Any]:
-        page = await get_cached_result(self.call_id, runtime=self.runtime, **arguments)
+        events = [
+            event
+            async for event in get_cached_result.get().run(
+                {"cache_id": self.call_id, **arguments}, runtime=self.runtime
+            )
+        ]
+        assert [event.content for event in events if event.type == EventType.ERROR] == []
+        [page] = [event.content for event in events if event.type == EventType.DELTA]
         assert len(dumps_tool_message(page)) <= BUDGET
         return page
 
@@ -178,14 +185,16 @@ async def test_fitted_message_counts_escaping_containers_and_manifest(value):
 
 
 @pytest.mark.asyncio
-async def test_escaped_text_pages_back_exactly():
-    value = {"text": '\\"\n\t' * 8_000}
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "nested"])
+async def test_escaped_text_pages_back_exactly(nested):
+    text = '\\"\n\t' * 8_000
+    value = {"text": text} if nested else text
     async with _executed(value) as executed:
         [cut] = json.loads(executed.fitted())["truncations"]
         recovered = await _page_text(executed, cut["path"])
 
-    assert cut["path"] == "text"
-    assert recovered == value["text"]
+    assert cut["path"] == ("text" if nested else "")
+    assert recovered == text
 
 
 @pytest.mark.asyncio
@@ -266,12 +275,14 @@ async def test_list_preview_never_slices_an_oversized_first_record():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("item", [10, "a", {}], ids=["two-digit-number", "one-character-text", "empty-object"])
-async def test_tiny_item_pages_count_separators_and_never_skip_an_item(item):
-    value = {"items": [item] * 5_000}
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "nested"])
+async def test_tiny_item_pages_count_separators_and_never_skip_an_item(item, nested):
+    items = [item] * 5_000
+    value = {"items": items} if nested else items
     async with _executed(value) as executed:
-        recovered = await _page_items(executed, "items")
+        recovered = await _page_items(executed, "items" if nested else "")
 
-    assert recovered == value["items"]
+    assert recovered == items
 
 
 @pytest.mark.asyncio

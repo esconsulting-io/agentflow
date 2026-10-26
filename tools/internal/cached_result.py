@@ -57,7 +57,8 @@ CacheLookupId = Annotated[
     Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
 ]
 MAX_RESULT_PATH_CHARS = 1024
-ResultPath = Annotated[str, Field(min_length=1, max_length=MAX_RESULT_PATH_CHARS)]
+# Empty path addresses the stored root, including text, arrays, and objects.
+ResultPath = Annotated[str, Field(min_length=0, max_length=MAX_RESULT_PATH_CHARS)]
 PageOffset = Annotated[int, Field(ge=0)]
 PageLimit = Annotated[int, Field(ge=1)]
 
@@ -306,7 +307,7 @@ async def get_cached_result(
 
     Args:
         cache_id: cr_/art_ id or a prior tool call id.
-        path: Path into the stored value, as reported by a truncation entry.
+        path: Path into the stored value, as reported by a truncation entry; empty selects the root.
         offset: First list item or sorted object key to return.
         limit: Maximum list items or object keys to return.
         start_char: First character to return (text only).

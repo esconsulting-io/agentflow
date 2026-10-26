@@ -8,7 +8,7 @@ from framework.exceptions import ToolError
 from framework.models.executable import EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result as cached_result_module
-from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, get_cached_result
+from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, MAX_RESULT_PATH_CHARS, get_cached_result
 
 
 @dataclass
@@ -260,7 +260,15 @@ async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_get_cached_result_framework_rejects_oversized_id_before_body(monkeypatch):
+@pytest.mark.parametrize(
+    ("arguments", "error_message"),
+    [
+        ({"cache_id": "a" * (MAX_CACHE_LOOKUP_ID_CHARS + 1)}, "at most 256 characters"),
+        ({"cache_id": "call_persisted", "path": "a" * (MAX_RESULT_PATH_CHARS + 1)}, "at most 1024 characters"),
+    ],
+    ids=["cache-id", "result-path"],
+)
+async def test_get_cached_result_framework_rejects_oversized_input_before_body(monkeypatch, arguments, error_message):
     async def _unexpected_response_lookup(_conversation_id: str, _call_id: str):
         raise AssertionError("execution response lookup should not run for invalid IDs")
 
@@ -272,14 +280,14 @@ async def test_get_cached_result_framework_rejects_oversized_id_before_body(monk
     events = [
         event
         async for event in get_cached_result.get().run(
-            {"cache_id": "a" * (MAX_CACHE_LOOKUP_ID_CHARS + 1)},
+            arguments,
             runtime=_runtime(),
         )
     ]
 
     error_event = next(event for event in events if event.type == EventType.ERROR)
     assert error_event.content["error_type"] == "ToolValidationError"
-    assert "at most 256 characters" in error_event.content["error_message"]
+    assert error_message in error_event.content["error_message"]
 
 
 @pytest.mark.asyncio
