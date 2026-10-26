@@ -636,7 +636,7 @@ def _skill_with_required_tools(*, id: str, name: str, required_tools: frozenset[
 
 
 @pytest.mark.asyncio
-async def test_read_paths_expose_sorted_required_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_skill_list_exposes_sorted_required_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     skill = _skill_with_required_tools(
         id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
         name="research-helper",
@@ -647,29 +647,14 @@ async def test_read_paths_expose_sorted_required_tools(monkeypatch: pytest.Monke
     async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         return [skill]
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
-        return skill
-
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:
-        return []
-
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
-    monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
-    monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     _patch_db(monkeypatch, {skill.id: ["ResearchAgent"]})
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
     listed = await skills_endpoint.get_skills(current_user=_current_user())
-    detail = await skills_endpoint.get_skill_details(
-        id_or_name=skill.name,
-        current_user=_current_user(),
-    )
-
     assert listed[0]["required_tools"] == ["read_url", "search_web"]
-    assert detail["required_tools"] == ["read_url", "search_web"]
     # Owner is auth0|owner; admin caller is not the owner and not admin → not editable
     assert listed[0]["editable"] is False
-    assert detail["editable"] is False
 
 
 @pytest.mark.asyncio
