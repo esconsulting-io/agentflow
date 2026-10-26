@@ -14,6 +14,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints.attachment_access import (
     get_authorized_attachment_metadata,
@@ -37,9 +38,11 @@ from framework.attachments import (
     ingest_file,
     search_attachment_files,
 )
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.conversation_service import ConversationService
 
 # Module-level singleton to avoid B008 linting error
@@ -197,8 +200,8 @@ def _agent_metadata_id(agent, fallback_id: str) -> str:
     return fallback_id
 
 
-async def _get_agent_metadata_id(agent_id: str) -> str:
-    agent = await get_agent_by_id(agent_id)
+async def _get_agent_metadata_id(agent_id: str, *, session: AsyncSession | None = None) -> str:
+    agent = await get_active_agent_catalog_entry(agent_id, session=session)
     return _agent_metadata_id(agent, agent_id)
 
 
@@ -311,40 +314,46 @@ async def list_attachments(
     List attachments for an agent, optionally filtered by conversation, type, or name.
     """
 
-    agent_metadata_id = await _get_agent_metadata_id(id)
-    conversation_id = _validate_conversation_id(conversation_id, required=False)
-    size_category = _validate_size_category(size_category)
-    if conversation_id:
-        await require_conversation_access(conversation_id, current_user.user_id)
-
     viewer_user_id = (
         None if await is_tenant_admin_principal(current_user, detail="Tenant admin required.") else current_user.user_id
     )
 
     try:
-        # Search attachments
-        results = await search_attachment_files(
-            query=query if query is not None else "",
-            file_type=file_type if file_type is not None else "",
-            file_types=file_types,
-            size_category=size_category,
-            conversation_id=conversation_id or "",
-            agent_id=agent_metadata_id,
-            limit=limit,
-            offset=offset,
-            viewer_user_id=viewer_user_id,
-            tenant=current_user.tenant_name,
-        )
-        total_count = await count_attachment_files(
-            query=query if query is not None else "",
-            file_type=file_type if file_type is not None else "",
-            file_types=file_types,
-            size_category=size_category,
-            conversation_id=conversation_id or "",
-            agent_id=agent_metadata_id,
-            viewer_user_id=viewer_user_id,
-            tenant=current_user.tenant_name,
-        )
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            agent_metadata_id = await _get_agent_metadata_id(id, session=session)
+            # Query validation stays behind the agent lookup: an unknown agent
+            # answers 404 before a malformed parameter answers 400.
+            conversation_id = _validate_conversation_id(conversation_id, required=False)
+            size_category = _validate_size_category(size_category)
+            if conversation_id:
+                await require_conversation_access(conversation_id, current_user.user_id, session=session)
+            # Search attachments
+            results = await search_attachment_files(
+                query=query if query is not None else "",
+                file_type=file_type if file_type is not None else "",
+                file_types=file_types,
+                size_category=size_category,
+                conversation_id=conversation_id or "",
+                agent_id=agent_metadata_id,
+                limit=limit,
+                offset=offset,
+                viewer_user_id=viewer_user_id,
+                tenant=current_user.tenant_name,
+                session=session,
+            )
+            total_count = await count_attachment_files(
+                query=query if query is not None else "",
+                file_type=file_type if file_type is not None else "",
+                file_types=file_types,
+                size_category=size_category,
+                conversation_id=conversation_id or "",
+                agent_id=agent_metadata_id,
+                viewer_user_id=viewer_user_id,
+                tenant=current_user.tenant_name,
+                session=session,
+            )
 
         # Convert to response format
         attachments = [AttachmentResponse.model_validate(att) for att in results]
@@ -633,35 +642,39 @@ async def list_universal_attachments(
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
     size_category = _validate_size_category(size_category)
-    if conversation_id:
-        await require_conversation_access(conversation_id, current_user.user_id)
-
     viewer_user_id = (
         None if await is_tenant_admin_principal(current_user, detail="Tenant admin required.") else current_user.user_id
     )
 
-    # Search attachments without agent_id filter
-    results = await search_attachment_files(
-        query=query if query is not None else "",
-        file_type=file_type if file_type is not None else "",
-        file_types=file_types,
-        size_category=size_category,
-        conversation_id=conversation_id or "",
-        agent_id="",  # Empty agent_id means search all
-        limit=limit,
-        offset=offset,
-        viewer_user_id=viewer_user_id,
-        tenant=current_user.tenant_name,
-    )
-    total_count = await count_attachment_files(
-        query=query if query is not None else "",
-        file_type=file_type if file_type is not None else "",
-        file_types=file_types,
-        size_category=size_category,
-        conversation_id=conversation_id or "",
-        viewer_user_id=viewer_user_id,
-        tenant=current_user.tenant_name,
-    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        if conversation_id:
+            await require_conversation_access(conversation_id, current_user.user_id, session=session)
+        # Search attachments without agent_id filter
+        results = await search_attachment_files(
+            query=query if query is not None else "",
+            file_type=file_type if file_type is not None else "",
+            file_types=file_types,
+            size_category=size_category,
+            conversation_id=conversation_id or "",
+            agent_id="",  # Empty agent_id means search all
+            limit=limit,
+            offset=offset,
+            viewer_user_id=viewer_user_id,
+            tenant=current_user.tenant_name,
+            session=session,
+        )
+        total_count = await count_attachment_files(
+            query=query if query is not None else "",
+            file_type=file_type if file_type is not None else "",
+            file_types=file_types,
+            size_category=size_category,
+            conversation_id=conversation_id or "",
+            viewer_user_id=viewer_user_id,
+            tenant=current_user.tenant_name,
+            session=session,
+        )
 
     # Convert to response format
     attachments = [AttachmentResponse.model_validate(att) for att in results]
