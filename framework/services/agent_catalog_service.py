@@ -91,8 +91,9 @@ def agent_catalog_entry(config: AgentConfig) -> AgentCatalogEntry:
         # their approval policy from metadata, so only they are validated here.
         AgentFactory.metadata_requires_approval(config)
         implementation = SubAgent
+    defaults = getattr(implementation, "_agent_config", None)
     return AgentCatalogEntry(
-        config=AgentConfig.merge(getattr(implementation, "_agent_config", None), config),
+        config=AgentConfig.merge(defaults, config) if defaults is not None else config,
         implementation=implementation,
     )
 
@@ -248,7 +249,7 @@ def _skip_reason(exc: Exception) -> str:
 
 
 async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
-    """Three projected metadata reads on one short lease, then enrich."""
+    """Two projected metadata reads on one short lease, then enrich."""
     await registry.ensure_tenant_ready()
     try:
         db = await get_database()
@@ -276,7 +277,9 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                            ELSE a.extra_metadata END AS metadata,
                        COALESCE(t.tool_rows, '[]'::jsonb) AS tool_rows,
                        COALESCE(k.kb_count, 0) AS kb_count,
-                       COALESCE(s.skill_count, 0) AS skill_count
+                       COALESCE(s.skill_count, 0) AS skill_count,
+                       COALESCE(c.child_names, ARRAY[]::text[]) AS child_names,
+                       COALESCE(c.malformed, false) AS child_malformed
                 FROM agents a
                 LEFT JOIN (
                     SELECT at.agent_id, jsonb_agg(jsonb_build_object(
@@ -302,6 +305,14 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                     JOIN agents visible ON visible.id = sk.agent_id AND visible.is_active = true
                     WHERE sk.is_active = true GROUP BY sk.agent_id
                 ) s ON s.agent_id = a.id
+                LEFT JOIN (
+                    SELECT rel.parent_id, array_agg(child.name ORDER BY rel.child_id) AS child_names,
+                           bool_or(json_typeof(child.extra_metadata) NOT IN ('object', 'null')) AS malformed
+                    FROM agent_subagents rel
+                    JOIN agents child ON child.id = rel.child_id AND child.is_active = true
+                    JOIN agents visible ON visible.id = rel.parent_id AND visible.is_active = true
+                    WHERE rel.is_active = true GROUP BY rel.parent_id
+                ) c ON c.parent_id = a.id
                 WHERE a.is_active = true ORDER BY a.updated_at DESC
             """)
                     )
@@ -314,25 +325,6 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                     f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive.",
                     operation="list_active_agents",
                 )
-            child_rows = (
-                await session.execute(
-                    text("""
-                SELECT rel.parent_id, child.name,
-                       COALESCE(json_typeof(child.extra_metadata) NOT IN ('object', 'null'), false)
-                FROM agent_subagents rel
-                JOIN agents child ON child.id = rel.child_id AND child.is_active = true
-                WHERE rel.parent_id = ANY(CAST(:ids AS text[])) AND rel.is_active = true
-                ORDER BY rel.parent_id, rel.child_id
-            """),
-                    {"ids": [row["id"] for row in rows]},
-                )
-            ).all()
-            children_by_parent: dict[str, list[str]] = {}
-            malformed_parents: set[str] = set()
-            for parent_id, child_name, malformed in child_rows:
-                children_by_parent.setdefault(parent_id, []).append(child_name)
-                if malformed:
-                    malformed_parents.add(parent_id)
             overrides = await get_agent_display_name_overrides(session=session)
     except AgentRegistryUnavailable:
         raise
@@ -393,7 +385,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
             assert cfg.id is not None
             # The authority reads this projection replaces rejected a non-object
             # tools.configuration or child extra_metadata; keep leaving that agent out.
-            if cfg.id in malformed_parents:
+            if row["child_malformed"]:
                 raise ValueError("malformed tool or sub-agent authority metadata")
             tool_names = []
             for tool in row["tool_rows"]:
@@ -405,7 +397,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 if not tool["assignment_valid"] or not tool["catalog_valid"]:
                     raise ValueError("malformed tool authority metadata")
                 tool_names.append(tool["name"])
-            children = children_by_parent.get(cfg.id, [])
+            children = row["child_names"]
             if AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
                 child_count = 0
                 for child in children:

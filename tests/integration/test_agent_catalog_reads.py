@@ -114,7 +114,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             assert {agent["id"]: agent["retrieval_mode"] for agent in payload} == {
                 ident: ("automatic", "tool_calls", "both")[index % 3] for index, ident in enumerate(agent_ids[:count])
             }
-            assert len(statements) == 3
+            assert len(statements) == 2
             assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
             assert len(checkouts) == 1
             assert opens == []
@@ -622,7 +622,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
         assert {agent["id"] for agent in payload} == {main_id, *child_ids}
         main = next(agent for agent in payload if agent["id"] == main_id)
         assert main["sub_agent_count"] == count
-        assert len(statements) == 4
+        assert len(statements) == 3
         assert sum("FROM tenant_integrations" in statement for statement in statements) == 1
         assert len(checkouts) == 2
         assert engine.pool.checkedout() == 0
