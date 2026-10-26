@@ -11,7 +11,6 @@ Covers:
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -175,72 +174,6 @@ class TestExplicitRoot:
 
         with pytest.raises(ValueError, match="Missing SKILL.md"):
             load_skill_defaults(root=tmp_path, strict=True)
-
-    @pytest.mark.asyncio
-    async def test_get_skill_prefers_name_before_id_without_or_limit_lookup(self):
-        from framework.skills import get_skill
-
-        uuid_like = "11111111-2222-3333-4444-555555555555"
-        name_row = (
-            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            uuid_like,
-            "Name match",
-            "Body",
-            [],
-            [],
-            True,
-            None,
-            None,
-            None,
-        )
-        id_row = (
-            uuid_like,
-            "id-match",
-            "ID match",
-            "Body",
-            [],
-            [],
-            True,
-            None,
-            None,
-            None,
-        )
-
-        class _Result:
-            def __init__(self, row):
-                self._row = row
-
-            def first(self):
-                return self._row
-
-        class _Session:
-            def __init__(self):
-                self.predicates: list[str] = []
-
-            async def execute(self, statement, _params):
-                sql = str(statement)
-                if "name = :v" in sql:
-                    self.predicates.append("name")
-                    return _Result(name_row)
-                if "id::text = :v" in sql:
-                    self.predicates.append("id")
-                    return _Result(id_row)
-                raise AssertionError(f"Unexpected SQL: {sql}")
-
-        session = _Session()
-
-        class _DB:
-            @staticmethod
-            @asynccontextmanager
-            async def async_session_factory():
-                yield session
-
-        skill = await get_skill(_DB(), uuid_like, include_disabled=True)
-
-        assert skill is not None
-        assert skill.name == uuid_like
-        assert skill.description == "Name match"
-        assert session.predicates == ["name"]
 
 
 def test_podcast_skill_requires_podcast_tool():

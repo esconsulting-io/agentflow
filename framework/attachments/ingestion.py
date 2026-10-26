@@ -15,6 +15,7 @@ from typing import Any
 import uuid
 
 import litellm
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.attachments.parsers import FileParser, TextParser, get_parser
@@ -26,9 +27,11 @@ from framework.attachments.policy import (
     ATTACHMENT_STATUS_READY,
     ATTACHMENT_STATUS_UNAVAILABLE,
     MAX_ATTACHMENT_CONTEXT_TOKENS,
+    MAX_ATTACHMENT_FILE_COUNT,
     MAX_ATTACHMENT_FILE_SIZE_BYTES,
 )
 from framework.context.tool_context import get_tenant_id
+from framework.database.base import AttachmentData
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
@@ -756,38 +759,49 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
         if not attachment:
             return None
 
-        # Convert to dict format expected by callers
-        return {
-            "file_id": attachment.id,
-            "original_name": attachment.filename,
-            "file_type": attachment.file_type,
-            "file_size": attachment.file_size,
-            "content_type": attachment.content_type,
-            "conversation_id": attachment.conversation_id,
-            "metadata": attachment.metadata or {},
-            "uploaded_at": iso_or_none(attachment.uploaded_at, assume_utc=True),
-            "file_path": attachment.file_path,
-            "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
-            "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
-            "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
-            "summary": attachment.metadata.get("summary") if attachment.metadata else None,
-            "text_excerpt": attachment.metadata.get("text_excerpt") if attachment.metadata else None,
-            "text_excerpt_truncated": (
-                attachment.metadata.get("text_excerpt_truncated") if attachment.metadata else None
-            ),
-            "content_preview_truncated": (
-                attachment.metadata.get("content_preview_truncated", False) if attachment.metadata else False
-            ),
-            "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
-            "source": attachment.metadata.get("source") if attachment.metadata else None,
-            "processing_status": (
-                attachment.metadata.get("processing_status", "ready") if attachment.metadata else "ready"
-            ),
-            "processing_error_code": (
-                attachment.metadata.get("processing_error_code") if attachment.metadata else None
-            ),
-            "processing_error": attachment.metadata.get("processing_error") if attachment.metadata else None,
-        }
+        return _attachment_metadata(attachment)
+
+
+def _attachment_metadata(attachment: AttachmentData) -> dict[str, Any]:
+    return {
+        "file_id": attachment.id,
+        "original_name": attachment.filename,
+        "file_type": attachment.file_type,
+        "file_size": attachment.file_size,
+        "content_type": attachment.content_type,
+        "conversation_id": attachment.conversation_id,
+        "metadata": attachment.metadata or {},
+        "uploaded_at": iso_or_none(attachment.uploaded_at, assume_utc=True),
+        "file_path": attachment.file_path,
+        "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
+        "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
+        "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
+        "summary": attachment.metadata.get("summary") if attachment.metadata else None,
+        "text_excerpt": attachment.metadata.get("text_excerpt") if attachment.metadata else None,
+        "text_excerpt_truncated": (attachment.metadata.get("text_excerpt_truncated") if attachment.metadata else None),
+        "content_preview_truncated": (
+            attachment.metadata.get("content_preview_truncated", False) if attachment.metadata else False
+        ),
+        "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
+        "source": attachment.metadata.get("source") if attachment.metadata else None,
+        "processing_status": (
+            attachment.metadata.get("processing_status", "ready") if attachment.metadata else "ready"
+        ),
+        "processing_error_code": (attachment.metadata.get("processing_error_code") if attachment.metadata else None),
+        "processing_error": attachment.metadata.get("processing_error") if attachment.metadata else None,
+    }
+
+
+async def get_attachment_metadata_by_ids(file_ids: list[str], *, session: AsyncSession) -> dict[str, dict[str, Any]]:
+    """Read one validated chat attachment batch on the caller-owned lease."""
+    from framework.database.connection import get_database
+
+    if len(file_ids) > MAX_ATTACHMENT_FILE_COUNT:
+        raise ValueError(f"Cannot read more than {MAX_ATTACHMENT_FILE_COUNT} chat attachments")
+    validated_ids = [_require_attachment_file_id(file_id) for file_id in file_ids]
+    db = await get_database()
+    attachments = await db.get_attachments_by_ids(validated_ids, session=session)
+    return {attachment.id: _attachment_metadata(attachment) for attachment in attachments}
 
 
 async def get_attachment_content(
@@ -947,6 +961,8 @@ async def search_attachment_files(
     offset: int = 0,
     viewer_user_id: str | None = None,
     tenant: str | None = None,
+    *,
+    session: AsyncSession | None = None,
 ) -> list[dict[str, Any]]:
     """
     Search attachment files by various criteria.
@@ -975,6 +991,7 @@ async def search_attachment_files(
             agent_id=agent_id if agent_id else None,
             viewer_user_id=viewer_user_id,
             scope_partition_key=current_runtime_scope_partition(),
+            session=session,
             limit=limit,
             offset=offset,
         )
@@ -1016,6 +1033,8 @@ async def count_attachment_files(
     agent_id: str = "",
     viewer_user_id: str | None = None,
     tenant: str | None = None,
+    *,
+    session: AsyncSession | None = None,
 ) -> int:
     """Count attachments using the same search and visibility filters."""
     from framework.database.connection import get_database
@@ -1031,6 +1050,7 @@ async def count_attachment_files(
             agent_id=agent_id if agent_id else None,
             viewer_user_id=viewer_user_id,
             scope_partition_key=current_runtime_scope_partition(),
+            session=session,
         )
 
 

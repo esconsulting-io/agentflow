@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
@@ -64,6 +66,16 @@ def universal_attachments_harness(monkeypatch):
         "s3_service_tenants": [],
     }
 
+    @asynccontextmanager
+    async def session_scope():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    monkeypatch.setattr(
+        attachments_endpoints,
+        "get_database",
+        AsyncMock(return_value=SimpleNamespace(async_session_factory=session_scope)),
+    )
+
     previous_user_override = app.dependency_overrides.get(get_current_user)
 
     async def _current_user() -> AuthenticatedPrincipal:
@@ -74,7 +86,7 @@ def universal_attachments_harness(monkeypatch):
             name="Universal Attachment Tester",
         )
 
-    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:
+    async def _require_conversation_access(conversation_id: str, user_id: str, *, session=None) -> None:
         state["verify_calls"].append(conversation_id)
         if conversation_id not in state["valid_conversations"]:
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -113,6 +125,7 @@ def universal_attachments_harness(monkeypatch):
         tenant: str,
         offset: int,
         viewer_user_id: str | None,
+        session=None,
     ) -> list[dict[str, Any]]:
         state["search_calls"].append(
             {
@@ -139,6 +152,7 @@ def universal_attachments_harness(monkeypatch):
         agent_id: str | None = None,
         viewer_user_id: str | None = None,
         tenant: str | None = None,
+        session=None,
     ) -> int:
         state["count_calls"].append(
             {
@@ -637,7 +651,7 @@ async def test_get_universal_attachment_excerpt_crosses_real_conversation_author
     async def _is_tenant_admin(_current_user, *, detail: str):  # noqa: ARG001
         return False
 
-    async def _require_conversation_access(conversation_id: str, user_id: str):
+    async def _require_conversation_access(conversation_id: str, user_id: str, *, session=None):
         access_calls.append((conversation_id, user_id))
         if not allow_conversation:
             raise HTTPException(status_code=404, detail="Conversation not found")
