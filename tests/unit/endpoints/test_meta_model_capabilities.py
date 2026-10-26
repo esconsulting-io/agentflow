@@ -14,12 +14,20 @@ from framework.llm.model_registry import (
     set_model_catalog_ready,
 )
 from framework.llm.provider_model_access import ProviderModelAccess
-from framework.services.tenant_llm_service import ResolvedModelPricing, TenantModelPolicy
+from framework.services.tenant_llm_service import (
+    ResolvedModelPricing,
+    TenantModelPolicy,
+    TenantProviderConfigurationSnapshot,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only, pytest.mark.asyncio]
 
 
-async def _allow_provider_access(*, model_ids: list[str], **_kwargs) -> dict[str, ProviderModelAccess]:
+async def _allow_provider_access(
+    *, model_ids: list[str], provider_snapshot: TenantProviderConfigurationSnapshot, **_kwargs
+) -> dict[str, ProviderModelAccess]:
+    # The picker hands its already-read provider rows to the access probe.
+    assert provider_snapshot.tenant_id == "tenant-a"
     return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
 
@@ -33,8 +41,8 @@ async def test_unknown_provider_access_is_retryable_not_an_empty_catalog(monkeyp
     )
 
     class TenantService:
-        async def get_model_policy_with_helpers(self, _tenant_name):
-            return policy, default_agentflow_helper_models()
+        async def get_model_configuration_snapshot(self, _tenant_name):
+            return [], policy, default_agentflow_helper_models()
 
     async def unavailable(**_kwargs):
         return {model: ProviderModelAccess(accessible=None, reason="Provider timed out")}
@@ -75,11 +83,11 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
     )
 
     class _TenantService:
-        async def get_model_policy_with_helpers(
+        async def get_model_configuration_snapshot(
             self,
             _tenant_name: str,
-        ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
-            return policy, default_agentflow_helper_models()
+        ) -> tuple[list, TenantModelPolicy, dict[str, str | None]]:
+            return [], policy, default_agentflow_helper_models()
 
         async def resolve_model_pricing_details(
             self,
@@ -131,11 +139,11 @@ async def test_tenant_model_selector_does_not_resolve_billing_prices(monkeypatch
     set_model_catalog_ready(True)
 
     class _TenantService:
-        async def get_model_policy_with_helpers(
+        async def get_model_configuration_snapshot(
             self,
             _tenant_name: str,
-        ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
-            return policy, default_agentflow_helper_models()
+        ) -> tuple[list, TenantModelPolicy, dict[str, str | None]]:
+            return [], policy, default_agentflow_helper_models()
 
         async def resolve_model_pricing_details(
             self,

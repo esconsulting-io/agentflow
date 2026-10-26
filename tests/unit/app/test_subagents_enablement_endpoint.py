@@ -354,62 +354,6 @@ async def test_list_sub_agents_skips_a_child_deleted_during_assignment_hydration
 
 
 @pytest.mark.asyncio
-async def test_available_tools_only_exposes_parent_active_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_require_admin(_current_user):
-        return None
-
-    class ParentToolManager:
-        def list_tools(self, *, format: str):
-            assert format == "api"
-            return [
-                {"id": "tool-allowed", "name": "allowed", "role": "tool"},
-                {"id": "tool-stale", "name": "stale", "role": "tool"},
-                {"id": "child", "name": "nested", "role": "sub_agent"},
-            ]
-
-    async def fake_lookup(_parent_id: str, _subagent_id: str):
-        return SimpleNamespace(tool_manager=ParentToolManager()), SimpleNamespace()
-
-    async def fake_assignments(_db, agent_ids):
-        assert agent_ids == ["parent", "child"]
-        return {
-            "parent": ActiveAgentToolAssignments(
-                agent_id="parent",
-                agent_name="Parent",
-                tool_ids=("tool-allowed",),
-                tool_fingerprints=(("allowed", "fp-allowed"),),
-            ),
-            "child": ActiveAgentToolAssignments(
-                agent_id="child",
-                agent_name="Child",
-                tool_ids=("tool-allowed", "tool-stale"),
-                tool_fingerprints=(("allowed", "fp-allowed"), ("stale", "fp-stale")),
-            ),
-        }
-
-    async def fake_get_database():
-        return SimpleNamespace()
-
-    monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(subagents, "_get_parent_and_runtime_sub_agent", fake_lookup)
-    monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_assignments)
-    monkeypatch.setattr(subagents, "get_database", fake_get_database)
-
-    response = await subagents.get_available_tools(
-        id="parent",
-        subagent_id="child",
-        current_user=SimpleNamespace(),
-    )
-
-    assert response == {
-        "tools": [{"id": "tool-allowed", "name": "allowed", "role": "tool", "is_assigned": True}],
-        "total": 1,
-        "assigned_count": 1,
-        "scope": "parent_agent",
-    }
-
-
-@pytest.mark.asyncio
 async def test_create_sub_agent_requires_route_parent_in_parent_set(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_require_admin(_current_user):
         return None

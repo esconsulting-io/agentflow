@@ -56,6 +56,7 @@ async def test_conversation_access_passes_runtime_partition_into_owning_query(
         "auth0|alice",
         required_access_level="viewer",
         scope_partition_key="fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account",
+        session=None,
     )
 
 

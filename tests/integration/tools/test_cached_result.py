@@ -18,15 +18,25 @@ import uuid
 
 import pytest
 
+from framework.agents import history_rebuilder
+from framework.agents.message_seq import strip_seq_keys
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database, validate_tenant_name
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.tools import result_serialization
+from framework.services.execution_service import ExecutionService
+from framework.tools.result_bounding import (
+    RESULT_PAGE_OVERHEAD_CHARS,
+    TRUNCATED_TOOL_RESULT_TYPE,
+    dumps_tool_message,
+    fit_tool_messages_to_model,
+    tool_result_budget_chars,
+)
 from framework.tools.result_cache import get_result_cache
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tools.internal.cached_result import get_cached_result
 
@@ -48,8 +58,12 @@ def _encode_payload(payload: dict) -> tuple[str, int]:
     return encoded, len(encoded.encode("utf-8"))
 
 
-def _runtime(conversation_id: str):
-    return build_tool_runtime_context(call_id=f"call_hydrate_{uuid.uuid4().hex}", conversation_id=conversation_id)
+def _runtime(conversation_id: str, *, budget_chars: int = 60_000):
+    return build_tool_runtime_context(
+        call_id=f"call_hydrate_{uuid.uuid4().hex}",
+        conversation_id=conversation_id,
+        result_budget_chars=budget_chars,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -305,13 +319,17 @@ async def test_call_id_resolves_to_tool_response_output_data():
 
 
 @pytest.mark.asyncio
-async def test_oversized_hydration_rejects_without_mutating_any_persisted_source(monkeypatch):
-    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-    payload = {"content": "x" * 301}
+async def test_oversized_value_pages_back_completely_for_every_source_class():
+    long_text = "".join(f"line {index}: " + "x" * 40 + "\n" for index in range(400))
+    rows = [{"id": f"row_{index}", "note": "y" * 60} for index in range(150)]
+    fields = {str(uuid.UUID(int=index + 1)): index for index in range(1_000)}
+    short_items = [10] * 5_000
+    payload = {**fields, "content": long_text, "rows": rows, "short_items": short_items, "status": "ok"}
+    budget_chars = RESULT_PAGE_OVERHEAD_CHARS + 4_000
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_oversized_{suffix}"
-    conv = await ConversationService.create_conversation(title="oversized hydration persistence")
+    conv = await ConversationService.create_conversation(title="oversized paging")
     conversation_id = conv.id
     cache = get_result_cache()
 
@@ -355,7 +373,7 @@ async def test_oversized_hydration_rejects_without_mutating_any_persisted_source
                 call_id=call_id,
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="mutating_operation",
+                tool_name="large_operation",
                 output_data=payload,
                 status="completed",
                 started_at=base_ts,
@@ -363,10 +381,59 @@ async def test_oversized_hydration_rejects_without_mutating_any_persisted_source
         )
 
         for source_id in (cache_id, artifact.id, call_id):
+            source_payload = persisted_artifact_content if source_id == artifact.id else payload
+            runtime = _runtime(conversation_id, budget_chars=budget_chars)
+            first = await get_cached_result(source_id, runtime=runtime)
+            object_pages = [first]
+            while object_pages[-1]["next_offset"] is not None:
+                object_pages.append(
+                    await get_cached_result(source_id, offset=object_pages[-1]["next_offset"], runtime=runtime)
+                )
+            keys = [key for page in object_pages for key in page["value"]]
+            assert keys == sorted(source_payload)
+            recovered_fields = {key: value for page in object_pages for key, value in page["value"].items()}
+            assert {key: recovered_fields[key] for key in fields} == fields
+            assert recovered_fields["status"] == "ok"
+            assert all(page["kind"] == "object" and page["total_keys"] == len(source_payload) for page in object_pages)
+            assert all(len(dumps_tool_message(page)) <= budget_chars for page in object_pages)
+
+            short_pages = [await get_cached_result(source_id, path="short_items", runtime=runtime)]
+            while short_pages[-1]["next_offset"] is not None:
+                short_pages.append(
+                    await get_cached_result(
+                        source_id, path="short_items", offset=short_pages[-1]["next_offset"], runtime=runtime
+                    )
+                )
+            assert [item for page in short_pages for item in page["items"]] == short_items
+            assert all(len(dumps_tool_message(page)) <= budget_chars for page in short_pages)
+
+            text_pages = [await get_cached_result(source_id, path="content", runtime=runtime)]
+            while text_pages[-1]["next_start_char"] is not None:
+                text_pages.append(
+                    await get_cached_result(
+                        source_id, path="content", start_char=text_pages[-1]["next_start_char"], runtime=runtime
+                    )
+                )
+            assert "".join(page["text"] for page in text_pages) == long_text
+            assert all(len(dumps_tool_message(page)) <= budget_chars for page in text_pages)
+
+            row_pages = [await get_cached_result(source_id, path="rows", runtime=runtime)]
+            while row_pages[-1]["next_offset"] is not None:
+                row_pages.append(
+                    await get_cached_result(
+                        source_id, path="rows", offset=row_pages[-1]["next_offset"], runtime=runtime
+                    )
+                )
+            assert [row for page in row_pages for row in page["items"]] == rows
+            assert all(len(dumps_tool_message(page)) <= budget_chars for page in row_pages)
+
+            limited = await get_cached_result(source_id, path="rows", offset=10, limit=3, runtime=runtime)
+            assert limited["items"] == rows[10:13]
+            assert limited["next_offset"] == 13
+
             with pytest.raises(ToolError) as exc_info:
-                await get_cached_result(source_id, runtime=_runtime(conversation_id))
-            assert exc_info.value.error_type == "CachedResultTooLarge"
-            assert exc_info.value.is_retryable is False
+                await get_cached_result(source_id, path="rows", start_char=0, runtime=runtime)
+            assert exc_info.value.error_type == "CachedResultPathInvalid"
 
         assert await cache.get(conversation_id, cache_id) == payload
         persisted_artifact = await ArtifactService.get_artifact(artifact.id)
@@ -377,6 +444,275 @@ async def test_oversized_hydration_rejects_without_mutating_any_persisted_source
         assert persisted_call.output_data == payload
     finally:
         await cache.clear_conversation(conversation_id)
+        await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persisted_result():
+    model = "anthropic/claude-sonnet-4-5"
+    budget_chars = tool_result_budget_chars(model)
+    output_data = {
+        "summary": "x" * (budget_chars // 2),
+        "records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(400)],
+    }
+    base_ts = utc_now_naive()
+    suffix = uuid.uuid4().hex[:8]
+    call_id = f"call_large_{suffix}"
+    conv = await ConversationService.create_conversation(title="rebuilt history fit")
+    conversation_id = conv.id
+
+    try:
+        db = await get_database()
+        for part in (
+            ConversationPartData(
+                id=f"p_u_{suffix}",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=1,
+                content="fetch everything",
+                started_at=base_ts,
+            ),
+            ConversationPartData(
+                id=f"p_req_{suffix}",
+                conversation_id=conversation_id,
+                part_type="tool_request",
+                seq=2,
+                call_id=call_id,
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                tool_name="any_tool",
+                input_data={},
+                status="running",
+                started_at=base_ts,
+            ),
+            ConversationPartData(
+                id=f"p_resp_{suffix}",
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=3,
+                call_id=call_id,
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                tool_name="any_tool",
+                output_data=output_data,
+                status="completed",
+                started_at=base_ts,
+            ),
+        ):
+            await db.create_conversation_part(part)
+
+        history = strip_seq_keys(await history_rebuilder.rebuild(conversation_id))
+        fitted = fit_tool_messages_to_model(history, model=model)
+        assert fit_tool_messages_to_model(history, model=model) == fitted
+
+        [tool_message] = [message for message in fitted if message["role"] == "tool"]
+        envelope = json.loads(tool_message["content"])
+        assert len(tool_message["content"]) <= budget_chars
+        assert envelope["tool_result_truncated"] is True
+        assert envelope["tool_name"] == "any_tool"
+        assert envelope["retrieval"]["cache_id"] == call_id
+        [records_cut] = envelope["truncations"]
+        assert records_cut == {
+            "path": "records",
+            "kind": "list",
+            "shown": len(envelope["preview"]["records"]),
+            "total": 400,
+        }
+        assert envelope["preview"]["summary"] == output_data["summary"]
+        assert envelope["preview"]["records"] == output_data["records"][: records_cut["shown"]]
+
+        runtime = _runtime(conversation_id, budget_chars=budget_chars)
+        pages = [
+            await get_cached_result(
+                envelope["retrieval"]["cache_id"],
+                path=records_cut["path"],
+                offset=records_cut["shown"],
+                runtime=runtime,
+            )
+        ]
+        while pages[-1]["next_offset"] is not None:
+            pages.append(
+                await get_cached_result(call_id, path="records", offset=pages[-1]["next_offset"], runtime=runtime)
+            )
+        recovered = envelope["preview"]["records"] + [item for page in pages for item in page["items"]]
+        assert recovered == output_data["records"]
+    finally:
+        await ConversationService.delete_conversation(conversation_id)
+
+
+# The last history-cache schema versions whose snapshots rendered schema-v1
+# truncation envelopes, which carry no ``truncations`` manifest.
+_V1_ENVELOPE_ROOT_HISTORY_SCHEMA = 9
+_V1_ENVELOPE_SUB_AGENT_HISTORY_SCHEMA = 7
+
+
+def _v1_envelope_tool_message(*, tool_name: str, call_id: str, seq: int, preview_chars: int) -> dict:
+    """A tool message exactly as the pre-manifest release cached it."""
+    envelope = {
+        "tool_result_type": TRUNCATED_TOOL_RESULT_TYPE,
+        "tool_result_schema_version": 1,
+        "tool_result_truncated": True,
+        "reason": "Tool result exceeded the LLM-history size limit.",
+        "tool_name": tool_name,
+        "preview": {"records": "v" * preview_chars},
+    }
+    return {"role": "tool", "name": tool_name, "tool_call_id": call_id, "content": json.dumps(envelope), "_seq": seq}
+
+
+@pytest.mark.asyncio
+async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not_served():
+    model = "anthropic/claude-sonnet-4-5"
+    budget_chars = tool_result_budget_chars(model)
+    output_data = {"records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(400)]}
+    base_ts = utc_now_naive()
+    suffix = uuid.uuid4().hex[:8]
+    call_id = f"call_v1_{suffix}"
+    conv = await ConversationService.create_conversation(title="v1 envelope root snapshot")
+    conversation_id = conv.id
+
+    try:
+        db = await get_database()
+        for part in (
+            ConversationPartData(
+                id=f"p_u_{suffix}",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=1,
+                content="fetch everything",
+                started_at=base_ts,
+            ),
+            ConversationPartData(
+                id=f"p_req_{suffix}",
+                conversation_id=conversation_id,
+                part_type="tool_request",
+                seq=2,
+                call_id=call_id,
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                tool_name="any_tool",
+                input_data={},
+                status="running",
+                started_at=base_ts,
+            ),
+            ConversationPartData(
+                id=f"p_resp_{suffix}",
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=3,
+                call_id=call_id,
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                tool_name="any_tool",
+                output_data=output_data,
+                status="completed",
+                started_at=base_ts,
+            ),
+        ):
+            await db.create_conversation_part(part)
+
+        fresh = await history_rebuilder.rebuild(conversation_id)
+        # The rebuild writes its snapshot in the background; let it land before replacing it.
+        await drain_background_tasks()
+        cache_key = history_rebuilder._cache_key(conversation_id)
+        snapshot = await history_rebuilder._history_cache.get(cache_key)
+        assert snapshot is not None
+        await history_rebuilder._history_cache.set(
+            cache_key,
+            {
+                **snapshot,
+                "schema_version": _V1_ENVELOPE_ROOT_HISTORY_SCHEMA,
+                "history": [
+                    message
+                    if message.get("role") != "tool"
+                    else _v1_envelope_tool_message(
+                        tool_name="any_tool", call_id=call_id, seq=message["_seq"], preview_chars=budget_chars * 2
+                    )
+                    for message in snapshot["history"]
+                ],
+            },
+        )
+
+        replayed = await history_rebuilder.rebuild(conversation_id)
+
+        assert replayed == fresh
+        [tool_message] = [
+            message
+            for message in fit_tool_messages_to_model(strip_seq_keys(replayed), model=model)
+            if message["role"] == "tool"
+        ]
+        envelope = json.loads(tool_message["content"])
+        assert envelope["tool_result_schema_version"] == 2
+        assert envelope["truncations"][0]["path"] == "records"
+    finally:
+        await history_rebuilder._history_cache.delete(history_rebuilder._cache_key(conversation_id))
+        await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not_served():
+    tool_name = "V1EnvelopeSubAgent"
+    call_id = f"sa_v1_{uuid.uuid4().hex[:8]}"
+    conv = await ConversationService.create_conversation(title="v1 envelope sub-agent snapshot")
+    conversation_id = conv.id
+    cache_key = None
+
+    try:
+        await ExecutionService.start_execution_part(
+            call_id=call_id,
+            conversation_id=conversation_id,
+            tool_name=tool_name,
+            part_type="sub_agent_request",
+            input_data={"message": "summarize the records"},
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            seq=10,
+            status="running",
+        )
+        await ExecutionService.record_delegated_query(
+            conversation_id=conversation_id,
+            parent_call_id=call_id,
+            root_call_id="root_1",
+            content="summarize the records",
+            seq=11,
+            started_at=utc_now_naive(),
+        )
+        await ExecutionService.record_agent_text_segment(
+            conversation_id=conversation_id,
+            call_id=call_id,
+            parent_call_id=call_id,
+            root_call_id="root_1",
+            content="The records are summarized.",
+            seq=12,
+        )
+
+        fresh = await history_rebuilder.get_sub_agent_scoped_history_cached(conversation_id, tool_name, before_seq=100)
+        assert [message["role"] for message in fresh] == ["user", "assistant"]
+        assert fresh[0]["content"].endswith("summarize the records")
+        assert fresh[1]["content"] == "The records are summarized."
+        structural_version, _ = await history_rebuilder._get_conversation_snapshot_versions(conversation_id)
+        cache_key = history_rebuilder._sub_agent_history_cache_key(conversation_id, tool_name, structural_version)
+        snapshot = await history_rebuilder._sub_agent_history_cache.get(cache_key)
+        assert snapshot is not None
+        await history_rebuilder._sub_agent_history_cache.set(
+            cache_key,
+            {
+                **snapshot,
+                "schema_version": _V1_ENVELOPE_SUB_AGENT_HISTORY_SCHEMA,
+                "history": [
+                    *snapshot["history"],
+                    _v1_envelope_tool_message(tool_name="any_tool", call_id="call_child", seq=12, preview_chars=10),
+                ],
+            },
+        )
+
+        replayed = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            conversation_id, tool_name, before_seq=100
+        )
+
+        assert replayed == fresh
+    finally:
+        if cache_key is not None:
+            await history_rebuilder._sub_agent_history_cache.delete(cache_key)
         await ConversationService.delete_conversation(conversation_id)
 
 

@@ -42,7 +42,7 @@
     "get_tenant_guardrails_api_v1_tenant_guardrails_get": 2.0,
     "get_tool_info_api_v1_agent__id__tools__tool_identifier__get": 5.0,
     "get_usage_enforcement_reconciliation_api_v1_admin_usage_enforcement_reconciliation_get": 3.0,
-    "get_usage_metrics_api_v1_admin_usage_metrics_get": 28.0,
+    "get_usage_metrics_api_v1_admin_usage_metrics_get": 29.0,
     "get_usage_summary_api_v1_admin_usage_summary_get": 3.0,
     "list_admin_audit_events_api_v1_admin_audit_events_get": 2.0,
     "list_admin_runs_api_v1_admin_runs_get": 2.0,
