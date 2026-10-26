@@ -21,9 +21,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from bs4 import BeautifulSoup
 from docx import Document
+from docx.oxml.ns import qn
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from PIL import Image
+import pymupdf
 import pytest
 import sqlalchemy as sa
 import tiktoken
@@ -39,6 +43,7 @@ from app.endpoints import (  # noqa: F401 - internal_evals registers the interna
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.artifacts.report_charts import validate_report_charts
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database, tenant_context
@@ -48,12 +53,13 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import resolve_dataset
-from framework.services.docx_export import markdown_to_docx
+from framework.services.docx_export import markdown_to_docx, render_report_docx
 from framework.services.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
     extract_chart_file_id,
     render_markdown_to_html,
 )
+from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
@@ -2041,3 +2047,55 @@ async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_p
     text = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(docx_bytes)).paragraphs)
     # The PNG was never uploaded here, so the export places the chart's visible placeholder at its position.
     assert CHART_PLACEHOLDER_TEXT in text and "Summary." in text
+
+
+def _chart_png(width: int, height: int) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (37, 99, 235)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+async def test_consecutive_report_charts_export_as_separate_blocks_within_the_page_width():
+    images = {"chart-a": _chart_png(1456, 770), "chart-b": _chart_png(1456, 650)}
+    fences = "".join(
+        "```chart\n"
+        + json.dumps(
+            {
+                "type": "bar",
+                "rows": [{"region": "North", "revenue": 1}],
+                "label_key": "region",
+                "series": [{"key": "revenue", "label": "Revenue"}],
+                "_rendered_png_file_id": file_id,
+            }
+        )
+        + "\n```\n"
+        for file_id in images
+    )
+    markdown = "Two charts in a row.\n\n" + fences + "\nAfter.\n"
+    validate_report_charts(markdown)
+
+    specs, soup = prepare_report_pdf(markdown)
+    pdf = pymupdf.open(stream=render_report_pdf(specs, soup, title="Layout", image_bytes_by_id=images), filetype="pdf")
+    page = pdf[0]
+    content_left, content_right = 54, page.rect.width - 54
+    first, second = (pymupdf.Rect(info["bbox"]) for info in page.get_image_info())
+    for box, (pixel_width, pixel_height) in ((first, (1456, 770)), (second, (1456, 650))):
+        assert content_left - 1 <= box.x0 and box.x1 <= content_right + 1
+        assert box.width > 0.95 * (content_right - content_left)
+        assert abs(box.height / box.width - pixel_height / pixel_width) < 0.01
+    assert second.y0 >= first.y1, "each chart is its own block, stacked rather than side by side"
+
+    specs, html_text = render_markdown_to_html(markdown)
+    document = Document(
+        io.BytesIO(
+            render_report_docx(specs, BeautifulSoup(html_text, "html.parser"), title="Layout", image_bytes_by_id=images)
+        )
+    )
+    section = document.sections[-1]
+    assert section.page_width is not None and section.left_margin is not None and section.right_margin is not None
+    usable = section.page_width - section.left_margin - section.right_margin
+    pictures = [p for p in document.paragraphs if p._element.findall(".//" + qn("w:drawing"))]
+    assert len(pictures) == 2
+    for paragraph in pictures:
+        assert len(paragraph._element.findall(".//" + qn("w:drawing"))) == 1
+    assert [shape.width for shape in document.inline_shapes] == [usable, usable]

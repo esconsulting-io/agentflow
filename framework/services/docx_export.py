@@ -28,7 +28,7 @@ from docx.image.exceptions import InvalidImageStreamError, UnexpectedEndOfFileEr
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Inches, Pt
+from docx.shared import Emu, Inches, Length, Pt
 
 from framework.logging.enhanced_logger import get_logger
 from framework.services.markdown_render import (
@@ -133,7 +133,17 @@ async def markdown_to_docx(
     # duplicates are deduplicated by file_id.
     file_ids = collect_referenced_file_ids(chart_specs, soup)
     image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant, conversation_id=conversation_id)
+    return render_report_docx(chart_specs, soup, title=title, image_bytes_by_id=image_bytes_by_id)
 
+
+def render_report_docx(
+    chart_specs: list[dict[str, Any] | None],
+    soup: BeautifulSoup,
+    *,
+    title: str | None,
+    image_bytes_by_id: dict[str, bytes],
+) -> bytes:
+    """Build a parsed report as DOCX with its already-fetched chart and attachment images."""
     bookmarks = _DocxBookmarks(soup)
     doc = Document()
 
@@ -272,7 +282,12 @@ def _embed_chart(
         _add_placeholder(doc)
         return
 
-    if not _add_picture_if_supported(doc, png_bytes):
+    section = doc.sections[-1]
+    if section.page_width is None or section.left_margin is None or section.right_margin is None:
+        raise RuntimeError("The DOCX template must define page width and margins")
+    # Each chart is its own paragraph at the page's usable width; python-docx keeps the aspect ratio.
+    usable_width = Emu(section.page_width - section.left_margin - section.right_margin)
+    if not _add_picture_if_supported(doc, png_bytes, width=usable_width):
         _add_placeholder(doc)
 
 
@@ -307,12 +322,12 @@ def _embed_img(
         _add_image_placeholder(doc)
 
 
-def _add_picture_if_supported(doc: Document, image_bytes: bytes) -> bool:
+def _add_picture_if_supported(doc: Document, image_bytes: bytes, *, width: Length = _DEFAULT_IMAGE_WIDTH) -> bool:
     """Return whether python-docx accepted the embedded picture."""
     paragraph = doc.add_paragraph()
     run = paragraph.add_run()
     try:
-        run.add_picture(io.BytesIO(image_bytes), width=_DEFAULT_IMAGE_WIDTH)
+        run.add_picture(io.BytesIO(image_bytes), width=width)
     except _PICTURE_ERRORS as exc:
         parent = paragraph._element.getparent()
         if parent is not None:

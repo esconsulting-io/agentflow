@@ -28,6 +28,7 @@ import re
 from typing import TYPE_CHECKING, Any, cast
 
 from bs4 import BeautifulSoup, Tag  # pyright: ignore[reportPrivateImportUsage]
+from PIL import Image
 from xhtml2pdf import pisa
 
 from framework.exceptions import ToolError
@@ -49,6 +50,12 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 _DEFAULT_TITLE = "Report"
+
+# The content box of the @page rule below (letter, 0.75in margins), in points. xhtml2pdf ignores max-width,
+# so each chart image gets explicit dimensions that fit this box.
+_CONTENT_WIDTH_PT = 612 - 2 * 54
+_CONTENT_HEIGHT_PT = 792 - 2 * 54
+_PT_PER_CSS_PX = 0.75
 
 # Conservative print stylesheet keeps the PDF readable with default fonts and
 # wraps long table cells. xhtml2pdf supports a subset of CSS; everything used
@@ -83,6 +90,7 @@ pre {
 code { font-family: Courier, monospace; font-size: 9pt; }
 blockquote { border-left: 3px solid #888; margin: 6pt 0; padding-left: 10pt; color: #555; }
 img { max-width: 100%; }
+.report-chart { margin: 6pt 0 10pt 0; }
 .chart-placeholder { font-style: italic; color: #555; margin: 6pt 0; }
 """
 
@@ -116,6 +124,17 @@ async def markdown_to_pdf(
             unsupported CSS, missing image bytes, etc.). The agent surfaces
             the error so the user sees it instead of an empty download.
     """
+    chart_specs, soup = prepare_report_pdf(md_text)
+    image_bytes_by_id = await fetch_image_bytes_concurrent(
+        collect_referenced_file_ids(chart_specs, soup),
+        tenant=tenant,
+        conversation_id=conversation_id,
+    )
+    return render_report_pdf(chart_specs, soup, title=title, image_bytes_by_id=image_bytes_by_id)
+
+
+def prepare_report_pdf(md_text: str) -> tuple[list[dict[str, Any] | None], BeautifulSoup]:
+    """Parse report Markdown into the chart specs and the print-safe HTML tree the PDF is drawn from."""
     chart_specs, body_html = render_markdown_to_html(md_text)
     soup = BeautifulSoup(body_html, "html.parser")
     _strip_dangerous_tags(soup)
@@ -123,14 +142,17 @@ async def markdown_to_pdf(
     _rewrite_code_blocks(soup)
     _prepare_footnote_navigation(soup)
     _prepare_list_markers(soup)
+    return chart_specs, soup
 
-    file_ids = collect_referenced_file_ids(chart_specs, soup)
-    image_bytes_by_id = await fetch_image_bytes_concurrent(
-        file_ids,
-        tenant=tenant,
-        conversation_id=conversation_id,
-    )
 
+def render_report_pdf(
+    chart_specs: list[dict[str, Any] | None],
+    soup: BeautifulSoup,
+    *,
+    title: str | None,
+    image_bytes_by_id: dict[str, bytes],
+) -> bytes:
+    """Draw a prepared report as PDF with its already-fetched chart and attachment images."""
     _rewrite_chart_sentinels(soup, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id)
     _rewrite_attachment_images(soup, image_bytes_by_id=image_bytes_by_id)
 
@@ -341,7 +363,7 @@ def _rewrite_chart_sentinels(
             sentinel.replace_with(_placeholder_tag(soup))
             continue
 
-        sentinel.replace_with(_image_tag(soup, png_bytes, mime="image/png"))
+        sentinel.replace_with(_chart_block(soup, png_bytes))
 
 
 def _rewrite_attachment_images(soup: BeautifulSoup, *, image_bytes_by_id: dict[str, bytes]) -> None:
@@ -385,6 +407,20 @@ def _placeholder_tag(soup: BeautifulSoup) -> Tag:
     placeholder["class"] = "chart-placeholder"
     placeholder.string = CHART_PLACEHOLDER_TEXT
     return placeholder
+
+
+def _chart_block(soup: BeautifulSoup, png_bytes: bytes) -> Tag:
+    """A chart PNG in its own block, scaled to the content width (or height) with its aspect ratio kept."""
+    with Image.open(io.BytesIO(png_bytes)) as image:
+        pixel_width, pixel_height = image.size
+    scale = min(_CONTENT_WIDTH_PT / pixel_width, _CONTENT_HEIGHT_PT / pixel_height)
+    img = _image_tag(soup, png_bytes, mime="image/png")
+    # xhtml2pdf reads unitless width/height attributes as CSS pixels (0.75pt each).
+    img["width"] = str(round(pixel_width * scale / _PT_PER_CSS_PX))
+    img["height"] = str(round(pixel_height * scale / _PT_PER_CSS_PX))
+    block = soup.new_tag("div", attrs={"class": "report-chart"})
+    block.append(img)
+    return block
 
 
 def _image_tag(soup: BeautifulSoup, image_bytes: bytes, *, mime: str) -> Tag:
