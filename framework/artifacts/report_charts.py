@@ -259,10 +259,13 @@ def _rows_stub(spec: dict[str, Any], rows: list[Any]) -> str:
 
 
 def elide_chart_rows(markdown: str) -> str:
-    """The report as the agent reads and patches it: each chart block's rows replaced by a stub."""
+    """The report as the agent reads and patches it: rows replaced by a stub, renderer stamps left out."""
     fences, specs = _object_fences(markdown)
     elided = {
-        index: {**spec, "rows": _rows_stub(spec, spec["rows"])}
+        index: {
+            **{key: value for key, value in spec.items() if key not in _RENDERER_KEYS},
+            "rows": _rows_stub(spec, spec["rows"]),
+        }
         for index, spec in specs.items()
         if isinstance(spec.get("rows"), list)
     }
@@ -270,32 +273,40 @@ def elide_chart_rows(markdown: str) -> str:
 
 
 def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
-    """Put the saved rows back behind every stub in an agent's edit of the elided report.
+    """Put the saved rows and renderer stamps back behind every stub in an agent's edit of the elided report.
 
     Snapshot rows are never edited directly: a block keeps its stub, or rebinds ``ref`` (which drops the stub
-    and re-snapshots). Inline rows the agent writes as a list are kept as authored.
+    and re-snapshots). Inline rows the agent writes as a list are kept as authored. Renderer stamps belong to
+    the browser: the saved ones return with their block, and any the agent writes are ignored.
     """
     _saved_fences, saved_specs = _object_fences(saved_markdown)
-    rows_by_stub = {
-        _rows_stub(spec, spec["rows"]): spec["rows"]
+    saved_by_stub = {
+        _rows_stub(spec, spec["rows"]): (
+            spec["rows"],
+            {key: value for key, value in spec.items() if key in _RENDERER_KEYS},
+        )
         for spec in saved_specs.values()
         if isinstance(spec.get("rows"), list)
     }
     fences, specs = _object_fences(edited_markdown)
     restored: dict[int, dict[str, Any]] = {}
-    for index, spec in specs.items():
+    for index, edited in specs.items():
+        spec = {key: value for key, value in edited.items() if key not in _RENDERER_KEYS}
+        if spec != edited:
+            restored[index] = spec
         rows = spec.get("rows")
         if isinstance(rows, str):
             if "ref" in spec:
                 restored[index] = {key: value for key, value in spec.items() if key != "rows"}
-            elif rows in rows_by_stub:
-                restored[index] = {**spec, "rows": rows_by_stub[rows]}
+            elif rows in saved_by_stub:
+                saved_rows, stamps = saved_by_stub[rows]
+                restored[index] = {**spec, "rows": saved_rows, **stamps}
             else:
                 raise ReportChartError(
                     f"Chart {index + 1}: rows {rows!r} is not a saved rows stub. Keep the stub as read, or bind "
                     'new data with "ref" (it replaces the rows).'
                 )
-        elif isinstance(rows, list) and "source" in spec and _rows_stub(spec, rows) not in rows_by_stub:
+        elif isinstance(rows, list) and "source" in spec and _rows_stub(spec, rows) not in saved_by_stub:
             raise ReportChartError(
                 f'Chart {index + 1}: snapshot rows cannot be edited directly; rebind its "ref" to change the data.'
             )

@@ -2177,6 +2177,14 @@ async def test_read_artifact_elides_chart_rows_and_patches_keep_or_rebind_them(h
     )
     report = await only_report(conversation_id)
     (saved,) = saved_charts(report.content["content"])
+    # The browser stamps the PNG it rendered; those stamps are renderer metadata, not the agent's to see.
+    stamps = {"_rendered_png_file_id": "chart-monthly-png", "_rendered_png_spec_hash": "5e6f7a8b"}
+    saved = {**saved, **stamps}
+    await ArtifactService.update_artifact_content(
+        report.id,
+        {**report.content, "content": "Summary.\n\n```chart\n" + json.dumps(saved) + "\n```\n"},
+        RealTestDataFactory.create_unique_id("msg"),
+    )
     monthly_id = saved["source"]["cache_id"]
     outcomes: list[str] = []
 
@@ -2186,6 +2194,7 @@ async def test_read_artifact_elides_chart_rows_and_patches_keep_or_rebind_them(h
         # The agent reads every field but the rows, which stay a stub naming their source.
         assert f'"rows": "<12 rows snapshotted from {monthly_id}; not shown #' in body
         assert str(saved["rows"][3]["revenue"]) not in body and '"partial_periods"' in body
+        assert "_rendered_png" not in body
         return None, text_patch(report.id, content_hash, '"title": "Monthly revenue"', '"title": "Revenue by month"')
 
     def record(messages):
@@ -2197,6 +2206,7 @@ async def test_read_artifact_elides_chart_rows_and_patches_keep_or_rebind_them(h
     (retitled,) = saved_charts((await only_report(conversation_id)).content["content"])
     assert retitled["title"] == "Revenue by month"
     assert retitled["rows"] == saved["rows"] and retitled["source"] == saved["source"]
+    assert {key: retitled[key] for key in stamps} == stamps
 
     def edit_rows(messages):
         document, content_hash = read_document(messages)
