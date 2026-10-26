@@ -190,8 +190,9 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
     monkeypatch.setattr(attachments, "get_agent_by_id", forbidden)
 
-    async def content(file_id, *, tenant, metadata):
+    async def content(file_id, *, tenant, metadata, source_text=False):
         assert file_id == row.id and tenant == user.tenant_name and metadata["file_id"] == row.id
+        assert source_text is False
         assert db.engine.sync_engine.pool.checkedout() == 0
         return {"metadata": metadata, "content": {"text": "Fixture text", "summary": "Fixture"}}
 
