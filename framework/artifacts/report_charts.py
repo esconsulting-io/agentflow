@@ -8,9 +8,11 @@ are durable documents, so a ``ref`` is resolved when the agent saves the report 
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
+from markdown_it.token import Token
 from pydantic import JsonValue
 
 from framework.artifacts.data_views import validate_rows_spec, validate_view_spec
@@ -25,10 +27,13 @@ REPORT_CHART_VIEWS: dict[str, str] = {
     "bubble": "bubble_chart",
     "heatmap": "heatmap_chart",
 }
-# Saved-document metadata beside the chart spec: the ref snapshot's provenance and caption, and the PNG the
-# browser renders for DOCX/PDF exports.
+# Saved-document metadata beside the chart spec: the ref snapshot's provenance, caption and partial periods,
+# and the PNG the browser renders for DOCX/PDF exports with the hash of the spec it rendered. The SPA's
+# ``BLOCK_FIELDS`` (reportSegments.ts) lists the same keys.
 _SOURCE_KEYS = frozenset({"cache_id", "tool_name", "cached_at"})
-_METADATA_KEYS = frozenset({"source", "note", "_rendered_png_file_id"})
+_SNAPSHOT_KEYS = frozenset({"source", "note", "partial_periods"})
+_RENDERER_KEYS = frozenset({"_rendered_png_file_id", "_rendered_png_spec_hash"})
+_METADATA_KEYS = _SNAPSHOT_KEYS | _RENDERER_KEYS
 # Types the legacy ApexCharts blocks offered that the shared spec draws another way (or not at all).
 _RETIRED_TYPES = {
     "area": 'use "line", which draws a shaded area',
@@ -72,9 +77,18 @@ def _validate_metadata(spec: dict[str, Any]) -> None:
         or not all(isinstance(value, str) for value in source.values())
     ):
         raise ReportChartError("source must be {cache_id, tool_name, cached_at}; it is written when a ref is saved")
-    for key in ("note", "_rendered_png_file_id"):
+    for key in ("note", *sorted(_RENDERER_KEYS)):
         if key in spec and not isinstance(spec[key], str):
             raise ReportChartError(f"{key} must be a string")
+    partial = spec.get("partial_periods")
+    if partial is not None and (
+        not isinstance(partial, dict)
+        or partial.keys() != {"column", "values"}
+        or not isinstance(partial["column"], str)
+        or not isinstance(partial["values"], list)
+        or not all(isinstance(value, str) for value in partial["values"])
+    ):
+        raise ReportChartError("partial_periods must be {column, values}; it is written when a ref is saved")
 
 
 def validate_report_chart(spec: dict[str, Any]) -> None:
@@ -193,7 +207,8 @@ async def _snapshot(conversation_id: str, spec: dict[str, Any]) -> dict[str, Any
             if "rows cannot contain more than" in str(exc)
             else str(exc)
         ) from exc
-    snapshot = {key: value for key, value in spec.items() if key != "ref"}
+    # A rebind replaces the previous snapshot's metadata and any PNG rendered from it.
+    snapshot = {key: value for key, value in spec.items() if key != "ref" and key not in _METADATA_KEYS}
     snapshot["rows"] = rows
     snapshot["source"] = {
         "cache_id": resolved.cache_id,
@@ -202,7 +217,89 @@ async def _snapshot(conversation_id: str, spec: dict[str, Any]) -> dict[str, Any
     }
     if resolved.note is not None:
         snapshot["note"] = resolved.note
+    if resolved.partial_periods is not None:
+        snapshot["partial_periods"] = {
+            "column": resolved.partial_periods.column,
+            "values": resolved.partial_periods.values,
+        }
     return snapshot
+
+
+def _rewrite_fences(markdown: str, replacements: dict[int, dict[str, Any]], fences: list[Token]) -> str:
+    """Replace the chart fences at the given positions (indexes into ``fences``) with new JSON bodies."""
+    lines = markdown.splitlines(keepends=True)
+    for index in sorted(replacements, reverse=True):
+        token = fences[index]
+        if token.map is None:
+            raise RuntimeError("markdown-it fence tokens always carry their line map")
+        start, end = token.map
+        body = json.dumps(replacements[index], ensure_ascii=False)
+        lines[start:end] = [f"{token.markup}{token.info}\n{body}\n{token.markup}\n"]
+    return "".join(lines)
+
+
+def _object_fences(markdown: str) -> tuple[list[Token], dict[int, dict[str, Any]]]:
+    fences = chart_fences(markdown)
+    specs: dict[int, dict[str, Any]] = {}
+    for index, token in enumerate(fences):
+        try:
+            spec = json.loads(token.content)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(spec, dict):
+            specs[index] = spec
+    return fences, specs
+
+
+def _rows_stub(spec: dict[str, Any], rows: list[Any]) -> str:
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+    source = spec.get("source")
+    origin = f"snapshotted from {source['cache_id']}" if isinstance(source, dict) and "cache_id" in source else "inline"
+    return f"<{len(rows)} rows {origin}; not shown #{digest}>"
+
+
+def elide_chart_rows(markdown: str) -> str:
+    """The report as the agent reads and patches it: each chart block's rows replaced by a stub."""
+    fences, specs = _object_fences(markdown)
+    elided = {
+        index: {**spec, "rows": _rows_stub(spec, spec["rows"])}
+        for index, spec in specs.items()
+        if isinstance(spec.get("rows"), list)
+    }
+    return _rewrite_fences(markdown, elided, fences)
+
+
+def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
+    """Put the saved rows back behind every stub in an agent's edit of the elided report.
+
+    Snapshot rows are never edited directly: a block keeps its stub, or rebinds ``ref`` (which drops the stub
+    and re-snapshots). Inline rows the agent writes as a list are kept as authored.
+    """
+    _saved_fences, saved_specs = _object_fences(saved_markdown)
+    rows_by_stub = {
+        _rows_stub(spec, spec["rows"]): spec["rows"]
+        for spec in saved_specs.values()
+        if isinstance(spec.get("rows"), list)
+    }
+    fences, specs = _object_fences(edited_markdown)
+    restored: dict[int, dict[str, Any]] = {}
+    for index, spec in specs.items():
+        rows = spec.get("rows")
+        if isinstance(rows, str):
+            if "ref" in spec:
+                restored[index] = {key: value for key, value in spec.items() if key != "rows"}
+            elif rows in rows_by_stub:
+                restored[index] = {**spec, "rows": rows_by_stub[rows]}
+            else:
+                raise ReportChartError(
+                    f"Chart {index + 1}: rows {rows!r} is not a saved rows stub. Keep the stub as read, or bind "
+                    'new data with "ref" (it replaces the rows).'
+                )
+        elif isinstance(rows, list) and "source" in spec and _rows_stub(spec, rows) not in rows_by_stub:
+            raise ReportChartError(
+                f'Chart {index + 1}: snapshot rows cannot be edited directly; rebind its "ref" to change the data.'
+            )
+    return _rewrite_fences(edited_markdown, restored, fences)
 
 
 async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
@@ -211,9 +308,10 @@ async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
     ``ref`` blocks become snapshots of the conversation's dataset and legacy ApexCharts blocks are converted
     to the shared spec; inline ``rows`` blocks are kept as written for the persistence validator.
     """
-    lines = markdown.splitlines(keepends=True)
-    replacements: list[tuple[int, int, str]] = []
-    for number, token in enumerate(chart_fences(markdown), start=1):
+    fences = chart_fences(markdown)
+    replacements: dict[int, dict[str, Any]] = {}
+    for index, token in enumerate(fences):
+        number = index + 1
         try:
             spec = json.loads(token.content)
         except json.JSONDecodeError as exc:
@@ -223,24 +321,19 @@ async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
         if "rows" in spec and "ref" not in spec:
             continue
         try:
-            saved = await _snapshot(conversation_id, spec) if "ref" in spec else adapt_legacy_chart(spec)
+            replacements[index] = await _snapshot(conversation_id, spec) if "ref" in spec else adapt_legacy_chart(spec)
         except ReportChartError as exc:
             raise ReportChartError(f"Chart {number}: {exc}") from exc
-        if token.map is None:
-            raise RuntimeError("markdown-it fence tokens always carry their line map")
-        start, end = token.map
-        body = json.dumps(saved, ensure_ascii=False)
-        replacements.append((start, end, f"{token.markup}{token.info}\n{body}\n{token.markup}\n"))
-    for start, end, fence in reversed(replacements):
-        lines[start:end] = [fence]
-    return "".join(lines)
+    return _rewrite_fences(markdown, replacements, fences)
 
 
 __all__ = [
     "REPORT_CHART_VIEWS",
     "ReportChartError",
     "adapt_legacy_chart",
+    "elide_chart_rows",
     "prepare_report_charts",
+    "restore_chart_rows",
     "validate_report_chart",
     "validate_report_charts",
 ]

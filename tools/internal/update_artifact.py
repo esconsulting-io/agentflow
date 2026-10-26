@@ -14,6 +14,7 @@ from framework.artifacts.content_edits import (
     ArtifactContentPatch,
     apply_artifact_content_patch,
     editable_artifact_content,
+    edited_artifact_content,
 )
 from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.json_contract import canonical_json_hash
@@ -128,6 +129,10 @@ async def update_artifact(
                 error_type="ArtifactEditInvalid",
             ) from exc
     assert content is not None
+    try:
+        content = edited_artifact_content(current.artifact_type, current.content, content)
+    except ValueError as exc:
+        raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactEditInvalid") from exc
     try:
         prepared = await AuthoredArtifactContent(conversation_id).prepare(current.artifact_type, content)
         saved = await ArtifactService.update_artifact_content_state_with_context(

@@ -2063,7 +2063,7 @@ async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_p
     report = await only_report(conversation_id)
     (chart,) = saved_charts(report.content["content"])
     # The browser renders each chart (bands, annotations, currency) to a PNG and writes its file id back.
-    rendered = {**chart, "_rendered_png_file_id": "chart-forecast-png"}
+    rendered = {**chart, "_rendered_png_file_id": "chart-forecast-png", "_rendered_png_spec_hash": "1a2b3c4d"}
     markdown = "Summary.\n\n```chart\n" + json.dumps(rendered) + "\n```\n"
     updated = await ArtifactService.update_artifact_content(
         report.id, {**report.content, "content": markdown}, RealTestDataFactory.create_unique_id("msg")
@@ -2077,6 +2077,16 @@ async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_p
     text = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(docx_bytes)).paragraphs)
     # The PNG was never uploaded here, so the export places the chart's visible placeholder at its position.
     assert CHART_PLACEHOLDER_TEXT in text and "Summary." in text
+
+    # With the browser's PNG in hand (S3 serves it in production), the PDF embeds it at the chart's position.
+    pdf_specs, pdf_soup = prepare_report_pdf(updated.content["content"])
+    pdf = pymupdf.open(
+        stream=render_report_pdf(
+            pdf_specs, pdf_soup, title="Outlook", image_bytes_by_id={"chart-forecast-png": _chart_png(1456, 770)}
+        ),
+        filetype="pdf",
+    )
+    assert sum(len(page.get_image_info()) for page in pdf) == 1
 
 
 def _chart_png(width: int, height: int) -> bytes:
@@ -2129,3 +2139,113 @@ async def test_consecutive_report_charts_export_as_separate_blocks_within_the_pa
     for paragraph in pictures:
         assert len(paragraph._element.findall(".//" + qn("w:drawing"))) == 1
     assert [shape.width for shape in document.inline_shapes] == [usable, usable]
+
+
+def read_artifact_call(artifact_id: str) -> Script:
+    return lambda _messages: (None, tool_call("read_artifact", {"artifact_id": artifact_id, "limit": 8192}))
+
+
+def read_document(messages: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    result = json.loads(tool_messages(messages)[-1])
+    return json.loads(result["content_fragment"]), result["content_hash"]
+
+
+def text_patch(artifact_id: str, content_hash: str, old: str, new: str) -> list[Any]:
+    return tool_call(
+        "update_artifact",
+        {
+            "artifact_id": artifact_id,
+            "expected_content_hash": content_hash,
+            "patch": {"format": "text", "operations": [{"path": "/content", "old_text": old, "new_text": new}]},
+        },
+    )
+
+
+async def test_read_artifact_elides_chart_rows_and_patches_keep_or_rebind_them(harness):
+    conversation_id = await harness.new_conversation()
+    chart = {
+        "type": "line",
+        "title": "Monthly revenue",
+        "label_key": "period",
+        "series": [{"key": "revenue", "label": "Revenue"}],
+    }
+    await harness.turn(
+        conversation_id,
+        "Write a 2025 revenue report.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: report_xml("Revenue", {**chart, "ref": cache_id})),
+    )
+    report = await only_report(conversation_id)
+    (saved,) = saved_charts(report.content["content"])
+    monthly_id = saved["source"]["cache_id"]
+    outcomes: list[str] = []
+
+    def retitle(messages):
+        document, content_hash = read_document(messages)
+        body = document["content"]
+        # The agent reads every field but the rows, which stay a stub naming their source.
+        assert f'"rows": "<12 rows snapshotted from {monthly_id}; not shown #' in body
+        assert str(saved["rows"][3]["revenue"]) not in body and '"partial_periods"' in body
+        return None, text_patch(report.id, content_hash, '"title": "Monthly revenue"', '"title": "Revenue by month"')
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Done.", None
+
+    await harness.turn(conversation_id, "Rename the chart.", read_artifact_call(report.id), retitle, record)
+    assert '"saved": true' in outcomes[-1]
+    (retitled,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert retitled["title"] == "Revenue by month"
+    assert retitled["rows"] == saved["rows"] and retitled["source"] == saved["source"]
+
+    def edit_rows(messages):
+        document, content_hash = read_document(messages)
+        stub = re.search(r'"rows": "(<[^"]*>)"', document["content"]).group(1)
+        return None, text_patch(report.id, content_hash, stub, "<12 rows, but I changed them>")
+
+    await harness.turn(conversation_id, "Change the March value.", read_artifact_call(report.id), edit_rows, record)
+    assert "is not a saved rows stub" in outcomes[-1]
+
+    rebound_ids: list[str] = []
+
+    def rebind_patch(messages):
+        rebound_ids.append(CACHE_ID.findall(tool_messages(messages)[-2])[-1])
+        document, content_hash = read_document(messages)
+        stub_field = re.search(r'"rows": "<[^"]*>"', document["content"]).group(0)
+        return None, text_patch(report.id, content_hash, stub_field, f'"ref": "{rebound_ids[0]}"')
+
+    await harness.turn(
+        conversation_id,
+        "Show 2024 instead.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2024-12-31"),
+        read_artifact_call(report.id),
+        rebind_patch,
+        record,
+    )
+    assert '"saved": true' in outcomes[-1]
+    (rebound,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert "ref" not in rebound and rebound["source"]["cache_id"] == rebound_ids[0]
+    assert [row["period"] for row in rebound["rows"]] == [f"2024-{month:02d}" for month in range(1, 13)]
+    assert rebound["title"] == "Revenue by month"
+
+
+async def test_report_snapshot_keeps_partial_periods_for_dashing(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Write a weekly revenue report for 2025.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: report_xml(
+                "Weekly",
+                {
+                    "type": "line",
+                    "ref": cache_id,
+                    "label_key": "period",
+                    "series": [{"key": "revenue", "label": "Revenue"}],
+                },
+            )
+        ),
+    )
+    (chart,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert chart["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
