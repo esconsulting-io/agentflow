@@ -11,6 +11,24 @@ import pytest
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _complete_lazy_prompt_block_registration() -> None:
+    """Finish the registry's lazy agent discovery before any test snapshots it.
+
+    ``prompt_block_registry.list()`` lazily calls
+    ``AgentFactory.ensure_implementations_registered()``, whose agent-module
+    imports register the built-in ``*_role`` static blocks exactly once per
+    process. Tests isolate the registry by snapshotting and restoring
+    ``prompt_block_registry._blocks``; if that first lazy import happened inside
+    such a window, the restore dropped the role blocks permanently because the
+    agent modules are already cached in ``sys.modules`` and never re-register.
+    Running discovery once up front makes every snapshot include them.
+    """
+    from framework.agents.agent_factory import AgentFactory
+
+    AgentFactory.ensure_implementations_registered()
+
+
 @pytest.fixture(autouse=True)
 def _reset_agent_registry():
     """Reset agent registry between unit tests to prevent cross-test pollution.

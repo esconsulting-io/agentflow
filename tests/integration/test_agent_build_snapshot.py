@@ -20,30 +20,6 @@ from framework.tools.tool import Tool
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.fixture
-async def rollback_tenant():
-    """Own a whole database: real bootstrap populates more than the test agent."""
-    from framework.database.connection import _tenant_database_registry, tenant_context
-    from framework.database.tenant_provisioning import TenantProvisioner
-
-    tenant = f"catalog-rollback-{uuid4().hex[:12]}"
-    provisioner = TenantProvisioner()
-    created = False
-    try:
-        created = await provisioner.create_database(tenant)
-        assert created, "Rollback fixture database must be newly owned"
-        await provisioner.run_migrations(tenant)
-        async with tenant_context(tenant):
-            yield tenant
-    finally:
-        if created:
-            entry = _tenant_database_registry.detach_for_testing(tenant)
-            if entry is not None:
-                await entry.close()
-            result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
-            assert result.database_dropped
-
-
 async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(processing_tenant, monkeypatch):
     db = await get_database()
     ids = [str(uuid4()) for _ in range(50)]
@@ -459,7 +435,7 @@ async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_r
 
 
 @pytest.mark.parametrize("marker", [None, "previous-image-revision"])
-async def test_cold_registry_build_ignores_catalog_revision_markers(rollback_tenant, monkeypatch, marker):
+async def test_cold_registry_build_ignores_catalog_revision_markers(owned_tenant, monkeypatch, marker):
     from httpx import ASGITransport, AsyncClient
 
     from app.asgi import app
@@ -489,7 +465,7 @@ async def test_cold_registry_build_ignores_catalog_revision_markers(rollback_ten
     monkeypatch.delenv("PREWARM_TENANTS", raising=False)
     monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(shared, "get_agent_registry", lambda: registry)
-    principal = authenticated_principal_fixture(user_id=f"auth0|rollback-{uuid4()}", tenant_name=rollback_tenant)
+    principal = authenticated_principal_fixture(user_id=f"auth0|rollback-{uuid4()}", tenant_name=owned_tenant)
     monkeypatch.setattr(app, "dependency_overrides", {**app.dependency_overrides, get_current_user: lambda: principal})
     # The first HTTP read must initialize this existing tenant without prewarming
     # or a deployment-time catalog selection. Keep the real bootstrap here.
@@ -535,7 +511,7 @@ async def test_cold_registry_build_ignores_catalog_revision_markers(rollback_ten
 
 
 @pytest.mark.parametrize("caller", ["direct", "follow_up", "batch_fallback", "lazy_sub_agent"])
-async def test_all_build_callers_work_without_catalog_revision_selection(rollback_tenant, monkeypatch, caller):
+async def test_all_build_callers_work_without_catalog_revision_selection(owned_tenant, monkeypatch, caller):
     """Registry, follow-up, batch and lazy builds require no deployment selection."""
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.batch import processor

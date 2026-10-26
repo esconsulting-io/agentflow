@@ -1,6 +1,6 @@
 """Settings reads must not build executable graphs or depend on runtime tool availability."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 import pytest
@@ -27,11 +27,27 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.mark.parametrize("size", [1, 50])
-async def test_settings_reads_are_independent_of_execution_graph(processing_tenant, monkeypatch, size):
+@pytest.fixture
+async def owned_rows(processing_tenant):
+    """Agent and resource ids the test inserts, removed from the session-shared processing tenant afterwards."""
+    agent_ids: list[str] = []
+    resource_ids: list[UUID] = []
+    yield agent_ids, resource_ids
     db = await get_database()
-    ids = [str(uuid4()) for _ in range(size)]
-    resource_ids = [uuid4() for _ in range(size)]
+    async with db.async_session_factory() as session:
+        await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": agent_ids})
+        await session.execute(text("DELETE FROM knowledge_bases WHERE id = ANY(:ids)"), {"ids": resource_ids})
+        await session.execute(text("DELETE FROM skills WHERE id = ANY(:ids)"), {"ids": resource_ids})
+        await session.execute(text("DELETE FROM artifacts WHERE id = ANY(:ids)"), {"ids": resource_ids})
+        await session.commit()
+
+
+@pytest.mark.parametrize("size", [1, 50])
+async def test_settings_reads_are_independent_of_execution_graph(owned_rows, monkeypatch, size):
+    db = await get_database()
+    ids, resource_ids = owned_rows
+    ids.extend(str(uuid4()) for _ in range(size))
+    resource_ids.extend(uuid4() for _ in range(size))
     user = authenticated_principal_fixture(
         user_id="settings-reader",
         tenant_name=get_current_tenant(),
