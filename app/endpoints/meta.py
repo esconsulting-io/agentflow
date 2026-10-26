@@ -45,6 +45,7 @@ from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID, BedrockModelDiscoveryError
 from framework.services.tenant_llm_service import (
     TenantLLMService,
+    TenantProviderConfigurationSnapshot,
     get_available_chat_model_ids,
     get_tenant_llm_service,
     resolve_model_access_availability,
@@ -198,7 +199,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
     scenario runs.
     """
     tenant_service = get_tenant_llm_service()
-    tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(principal.tenant_name)
+    configs, tenant_policy, helper_models = await tenant_service.get_model_configuration_snapshot(principal.tenant_name)
     policy = merge_runtime_effective_model_policy(tenant_policy, principal)
     model_ids = sort_model_ids_for_display(get_available_chat_model_ids(policy))
     helpers_by_model: dict[str, list[str]] = {}
@@ -214,6 +215,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
         tenant_id=principal.tenant_name,
         model_ids=list(model_ids),
         credential_mode=policy.mode,
+        provider_snapshot=TenantProviderConfigurationSnapshot(principal.tenant_name, tuple(configs)),
         deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     )
     bedrock_model_ids = [
@@ -225,6 +227,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
                 principal.tenant_name,
                 model_ids=bedrock_model_ids,
                 credential_mode=policy.mode,
+                provider_snapshot=TenantProviderConfigurationSnapshot(principal.tenant_name, tuple(configs)),
                 deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
             )
         except (BedrockModelDiscoveryError, RuntimeError, ValueError) as exc:

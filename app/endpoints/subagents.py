@@ -21,6 +21,7 @@ from app.endpoints.catalog_exposure import (
     exposed_artifact_assignment_ids_by_agent,
     exposed_tool_assignment_ids,
 )
+from app.endpoints.management import _materialize_tool_catalog, _read_tool_catalogs
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     PromptBlockCreateMutation,
@@ -1046,13 +1047,15 @@ async def list_subagent_tools(
 ):
     """List the sub-agent's direct tool assignments."""
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-    db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(db, [subagent_id])
-    assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, subagent_id).tool_names)
+    entries, assignment_sets, _persisted = await _read_tool_catalogs(id, child_id=subagent_id)
+    child_id = next(key for key in entries if key != id)
+    child = entries[child_id]
+    source = id if getattr(child.implementation, "_inherit_parent_tools", False) else child_id
+    manager = await _materialize_tool_catalog(entries[source], assignment_sets[source])
+    assignment_names = {name for name, state in assignment_sets[child_id].items() if state.enabled}
     return [
         tool
-        for tool in sub_agent.tool_manager.list_tools(format="api")
+        for tool in manager.list_tools(format="api")
         if tool["name"] in assignment_names and is_tool_exposed_in_catalog(tool["name"])
     ]
 
@@ -1196,16 +1199,16 @@ async def get_available_tools(
     Get catalog of parent-agent tools available for assignment to sub-agent.
     """
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    db = await get_database()
-    parent_agent, _ = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-    assignments_by_agent_id = await get_active_agent_tool_assignments(db, [id, subagent_id])
-    parent_assignments = require_active_agent_tool_assignments(assignments_by_agent_id, id)
-    current_assignments = require_active_agent_tool_assignments(assignments_by_agent_id, subagent_id)
-    parent_tool_ids = set(parent_assignments.tool_ids)
-    assigned_tool_ids = set(current_assignments.tool_ids)
+    entries, assignment_sets, _persisted = await _read_tool_catalogs(
+        id, child_id=subagent_id, include_parent_tools=True
+    )
+    child_id = next(key for key in entries if key != id)
+    manager = await _materialize_tool_catalog(entries[id], assignment_sets[id])
+    parent_tool_ids = {state.tool_id for state in assignment_sets[id].values() if state.enabled}
+    assigned_tool_ids = {state.tool_id for state in assignment_sets[child_id].values() if state.enabled}
     tools = [
         tool
-        for tool in parent_agent.tool_manager.list_tools(format="api")
+        for tool in manager.list_tools(format="api")
         if tool.get("role") == "tool"
         and tool.get("id") in parent_tool_ids
         and is_tool_exposed_in_catalog(tool.get("name", ""))

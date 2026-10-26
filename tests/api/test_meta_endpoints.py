@@ -57,11 +57,11 @@ class _StubRegistry:
 class _StubTenantLLMService:
     policy = TenantModelPolicy("platform", frozenset(), frozenset())
 
-    async def get_model_policy_with_helpers(  # noqa: ARG002
+    async def get_model_configuration_snapshot(  # noqa: ARG002
         self,
         tenant_id: str,
-    ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
-        return self.policy, default_agentflow_helper_models()
+    ) -> tuple[list, TenantModelPolicy, dict[str, str | None]]:
+        return [], self.policy, default_agentflow_helper_models()
 
     async def resolve_model(
         self,
@@ -85,6 +85,7 @@ class _StubTenantLLMService:
         *,
         model_ids,
         credential_mode,
+        provider_snapshot,
         deadline_s,
     ):
         return frozenset(model_id for model_id in get_supported_model_ids() if model_id.startswith("bedrock/"))

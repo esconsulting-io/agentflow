@@ -331,12 +331,16 @@ async def get_artifact_types(
     if include_unavailable or include_archived:
         await _require_artifact_type_admin(current_user)
     db = await get_database()
-    if include_archived:
-        specs = await list_artifacts(db=db, include_unavailable=True, include_archived=True)
-    else:
-        specs = await list_artifacts(db=db, include_unavailable=include_unavailable)
-    specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
-    agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
+    async with db.async_session_factory() as session:
+        specs = await list_artifacts(
+            db=db,
+            include_unavailable=include_unavailable or include_archived,
+            include_archived=include_archived,
+            include_body=False,
+            session=session,
+        )
+        specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
+        agents_map = await db.get_agent_names_by_artifact([s.id for s in specs], session=session)
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
 

@@ -572,6 +572,13 @@ class McpServerRecord:
 
 
 @dataclass(frozen=True)
+class McpServerSummaryRecord(McpServerRecord):
+    """Management metadata; cached tool schemas are not loaded."""
+
+    catalog_tool_count: int | None = None  # None means the connection-only projection omitted the count.
+
+
+@dataclass(frozen=True)
 class McpToolConfiguration:
     server_id: str
     remote_tool_name: str

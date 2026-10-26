@@ -230,36 +230,36 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
 
 
 def _stub_attachment_authz_seam(monkeypatch):
-    """Stub the DB-backed attachment-authorization seam.
+    """Stub batch persistence while retaining uploader authorization and context construction.
 
-    ``gather_authorized_attachment_contents`` now runs every attachment id
-    through ``get_authorized_attachment_metadata`` → ``get_attachment_metadata``
-    → ``get_database()`` *before* the content read. The content read itself is
-    stubbed per-test (``framework.execution.attachments.get_attachment_content``),
-    but the metadata/authorization fetch is a separate seam that otherwise hits
-    a live Postgres.
-
-    Patching only ``get_attachment_metadata`` keeps the real authorization chain
-    (``gather_attachment_contents`` → ``_authorize_attachment`` →
-    ``require_attachment_access``) and the real context-injection logic
-    (``build_llm_input_with_context_tags`` / ``build_user_content``) exercised:
-    the returned row carries ``uploaded_by_user_id`` matching the test user and
-    no ``conversation_id``, so authorization resolves through the uploader-match
-    branch without a DB round-trip or tenant-admin lookup.
+    Real PostgreSQL grant, partition, snapshot and query-count behavior is owned by
+    test_attachment_catalog_reads; these component cases protect the resulting LLM input.
     """
+    from types import SimpleNamespace
+
     from app.endpoints import attachment_access as authz_mod
 
-    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
-        file_type = ".png" if str(file_id).lower().startswith(("img", "55555555")) else ".pdf"
+    @contextlib.asynccontextmanager
+    async def metadata_session():
+        yield SimpleNamespace(connection=AsyncMock())
+
+    async def database():
+        return SimpleNamespace(async_session_factory=metadata_session)
+
+    async def metadata_batch(file_ids, *, session):
         return {
-            "file_id": file_id,
-            "file_type": file_type,
-            "uploaded_by_user_id": TEST_USER.user_id,
-            "conversation_id": None,
-            "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
+            file_id: {
+                "file_id": file_id,
+                "file_type": ".png" if file_id.startswith("55555555") else ".pdf",
+                "uploaded_by_user_id": TEST_USER.user_id,
+                "conversation_id": None,
+                "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
+            }
+            for file_id in file_ids
         }
 
-    monkeypatch.setattr(authz_mod, "get_attachment_metadata", _fake_get_attachment_metadata)
+    monkeypatch.setattr(authz_mod, "get_database", database)
+    monkeypatch.setattr(authz_mod, "get_attachment_metadata_by_ids", metadata_batch)
 
 
 # Utilities
