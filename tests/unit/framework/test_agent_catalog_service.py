@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -17,7 +18,6 @@ from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstra
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_catalog_service as catalog
-from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = pytest.mark.unit
@@ -25,27 +25,56 @@ pytestmark = pytest.mark.unit
 MAIN_ID = "00000000-0000-0000-0000-000000000001"
 
 
-class _UnconvergedDb:
-    """A tenant whose system agents only exist after bootstrap has run."""
+class _Result:
+    def __init__(self, rows) -> None:
+        self._rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _CatalogDb:
+    """Catalog rows served from memory; every read shares the caller's lease."""
 
     def __init__(self) -> None:
         self.rows: list[AgentConfig] = []
+        self.children: dict[str, list[str]] = {}
         self.sessions = 0
+        self.tool_rows = []
 
     @asynccontextmanager
     async def async_session_factory(self):
         self.sessions += 1
-        yield object()
+        yield self
+
+    async def connection(self, **_kwargs):
+        return self
 
     async def list_agents(self, **_kwargs):
         return list(self.rows)
 
-    async def get_knowledge_bases_by_agent_ids(self, agent_ids, **_kwargs):
-        return {agent_id: [] for agent_id in agent_ids}
+    async def execute(self, _statement, _params=None):
+        """Answer the catalog projection."""
+        return _Result(
+            [
+                {
+                    **row.model_dump(),
+                    "tool_rows": self.tool_rows,
+                    "child_names": self.children.get(row.id, []),
+                    "child_malformed": False,
+                    "kb_count": 0,
+                    "skill_count": 0,
+                }
+                for row in await self.list_agents()
+            ]
+        )
 
 
-def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_UnconvergedDb, list[int]]:
-    db = _UnconvergedDb()
+def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_CatalogDb, list[int]]:
+    db = _CatalogDb()
     bootstraps: list[int] = []
 
     async def get_database():
@@ -60,24 +89,12 @@ def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_U
         target.rows.append(AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True))
         return BootstrapResult(agents_upserted=1)
 
-    async def no_assignments(_db, agent_ids, **_kwargs):
-        return {agent_id: ActiveAgentToolAssignments(agent_id=agent_id, agent_name="") for agent_id in agent_ids}
-
-    async def no_relationships(_db, agent_ids, **_kwargs):
-        return dict.fromkeys(agent_ids, ())
-
-    async def no_skills(_db, agent_ids, **_kwargs):
-        return dict.fromkeys(agent_ids, 0)
-
     async def no_overrides(**_kwargs):
         return {}
 
     monkeypatch.setattr(registry_module, "get_database", get_database)
-    monkeypatch.setattr(catalog, "get_database", get_database)
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)
-    monkeypatch.setattr(catalog, "get_active_agent_tool_assignments", no_assignments)
-    monkeypatch.setattr(catalog, "get_active_sub_agent_relationships", no_relationships)
-    monkeypatch.setattr(catalog, "count_skills_by_agent_ids", no_skills)
+    monkeypatch.setattr(catalog, "get_database", get_database)
     monkeypatch.setattr(catalog, "get_agent_display_name_overrides", no_overrides)
     return db, bootstraps
 
@@ -99,7 +116,11 @@ async def test_first_listing_bootstraps_the_tenant_once_before_its_lease(monkeyp
 
 @pytest.mark.asyncio
 async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch):
-    _wire_unconverged_tenant(monkeypatch)
+    db, _ = _wire_unconverged_tenant(monkeypatch)
+    db.tool_rows = [
+        {"name": n, "source": "custom", "assignment_valid": True, "catalog_valid": True}
+        for n in ["visible_tool", "hidden_tool"]
+    ]
     assignments = ActiveAgentToolAssignments(
         agent_id=MAIN_ID,
         agent_name="MainAgent",
@@ -107,10 +128,6 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
         tool_fingerprints=(("visible_tool", "visible"), ("hidden_tool", "hidden")),
     )
 
-    async def load_assignments(_db, _agent_ids, **_kwargs):
-        return {MAIN_ID: assignments}
-
-    monkeypatch.setattr(catalog, "get_active_agent_tool_assignments", load_assignments)
     monkeypatch.setattr(
         extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"hidden_tool"})
     )
@@ -212,7 +229,7 @@ async def test_agent_lookup_reports_invalid_metadata_as_registry_unavailable(mon
 
 
 @pytest.mark.asyncio
-async def test_listing_skips_only_the_parent_whose_child_availability_check_fails(monkeypatch):
+async def test_listing_skips_only_the_parent_whose_child_availability_check_fails(monkeypatch, caplog):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     db.rows = [
         AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True),
@@ -221,19 +238,19 @@ async def test_listing_skips_only_the_parent_whose_child_availability_check_fail
         AgentConfig(id="healthy", name="custom_healthy", is_system_agent=False),
     ]
 
-    async def relationships(_db, agent_ids, **_kwargs):
-        edges = {"parent": (ActiveSubAgentRelationship(child_id="child", child_name="custom_child", fingerprint="f"),)}
-        return {agent_id: edges.get(agent_id, ()) for agent_id in agent_ids}
+    db.children = {"parent": ["custom_child"]}
 
     async def availability(child_name, **_kwargs):
-        raise RuntimeError(f"availability resolver failed for {child_name}")
+        raise RuntimeError(f"availability resolver failed for {child_name}: synthetic-secret-do-not-log")
 
-    monkeypatch.setattr(catalog, "get_active_sub_agent_relationships", relationships)
     monkeypatch.setattr(catalog, "agent_available_for_integrations", availability)
     monkeypatch.setattr(catalog, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
 
     listed = await catalog.list_agent_catalog(_ReadyRegistry())
     assert [entry.name for entry, _payload in listed] == ["MainAgent", "custom_child", "custom_healthy"]
+    assert "Skipping agent 'parent'" in caplog.text
+    assert "synthetic-secret-do-not-log" not in caplog.text
+    assert not any(record.exc_info for record in caplog.records if "Skipping agent" in record.message)
 
 
 @pytest.mark.asyncio
@@ -282,3 +299,101 @@ async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(mo
     # metadata, so the row neither hides the agent nor fails its lookup.
     assert (await catalog.get_active_agent_config(MAIN_ID, session=object())).id == MAIN_ID
     assert [entry.name for entry, _payload in await catalog.list_agent_catalog(_ReadyRegistry())] == ["MainAgent"]
+
+
+@pytest.mark.asyncio
+async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkeypatch):
+    """The settings read routes resolve their agent through this entry lookup."""
+    db, _ = _wire_unconverged_tenant(monkeypatch)
+
+    async def pool_exhausted(_agent_id, **_kwargs):
+        raise PoolTimeout("QueuePool limit reached")
+
+    monkeypatch.setattr(db, "get_agent", pool_exhausted, raising=False)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert (raised.value.operation, raised.value.agent_id) == ("get_agent_by_id", MAIN_ID)
+
+    async def unreadable_row(_agent_id, **_kwargs):
+        raise ValueError("AgentConfig rejected the persisted row")
+
+    monkeypatch.setattr(db, "get_agent", unreadable_row, raising=False)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert raised.value.operation == "get_agent_by_id"
+
+    async def invalid_user_agent(agent_id, **_kwargs):
+        return AgentConfig(
+            id=agent_id, name="custom_parent", is_system_agent=False, metadata={"require_approval": "yes"}
+        )
+
+    monkeypatch.setattr(db, "get_agent", invalid_user_agent, raising=False)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert isinstance(raised.value.__cause__, ValueError)
+
+    async def system_agent(agent_id, **_kwargs):
+        return AgentConfig(id=agent_id, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
+
+    monkeypatch.setattr(db, "get_agent", system_agent, raising=False)
+    entry = await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
+    assert entry.name == "MainAgent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_at", ["checkout", "read"])
+async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_session(failure_at):
+    """A failed snapshot checkout/read stays retryable and always releases its owner."""
+    closed = []
+    session = SimpleNamespace(connection=AsyncMock())
+    if failure_at == "checkout":
+        session.connection.side_effect = PoolTimeout("QueuePool limit reached")
+
+    @asynccontextmanager
+    async def factory():
+        try:
+            yield session
+        finally:
+            closed.append(True)
+
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        async with catalog.agent_metadata_read_session(
+            SimpleNamespace(async_session_factory=factory), agent_id=MAIN_ID
+        ):
+            raise PoolTimeout("Database read timed out")
+    assert (raised.value.operation, raised.value.agent_id) == ("get_agent_by_id", MAIN_ID)
+    assert isinstance(raised.value.__cause__, PoolTimeout)
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_lookup_keeps_the_registry_error_contract(monkeypatch):
+    """The sub-agent prompt reads resolve their target through this lookup."""
+    db, _ = _wire_unconverged_tenant(monkeypatch)
+    child_id = "00000000-0000-0000-0000-000000000002"
+
+    async def rows(agent_id, **_kwargs):
+        if agent_id == MAIN_ID:
+            return AgentConfig(id=agent_id, name="MainAgent", is_system_agent=True)
+        return AgentConfig(
+            id=agent_id, name="custom_child", is_system_agent=False, metadata={"require_approval": "yes"}
+        )
+
+    async def assigned(child_ids, **_kwargs):
+        return {child_ids[0]: [MAIN_ID]}
+
+    monkeypatch.setattr(db, "get_agent", rows, raising=False)
+    monkeypatch.setattr(catalog.SubAgentService, "list_active_parent_ids_by_child", assigned)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_sub_agent_catalog_entry(MAIN_ID, child_id, session=object())
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert raised.value.agent_id == child_id
+
+    async def pool_exhausted(_child_ids, **_kwargs):
+        raise PoolTimeout("QueuePool limit reached")
+
+    monkeypatch.setattr(catalog.SubAgentService, "list_active_parent_ids_by_child", pool_exhausted)
+    with pytest.raises(AgentRegistryUnavailable) as raised:
+        await catalog.get_active_sub_agent_catalog_entry(MAIN_ID, child_id, session=object())
+    assert isinstance(raised.value.__cause__, PoolTimeout)

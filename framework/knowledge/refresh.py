@@ -621,6 +621,9 @@ async def process_kb_reindex_job(
             raise ValueError("Durable reindex supports file-based knowledge bases only")
         owns_kb_status = True
         await _write_owned_reindex_status(ownership, kb_id, "processing")
+        # Resolve the tenant model for the fingerprint without initializing
+        # the index: cache repair must wait until ownership is validated.
+        await kb._prepare_embedding_model()
         records = await begin_source_processing(
             kb_id=UUID(kb_id),
             versions=versions,

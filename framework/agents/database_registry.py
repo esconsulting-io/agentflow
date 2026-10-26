@@ -16,6 +16,8 @@ import logging
 from time import monotonic
 from typing import Any
 
+from sqlalchemy import text
+
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
@@ -25,6 +27,7 @@ from framework.agents.registry_errors import (
     AgentRegistryUnavailable,
     TenantRegistryUnavailable,
 )
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
@@ -43,6 +46,13 @@ from framework.services.agent_tool_assignment_service import (
 logger = logging.getLogger(__name__)
 
 _DATABASE_UNAVAILABLE_ERRORS = DATABASE_UNAVAILABLE_ERRORS
+
+
+@dataclass(frozen=True)
+class AgentDisplayNameRecord:
+    id: str
+    name: str
+    label: str | None
 
 
 @dataclass(frozen=True)
@@ -220,14 +230,10 @@ class DatabaseBackedRegistry:
         if monotonic() >= self._bootstrap_retry_after.get(tenant_key, 0.0):
             return
 
-        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-
         raise TenantBootstrapDeferred(tenant_key)
 
     def _defer_tenant_bootstrap(self, tenant_key: str) -> None:
         """Record one tenant's catalog contention and start its retry cooldown."""
-        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-
         self._bootstrap_deferred_tenants.add(tenant_key)
         self._bootstrap_retry_after[tenant_key] = monotonic() + TenantBootstrapDeferred.retry_after_seconds
 
@@ -291,7 +297,6 @@ class DatabaseBackedRegistry:
 
             if tenant_key not in self._bootstrapped_tenants:
                 from framework.bootstrap.tenant_bootstrap import (
-                    TenantBootstrapDeferred,
                     TenantBootstrapError,
                     bootstrap_tenant,
                 )
@@ -642,6 +647,8 @@ class DatabaseBackedRegistry:
                 operation="get_agent_by_id",
                 agent_id=agent_id,
             ) from exc
+        except TenantBootstrapDeferred:
+            raise
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             logger.error(f"Error loading agent {agent_id}: {exc}")
             raise AgentRegistryUnavailable(
@@ -766,6 +773,53 @@ class DatabaseBackedRegistry:
             return all_agents
 
         return [agent for agent in all_agents if not agent.is_system_agent]
+
+    async def list_active_agent_display_names(
+        self, *, agent_id: str | None = None, session=None
+    ) -> list[AgentDisplayNameRecord]:
+        """Read labels without hydrating runtime configuration or unrelated agents."""
+        await self._ensure_tenant_initialized()
+        db = await self._require_database(
+            operation="list_active_agents", message="Agent registry could not list active agents."
+        )
+        try:
+            async with session_scope(db, session) as scoped:
+                agent_filter = "AND a.id = :agent_id " if agent_id is not None else ""
+                if agent_id is not None and "\x00" in agent_id:
+                    # PostgreSQL text cannot hold NUL: no agent matches, and binding it fails the read.
+                    agent_filter = "AND false "
+                result = await scoped.execute(
+                    text(
+                        "WITH readiness AS (SELECT EXISTS (SELECT 1 FROM agents "
+                        "WHERE name = :main_name AND is_active = true) AS main_active) "
+                        "SELECT readiness.main_active, a.id, a.name, a.extra_metadata->'label' AS label "
+                        "FROM readiness LEFT JOIN agents a ON a.is_active = true "
+                        f"{agent_filter}ORDER BY a.updated_at DESC"
+                    ),
+                    {"main_name": MAIN_AGENT_NAME, "agent_id": agent_id},
+                )
+                rows = result.mappings().all()
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            raise AgentRegistryUnavailable(
+                "Agent registry could not list active agents.",
+                tenant_key=self._tenant_key(),
+                operation="list_active_agents",
+            ) from exc
+        if not rows[0]["main_active"]:
+            raise AgentRegistryUnavailable(
+                f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive."
+                f" Tenant '{self._tenant_key()}' is not ready.",
+                tenant_key=self._tenant_key(),
+                operation="list_active_agents",
+            )
+        records = []
+        for row in rows:
+            if row["id"] is None:
+                continue
+            if row["label"] is not None and not isinstance(row["label"], str):
+                raise ValueError(f"Agent '{row['id']}' label must be a string or null")
+            records.append(AgentDisplayNameRecord(row["id"], row["name"], row["label"]))
+        return records
 
     async def invalidate_cache(self, agent_id: str | None = None, global_invalidation: bool = False) -> None:
         """

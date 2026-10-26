@@ -92,6 +92,8 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
+from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
@@ -134,6 +136,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
+from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
@@ -262,6 +265,39 @@ def _chat_request_lock_conversation_id(
     return f"{conversation_key}:agent:{agent_id}"
 
 
+def _bind_authenticated_request_context(
+    current_user: AuthenticatedPrincipal, credentials: HTTPAuthorizationCredentials | None
+) -> None:
+    _set_resolved_request_tool_context(current_user=current_user, credentials=credentials, is_tenant_admin=False)
+    # Bind before spawning tasks so dependency and prompt reads share one request cache.
+    ensure_request_cache()
+
+
+async def _timed_request_dependency(name: str, operation: Awaitable[Any], timings_ms: dict[str, float] | None) -> Any:
+    started = time.perf_counter()
+    try:
+        return await operation
+    finally:
+        if timings_ms is not None:
+            timings_ms[name] = round((time.perf_counter() - started) * 1000.0, 1)
+
+
+async def _load_authenticated_agent(
+    current_user: AuthenticatedPrincipal, agent_id: str, timings_ms: dict[str, float] | None = None
+) -> tuple[Any, bool]:
+    agent, is_tenant_admin = await asyncio.gather(
+        _timed_request_dependency("auth_agent_load", get_agent_by_id(agent_id), timings_ms),
+        _timed_request_dependency(
+            "auth_admin_resolution", _resolve_request_tool_context_admin(current_user), timings_ms
+        ),
+    )
+    if not executable_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(current_user), executable=agent, resource_name=agent.name
+    ):
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+    return agent, is_tenant_admin
+
+
 async def _init_authenticated_request(
     *,
     current_user: AuthenticatedPrincipal,
@@ -269,40 +305,12 @@ async def _init_authenticated_request(
     agent_id: str,
     timings_ms: dict[str, float] | None = None,
 ) -> tuple[dict[str, Any], Any]:
-    """Common request init: bind auth context, then load request dependencies.
-
-    Returns (user_settings, agent).
-    """
-    _set_resolved_request_tool_context(
-        current_user=current_user,
-        credentials=credentials,
-        is_tenant_admin=False,
+    """Bind request context and load settings required by a real chat turn."""
+    _bind_authenticated_request_context(current_user, credentials)
+    user_settings, (agent, is_tenant_admin) = await asyncio.gather(
+        _timed_request_dependency("auth_user_settings", _load_user_settings(current_user.user_id), timings_ms),
+        _load_authenticated_agent(current_user, agent_id, timings_ms),
     )
-    # Child tasks inherit the same dictionary. Creating a ContextVar cache
-    # inside gather would keep hydration's integration reads out of the parent
-    # context, causing prompt preparation to repeat them in the same request.
-    ensure_request_cache()
-
-    async def timed_dependency(name: str, operation: Awaitable[Any]) -> Any:
-        started = time.perf_counter()
-        try:
-            return await operation
-        finally:
-            if timings_ms is not None:
-                timings_ms[name] = round((time.perf_counter() - started) * 1000.0, 1)
-
-    # These overlap inside auth_and_agent; they must not be summed with it.
-    user_settings, agent, is_tenant_admin = await asyncio.gather(
-        timed_dependency("auth_user_settings", _load_user_settings(current_user.user_id)),
-        timed_dependency("auth_agent_load", get_agent_by_id(agent_id)),
-        timed_dependency("auth_admin_resolution", _resolve_request_tool_context_admin(current_user)),
-    )
-    if not executable_is_enabled_by_runtime_decisions(
-        runtime_resource_decisions(current_user),
-        executable=agent,
-        resource_name=agent.name,
-    ):
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     set_is_tenant_admin(is_tenant_admin)
     return user_settings, agent
 
@@ -313,6 +321,7 @@ def _apply_agent_defaults(
     agent: Any,
 ) -> None:
     """Apply the executing agent's defaults, bounded by user privacy settings."""
+    request.retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
     request.memory_policy = constrain_runtime_memory_policy(
         resolve_memory_policy(
             request.memory_policy,
@@ -508,6 +517,9 @@ def _resolve_and_validate_tools(
     Validation and approval-policy work still short-circuit when none of those
     fields are present.
     """
+    if request_context is None:
+        request_context = RuntimeContext()
+    request_context.retrieval_mode = request.retrieval_mode
     selected_tool_names = _resolve_selected_tools_for_request(
         tool_catalog,
         request,
@@ -2474,19 +2486,15 @@ async def _prewarm_agent_cache_impl(
     credentials: HTTPAuthorizationCredentials | None,
 ) -> dict[str, Any]:
     current_user = await get_execution_principal(http_request, current_user)
-    user_settings, agent = await _init_authenticated_request(
-        current_user=current_user,
-        credentials=credentials,
-        agent_id=id,
-    )
+    _bind_authenticated_request_context(current_user, credentials)
+    agent, is_tenant_admin = await _load_authenticated_agent(current_user, id)
+    set_is_tenant_admin(is_tenant_admin)
     agent._ensure_initialized()
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
-    # Resolve the model from the same validated user-settings contract used by
-    # a real first turn. The SPA must warm with — and then send — the same model
-    # for the prefixes to match.
+    # Warm the configured agent model used by the first turn.
     requested_model = agent.config.llm_config["model"]
     tenant_id = get_tenant_id()
     resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
@@ -2888,22 +2896,8 @@ async def _chat_with_agent_impl(
             root_agent_switch_requested=root_agent_switch_requested,
         )
 
-        # A selector change made on the welcome screen is applied when this
-        # first turn creates its conversation. Persist it immediately while
-        # keeping the draft preview out of the timeline until a turn exists.
-        if is_new_conversation:
-            await persist_applied_chat_configuration_changes_best_effort(
-                request=request,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                target_agent=agent,
-                persist_root_agent=True,
-                persist_model=False,
-            )
-
-        # Persist a root-agent change only after request-level validation has
-        # succeeded. A failed tool/goal/KB preflight must not retarget the
-        # conversation for a turn that never ran.
+        # Retarget only after validation. Timeline notices are saved with the
+        # prepared user message below, after any regeneration replacement.
         if not is_new_conversation and allow_root_agent_switch:
             conversation = await _switch_conversation_agent_for_turn(
                 conversation,
@@ -2918,14 +2912,6 @@ async def _chat_with_agent_impl(
                 prompt_block_registry.invalidate_agent_cache(
                     tenant_id=current_user.tenant_name,
                     agent_name=agent.name,
-                )
-                await persist_applied_chat_configuration_changes_best_effort(
-                    request=request,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    target_agent=agent,
-                    persist_root_agent=True,
-                    persist_model=False,
                 )
 
         _reject_response_variants_without_stream(request)
@@ -2985,8 +2971,9 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         target_agent=agent,
-                        persist_root_agent=False,
+                        persist_root_agent=is_new_conversation or root_agent_switch_requested,
                         persist_model=True,
+                        regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
                     )
                     await artifact_types_task
                     prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
@@ -3205,8 +3192,9 @@ async def _chat_with_agent_impl(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 target_agent=agent,
-                persist_root_agent=False,
+                persist_root_agent=is_new_conversation or root_agent_switch_requested,
                 persist_model=True,
+                regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
             )
         except HTTPException as exc:
             replay_duplicate = (
@@ -3416,7 +3404,9 @@ async def _chat_with_agent_impl(
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
         await _cancel_and_drain_tasks(chat_setup_tasks)
-        logger.exception("Error chatting with agent")
+        retryable_registry_error = isinstance(e, (TenantBootstrapDeferred, AgentRegistryUnavailable))
+        if not retryable_registry_error:
+            logger.exception("Error chatting with agent")
         internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()
         await lifecycle.fail(status="failed", error_info=internal_error_info)
@@ -3428,4 +3418,7 @@ async def _chat_with_agent_impl(
                 error_info=internal_error_info,
                 root_call_id=lifecycle.runtime_call_id,
             )
+        if retryable_registry_error:
+            # Keep the app's retryable 503 contract after releasing execution resources.
+            raise
         raise HTTPException(status_code=500, detail="Internal error") from e

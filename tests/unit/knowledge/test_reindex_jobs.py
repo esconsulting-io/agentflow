@@ -86,6 +86,7 @@ async def test_reindex_failure_terminalizes_job_when_status_persistence_also_fai
     job["metadata"]["config"]["source_versions"] = [{"document_id": "source.txt", "generation": str(uuid4())}]
     monkeypatch.setattr(refresh, "get_status", AsyncMock(return_value=job))
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(kb, "_prepare_embedding_model", AsyncMock())
     monkeypatch.setattr(
         refresh, "begin_source_processing", AsyncMock(side_effect=ValueError("Original is unavailable"))
     )

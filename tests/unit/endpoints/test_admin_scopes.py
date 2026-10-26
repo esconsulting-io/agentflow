@@ -8,12 +8,15 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+import app.asgi as asgi
 from app.asgi import app
 from app.endpoints import admin_scopes, budget
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.plugins.contracts import (
     AuthPrincipal,
+    ScopeDirectoryError,
+    ScopeDirectoryLoadingError,
     ScopeOption,
     ScopePath,
     ScopeRef,
@@ -587,6 +590,88 @@ async def test_list_providers_and_options_use_configured_registry_provider(scope
     principal, parent = scope_api_client.directory_provider.calls[-1]
     assert principal.subject == "auth0|admin"
     assert parent == ScopeRef(provider="teams", scope_type="team", scope_id="engineering")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/v1/admin/scopes/options", "/api/v1/scopes/options"])
+@pytest.mark.parametrize("structured_errors", [False, True])
+async def test_cold_directory_is_retryable_and_recovers_without_changing_selection(
+    scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    structured_errors: bool,
+) -> None:
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", str(structured_errors).lower())
+    asgi._structured_errors_enabled.cache_clear()
+    parent = ScopeRef(provider="teams", scope_type="team", scope_id="engineering")
+    option = ScopeOption(
+        ref=ScopeRef(provider="teams", scope_type="user", scope_id="avery"),
+        display_name="Avery",
+        parent_ref=parent,
+    )
+    monkeypatch.setattr(
+        scope_api_client.directory_provider,
+        "list_scope_options",
+        AsyncMock(side_effect=[ScopeDirectoryLoadingError(retry_after_seconds=1.2), [option]]),
+    )
+    params = {
+        "provider_id": "teams",
+        "level_id": "user",
+        "parent_level_id": "team",
+        "parent_value": "engineering",
+    }
+    try:
+        response = await scope_api_client.client.get(route, params=params, headers={"Origin": "http://localhost:3000"})
+        assert response.status_code == 503
+        assert response.headers["retry-after"] == "2"
+        assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+        expected = {
+            "error": "scope_directory_loading",
+            "error_source": "agentflow",
+            "error_category": "scope_directory",
+            "retryable": True,
+            "message": "Scope directory options are still loading. Retry shortly.",
+        }
+        if structured_errors:
+            expected.update(
+                code="scope_directory_loading",
+                request_id=response.headers["x-request-id"],
+                retry_after_seconds=2,
+                detail=expected["message"],
+            )
+        assert response.json() == expected
+
+        recovered = await scope_api_client.client.get(route, params=params)
+        assert recovered.status_code == 200
+        assert recovered.json()["items"] == recovered.json()["options"]
+        assert len(recovered.json()["items"]) == 1
+        item = recovered.json()["items"][0]
+        assert item["ref"] == {"provider": "teams", "scope_type": "user", "scope_id": "avery"}
+        assert item["parent_ref"] == {"provider": "teams", "scope_type": "team", "scope_id": "engineering"}
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/v1/admin/scopes/options", "/api/v1/scopes/options"])
+async def test_real_directory_failure_is_not_mislabeled_as_loading(
+    scope_api_client: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    monkeypatch.setattr(
+        scope_api_client.directory_provider,
+        "list_scope_options",
+        AsyncMock(side_effect=ScopeDirectoryError("Directory request failed")),
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            route,
+            params={"provider_id": "teams", "parent_level_id": "team", "parent_value": "engineering"},
+        )
+    assert response.status_code == 500
+    assert "retry-after" not in response.headers
+    assert "scope_directory_loading" not in response.text
 
 
 @pytest.mark.asyncio

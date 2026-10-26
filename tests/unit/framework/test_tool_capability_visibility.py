@@ -9,8 +9,10 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import _background_child_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.registry import tool_registry
+import tools.basic.file_operations  # noqa: F401
 import tools.internal.ask_question  # noqa: F401
 import tools.internal.background_sub_agents  # noqa: F401
+import tools.internal.retrieval  # noqa: F401
 
 pytestmark = [pytest.mark.unit, pytest.mark.core]
 
@@ -70,3 +72,19 @@ def test_a_background_child_runs_without_user_prompting_tools() -> None:
     assert background.agent_invocation_mode is AgentInvocationMode.DELEGATED
     definitions = _agent(with_sub_agent=True)._resolve_selected_tool_definitions(None, request_context=background)
     assert "ask_question" not in _agent(with_sub_agent=True)._tool_names_from_definitions(definitions)
+
+
+def test_retrieval_mode_filters_actual_assigned_tools_without_widening_selection() -> None:
+    agent = _agent(with_sub_agent=False)
+    for name in ("retrieval", "read_kb_document"):
+        agent.register_tool(tool_registry.get_tool(name))
+    agent.config.retrieval_mode = "automatic"
+    assert agent.resolve_selected_tool_names(None) == {"ask_question"}
+    context = RuntimeContext(retrieval_mode="tool_calls")
+    assert agent.resolve_selected_tool_names(None, request_context=context) == {
+        "ask_question",
+        "retrieval",
+        "read_kb_document",
+    }
+    assert agent.resolve_selected_tool_names([], request_context=context) == set()
+    assert agent.resolve_selected_tool_names(["ask_question"], request_context=context) == {"ask_question"}

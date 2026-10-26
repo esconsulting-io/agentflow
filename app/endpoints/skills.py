@@ -36,6 +36,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.skills import Skill, default_skill_ids_for_new_agents, get_skill, list_skill_file_entries, list_skills
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.frontmatter import validate_skill_frontmatter
@@ -296,6 +297,8 @@ async def _skill_detail_dict(
     *,
     current_user: AuthenticatedPrincipal,
     is_admin: bool | None = None,
+    agents: list[str] | None = None,
+    file_entries: list[dict] | None = None,
 ) -> dict:
     """Detail payload: skill metadata, full body, the support-file listing
     (path + byte size, sorted, excludes SKILL.md), and the agent names this
@@ -310,15 +313,18 @@ async def _skill_detail_dict(
                 detail="Tenant admin permission required for skill changes.",
             )
         )
-    agents_map = await db.get_agent_names_by_skill([skill.id])
+    if agents is None:
+        agents_map = await db.get_agent_names_by_skill([skill.id])
+        agents = agents_map.get(skill.id, [])
     return await _skill_response_item(
         db,
         skill,
-        agents=agents_map.get(skill.id, []),
+        agents=agents,
         current_user=current_user,
         is_admin=is_admin,
         include_body=True,
         include_files=True,
+        file_entries=file_entries,
     )
 
 
@@ -331,7 +337,11 @@ async def get_skills(
     if include_disabled:
         await _require_skill_admin(current_user)
     db = await get_database()
-    skills = await list_skills(db=db, include_disabled=include_disabled)
+    async with db.async_session_factory() as session:
+        skills = await list_skills(db=db, include_disabled=include_disabled, session=session)
+        skill_ids = [skill.id for skill in skills]
+        agents_map = await db.get_agent_names_by_skill(skill_ids, session=session)
+        file_entries_by_skill = await list_skill_file_entries(db, skill_ids, session=session) if include_files else {}
     is_admin = bool(
         any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
         and await is_tenant_admin_principal(
@@ -339,8 +349,6 @@ async def get_skills(
             detail="Tenant admin permission required for skill changes.",
         )
     )
-    agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
-    file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills]) if include_files else {}
     result = []
     for skill in skills:
         result.append(
@@ -383,10 +391,15 @@ async def get_skill_details(
     if include_disabled:
         await _require_skill_admin(current_user)
     db = await get_database()
-    skill = await get_skill(db, id_or_name, include_disabled=include_disabled)
-    if skill is None:
-        raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
-    return await _skill_detail_dict(db, skill, current_user=current_user)
+    async with db.async_session_factory() as session:
+        skill = await get_skill(db, id_or_name, include_disabled=include_disabled, session=session)
+        if skill is None:
+            raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
+        agents_map = await db.get_agent_names_by_skill([skill.id], session=session)
+        files_map = await list_skill_file_entries(db, [skill.id], session=session)
+    return await _skill_detail_dict(
+        db, skill, current_user=current_user, agents=agents_map.get(skill.id, []), file_entries=files_map[skill.id]
+    )
 
 
 @router.get(
@@ -402,13 +415,21 @@ async def get_skill_content(
     if include_disabled:
         await _require_skill_admin(current_user)
     db = await get_database()
-    skill = await get_skill(db, id_or_name, include_disabled=include_disabled)
-    if skill is None:
-        raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
-    try:
-        content = await skill.load_content(db, file_path=file_path)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from None
+    async with db.async_session_factory() as session:
+        skill = await get_skill(
+            db, id_or_name, include_disabled=include_disabled, include_body=not bool(file_path), session=session
+        )
+        if skill is None:
+            raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
+        try:
+            if file_path:
+                content = await skill.load_content(db, file_path=file_path, session=session)
+            else:
+                files = await skill._list_file_paths(db, session=session)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from None
+    if not file_path:
+        content = skill.body_with_file_listing(files)
     return {"id": skill.id, "name": skill.name, "file_path": file_path, "content": content}
 
 
@@ -647,10 +668,13 @@ async def get_agent_skills(
 ):
     if include_disabled:
         await _require_skill_admin(current_user)
-    agent = await get_agent_by_id(id)
     db = await get_database()
-    agent_db_id = _resolve_agent_db_id(agent, id)
-    skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled)
+    async with agent_metadata_read_session(db, agent_id=id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        agent_db_id = _resolve_agent_db_id(agent, id)
+        skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled, session=session)
+        agents_map = await db.get_agent_names_by_skill([s.id for s in skills], session=session)
+        file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills], session=session)
     is_admin = bool(
         any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
         and await is_tenant_admin_principal(
@@ -658,8 +682,6 @@ async def get_agent_skills(
             detail="Tenant admin permission required for skill changes.",
         )
     )
-    agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
-    file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills])
     result = []
     for skill in skills:
         result.append(

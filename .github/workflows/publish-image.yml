@@ -133,15 +133,11 @@ jobs:
             echo "repository=${repository}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Pull build cache image
-        continue-on-error: true
-        run: docker pull "${{ steps.image.outputs.latest_image }}"
-
       - name: Build image
         run: |
           docker build \
+            --pull --no-cache \
             --target production \
-            --cache-from "${{ steps.image.outputs.latest_image }}" \
             --tag "${{ steps.image.outputs.image }}" \
             --tag "${{ steps.image.outputs.latest_image }}" \
             --build-arg BUILDKIT_INLINE_CACHE=1 \

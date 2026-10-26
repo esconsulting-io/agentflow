@@ -168,6 +168,7 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
         1,
         "ready",
     )
+    assert row["processing_status"] == ("failed" if source_count == 1 else "queued")
     statements.clear()
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
     try:
@@ -176,6 +177,7 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
     assert detail.status_code == 200, detail.text
     assert len(statements) == 3, statements
+    assert detail.json()["processing_status"] == row["processing_status"]
     assert detail.json()["processing_stats"] == {
         "total_files": source_count + 2,
         "total_chunks": 1,
@@ -185,6 +187,42 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
     }
     assert "files" not in detail.json()
     assert await list_source_files(kb_id=UUID(kb.id), limit=1000) == before
+
+
+async def test_catalog_tracks_visible_source_processing_without_changing_searchable_counts(source_kb, owner):
+    """Pending/failure status follows readable originals, never denied or removed sources or old chunk counts."""
+    kb, database = source_kb
+    await _set_access(kb, owner, scope_id="athens")
+    sources = [_source(kb.id, identity) for identity in ("original", "added", "hidden", "removed")]
+    versions = await _register(kb.id, sources)
+    for source, version in zip(sources, versions, strict=True):
+        await _write(database, source, version)
+    await database.retire_source(version=versions[-1])
+    principal = _with_denials(owner, [f"{kb.id}/hidden"])
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text("UPDATE kb_source_files SET state='failed' WHERE kb_id=:id AND document_id='hidden'"),
+            {"id": UUID(kb.id)},
+        )
+        await session.commit()
+    for state, expected in (
+        ("indexed", "completed"),
+        ("queued", "queued"),
+        ("processing", "processing"),
+        ("failed", "failed"),
+        ("indexed", "completed"),
+    ):
+        async with get_async_session() as session:
+            await session.execute(
+                sa.text("UPDATE kb_source_files SET state=:state WHERE kb_id=:id AND document_id='added'"),
+                {"id": UUID(kb.id), "state": state},
+            )
+            await session.commit()
+        response = await _request(principal, "GET", params={"management": True})
+        assert response.status_code == 200, response.text
+        row = response.json()[0]
+        assert row["processing_status"] == expected
+        assert (row["file_count"], row["document_count"], row["chunk_count"], row["index_state"]) == (2, 2, 2, "ready")
 
 
 async def test_catalog_filters_signed_kb_decisions_before_pagination_and_preserves_id_precedence(

@@ -18,7 +18,7 @@ class _CatalogDB:
     def __init__(self, rows: list[dict[str, object]]) -> None:
         self.rows = rows
 
-    async def list_active_db_guardrails(self) -> list[dict[str, object]]:
+    async def list_active_db_guardrails(self, *, session=None) -> list[dict[str, object]]:
         return self.rows
 
 
