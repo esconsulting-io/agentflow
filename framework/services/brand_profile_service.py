@@ -2,10 +2,11 @@
 
 The ``brand_profile`` table holds the structured facts that drive the
 ``company_context`` prompt block (company name and a generated overview
-paragraph) and the templated ``brand`` skill: role-classified colors, color blends, color usage rules, typography roles,
-the presentation type hierarchy, extracted company links, hero imagery,
-and CSS design tokens. Singleton per tenant DB — exactly one row, fixed
-UUID, seeded by migration 0055 and reshaped by 0057/0058.
+paragraph) and the templated ``brand`` skill: role-classified colors,
+color blends, color usage rules, typography roles, the presentation type
+hierarchy, extracted company links, hero imagery, and CSS design tokens.
+Singleton per tenant DB — exactly one row, fixed UUID, seeded by migration
+0055 and reshaped by 0057/0058.
 Updates re-render the brand skill body + its reference files immediately
 so the next agent prompt sees the new content.
 
