@@ -18,11 +18,13 @@ from pydantic import (
     Field,
     StrictBool,
     StringConstraints,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import InitErrorDetails
 
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
@@ -602,7 +604,20 @@ def _validate_json_object(v: dict[str, Any] | None, field_name: str, max_bytes: 
 def _validate_origin_metadata(v: dict[str, Any] | None) -> dict[str, Any] | None:
     value = _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
     if value is not None and CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY in value:
-        CustomArtifactAuthoringContext.model_validate(value[CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY])
+        try:
+            CustomArtifactAuthoringContext.model_validate(value[CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY])
+        except ValidationError as exc:
+            line_errors: list[InitErrorDetails] = []
+            for error in exc.errors():
+                details = InitErrorDetails(
+                    type=error["type"],
+                    loc=(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, *error["loc"]),
+                    input=error["input"],
+                )
+                if "ctx" in error:
+                    details["ctx"] = error["ctx"]
+                line_errors.append(details)
+            raise ValidationError.from_exception_data(exc.title, line_errors) from exc
     return value
 
 
