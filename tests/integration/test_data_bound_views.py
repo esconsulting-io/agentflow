@@ -629,16 +629,8 @@ async def _tool_response_part(conversation_id: str, call_status: str) -> Any:
     raise AssertionError(f"no {call_status} tool_response part was persisted")
 
 
-async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
-    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
-    conversation_id = await harness.new_conversation()
-    await harness.turn(
-        conversation_id,
-        "Plot monthly sales.",
-        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
-    )
-    cache_id = latest_cache_id(harness.llm.requests[-1])
+async def persist_as_pre_deploy_preview(conversation_id: str, cache_id: str) -> None:
+    """Make ``cache_id``'s durable source what pre-deploy code stored: a client-bounded preview, no live cache row."""
     await durable_tool_response(conversation_id, cache_id)
     preview = {"truncated": True, "original_type": "dict", "preview": '{"rows": [', "omitted_chars": 400_000}
     db = await get_database()
@@ -653,6 +645,19 @@ async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness
         )
         await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
         await session.commit()
+
+
+async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
+    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
 
     def re_run(messages):
         feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
@@ -1652,3 +1657,34 @@ async def test_forecast_bounds_stay_non_negative_and_zero_series_are_clipped_wit
     lowers = [row[key] for row in zeros["rows"] for key in ("lo80", "lo95") if row[key] is not None]
     assert min(lowers) == 0
     assert "additive error" in zeros["note"] and zeros["note"].endswith("lower bounds clipped at 0")
+
+
+async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Fetch weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28"),
+        lambda _messages: ("Fetched.", None),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "I need to re-run the sales query before forecasting.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast that.",
+        lambda _messages: (
+            None,
+            tool_call(
+                "forecast_timeseries", {"dataset": cache_id, "date_key": "period", "value_key": "revenue", "horizon": 4}
+            ),
+        ),
+        record,
+    )
+    assert "ForecastDatasetUnavailable" in errors[0]
+    assert "Re-run get_sales_timeseries" in errors[0]
