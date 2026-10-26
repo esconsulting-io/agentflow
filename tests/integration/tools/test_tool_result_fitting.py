@@ -29,6 +29,7 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import (
     MIN_TOOL_RESULT_BUDGET_CHARS,
+    SEARCH_MATCHED_VALUES_CHARS,
     dumps_tool_message,
     fit_tool_messages_to_model,
     tool_result_budget_chars,
@@ -390,3 +391,84 @@ async def test_index_paths_reject_conflicts_missing_entries_and_invalid_key_targ
         [error] = [event.content for event in events if event.type == EventType.ERROR]
         assert error["error_type"] == "CachedResultPathInvalid"
         assert error["error_message"] == message
+
+
+async def _search_all(executed: _Executed, query: str, **address: Any) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    cursor: int | None = 0
+    while cursor is not None:
+        page = await executed.page(query=query, offset=cursor, **address)
+        assert page["returned_matches"] > 0
+        hits.extend(page["matches"])
+        following = page["next_offset"]
+        assert following is None or following > cursor
+        cursor = following
+    return hits
+
+
+@pytest.mark.asyncio
+async def test_list_search_locates_a_match_behind_a_huge_key_and_stays_within_budget():
+    key = "k" * 20_000
+    first = {key: "the needle", "id": "first", "body": "x" * 20_000}
+    records = [first] + [{"id": f"rec_{index}", "note": f"needle {index}", "body": "y" * 300} for index in range(60)]
+    async with _executed({"records": records}) as executed:
+        hits = await _search_all(executed, "needle", path="records")
+        behind_key = await executed.page(path_indices=hits[0]["matched_values"][0]["path_indices"])
+
+    assert [hit["index"] for hit in hits] == list(range(61))
+    assert hits[0]["matched_values"] == [{"path_indices": [0, 0, sorted(first).index(key)]}]
+    assert hits[0]["preview_truncated"] is True
+    assert hits[0]["preview"]["id"] == "first"
+    assert hits[1]["matched_values"] == [{"path": "records[1].note"}]
+    assert behind_key["text"] == "the needle"
+
+
+@pytest.mark.asyncio
+async def test_list_search_bounds_many_long_matched_value_locators():
+    record = {f"{'a' * 200}{index}": "needle" for index in range(8)}
+    async with _executed({"records": [record]}) as executed:
+        [hit] = await _search_all(executed, "needle", path="records")
+
+    assert 1 <= len(hit["matched_values"]) < 8
+    assert len(dumps_tool_message(hit["matched_values"])) <= SEARCH_MATCHED_VALUES_CHARS
+    assert hit["matched_values_omitted"] == 8 - len(hit["matched_values"])
+    assert hit["matched_values"][0] == {"path": f"records[0].{sorted(record)[0]}"}
+
+
+@pytest.mark.asyncio
+async def test_search_reaches_values_addressed_only_by_path_indices_and_the_root_path():
+    key = "z" * 1_025
+    text = "\n".join(f"line {index}: " + ("needle " if index == 900 else "") + "x" * 40 for index in range(2_000))
+    async with _executed({key: text}) as executed:
+        envelope = json.loads(executed.fitted())
+        [cut] = [entry for entry in envelope["truncations"] if "path_indices" in entry]
+        by_indices = await executed.page(path_indices=cut["path_indices"], query="NEEDLE")
+    async with _executed(text) as executed:
+        at_root = await executed.page(path="", query="needle")
+        jump = await executed.page(path="", start_char=at_root["matches"][0]["start_char"])
+
+    assert by_indices["path_indices"] == [0]
+    assert [hit["line"] for hit in by_indices["matches"]] == [901]
+    assert at_root["path"] == ""
+    assert [hit["line"] for hit in at_root["matches"]] == [901]
+    assert jump["text"].startswith("needle ")
+
+
+@pytest.mark.asyncio
+async def test_text_search_page_counts_an_escaped_path_and_a_long_source_id():
+    key = "\\" * 500
+    text = "\n".join(f'line {index}: "needle" \\ ' + "\t" * 60 for index in range(400))
+    async with _executed({key: text}, call_id="c" * 200) as executed:
+        envelope = json.loads(executed.fitted())
+        [cut] = envelope["truncations"]
+        address = {"path_indices": cut["path_indices"]} if "path_indices" in cut else {"path": cut["path"]}
+        hits: list[dict[str, Any]] = []
+        cursor: int | None = 0
+        while cursor is not None:
+            page = await executed.page(query="NEEDLE", start_char=cursor, **address)
+            assert page["returned_matches"] > 0
+            hits.extend(page["matches"])
+            cursor = page["next_start_char"]
+
+    assert [hit["line"] for hit in hits] == list(range(1, 401))
+    assert all(text[hit["start_char"] : hit["start_char"] + 6] == "needle" for hit in hits)

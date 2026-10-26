@@ -67,7 +67,10 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
   becomes a `tool_result_truncated_preview` envelope listing each cut by path plus a `get_cached_result` retrieval
   id, and `get_cached_result(cache_id, path, offset/limit | start_char)` pages back the complete stored value for
   `cr_`, `art_`, and tool-call ids alike. Object pages enumerate sorted keys with `offset`/`limit` and
-  `next_offset`, starting at zero independently of preview order.
+  `next_offset`, starting at zero independently of preview order. Adding `query` searches the addressed text or
+  list instead (case-insensitive literal): text matches report `start_char` offsets to page from, list matches
+  report item indices and locators with bounded previews and `matched_values`, and every search page fits the
+  budget with `total_matches` and a `next_start_char` / `next_offset` cursor.
 
 ## Decorators Cheat Sheet
 Every extension point is a single decorator or function call, all evaluated at import time. Full details in `.cursor/rules/02-agents-and-tools.mdc`.

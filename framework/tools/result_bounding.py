@@ -3,8 +3,8 @@
 Every tool result reaches the model through this module, whatever produced it
 (native, custom, or MCP tools and sub-agents). A result that does not fit the
 budget becomes a ``tool_result_truncated_preview`` envelope that names each cut
-by path and points at ``get_cached_result``, which pages through the stored full
-value with the same paths.
+by path and points at ``get_cached_result``, which pages through or searches the
+stored full value with the same paths.
 
 Long keys use ``path_indices`` instead: integers select sorted object keys or
 list positions, and a final ``"key"`` selects the object key's name. Even keys
@@ -19,6 +19,7 @@ input and budget, so a live tool message and its rebuild render the same bytes.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
 import re
@@ -42,6 +43,10 @@ MAX_MANIFEST_ENTRIES = 25
 RESULT_PAGE_OVERHEAD_CHARS = 1_500
 # Keep emitted selectors small enough to fit the manifest, independently of JSON key length.
 MAX_DISPLAY_PATH_CHARS = 256
+SEARCH_SNIPPET_CONTEXT_CHARS = 80
+SEARCH_ITEM_PREVIEW_CHARS = 400
+SEARCH_MAX_MATCHED_VALUES = 5
+SEARCH_MATCHED_VALUES_CHARS = 500
 ResultPathIndex = Annotated[int, Field(strict=True, ge=0)] | Literal["key"]
 
 TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
@@ -481,6 +486,53 @@ def fit_tool_message_content(
             raise ValueError("Tool-result metadata exceeds the model tool-result budget")
 
 
+def _collection_offset(
+    target: list[Any] | dict[str, Any], *, path: str | None, offset: int | None, start_char: int | None
+) -> int:
+    if start_char is not None:
+        raise ValueError(f"{path or 'result'} is a collection; use offset/limit, not start_char")
+    start = offset or 0
+    if start > len(target) or (start == len(target) and target):
+        raise ValueError(f"offset {start} is past the end of {path or 'result'} ({len(target)} entries)")
+    return start
+
+
+def _text_start_char(
+    target: str, *, path: str | None, offset: int | None, limit: int | None, start_char: int | None
+) -> int:
+    if offset is not None or limit is not None:
+        raise ValueError(f"{path or 'result'} is not a collection; offset/limit apply only to lists and objects")
+    start = start_char or 0
+    if start > len(target) or (start == len(target) and target):
+        raise ValueError(f"start_char {start} is past the end of {path or 'result'} ({len(target)} characters)")
+    return start
+
+
+def _fit_page(build: Callable[[int], dict[str, Any]], *, budget_chars: int) -> dict[str, Any]:
+    """Shrink the inner budget until the complete page, metadata included, fits ``budget_chars``."""
+    page_budget = max(4, budget_chars - RESULT_PAGE_OVERHEAD_CHARS)
+    while True:
+        page = build(page_budget)
+        overflow = len(dumps_tool_message(page)) - budget_chars
+        if overflow <= 0:
+            return page
+        page_budget -= overflow
+        if page_budget < 4:
+            raise ValueError("Tool-result page metadata exceeds the model tool-result budget")
+
+
+def _resolve_target(
+    value: Any, *, path: str, path_indices: list[ResultPathIndex] | None
+) -> tuple[Any, str | None, list[ResultPathIndex]]:
+    """The addressed value, its display path (``None`` when addressed by indices), and its indices."""
+    if path_indices is not None:
+        if path:
+            raise ValueError("Pass either path or path_indices, not both")
+        return _resolve_index_path(value, path_indices), None, path_indices
+    target, indices = _resolve_named_path(value, path)
+    return target, path, indices
+
+
 def _result_page(
     target: Any,
     *,
@@ -493,13 +545,9 @@ def _result_page(
 ) -> dict[str, Any]:
     """One budget-sized page of the stored value at ``path``."""
     if isinstance(target, (list, dict)):
-        if start_char is not None:
-            raise ValueError(f"{path or 'result'} is a collection; use offset/limit, not start_char")
+        start = _collection_offset(target, path=path, offset=offset, start_char=start_char)
         # JSONB may reorder object fields. Key order must stay stable across storage and retrieval.
         keys = sorted(target) if isinstance(target, dict) else None
-        start = offset or 0
-        if start > len(target) or (start == len(target) and target):
-            raise ValueError(f"offset {start} is past the end of {path or 'result'} ({len(target)} entries)")
         end = len(target) if limit is None else min(len(target), start + limit)
         items: list[Any] = []
         truncations: list[dict[str, Any]] = []
@@ -548,12 +596,8 @@ def _result_page(
                 "value": dict(zip(keys[start : start + len(items)], items, strict=True)),
             }
         return {**page, "kind": "list", "total_items": len(target), "returned_items": len(items), "items": items}
-    if offset is not None or limit is not None:
-        raise ValueError(f"{path or 'result'} is not a collection; offset/limit apply only to lists and objects")
     if isinstance(target, str):
-        start = start_char or 0
-        if start > len(target) or (start == len(target) and target):
-            raise ValueError(f"start_char {start} is past the end of {path or 'result'} ({len(target)} characters)")
+        start = _text_start_char(target, path=path, offset=offset, limit=limit, start_char=start_char)
         chunk, _cuts = bound_result(target[start:], budget_chars=page_budget)
         if not chunk and start < len(target):
             raise ValueError("Tool-result page budget cannot fit the next text character")
@@ -566,6 +610,8 @@ def _result_page(
             "text": chunk,
             "next_start_char": end if end < len(target) else None,
         }
+    if offset is not None or limit is not None:
+        raise ValueError(f"{path or 'result'} is not a collection; offset/limit apply only to lists and objects")
     if start_char is not None:
         raise ValueError(f"{path or 'result'} is not text; start_char applies only to text")
     bounded, truncations = bound_result(target, budget_chars=page_budget, base_path=path, base_indices=indices)
@@ -589,33 +635,202 @@ def result_page(
     path_indices: list[ResultPathIndex] | None = None,
 ) -> dict[str, Any]:
     """Fit a complete retrieval page, including its source ID and continuation metadata."""
-    if path_indices is not None:
-        if path:
-            raise ValueError("Pass either path or path_indices, not both")
-        target = _resolve_index_path(value, path_indices)
-        indices = path_indices
-    else:
-        target, indices = _resolve_named_path(value, path)
-    page_budget = max(4, budget_chars - RESULT_PAGE_OVERHEAD_CHARS)
-    while True:
-        page = {
-            "cache_id": cache_id,
-            **_result_page(
-                target,
-                path=None if path_indices is not None else path,
-                indices=indices,
-                page_budget=page_budget,
-                offset=offset,
-                limit=limit,
-                start_char=start_char,
-            ),
+    target, display_path, indices = _resolve_target(value, path=path, path_indices=path_indices)
+
+    def build(page_budget: int) -> dict[str, Any]:
+        page = _result_page(
+            target,
+            path=display_path,
+            indices=indices,
+            page_budget=page_budget,
+            offset=offset,
+            limit=limit,
+            start_char=start_char,
+        )
+        return {"cache_id": cache_id, **page}
+
+    return _fit_page(build, budget_chars=budget_chars)
+
+
+def _next_hit_fits(hit: dict[str, Any], *, separator: int, remaining: int, returned: int) -> bool:
+    """Whether ``hit`` fits the page room left; a first hit that cannot fit is an error, never an overrun."""
+    if len(dumps_tool_message(hit)) + separator <= remaining:
+        return True
+    if returned:
+        return False
+    raise ValueError("Tool-result page budget cannot fit the next search match")
+
+
+def _search_text(target: str, pattern: re.Pattern[str], *, start: int, page_budget: int) -> dict[str, Any]:
+    matches: list[dict[str, Any]] = []
+    remaining = page_budget - 2
+    next_start_char: int | None = None
+    line = target.count("\n", 0, start) + 1
+    line_counted_to = start
+    for match in pattern.finditer(target, start):
+        line += target.count("\n", line_counted_to, match.start())
+        line_counted_to = match.start()
+        line_start = target.rfind("\n", 0, match.start()) + 1
+        line_end = target.find("\n", match.end())
+        snippet_start = max(line_start, match.start() - SEARCH_SNIPPET_CONTEXT_CHARS)
+        snippet_end = min(len(target) if line_end == -1 else line_end, match.end() + SEARCH_SNIPPET_CONTEXT_CHARS)
+        separator = 2 if matches else 0
+        hit = {
+            "start_char": match.start(),
+            "line": line,
+            "snippet_start_char": snippet_start,
+            "snippet": target[snippet_start:snippet_end],
         }
-        overflow = len(dumps_tool_message(page)) - budget_chars
-        if overflow <= 0:
-            return page
-        page_budget -= overflow
-        if page_budget < 4:
-            raise ValueError("Tool-result page metadata exceeds the model tool-result budget")
+        if not _next_hit_fits(hit, separator=separator, remaining=remaining, returned=len(matches)):
+            next_start_char = match.start()
+            break
+        matches.append(hit)
+        remaining -= len(dumps_tool_message(hit)) + separator
+    return {
+        "kind": "text",
+        "total_chars": len(target),
+        "start_char": start,
+        "total_matches": sum(1 for _ in pattern.finditer(target)),
+        "returned_matches": len(matches),
+        "matches": matches,
+        "next_start_char": next_start_char,
+    }
+
+
+def _matching_values(
+    value: Any, pattern: re.Pattern[str], path: str | None, indices: list[ResultPathIndex]
+) -> list[dict[str, Any]]:
+    """Locators of every scalar inside ``value`` whose text (strings raw, other scalars as JSON) matches."""
+    if isinstance(value, dict):
+        return [
+            locator
+            for position, key in enumerate(sorted(value))
+            for locator in _matching_values(
+                value[key], pattern, child_path(path, key) if path is not None else None, [*indices, position]
+            )
+        ]
+    if isinstance(value, list):
+        return [
+            locator
+            for index, item in enumerate(value)
+            for locator in _matching_values(
+                item, pattern, child_path(path, index) if path is not None else None, [*indices, index]
+            )
+        ]
+    text = value if isinstance(value, str) else dumps_tool_message(value)
+    return [_locator(path, indices)] if pattern.search(text) else []
+
+
+def _bounded_matched_values(locators: list[dict[str, Any]]) -> dict[str, Any]:
+    """At most ``SEARCH_MAX_MATCHED_VALUES`` locators in ``SEARCH_MATCHED_VALUES_CHARS``; the rest are counted."""
+    shown = locators[:SEARCH_MAX_MATCHED_VALUES]
+    while shown and len(dumps_tool_message(shown)) > SEARCH_MATCHED_VALUES_CHARS:
+        shown = shown[:-1]
+    bounded: dict[str, Any] = {"matched_values": shown}
+    if len(locators) > len(shown):
+        bounded["matched_values_omitted"] = len(locators) - len(shown)
+    return bounded
+
+
+def _search_list(
+    target: list[Any],
+    pattern: re.Pattern[str],
+    *,
+    path: str | None,
+    indices: list[ResultPathIndex],
+    start: int,
+    limit: int | None,
+    page_budget: int,
+) -> dict[str, Any]:
+    matching = [
+        (index, located)
+        for index, item in enumerate(target)
+        if (
+            located := _matching_values(
+                item, pattern, child_path(path, index) if path is not None else None, [*indices, index]
+            )
+        )
+    ]
+    pending = [(index, located) for index, located in matching if index >= start]
+    matches: list[dict[str, Any]] = []
+    remaining = page_budget - 2
+    next_offset: int | None = None
+    for position, (index, located) in enumerate(pending):
+        if limit is not None and position == limit:
+            next_offset = index
+            break
+        separator = 2 if matches else 0
+        preview, cuts = bound_result(target[index], budget_chars=SEARCH_ITEM_PREVIEW_CHARS)
+        hit = {
+            "index": index,
+            **_locator(child_path(path, index) if path is not None else None, [*indices, index]),
+            **_bounded_matched_values(located),
+            "preview": preview,
+            **({"preview_truncated": True} if cuts else {}),
+        }
+        if not _next_hit_fits(hit, separator=separator, remaining=remaining, returned=len(matches)):
+            next_offset = index
+            break
+        matches.append(hit)
+        remaining -= len(dumps_tool_message(hit)) + separator
+    return {
+        "kind": "list",
+        "total_items": len(target),
+        "offset": start,
+        "total_matches": len(matching),
+        "returned_matches": len(matches),
+        "matches": matches,
+        "next_offset": next_offset,
+    }
+
+
+def result_search(
+    value: Any,
+    *,
+    cache_id: str,
+    query: str,
+    path: str,
+    budget_chars: int,
+    offset: int | None,
+    limit: int | None,
+    start_char: int | None,
+    path_indices: list[ResultPathIndex] | None = None,
+) -> dict[str, Any]:
+    """One budget-sized page of case-insensitive ``query`` matches in the text or list at the addressed value.
+
+    Text yields each occurrence's ``start_char`` (a ``result_page`` cursor), line, and a line snippet. A list
+    yields each matching item's index and locator, the locators of its matching scalars, and a bounded preview.
+    ``next_start_char`` / ``next_offset`` resume at the first match not returned. Every match is bounded
+    (snippet window, ``SEARCH_ITEM_PREVIEW_CHARS`` preview, ``SEARCH_MATCHED_VALUES_CHARS`` of locators) and
+    budget-checked, so no page exceeds ``budget_chars``.
+    """
+    target, display_path, indices = _resolve_target(value, path=path, path_indices=path_indices)
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    if isinstance(target, str):
+        start = _text_start_char(target, path=display_path, offset=offset, limit=limit, start_char=start_char)
+
+        def search(page_budget: int) -> dict[str, Any]:
+            return _search_text(target, pattern, start=start, page_budget=page_budget)
+
+    elif isinstance(target, list):
+        start = _collection_offset(target, path=display_path, offset=offset, start_char=start_char)
+
+        def search(page_budget: int) -> dict[str, Any]:
+            return _search_list(
+                target, pattern, path=display_path, indices=indices, start=start, limit=limit, page_budget=page_budget
+            )
+
+    else:
+        kind = "an object" if isinstance(target, dict) else "a scalar"
+        raise ValueError(
+            f"{display_path or 'result'} is {kind}; query searches text or a list, so pass the path of one "
+            "(for example a truncation path)"
+        )
+
+    def build(page_budget: int) -> dict[str, Any]:
+        return {"cache_id": cache_id, "query": query, **_locator(display_path, indices), **search(page_budget)}
+
+    return _fit_page(build, budget_chars=budget_chars)
 
 
 def fit_tool_messages_to_model(messages: list[dict[str, Any]], *, model: str) -> list[dict[str, Any]]:

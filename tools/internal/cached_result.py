@@ -23,7 +23,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_bounding import ResultPathIndex, dumps_tool_message, result_page
+from framework.tools.result_bounding import ResultPathIndex, dumps_tool_message, result_page, result_search
 from framework.tools.result_cache import get_result_cache
 from framework.tools.result_serialization import model_visible_tool_result, tool_result_from_storage
 from framework.utils.conversation_stream_notifications import (
@@ -61,6 +61,8 @@ MAX_RESULT_PATH_CHARS = 1024
 ResultPath = Annotated[str, Field(min_length=0, max_length=MAX_RESULT_PATH_CHARS)]
 PageOffset = Annotated[int, Field(ge=0)]
 PageLimit = Annotated[int, Field(ge=1)]
+MAX_SEARCH_QUERY_CHARS = 200
+SearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SEARCH_QUERY_CHARS)]
 
 
 def _tool_result_not_ready_error(
@@ -288,6 +290,10 @@ def _emit_refetch_outcome(outcome: str) -> None:
         "object key or a list position. Append 'key' to read that object key's name. This addresses long keys "
         "without repeating them. Object pages count entries whose oversized key is omitted and provide a "
         "path_indices truncation for retrieving their value. "
+        "To find something instead of reading everything, add query (case-insensitive literal text) with the path "
+        "or path_indices of a text or list value: text returns each match's start_char, line, and snippet (read "
+        "around it with start_char); a list returns each matching item's index, locator, matched_values, and a "
+        "short preview. Search pages report total_matches and continue from next_start_char or next_offset. "
         "If a tool_call_id result is not ready, this raises retryable "
         "error_type='ToolResultNotReady' with source and tool_call_id; "
         "retry the same get_cached_result call."
@@ -305,6 +311,7 @@ async def get_cached_result(
     limit: PageLimit | None = None,
     start_char: PageOffset | None = None,
     path_indices: list[ResultPathIndex] | None = None,
+    query: SearchQuery | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> Any:
@@ -317,6 +324,7 @@ async def get_cached_result(
         limit: Maximum list items or object keys to return.
         start_char: First character to return (text only).
         path_indices: Sorted object-key/list positions; final 'key' reads an object key's name. Exclusive with path.
+        query: Case-insensitive literal text to search for in the addressed text or list.
     """
     active_refetch = is_active_eviction_stub(runtime.conversation.history, cache_id)
     budget_chars = runtime.execution.result_budget_chars
@@ -342,19 +350,21 @@ async def get_cached_result(
             or limit is not None
             or start_char is not None
         )
-        if not paging and len(dumps_tool_message(stored)) <= budget_chars:
+        if query is None and not paging and len(dumps_tool_message(stored)) <= budget_chars:
             result = stored
         else:
+            cursor = {
+                "cache_id": cache_id,
+                "path": path or "",
+                "budget_chars": budget_chars,
+                "offset": offset,
+                "limit": limit,
+                "start_char": start_char,
+                "path_indices": path_indices,
+            }
             try:
-                result = result_page(
-                    stored,
-                    cache_id=cache_id,
-                    path=path or "",
-                    budget_chars=budget_chars,
-                    offset=offset,
-                    limit=limit,
-                    start_char=start_char,
-                    path_indices=path_indices,
+                result = (
+                    result_page(stored, **cursor) if query is None else result_search(stored, query=query, **cursor)
                 )
             except (LookupError, ValueError) as exc:
                 raise ToolError(
