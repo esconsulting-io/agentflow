@@ -1718,6 +1718,8 @@ class ConversationService:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        *,
+        hydrate_trace_payloads: bool = True,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
@@ -1728,7 +1730,8 @@ class ConversationService:
         provided, only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
         cancellation needs to see replaced rows whose underlying execution may
-        still be running.
+        still be running. LLM replay skips diagnostic payload hydration while
+        retaining every row for cache cursor accounting.
         """
         db = await get_database()
         return await db.get_conversation_parts(
@@ -1742,6 +1745,7 @@ class ConversationService:
             root_call_id=root_call_id,
             extra_metadata_contains=extra_metadata_contains,
             include_replaced=include_replaced,
+            hydrate_trace_payloads=hydrate_trace_payloads,
         )
 
     @staticmethod
