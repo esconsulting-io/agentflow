@@ -9,19 +9,17 @@ will search it for the calling agent.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from framework.context.entity_resolvers import build_unresolved_ref, entity_resolver
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionDefinition, MentionHydrationResult
-from framework.mentions.providers import hydrate_mention
+from framework.mentions.providers import get_provider, require_mention_provider_available
 from framework.security.redaction import redact_text
 
 logger = get_logger()
 
-CORE_MENTION_RESOLVER_MAX_CONCURRENCY = 10
 _FILE_FIELDS = ("file_type", "file_size", "uploaded_at", "conversation_id")
 
 
@@ -30,20 +28,6 @@ def _require_builtin_definition(system: str, ref_type: str) -> MentionDefinition
         if definition.ref_config == {"system": system, "type": ref_type}:
             return definition
     raise LookupError(f"No built-in mention definition routes to {system}/{ref_type}")
-
-
-async def _knowledge_base_is_searchable_by_agent(kb_id: str) -> bool:
-    """Whether ``retrieval(knowledge_bases=[kb_id])`` would search this KB for the calling agent.
-
-    Raises the load error when the KB is assigned to the agent but its search runtime cannot be loaded: a broken
-    KB must surface as a provider failure, never as one the agent is not assigned.
-    """
-    from tools.internal.retrieval import _resolve_searchable_knowledge_bases
-
-    resolution = await _resolve_searchable_knowledge_bases([kb_id])
-    for failure in resolution.load_failures:
-        raise RuntimeError(f"Knowledge base {failure.kb_id} could not be loaded: {failure.message}")
-    return any(kb.id == kb_id for kb in resolution.knowledge_bases)
 
 
 def _summary_lines(fields: dict[str, Any]) -> str:
@@ -57,10 +41,11 @@ def _summary_lines(fields: dict[str, Any]) -> str:
     )
 
 
-async def _knowledge_base_entity(ref: dict[str, Any], hydrated: MentionHydrationResult) -> dict[str, Any]:
+def _knowledge_base_entity(
+    ref: dict[str, Any], hydrated: MentionHydrationResult, *, searchable: bool
+) -> dict[str, Any]:
     from tools.basic.file_operations import KB_DOCUMENT_READER_TOOL_NAME
 
-    searchable = await _knowledge_base_is_searchable_by_agent(hydrated.id)
     if searchable:
         follow_up = {
             "searchable_by_you": "true",
@@ -99,31 +84,64 @@ def _entity_identity(ref: dict[str, Any], hydrated: MentionHydrationResult) -> d
 
 
 async def _resolve_core_mentions(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    sem = asyncio.Semaphore(CORE_MENTION_RESOLVER_MAX_CONCURRENCY)
+    from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
+    from tools.internal.retrieval import _resolve_searchable_knowledge_bases
 
-    async def _resolve_one(ref: dict[str, Any]) -> dict[str, Any] | None:
-        definition = _require_builtin_definition(ref["ref_system"], ref["ref_type"])
-        async with sem:
-            hydrated = await hydrate_mention(definition, ref_id=ref["ref_id"], ref=ref)
-            if hydrated is None:
-                return None
-            if ref["ref_system"] == "knowledge_base":
-                return await _knowledge_base_entity(ref, hydrated)
-            return _file_entity(ref, hydrated)
+    if not refs:
+        return []
+    definitions = {
+        (definition.ref_config["system"], definition.ref_config["type"]): definition
+        for definition in get_builtin_mention_definitions()
+    }
+    valid_refs = []
+    invalid = []
+    for ref in refs:
+        if (ref["ref_system"], ref["ref_type"]) in definitions and ref["ref_id"] == ref["ref_id"].strip():
+            valid_refs.append(ref)
+        else:
+            invalid.append(build_unresolved_ref(ref))
+    if not valid_refs:
+        return invalid
+    refs = valid_refs
+    try:
+        definition = _require_builtin_definition(refs[0]["ref_system"], refs[0]["ref_type"])
+        provider = get_provider(definition.provider_key)
+        if not isinstance(provider, (KnowledgeBaseMentionProvider, FileMentionProvider)):
+            raise TypeError(f"Built-in mention provider {definition.provider_key!r} does not support batch hydration")
+        await require_mention_provider_available(provider)
+        hydrated = await provider.hydrate_many(definition, [ref["ref_id"] for ref in refs])
+        searchable_ids: set[str] = set()
+        failed_ids: set[str] = set()
+        if isinstance(provider, KnowledgeBaseMentionProvider) and hydrated:
+            resolution = await _resolve_searchable_knowledge_bases(list(hydrated))
+            searchable_ids = {kb.id for kb in resolution.knowledge_bases}
+            failed_ids = {failure.kb_id for failure in resolution.load_failures}
+            for failure in resolution.load_failures:
+                logger.warning(
+                    "Knowledge-base mention search runtime unavailable",
+                    event="mention_provider.hydrate_failed",
+                    data={"system": "knowledge_base", "kb_id": failure.kb_id, "error_type": failure.error_type},
+                )
+    except Exception as exc:  # noqa: BLE001 - a source outage must not become a deletion or poison another source
+        safe_error = redact_text(str(exc))
+        logger.warning(
+            f"{refs[0]['ref_system']} mention provider failed: {safe_error}",
+            event="mention_provider.hydrate_failed",
+            data={"system": refs[0]["ref_system"], "error": safe_error},
+        )
+        return invalid + [build_unresolved_ref(ref) for ref in refs]
 
-    results = await asyncio.gather(*(_resolve_one(ref) for ref in refs), return_exceptions=True)
-    resolved: list[dict[str, Any]] = []
-    for ref, result in zip(refs, results, strict=True):
-        if isinstance(result, dict):
-            resolved.append(result)
-        elif isinstance(result, Exception):
-            safe_error = redact_text(str(result))
-            logger.warning(
-                f"{ref['ref_system']} mention provider failed: {safe_error}",
-                event="mention_provider.hydrate_failed",
-                data={"system": ref["ref_system"], "mention_type": ref["ref_type"], "error": safe_error},
-            )
+    resolved = invalid
+    for ref in refs:
+        item = hydrated.get(ref["ref_id"])
+        if item is None:
+            continue
+        if ref["ref_id"] in failed_ids:
             resolved.append(build_unresolved_ref(ref))
+        elif isinstance(provider, KnowledgeBaseMentionProvider):
+            resolved.append(_knowledge_base_entity(ref, item, searchable=item.id in searchable_ids))
+        else:
+            resolved.append(_file_entity(ref, item))
     return resolved
 
 

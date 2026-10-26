@@ -89,7 +89,14 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
     "ResourceAuthorAgent": frozenset(
-        {"load_skill", "load_artifact_spec", "read_conversation", "read_file", "search_attachments"}
+        {
+            "get_cached_result",
+            "load_skill",
+            "load_artifact_spec",
+            "read_conversation",
+            "read_file",
+            "search_attachments",
+        }
     ),
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
     # small set of read-only context tools: read the conversation, load

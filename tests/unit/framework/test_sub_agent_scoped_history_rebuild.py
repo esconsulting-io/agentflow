@@ -454,7 +454,7 @@ def test_main_rebuilder_carries_reasoning_items_only_when_the_row_persisted_them
         extra_metadata={"reasoning_items": persisted_items} if persisted_items is not None else {},
     )
     rb = _HistoryRebuilder(conversation_id="conv_main", parent_call_id=None, all_parts=[])
-    rb._append_assistant_tool_turn([tool_part], None, force_empty_content=True)
+    rb._append_assistant_tool_turn([tool_part], None)
 
     assistant_msg = rb._history[0]
     assert assistant_msg["tool_calls"][0]["id"] == "tc_1"
@@ -517,7 +517,6 @@ def test_main_rebuilder_restores_thought_signatures_per_tool_call():
     rb._append_assistant_tool_turn(
         [_part("tc_1", {"thought_signature": "sig_1"}), _part("tc_2", {})],
         None,
-        force_empty_content=True,
     )
     tool_calls = rb._history[0]["tool_calls"]
     assert tool_calls[0]["provider_specific_fields"] == {"thought_signature": "sig_1"}
@@ -795,9 +794,9 @@ def test_root_and_sub_agent_rebuilders_restore_signed_blocks_from_tool_only_turn
     root_assistant = _rebuild_root(root_parts)[1]
     sub_assistant = build_sub_agent_scoped_history(sub_parts)[1]
 
-    assert root_assistant["content"] == ""
+    assert "content" not in root_assistant
     assert root_assistant["thinking_blocks"] == blocks
-    assert sub_assistant["content"] == ""
+    assert "content" not in sub_assistant
     assert sub_assistant["thinking_blocks"] == blocks
 
 
@@ -1253,9 +1252,9 @@ def test_sub_agent_rebuild_bounds_oversized_tool_result_like_live_path():
     """A large sub-agent tool result must be size-bounded on rebuild exactly as
     the live ``ToolExecutor`` bounds it — a plain ``json.dumps`` would replay a
     full-size result the model never saw live."""
-    from framework.tools.result_serialization import MAX_TOOL_HISTORY_RESULT_CHARS
+    from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
 
-    huge = "x" * (MAX_TOOL_HISTORY_RESULT_CHARS * 3)
+    huge = "x" * (STORED_RESULT_MAX_CHARS * 3)
     parts = [
         _user_part(1, "fetch a lot"),
         _agent_text_part(2, ""),

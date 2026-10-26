@@ -180,7 +180,10 @@ class _SearchDb:
     @asynccontextmanager
     async def async_session_factory(self):
         self.session_leases += 1
-        yield object()
+        yield self
+
+    async def connection(self, **_kwargs):
+        return self
 
     def _count(self, name, session):
         self.reads[name] += 1
@@ -234,13 +237,13 @@ def test_agent_mentions_load_without_unrelated_runtime_setup(catalog_size, endpo
     assert response.status_code == 200
     if endpoint == "search":
         assert [(item["id"], item["name"]) for item in response.json()] == [("ada", "Ada Smith")]
-        assert db.reads == {"agent": 1, "definition": 1, "availability": 1, "catalog": 1, "availability_list": 1}
     else:
         assert response.json()["agent_id"] == agent_id
         assert [item["key"] for item in response.json()["mention_types"]] == [definition["key"]]
-        assert db.reads == {"agent": 1, "catalog": 1, "availability_list": 1}
-        assert db.session_leases == 1
-        assert db.unleased_reads == {}
+    # Both routes read the agent row and the mention catalog on one lease.
+    assert db.reads == {"agent": 1, "catalog": 1, "availability_list": 1}
+    assert db.session_leases == 1
+    assert db.unleased_reads == {}
 
 
 @pytest.mark.parametrize("endpoint", ["search", "manifest"])

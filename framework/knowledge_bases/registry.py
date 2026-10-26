@@ -7,10 +7,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.access_policy import read_policy_sql_predicate
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.plugins.contracts import ScopeRef
+from framework.services.agent_tool_assignment_service import session_scope
 
 
 @dataclass(slots=True, frozen=True)
@@ -32,6 +34,7 @@ async def list_knowledge_bases(
     user_id: str | None = None,
     include_private: bool = False,
     enforce_read_policy: bool = False,
+    session: AsyncSession | None = None,
 ) -> list[KnowledgeBase]:
     """KBs visible to an agent, sorted by name.
 
@@ -58,9 +61,12 @@ async def list_knowledge_bases(
             is_tenant_admin=include_private,
         )
 
-    async with db.async_session_factory() as session:
+    scope_clause = " AND kb.id::text = ANY(CAST(:scope_ids AS text[]))" if scope is not None else ""
+    scope_params = {"scope_ids": scope} if scope is not None else {}
+
+    async with session_scope(db, session) as scoped_session:
         if agent_id:
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT kb.id::text, kb.name, kb.description, kb.available, "
                     "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
@@ -68,21 +74,21 @@ async def list_knowledge_bases(
                     "JOIN agent_knowledge_bases ak ON kb.id = ak.knowledge_base_id "
                     "WHERE ak.agent_id = :agent_id AND ak.is_active = true "
                     "AND kb.is_active = true AND kb.available = true "
-                    f"{access_clause} "
+                    f"{access_clause}{scope_clause} "
                     "ORDER BY kb.name"
                 ),
-                {"agent_id": agent_id, **access_params},
+                {"agent_id": agent_id, **access_params, **scope_params},
             )
         else:
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT kb.id::text, kb.name, kb.description, kb.available, "
                     "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
                     "FROM knowledge_bases kb "
-                    f"WHERE kb.is_active = true AND kb.available = true {access_clause} "
+                    f"WHERE kb.is_active = true AND kb.available = true {access_clause}{scope_clause} "
                     "ORDER BY kb.name"
                 ),
-                access_params,
+                {**access_params, **scope_params},
             )
         rows = result.all()
 
@@ -100,9 +106,6 @@ async def list_knowledge_bases(
         )
         for r in rows
     ]
-    if scope is not None:
-        allowed = set(scope)
-        catalog = [kb for kb in catalog if kb.id in allowed]
     return catalog
 
 

@@ -1,0 +1,25 @@
+catalog_id: x_api
+display_name: X (Twitter)
+category: social
+description: X's official hosted MCP server for public post search and user lookups.
+status: beta
+status_reason: Authenticated discovery and public-post retrieval verified with an app-only bearer token.
+source_urls:
+  - https://docs.x.com/tools/mcp
+transport: streamable_http
+auth_type: static_headers
+endpoint_url: https://api.x.com/mcp
+server_name: x_api
+icon: https://abs.twimg.com/favicons/twitter.3.ico
+risk_tier: medium
+read_write_notes: >-
+  Use an app-only Bearer token for public reads. User-context tools and writes require a separate OAuth setup;
+  they are not supported by this catalog entry. Discovery lists user-context tools too; assign only the
+  public-read tools needed by each agent. X API queries require available credits.
+supports_secretless_discovery: false
+supports_secretless_oauth_metadata: false
+validation_notes: >-
+  On 2026-10-19 an unauthenticated initialize request returned HTTP 401. Official documentation supports
+  direct Streamable HTTP with an Authorization Bearer header. AgentFlow validated 76 definitions from
+  xmcp, then search_posts_all returned eight public XDevelopers posts after funding. Post IDs, author IDs,
+  timestamps, and direct X URLs were verified.

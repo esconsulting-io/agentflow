@@ -318,3 +318,10 @@ The seeded KB catalog and source inventory each have a two-checkout budget: cata
 one batched agent-assignment lookup, and authorized KB lookup plus one source-inventory query,
 respectively. Both are independent of returned row count. The first local fixture run measured
 two checkouts and two queries for both routes, with all 30 load requests per route successful.
+
+The usage-metrics endpoint executes 29 queries for finite ranges: 28 dashboard queries plus
+one aggregate query for all four previous-period headline comparisons. This count is independent
+of returned users, agents and events; query concurrency is capped at four. Managed tenant admission
+holds one lease per query (29 checkouts); plain pooled sessions bundle up to two queries (15
+checkouts). All-history requests omit the comparison query and use 28 queries, with 28 managed
+checkouts or 14 plain-pool checkouts. The load budget permits at most 29 checkouts.

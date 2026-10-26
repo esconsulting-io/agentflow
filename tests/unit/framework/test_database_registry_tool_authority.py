@@ -152,7 +152,7 @@ async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agen
     build_started = asyncio.Event()
     release_build = asyncio.Event()
 
-    async def build_agent(_agent_id, *, llm_service=None):  # noqa: ARG001
+    async def build_agent(_agent_id, *, llm_service=None, **_kwargs):  # noqa: ARG001
         build_started.set()
         await release_build.wait()
         return built
@@ -614,13 +614,14 @@ async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_too
     persisted = [SimpleNamespace(name=name, integration_dependencies=()) for name in names]
     load = AsyncMock(return_value=list(reversed(persisted)))
     monkeypatch.setattr(
-        "framework.agents.agent_factory.tool_registry.get_tool", lambda name: code_tool if name == "code_tool" else None
+        "framework.tools.assigned_catalog.tool_registry.get_tool",
+        lambda name: code_tool if name == "code_tool" else None,
     )
     monkeypatch.setattr(ToolService, "list_tools_by_names", load)
     monkeypatch.setattr(
         ToolService, "get_tool_by_name", AsyncMock(side_effect=AssertionError("unbatched catalog read"))
     )
-    monkeypatch.setattr("framework.services.tool_service.tool_runtime_from_data", lambda tool: tool)
+    monkeypatch.setattr("framework.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
     agent = _agent("ColdAgent", "cold", set(names))
 
     resolved = await AgentFactory._resolve_assignment_tools(agent, [names[0], "code_tool", *names[1:]])
@@ -660,9 +661,9 @@ async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_cata
     integration_read = AsyncMock(return_value=SimpleNamespace(available=initially_available))
     monkeypatch.setattr("framework.agents.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
     monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
-    monkeypatch.setattr("framework.agents.agent_factory.tool_registry.get_tool", lambda _name: None)
+    monkeypatch.setattr("framework.tools.assigned_catalog.tool_registry.get_tool", lambda _name: None)
     monkeypatch.setattr(ToolService, "list_tools_by_names", catalog_read)
-    monkeypatch.setattr("framework.services.tool_service.tool_runtime_from_data", lambda tool: tool)
+    monkeypatch.setattr("framework.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
     monkeypatch.setattr(availability, "get_integration_dependency_availability", integration_read)
 
     registry = DatabaseBackedRegistry()

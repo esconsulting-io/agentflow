@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import cast
 
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
 import app.endpoints.usage as usage_endpoint
 from app.endpoints.usage import get_usage_latency_stages
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database import DatabaseInterface
+from framework.database.errors import DatabaseBusyError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.component
@@ -94,3 +98,84 @@ async def test_latency_stages_binds_naive_utc_and_preserves_utc_response(
             }
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_latency_stages_preserves_query_error_contract_when_session_acquisition_fails(monkeypatch) -> None:
+    class FailedSession(_FakeSession):
+        async def __aenter__(self):
+            raise sa.exc.SQLAlchemyError("Session acquisition unavailable")
+
+    class FailedDatabase(_FakeDatabase):
+        def async_session_factory(self):
+            return FailedSession()
+
+    database = FailedDatabase()
+
+    async def allow_admin(_current_user, *, detail):
+        pass
+
+    async def get_database():
+        return database
+
+    monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
+    monkeypatch.setattr(usage_endpoint, "get_database", get_database)
+    with pytest.raises(HTTPException) as error:
+        await get_usage_latency_stages(
+            range_="7d",
+            current_user=authenticated_principal_fixture(
+                user_id=canonical_test_user_id("auth0|admin"), email="admin@example.com", tenant_name="tenant"
+            ),
+        )
+    assert error.value.status_code == 500
+    assert error.value.detail == "Failed to load usage latency stages"
+    assert isinstance(error.value.__cause__, sa.exc.SQLAlchemyError)
+    assert not usage_endpoint._usage_stage_reads.get(database)
+
+
+@pytest.mark.asyncio
+async def test_latency_stages_keeps_retryable_database_busy_response_for_shared_callers(monkeypatch) -> None:
+    from app.asgi import database_busy_error_handler
+
+    class BusySession(_FakeSession):
+        async def __aenter__(self):
+            await asyncio.sleep(0.05)  # let the concurrent callers join the shared read
+            raise DatabaseBusyError(scope="tenant", retry_after_seconds=1)
+
+    class BusyDatabase(_FakeDatabase):
+        def async_session_factory(self):
+            return BusySession()
+
+    database = BusyDatabase()
+
+    def admin() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|admin"), email="admin@example.com", tenant_name="tenant"
+        )
+
+    async def allow_admin(_current_user, *, detail):
+        pass
+
+    async def get_database():
+        return database
+
+    monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
+    monkeypatch.setattr(usage_endpoint, "get_database", get_database)
+    with pytest.raises(DatabaseBusyError):
+        await get_usage_latency_stages(range_="7d", current_user=admin())
+    assert not usage_endpoint._usage_stage_reads.get(database)
+
+    app = FastAPI()
+    app.include_router(usage_endpoint.router, prefix="/api/v1")
+    app.add_exception_handler(DatabaseBusyError, database_busy_error_handler)
+    app.dependency_overrides[get_current_user] = admin
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        responses = await asyncio.gather(*(client.get("/api/v1/admin/usage/latency-stages?range=7d") for _ in range(3)))
+    assert [response.status_code for response in responses] == [503, 503, 503]
+    for response in responses:
+        assert response.headers["Retry-After"] == "1"
+        body = response.json()
+        assert body["error"] == "database_busy"
+        assert body["retryable"] is True
+        assert body["scope"] == "tenant"
+    assert not usage_endpoint._usage_stage_reads.get(database)
