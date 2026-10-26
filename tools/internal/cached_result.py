@@ -23,7 +23,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_bounding import dumps_tool_message, result_page
+from framework.tools.result_bounding import ResultPathIndex, dumps_tool_message, result_page
 from framework.tools.result_cache import get_result_cache
 from framework.tools.result_serialization import model_visible_tool_result, tool_result_from_storage
 from framework.utils.conversation_stream_notifications import (
@@ -284,6 +284,10 @@ def _emit_refetch_outcome(outcome: str) -> None:
         "(from a truncation entry, e.g. items or contents[0].text) with offset/limit for a list or object, or "
         "start_char for text, then continue with the page's next_offset or next_start_char until it is null. "
         'To enumerate all object keys, start at offset=0 (path="" for the root) and follow next_offset. '
+        "When a truncation supplies path_indices, pass those instead of path: each integer selects a sorted "
+        "object key or a list position. Append 'key' to read that object key's name. This addresses long keys "
+        "without repeating them. Object pages count entries whose oversized key is omitted and provide a "
+        "path_indices truncation for retrieving their value. "
         "If a tool_call_id result is not ready, this raises retryable "
         "error_type='ToolResultNotReady' with source and tool_call_id; "
         "retry the same get_cached_result call."
@@ -300,6 +304,7 @@ async def get_cached_result(
     offset: PageOffset | None = None,
     limit: PageLimit | None = None,
     start_char: PageOffset | None = None,
+    path_indices: list[ResultPathIndex] | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> Any:
@@ -311,6 +316,7 @@ async def get_cached_result(
         offset: First list item or sorted object key to return.
         limit: Maximum list items or object keys to return.
         start_char: First character to return (text only).
+        path_indices: Sorted object-key/list positions; final 'key' reads an object key's name. Exclusive with path.
     """
     active_refetch = is_active_eviction_stub(runtime.conversation.history, cache_id)
     budget_chars = runtime.execution.result_budget_chars
@@ -321,8 +327,21 @@ async def get_cached_result(
         )
 
     try:
+        if path is not None and path_indices is not None:
+            raise ToolError(
+                "Pass either path or path_indices, not both",
+                tool_name="get_cached_result",
+                is_retryable=False,
+                error_type="CachedResultPathInvalid",
+            )
         stored = await _resolve_cached_result(cache_id, runtime=runtime)
-        paging = path is not None or offset is not None or limit is not None or start_char is not None
+        paging = (
+            path is not None
+            or path_indices is not None
+            or offset is not None
+            or limit is not None
+            or start_char is not None
+        )
         if not paging and len(dumps_tool_message(stored)) <= budget_chars:
             result = stored
         else:
@@ -335,6 +354,7 @@ async def get_cached_result(
                     offset=offset,
                     limit=limit,
                     start_char=start_char,
+                    path_indices=path_indices,
                 )
             except (LookupError, ValueError) as exc:
                 raise ToolError(
