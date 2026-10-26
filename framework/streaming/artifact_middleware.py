@@ -53,7 +53,6 @@ from framework.artifacts.progress import (
     terminal_artifact_state,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
-from framework.artifacts.summarizers import artifact_module
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
@@ -64,7 +63,12 @@ from framework.services.artifact_service import (
     ArtifactPresentationContractError,
     ArtifactService,
 )
-from framework.services.dataset_service import DatasetNotDeclaredError, ResolvedDataset, resolve_dataset
+from framework.services.dataset_service import (
+    DatasetNotDeclaredError,
+    DatasetUnavailableError,
+    ResolvedDataset,
+    resolve_dataset,
+)
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     get_all_buffered_tags,
@@ -73,9 +77,7 @@ from framework.streaming.artifact_parsers import (
     get_streaming_artifact_types,
     parse_artifact_xml,
 )
-from framework.tools.datasets import DatasetContractError
 from framework.tools.draft import ToolDraftGenerationError
-from framework.tools.result_summarizers import cached_tools_declared_in
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -739,9 +741,6 @@ class ArtifactMiddleware:
             await asyncio.gather(*pending.values(), return_exceptions=True)
         for cache_key, task in pending.items():
             exc = task.exception()
-            if isinstance(exc, DatasetContractError):
-                # A producer that violates its own declared schema is a bug, not an expiry.
-                raise exc
             if exc is not None:
                 logger.warning(f"Cache lookup failed for {cache_key[1]}: {exc}")
             self._resolved_cache_refs[cache_key] = None if exc is not None else task.result()
@@ -779,8 +778,9 @@ class ArtifactMiddleware:
                 return None
             else:
                 is_artifact_type = tag_name in self._known_artifact_types()
+                artifact_default = get_artifact_default(tag_name) if is_artifact_type else None
                 if is_artifact_type:
-                    accepted = self._cache_ref_source_tools(tag_name)
+                    accepted = artifact_default.cache_ref_sources if artifact_default is not None else frozenset()
                     if data.tool_name not in accepted:
                         expected = ", ".join(sorted(accepted)) or "no tool"
                         self._reject_generated_tag(
@@ -794,7 +794,6 @@ class ArtifactMiddleware:
                         return None
                 data = data.data
                 attr_str = f" {other_attrs.strip()}" if other_attrs.strip() else ""
-                artifact_default = get_artifact_default(tag_name) if is_artifact_type else None
                 if artifact_default is not None and artifact_default.cache_ref_normalizer is not None:
                     data = artifact_default.cache_ref_normalizer(data)
                 if is_artifact_type and isinstance(data, dict):
@@ -803,16 +802,10 @@ class ArtifactMiddleware:
         parts.append(text[last_end:])
         return "".join(parts)
 
-    @staticmethod
-    def _cache_ref_source_tools(artifact_type: str) -> frozenset[str]:
-        """Cached tools whose results ``artifact_type`` displays: those registered in its own ARTIFACT.py."""
-        module = artifact_module(artifact_type)
-        return cached_tools_declared_in(module) if module is not None else frozenset()
-
-    async def _lookup_view_dataset(self, cache_id: str) -> ResolvedDataset | DatasetNotDeclaredError | None:
+    async def _lookup_view_dataset(self, cache_id: str) -> ResolvedDataset | DatasetUnavailableError | None:
         try:
             return await resolve_dataset(self.conversation_id, cache_id)
-        except DatasetNotDeclaredError as exc:
+        except DatasetUnavailableError as exc:
             return exc
 
     def _data_view_is_valid(
@@ -820,7 +813,7 @@ class ArtifactMiddleware:
         view: str,
         attribute_text: str,
         cache_id: str,
-        resolved: ResolvedDataset | DatasetNotDeclaredError | None,
+        resolved: ResolvedDataset | DatasetUnavailableError | None,
         tag_xml: str,
     ) -> bool:
         """Validate a ref-bound view against its dataset; on failure, hand the agent repair feedback.
@@ -839,6 +832,8 @@ class ArtifactMiddleware:
                 f"{resolved} Fetch the rows with get_cached_result only if needed and author a small inline "
                 "view, or describe the result in prose."
             )
+        elif isinstance(resolved, DatasetUnavailableError):
+            issue = str(resolved)
         else:
             try:
                 title, spec = parse_view_attributes(view, attribute_text)

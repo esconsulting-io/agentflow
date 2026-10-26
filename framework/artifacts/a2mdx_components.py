@@ -825,6 +825,13 @@ def _validate_annotations(
     labels = [row.get(label_key) for row in rows if label_key in row]
     moments = [_axis_moment(label) for label in labels]
     temporal = bool(labels) and all(moment is not None for moment in moments)
+    # A time axis is either all UTC-offset date-times or all local (naive) dates and times: the two cannot be
+    # ordered against each other, so a mixed axis, or an annotation in the other form, is an authoring error.
+    axis_has_offset = temporal and moments[0] is not None and moments[0].tzinfo is not None
+    if temporal and any((moment is not None and moment.tzinfo is not None) != axis_has_offset for moment in moments):
+        raise ValueError(
+            f"{label_key} mixes date-times with and without a UTC offset; annotations need one form for every label"
+        )
     order = {label: index for index, label in reversed(list(enumerate(labels))) if isinstance(label, (str, int, float))}
     values = [
         float(row[key])
@@ -839,6 +846,15 @@ def _validate_annotations(
             known = [m for m in moments if m is not None]
             if moment is None:
                 raise ValueError(f"Chart annotation {field} {point!r} is not a date on this time axis")
+            if (moment.tzinfo is not None) != axis_has_offset:
+                raise ValueError(
+                    f"Chart annotation {field} {point!r} "
+                    + (
+                        f"needs a UTC offset like the {label_key} labels"
+                        if axis_has_offset
+                        else f"must not carry a UTC offset; the {label_key} labels have none"
+                    )
+                )
             if not min(known) <= moment <= max(known):
                 raise ValueError(
                     f"Chart annotation {field} {point!r} is outside the data's range "

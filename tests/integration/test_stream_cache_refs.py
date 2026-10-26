@@ -1,7 +1,8 @@
 """Cache-ref tags in the streaming middleware, against the real result cache, registries and PostgreSQL.
 
 Every lookup here is the production one: ``ResultCache`` rows, the durable dataset resolver, the cached-tool
-registry, and an ``@artifact`` type whose own module registers the only tool it accepts.
+registry, and an ``@artifact`` type that names the only tool it accepts while that tool's summarizer is
+registered from another module, as extensions do.
 """
 
 from __future__ import annotations
@@ -26,13 +27,12 @@ from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
 from framework.tools import result_summarizers
 from framework.tools.result_cache import get_result_cache
-from framework.tools.result_summarizers import register_cached_tool
+from tests.fixtures.cache_ref_probe_summarizers import PROBE_TOOL, register_probe_summarizer
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 PROBE_TYPE = "cache_ref_probe"
-PROBE_TOOL = "cache_ref_probe_tool"
 _CACHE_REF_TOKENS = [" ref", '="', "cr", "_", "012", "345", "6789ab", '"', " />\n\n", "Done", "."]
 
 
@@ -46,6 +46,7 @@ def _normalize_probe(data: dict[str, Any]) -> dict[str, Any]:
     icon="article",
     supports_streaming=False,
     cache_ref_normalizer=_normalize_probe,
+    cache_ref_sources=(PROBE_TOOL,),
     description="Integration probe for cache-ref artifact resolution.",
     agent=[],
 )
@@ -64,8 +65,8 @@ async def probe_artifact(requires_database: str) -> AsyncIterator[None]:  # noqa
     # and converge the tenant catalog so the probe can be persisted like any shipped artifact type.
     register_default(_PROBE_DEFAULT)
     invalidate_artifact_type_caches()
-    # Registered from this module, beside the @artifact above, so the probe accepts results of this tool only.
-    register_cached_tool(tool_name=PROBE_TOOL, summarizer=lambda _result: {"title": "Probe"}, items_key="")
+    # Registered from another module: the probe's own cache_ref_sources, not the registration site, decides.
+    register_probe_summarizer()
     set_tenant_context(os.environ["TENANT"])
     try:
         await bootstrap_tenant(await get_database())

@@ -16,10 +16,13 @@ from typing import Any
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
+from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.tools.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
 from framework.tools.result_cache import get_result_cache
-from framework.tools.result_summarizers import dataset_declaration
+from framework.tools.result_summarizers import DatasetDeclaration, dataset_declaration
+
+logger = get_logger()
 
 # Served by the partial expression index ``idx_cp_cached_result_lookup``: one bounded probe.
 _DURABLE_SOURCE_SQL = sa.text(
@@ -35,12 +38,38 @@ _DURABLE_SOURCE_SQL = sa.text(
 )
 
 
-class DatasetNotDeclaredError(ValueError):
+class DatasetUnavailableError(ValueError):
+    """A tool call in this conversation issued the cache id, but its stored output is not a bindable dataset."""
+
+    def __init__(self, message: str, *, tool_name: str) -> None:
+        super().__init__(message)
+        self.tool_name = tool_name
+
+
+class DatasetNotDeclaredError(DatasetUnavailableError):
     """The cached result exists but its tool declares no view-bindable dataset."""
 
     def __init__(self, cache_id: str, tool_name: str) -> None:
-        super().__init__(f"{cache_id} came from {tool_name}, which declares no column schema, so no view can bind it")
-        self.tool_name = tool_name
+        super().__init__(
+            f"{cache_id} came from {tool_name}, which declares no column schema, so no view can bind it",
+            tool_name=tool_name,
+        )
+
+
+class DatasetSourceMismatchError(DatasetUnavailableError):
+    """The stored output does not satisfy the tool's current dataset declaration.
+
+    Every dataset is validated against its declaration before it is cached, so a stored output that fails
+    validation predates that declaration (for example, a result persisted as a client-bounded preview
+    before full rows were retained). The rows cannot be recovered; the tool must be run again.
+    """
+
+    def __init__(self, cache_id: str, tool_name: str, reason: str) -> None:
+        super().__init__(
+            f"{cache_id} came from {tool_name} before its rows were stored as a bindable dataset ({reason}). "
+            f"Re-run {tool_name} and bind the cache_id it returns.",
+            tool_name=tool_name,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +109,8 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
 
     Returns ``None`` when no tool call in this conversation issued the id.
     Raises ``DatasetNotDeclaredError`` when the producing tool declares no
-    dataset and ``DatasetContractError`` when its output violates its own schema.
+    dataset and ``DatasetSourceMismatchError`` when its stored output does not
+    satisfy the declaration; both are ``DatasetUnavailableError``.
     """
     source = await _durable_source(conversation_id, cache_id)
     if source is None:
@@ -92,6 +122,25 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
     declaration = dataset_declaration(tool_name)
     if declaration is None:
         raise DatasetNotDeclaredError(cache_id, tool_name)
+    try:
+        return _dataset_from_source(output, declaration, cache_id, tool_name, tool_call_id, created_at)
+    except DatasetContractError as exc:
+        logger.warning(
+            "Stored dataset source does not satisfy its tool's declaration",
+            event="dataset.source_mismatch",
+            data={"conversation_id": conversation_id, "cache_id": cache_id, "tool_name": tool_name, "reason": str(exc)},
+        )
+        raise DatasetSourceMismatchError(cache_id, tool_name, str(exc)) from exc
+
+
+def _dataset_from_source(
+    output: Any,
+    declaration: DatasetDeclaration,
+    cache_id: str,
+    tool_name: str,
+    tool_call_id: str,
+    created_at: datetime,
+) -> ResolvedDataset:
     truncated = False
     if declaration.truncated_key is not None:
         truncated = output.get(declaration.truncated_key) if isinstance(output, dict) else None
@@ -126,4 +175,11 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
     )
 
 
-__all__ = ["DatasetNotDeclaredError", "PartialPeriods", "ResolvedDataset", "resolve_dataset"]
+__all__ = [
+    "DatasetNotDeclaredError",
+    "DatasetSourceMismatchError",
+    "DatasetUnavailableError",
+    "PartialPeriods",
+    "ResolvedDataset",
+    "resolve_dataset",
+]

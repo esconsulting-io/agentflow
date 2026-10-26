@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import html
+import importlib.util
 import io
 import json
 import os
@@ -67,6 +68,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
+from tools.dev_fixtures import sales as sales_fixture
 from tools.dev_fixtures.sales import (
     REGIONS,
     register_sales_fixture_tools,
@@ -630,7 +632,119 @@ async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
         ttl_seconds=60,
     )
     detail = (await harness.dataset(conversation_id, broken, status=422))["detail"]
-    assert "does not match its declared dataset" in detail
+    assert "Re-run get_sales_orders" in detail
+
+
+async def _tool_response_part(conversation_id: str, call_status: str) -> Any:
+    for _ in range(100):
+        parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+        if parts and parts[-1].status == call_status:
+            return parts[-1]
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"no {call_status} tool_response part was persisted")
+
+
+async def persist_as_pre_deploy_preview(conversation_id: str, cache_id: str) -> None:
+    """Make ``cache_id``'s durable source what pre-deploy code stored: a client-bounded preview, no live cache row."""
+    await durable_tool_response(conversation_id, cache_id)
+    preview = {"truncated": True, "original_type": "dict", "preview": '{"rows": [', "omitted_chars": 400_000}
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_parts SET output_data = CAST(:output AS jsonb) "
+                "WHERE conversation_id = :conversation_id AND part_type = 'tool_response' "
+                "AND (extra_metadata -> 'cached_tool_result' ->> 'cache_id') = :cache_id"
+            ),
+            {"output": json.dumps(preview), "conversation_id": conversation_id, "cache_id": cache_id},
+        )
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+
+
+async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
+    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
+
+    def re_run(messages):
+        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        assert f"{cache_id} came from get_sales_timeseries before its rows were stored" in feedback
+        assert "Re-run get_sales_timeseries" in feedback
+        return "I need to re-run the sales query to chart it again.", None
+
+    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None), re_run)
+    assert bar not in await agent_text(conversation_id)
+    assert "Re-run get_sales_timeseries" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
+
+
+async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_response(harness):
+    migration_path = Path(__file__).parents[2] / "migrations" / "versions" / "0264_dataset_source_lookup.py"
+    spec = importlib.util.spec_from_file_location("migration_0264_dataset_source_lookup", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await durable_tool_response(conversation_id, cache_id)
+    (part,) = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(CACHED_RESULTS_TABLE)
+            .where(CACHED_RESULTS_TABLE.c.id == cache_id)
+            .values(tool_name=None, tool_call_id=None)
+        )
+        await session.commit()
+    cache = get_result_cache()
+    assert await cache.get_source(conversation_id, cache_id) is None
+
+    async with db.async_session_factory() as session:
+        await session.execute(migration.BACKFILL_CACHE_PROVENANCE)
+        await session.commit()
+    source = await cache.get_source(conversation_id, cache_id)
+    assert source is not None
+    assert (source.tool_name, source.tool_call_id) == ("get_sales_timeseries", part.call_id)
+
+
+async def test_dataset_violating_its_declared_schema_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {**orders, "rows": [{**row, "margin": 1} for row in orders["rows"]]}
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "get_sales_orders returned a result that violates its declared dataset schema" in tool_output
+        assert "undeclared columns: ['margin']" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+        return "The order query failed, so I cannot list the orders.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+    assert_no_rows_leak(json.dumps(harness.llm.requests[-1]), orders["rows"], numeric_key="revenue")
 
 
 # ---------------------------------------------------------------------------
@@ -1650,8 +1764,20 @@ async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(harn
             [{"type": "event", "at": "2025-06-02", "label": "Launch", "color": "red"}],
             "Chart annotations must be one of",
         ),
+        (
+            [{"type": "event", "at": "2025-06-02T00:00:00+00:00", "label": "Launch"}],
+            "must not carry a UTC offset; the period labels have none",
+        ),
     ],
-    ids=["at_out_of_range", "from_not_before_to", "far_target", "label_too_long", "unknown_type", "extra_key"],
+    ids=[
+        "at_out_of_range",
+        "from_not_before_to",
+        "far_target",
+        "label_too_long",
+        "unknown_type",
+        "extra_key",
+        "offset_on_a_local_axis",
+    ],
 )
 async def test_invalid_annotations_are_fed_back(harness, entries, expected):
     conversation_id = await harness.new_conversation()
@@ -1673,6 +1799,27 @@ async def test_invalid_annotations_are_fed_back(harness, entries, expected):
         explain,
     )
     assert expected in feedback[0]
+
+
+async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps(
+        [{"at": f"2025-06-0{day}T00:00:00+00:00", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":")
+    )
+    marker = _annotations([{"type": "event", "at": "2025-06-03T00:00:00", "label": "Deploy"}])
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the deploy marker out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart daily revenue with the deploy marked.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"at\" {SERIES_REVENUE} {marker} />", None),
+        explain,
+    )
+    assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
 
 
 # ---------------------------------------------------------------------------
@@ -2259,3 +2406,34 @@ async def test_report_snapshot_keeps_partial_periods_for_dashing(harness):
     )
     (chart,) = saved_charts((await only_report(conversation_id)).content["content"])
     assert chart["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
+
+
+async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Fetch weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28"),
+        lambda _messages: ("Fetched.", None),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "I need to re-run the sales query before forecasting.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast that.",
+        lambda _messages: (
+            None,
+            tool_call(
+                "forecast_timeseries", {"dataset": cache_id, "date_key": "period", "value_key": "revenue", "horizon": 4}
+            ),
+        ),
+        record,
+    )
+    assert "ForecastDatasetUnavailable" in errors[0]
+    assert "Re-run get_sales_timeseries" in errors[0]

@@ -32,9 +32,12 @@ from framework.artifacts.forecast_views import (
 )
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.services.dataset_service import DatasetNotDeclaredError, resolve_dataset
+from framework.logging.enhanced_logger import get_logger
+from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.tools.datasets import parse_dataset, profile_dataset
 from framework.tools.result_summarizers import register_cached_tool
+
+logger = get_logger()
 
 TOOL_NAME = "forecast_timeseries"
 MIN_HISTORY = 8
@@ -141,14 +144,26 @@ class _SeriesForecast:
 
 
 def _fit_preferring_multiplicative(history: np.ndarray, season: int | None) -> tuple[Any, str]:
-    """Multiplicative error keeps intervals proportional (and positive) for strictly positive series."""
-    if bool((history > 0).all()):
-        try:
-            fitted = _fit(history, season, "mul")
-            if bool(np.isfinite(fitted.params).all()):
-                return fitted, "multiplicative error"
-        except (ValueError, np.linalg.LinAlgError):
-            pass
+    """Multiplicative error keeps intervals proportional (and positive) for strictly positive series.
+
+    A series with a zero or negative value, or whose multiplicative fit fails or yields non-finite
+    parameters, is fitted with additive error; the returned label names the model actually used.
+    """
+    if not bool((history > 0).all()):
+        return _fit(history, season, "add"), "additive error"
+    try:
+        fitted = _fit(history, season, "mul")
+    except (ValueError, np.linalg.LinAlgError) as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+    else:
+        if bool(np.isfinite(fitted.params).all()):
+            return fitted, "multiplicative error"
+        reason = "non-finite parameters"
+    logger.info(
+        f"Multiplicative-error fit rejected ({reason}); fitting additive error",
+        event="forecast.multiplicative_fit_rejected",
+        data={"reason": reason, "points": len(history), "season": season},
+    )
     return _fit(history, season, "add"), "additive error"
 
 
@@ -377,8 +392,8 @@ async def forecast_timeseries(
         raise _error("forecast_timeseries needs a conversation", "ForecastNoConversation")
     try:
         resolved = await resolve_dataset(conversation_id, dataset)
-    except DatasetNotDeclaredError as exc:
-        raise _error(str(exc), "ForecastDatasetNotDeclared") from exc
+    except DatasetUnavailableError as exc:
+        raise _error(str(exc), "ForecastDatasetUnavailable") from exc
     if resolved is None:
         raise _error(f"{dataset} is not a cached dataset issued in this conversation", "ForecastDatasetNotFound")
     names = set(resolved.dataset.column_names)

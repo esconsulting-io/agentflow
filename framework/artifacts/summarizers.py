@@ -77,12 +77,6 @@ def get_summarizer(name: str | None) -> Summarizer:
     return _passthrough
 
 
-def artifact_module(name: str) -> str | None:
-    """Module that registered the ``@artifact`` type ``name``, or ``None`` when unregistered."""
-    summarizer = _SUMMARIZERS.get(name)
-    return summarizer.__module__ if summarizer is not None else None
-
-
 def is_registered(name: str) -> bool:
     """Public predicate for registration status — lets callers like
     ``compute_artifact_preview`` short-circuit unknown types without
@@ -116,4 +110,4 @@ def _passthrough(content: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-__all__ = ["Summarizer", "artifact_module", "get_summarizer", "is_registered"]
+__all__ = ["Summarizer", "get_summarizer", "is_registered"]
