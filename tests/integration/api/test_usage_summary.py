@@ -2054,6 +2054,35 @@ async def test_total_tokens_does_not_double_count_cached_or_reasoning(authed_cli
     assert totals["reasoning_tokens"] == 200
     # 1000 + 500 = 1500, NOT 1000 + 500 + 400 + 100 + 200 = 2200.
     assert totals["total_tokens"] == 1500
+    body = r.json()
+    for section in ("by_model", "by_day_model"):
+        assert len(body[section]) == 1
+        assert body[section][0]["reasoning_tokens"] == 200
+        assert body[section][0]["is_embedding"] is False
+        assert body[section][0]["cached_tokens"] == 400
+        assert body[section][0]["cache_write_tokens"] == 100
+        assert body[section][0]["cache_hit_rate"] == pytest.approx(0.4)
+
+
+@pytest.mark.asyncio
+async def test_model_efficiency_separates_embedding_and_llm_usage_for_the_same_model(authed_client):
+    """Embedding input must never inflate prompt-cache denominators or LLM model rows."""
+    await _insert_event(
+        input_tokens=1000, output_tokens=500, cached_tokens=400, cache_write_tokens=100, reasoning_tokens=200
+    )
+    await _insert_event(input_tokens=9000, output_tokens=0, metadata={"operation": "embedding"})
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    models = {row["is_embedding"]: row for row in body["by_model"]}
+    assert len(body["by_model"]) == 2
+    assert models[False]["input_tokens"] == 1000
+    assert models[False]["cache_hit_rate"] == pytest.approx(0.4)
+    assert models[False]["reasoning_tokens"] == 200
+    assert models[True]["input_tokens"] == 9000
+    assert body["by_day_model"] == [{"date": row["date"], **models[False]} for row in body["by_day_model"]]
+    assert sum(row["input_tokens"] for row in body["by_day_model"]) == 1000
 
 
 @pytest.mark.asyncio
@@ -2333,3 +2362,60 @@ async def test_usage_events_csv_export_neutralizes_formula_cells(authed_client):
     assert row["user_id"] == "'=cmd|' /C calc'!A0"
     assert row["agent_name"] == "'@malicious-agent"
     assert row["model_name"] == "'+malicious-model"
+
+
+@pytest.mark.asyncio
+async def test_summary_compares_calendar_windows_without_embedding_cache_dilution(authed_client, monkeypatch):
+    """Protect prior-window boundaries, exact spend, weighted LLM cache rates, and history's missing baseline."""
+    _freeze_usage_summary_clock(monkeypatch, datetime(2026, 5, 15, 12, tzinfo=timezone.utc))
+    for day, cost, input_tokens, cached_tokens, output_tokens in (
+        (datetime(2026, 5, 14, tzinfo=timezone.utc), 2, 1000, 700, 400),
+        (datetime(2026, 4, 15, tzinfo=timezone.utc), 1, 500, 100, 200),
+    ):
+        await _insert_event(
+            created_at=day,
+            total_cost_usd=cost,
+            input_tokens=input_tokens,
+            cached_tokens=cached_tokens,
+            output_tokens=output_tokens,
+        )
+        await _insert_event(
+            created_at=day,
+            total_cost_usd=cost,
+            input_tokens=input_tokens * 10,
+            output_tokens=0,
+            metadata={"operation": "embedding"},
+        )
+    await _insert_event(created_at=datetime(2026, 3, 16, tzinfo=timezone.utc), total_cost_usd=999)
+    await _prepare_closed_days()
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=30d")
+        assert response.status_code == 200, response.text
+        comparison = response.json()["comparison"]
+        assert comparison["previous_since"].startswith("2026-03-17T00:00:00")
+        assert comparison["previous_until"].startswith("2026-04-16T00:00:00")
+        assert comparison["previous_month_until"].startswith("2026-04-16T00:00:00")
+        assert comparison["cost_percent_change"] == 100
+        assert comparison["requests_percent_change"] == 0
+        assert comparison["input_tokens_percent_change"] == 100
+        assert comparison["output_tokens_percent_change"] == 100
+        assert comparison["monthly_cost_percent_change"] == 100
+        assert comparison["cache_hit_rate_change_pp"] == pytest.approx(50)
+        response = await client.get("/api/v1/admin/usage/summary?range=all")
+        assert response.status_code == 200, response.text
+        history = response.json()["comparison"]
+        assert history["previous_since"] is None
+        assert history["cost_percent_change"] is None
+        assert history["cache_hit_rate_change_pp"] is None
+
+
+@pytest.mark.asyncio
+async def test_summary_comparison_has_no_infinite_change_from_zero_baseline(authed_client):
+    await _insert_event(input_tokens=100, cached_tokens=0)
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+    assert response.status_code == 200, response.text
+    comparison = response.json()["comparison"]
+    assert comparison["cost_percent_change"] is None
+    assert comparison["requests_percent_change"] is None
+    assert comparison["cache_hit_rate_change_pp"] is None
