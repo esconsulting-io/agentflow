@@ -94,6 +94,16 @@ def validate_report_charts(markdown: str) -> None:
                 raise ReportChartError(f"Chart {number}: {exc}") from exc
 
 
+def _legacy_object(container: dict[str, Any], key: str) -> dict[str, Any]:
+    """An optional nested ApexCharts options object: absent means no settings; any other type is malformed."""
+    if key not in container:
+        return {}
+    value = container[key]
+    if not isinstance(value, dict):
+        raise ReportChartError(f"legacy chart {key} must be an object; use the shared chart spec")
+    return value
+
+
 def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
     """Convert a legacy ApexCharts block (type/series/categories) into the shared spec."""
     legacy_type = spec.get("type", "bar")
@@ -101,8 +111,8 @@ def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
         raise ReportChartError(
             f"legacy {legacy_type!r} charts have no shared equivalent; write the block in the shared chart spec"
         )
-    options = spec.get("options") if isinstance(spec.get("options"), dict) else {}
-    xaxis = options.get("xaxis") if isinstance(options.get("xaxis"), dict) else {}
+    options = _legacy_object(spec, "options")
+    xaxis = _legacy_object(options, "xaxis")
     categories = spec.get("categories") or xaxis.get("categories") or spec.get("labels") or options.get("labels")
     series = spec.get("series")
     if not isinstance(categories, list) or not isinstance(series, list):
@@ -131,9 +141,8 @@ def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
         for index, label in enumerate(categories)
     ]
     adapted.update({"label_key": "label", "series": [{"key": name, "label": name} for name in names]})
-    chart = options.get("chart") if isinstance(options.get("chart"), dict) else {}
-    plot = options.get("plotOptions") if isinstance(options.get("plotOptions"), dict) else {}
-    bar = plot.get("bar") if isinstance(plot.get("bar"), dict) else {}
+    chart = _legacy_object(options, "chart")
+    bar = _legacy_object(_legacy_object(options, "plotOptions"), "bar")
     if adapted["type"] == "bar" and chart.get("stacked") is True:
         adapted["stacked"] = True
     if adapted["type"] == "bar" and bar.get("horizontal") is True:
