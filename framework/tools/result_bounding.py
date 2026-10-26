@@ -6,6 +6,11 @@ budget becomes a ``tool_result_truncated_preview`` envelope that names each cut
 by path and points at ``get_cached_result``, which pages through the stored full
 value with the same paths.
 
+Long keys use ``path_indices`` instead: integers select sorted object keys or
+list positions, and a final ``"key"`` selects the object key's name. Even keys
+larger than a page can therefore be recovered as paged text. Object pages
+count such omitted entries in ``returned_keys`` and provide their locators.
+
 Bounding happens twice. Serialization bounds to ``STORED_RESULT_MAX_CHARS`` so
 rendered history and its cache stay model-agnostic. Each LLM request then fits
 tool messages to that model's budget. Both steps are pure functions of their
@@ -17,7 +22,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import re
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
@@ -33,6 +40,9 @@ MAX_RESULT_DEPTH = 12
 MAX_MANIFEST_ENTRIES = 25
 # Room for page/envelope metadata so a fitted page is never trimmed again.
 RESULT_PAGE_OVERHEAD_CHARS = 1_500
+# Keep emitted selectors small enough to fit the manifest, independently of JSON key length.
+MAX_DISPLAY_PATH_CHARS = 256
+ResultPathIndex = Annotated[int, Field(strict=True, ge=0)] | Literal["key"]
 
 TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
 TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 2
@@ -81,23 +91,55 @@ def parse_result_path(path: str) -> list[str | int]:
     return tokens
 
 
-def resolve_result_path(value: Any, path: str) -> Any:
+def _resolve_named_path(value: Any, path: str) -> tuple[Any, list[ResultPathIndex]]:
     current: Any = value
     walked = ""
+    indices: list[ResultPathIndex] = []
     for token in parse_result_path(path):
         if isinstance(token, int):
             if not isinstance(current, list):
                 raise LookupError(f"{walked or 'result'} is not a list; cannot index [{token}]")
             if token >= len(current):
                 raise LookupError(f"{walked or 'result'} has {len(current)} items; index {token} is out of range")
-        elif not isinstance(current, dict):
-            raise LookupError(f"{walked or 'result'} is not an object; cannot read key {token!r}")
-        elif token not in current:
-            available = ", ".join(sorted(str(key) for key in current)[:20])
-            raise LookupError(f"{walked or 'result'} has no key {token!r}. Keys: {available}")
-        current = current[token]
+            indices.append(token)
+            current = current[token]
+        else:
+            if not isinstance(current, dict):
+                raise LookupError(f"{walked or 'result'} is not an object; cannot read key {token!r}")
+            if token not in current:
+                available = ", ".join(sorted(str(key) for key in current)[:20])
+                raise LookupError(f"{walked or 'result'} has no key {token!r}. Keys: {available}")
+            indices.append(sorted(current).index(token))
+            current = current[token]
         walked = child_path(walked, token)
+    return current, indices
+
+
+def resolve_result_path(value: Any, path: str) -> Any:
+    return _resolve_named_path(value, path)[0]
+
+
+def _resolve_index_path(value: Any, indices: list[ResultPathIndex]) -> Any:
+    current = value
+    selected_key: str | None = None
+    for position, index in enumerate(indices):
+        if index == "key":
+            if selected_key is None or position != len(indices) - 1:
+                raise ValueError("'key' must be the final selector immediately after an object entry")
+            return selected_key
+        if type(index) is not int or index < 0:
+            raise ValueError("path_indices accepts non-negative integers and a final 'key'")
+        if not isinstance(current, (dict, list)) or index >= len(current):
+            raise LookupError(f"path_indices entry {position} does not select a stored collection entry")
+        selected_key = sorted(current)[index] if isinstance(current, dict) else None
+        current = current[selected_key if selected_key is not None else index]
     return current
+
+
+def _locator(path: str | None, indices: list[ResultPathIndex]) -> dict[str, Any]:
+    if path is not None and len(path) <= MAX_DISPLAY_PATH_CHARS:
+        return {"path": path}
+    return {"path_indices": indices}
 
 
 @dataclass
@@ -114,22 +156,29 @@ def _scalar_chars(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False))
 
 
-def _omitted_entry(path: str, value: Any) -> dict[str, Any]:
+def _omitted_entry(path: str | None, value: Any, indices: list[ResultPathIndex]) -> dict[str, Any]:
     """Describe a value left out entirely, so the model knows it exists and how large it is."""
     if isinstance(value, list):
-        return {"path": path, "kind": "list", "shown": 0, "total": len(value)}
+        return {**_locator(path, indices), "kind": "list", "shown": 0, "total": len(value)}
     if isinstance(value, str):
-        return {"path": path, "kind": "text", "shown_chars": 0, "total_chars": len(value)}
+        return {**_locator(path, indices), "kind": "text", "shown_chars": 0, "total_chars": len(value)}
     if isinstance(value, dict):
-        return {"path": path, "kind": "object", "shown_keys": 0, "total_keys": len(value)}
-    return {"path": path, "kind": "value"}
+        return {**_locator(path, indices), "kind": "object", "shown_keys": 0, "total_keys": len(value)}
+    return {**_locator(path, indices), "kind": "value"}
 
 
-def _bound(value: Any, state: _Bounding, path: str, depth: int) -> Any:
+def _bound(
+    value: Any,
+    state: _Bounding,
+    path: str | None,
+    depth: int,
+    indices: list[ResultPathIndex],
+    root_keys: list[str] | None = None,
+) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         if _scalar_chars(value) > state.remaining:
             state.remaining -= 4
-            state.truncations.append(_omitted_entry(path, value))
+            state.truncations.append(_omitted_entry(path, value, indices))
             return None
         state.remaining -= _scalar_chars(value)
         return value
@@ -147,11 +196,13 @@ def _bound(value: Any, state: _Bounding, path: str, depth: int) -> Any:
                 high = middle - 1
         shown = low
         state.remaining -= _scalar_chars(value[:shown])
-        state.truncations.append({"path": path, "kind": "text", "shown_chars": shown, "total_chars": len(value)})
+        state.truncations.append(
+            {**_locator(path, indices), "kind": "text", "shown_chars": shown, "total_chars": len(value)}
+        )
         return value[:shown]
     if depth >= MAX_RESULT_DEPTH:
         state.remaining -= 4
-        state.truncations.append({"path": path, "kind": "depth"})
+        state.truncations.append({**_locator(path, indices), "kind": "depth"})
         return None
     if isinstance(value, dict):
         state.remaining -= 2  # Opening and closing braces.
@@ -160,6 +211,9 @@ def _bound(value: Any, state: _Bounding, path: str, depth: int) -> Any:
         # Persisted JSONB loses key order; a content-determined walk keeps live and
         # replayed previews identical.
         items = sorted(value.items(), key=lambda item: str(item[0]))
+        key_indices = {
+            key: index for index, key in enumerate(root_keys if root_keys is not None else [key for key, _ in items])
+        }
         scalars = sorted(
             (item for item in items if not isinstance(item[1], (dict, list))),
             key=lambda item: (_scalar_chars(item[1]), str(item[0])),
@@ -170,12 +224,22 @@ def _bound(value: Any, state: _Bounding, path: str, depth: int) -> Any:
             # Every JSON value can occupy at least four characters (null).
             if state.remaining < key_cost + 4:
                 state.truncations.extend(
-                    _omitted_entry(child_path(path, str(omitted_key)), omitted_item)
+                    _omitted_entry(
+                        child_path(path, str(omitted_key)) if path is not None else None,
+                        omitted_item,
+                        [*indices, key_indices[omitted_key]],
+                    )
                     for omitted_key, omitted_item in ordered[position:]
                 )
                 break
             state.remaining -= key_cost
-            output[str(key)] = _bound(item, state, child_path(path, str(key)), depth + 1)
+            output[str(key)] = _bound(
+                item,
+                state,
+                child_path(path, str(key)) if path is not None else None,
+                depth + 1,
+                [*indices, key_indices[key]],
+            )
         return output
     if isinstance(value, list):
         state.remaining -= 2  # Opening and closing brackets.
@@ -185,15 +249,26 @@ def _bound(value: Any, state: _Bounding, path: str, depth: int) -> Any:
             # rather than presented as a partial record or a sliced identifier.
             separator_cost = 2 if index else 0
             if state.remaining < separator_cost + 4 or len(dumps_tool_message(item)) + separator_cost > state.remaining:
-                state.truncations.append({"path": path, "kind": "list", "shown": index, "total": len(value)})
+                state.truncations.append(
+                    {**_locator(path, indices), "kind": "list", "shown": index, "total": len(value)}
+                )
                 break
             state.remaining -= separator_cost
-            output_list.append(_bound(item, state, child_path(path, index), depth + 1))
+            output_list.append(
+                _bound(item, state, child_path(path, index) if path is not None else None, depth + 1, [*indices, index])
+            )
         return output_list
     raise TypeError(f"Unsupported JSON tool-result value: {type(value).__name__}")
 
 
-def bound_result(value: Any, *, budget_chars: int, base_path: str = "") -> tuple[Any, list[dict[str, Any]]]:
+def bound_result(
+    value: Any,
+    *,
+    budget_chars: int,
+    base_path: str | None = "",
+    base_indices: list[ResultPathIndex] | None = None,
+    root_keys: list[str] | None = None,
+) -> tuple[Any, list[dict[str, Any]]]:
     """Return ``value`` trimmed to ``budget_chars`` and the cuts, keyed by path from ``base_path``."""
     if budget_chars < 4:
         raise ValueError("A tool-result budget must fit at least a JSON null (4 characters)")
@@ -201,11 +276,18 @@ def bound_result(value: Any, *, budget_chars: int, base_path: str = "") -> tuple
     # Normalize once before sizing whole list items. Keep the depth guard at
     # this module's boundary so every structural cut still gets a manifest path.
     jsonable = safe_json_serialize(value, _max_depth=MAX_RESULT_DEPTH)
-    return _bound(jsonable, state, base_path, 0), state.truncations
+    return _bound(
+        jsonable, state, base_path, 0, base_indices if base_indices is not None else [], root_keys
+    ), state.truncations
 
 
 def _manifest(truncations: list[dict[str, Any]]) -> dict[str, Any]:
-    entries = truncations[:MAX_MANIFEST_ENTRIES]
+    # Ordinal locators always restart the selected value. A stored preview can omit
+    # earlier object keys, so refitting it cannot derive original ordinal cursors.
+    entries = [
+        {"path_indices": entry["path_indices"], "kind": "value"} if "path_indices" in entry else entry
+        for entry in truncations[:MAX_MANIFEST_ENTRIES]
+    ]
     # Paths can themselves be long; a count limit alone does not bound metadata.
     while entries and len(dumps_tool_message(entries)) > RESULT_PAGE_OVERHEAD_CHARS // 2:
         entries = entries[:-1]
@@ -220,10 +302,9 @@ def retrieval_hint(cache_id: str, *, source: str | None = None) -> dict[str, Any
         "tool": "get_cached_result",
         "cache_id": cache_id,
         "how": (
-            "Call get_cached_result with this cache_id and a truncation path. To continue after the preview, "
-            "pass offset=shown for a list or start_char=shown_chars for text; each page reports next_offset "
-            "or next_start_char until it is null. To enumerate every object key, request its path with offset=0 "
-            "and follow next_offset; object pages use sorted key order, independent of the preview."
+            "Use path with offset=shown or start_char=shown_chars. Enumerate sorted object keys from offset=0. "
+            "For path_indices, restart at zero: integers select sorted keys/list positions; final 'key' reads "
+            "the key name. Follow next_offset or next_start_char until null."
         ),
     }
     if source is not None:
@@ -298,7 +379,13 @@ def _is_envelope(value: Any) -> bool:
     }
     return all(
         isinstance(entry, dict)
-        and isinstance(entry.get("path"), str)
+        and (
+            isinstance(entry.get("path"), str)
+            or (
+                isinstance(entry.get("path_indices"), list)
+                and all(type(index) is int and index >= 0 for index in entry["path_indices"])
+            )
+        )
         and isinstance(entry.get("kind"), str)
         and entry["kind"] in count_fields
         and all(type(entry.get(key)) is int for key in count_fields[entry["kind"]])
@@ -309,13 +396,21 @@ def _is_envelope(value: Any) -> bool:
 def _merge_truncations(stored: list[dict[str, Any]], refit: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Report each cut against the original value, not the stored preview."""
     shown_field = {"list": "shown", "text": "shown_chars", "object": "shown_keys"}
-    by_path = {(entry["path"], entry["kind"]): dict(entry) for entry in stored}
+
+    def key(entry: dict[str, Any]) -> tuple[str, str]:
+        return dumps_tool_message({k: entry[k] for k in ("path", "path_indices") if k in entry}), entry["kind"]
+
+    by_path = {key(entry): dict(entry) for entry in stored}
     for entry in refit:
-        original = by_path.setdefault((entry["path"], entry["kind"]), dict(entry))
+        if "path_indices" in entry:
+            # Indices here address the partial preview, not the complete stored
+            # object. Advertise root enumeration rather than a potentially wrong entry.
+            entry = {"path_indices": [], "kind": "value"}
+        original = by_path.setdefault(key(entry), dict(entry))
         shown = shown_field.get(entry["kind"])
         if shown is not None:
             original[shown] = min(original[shown], entry[shown])
-    return sorted(by_path.values(), key=lambda entry: (entry["path"], entry["kind"]))
+    return sorted(by_path.values(), key=key)
 
 
 def dumps_tool_message(payload: Any) -> str:
@@ -352,7 +447,11 @@ def fit_tool_message_content(
                 artifact_ids, budget_chars=max(4, preview_budget - 4), base_path="artifact_ids"
             )
             preview_chars -= len(dumps_tool_message(visible_ids))
-        preview, preview_cuts = bound_result(value, budget_chars=max(4, preview_chars))
+        preview, preview_cuts = bound_result(
+            value,
+            budget_chars=max(4, preview_chars),
+            root_keys=sorted(parsed) if artifact_ids is not None and stored_envelope is None else None,
+        )
         cuts.extend(preview_cuts)
         if stored_envelope is not None:
             cuts = _merge_truncations(stored_envelope["truncations"], cuts)
@@ -385,7 +484,8 @@ def fit_tool_message_content(
 def _result_page(
     target: Any,
     *,
-    path: str,
+    path: str | None,
+    indices: list[ResultPathIndex],
     page_budget: int,
     offset: int | None,
     limit: int | None,
@@ -403,6 +503,7 @@ def _result_page(
         end = len(target) if limit is None else min(len(target), start + limit)
         items: list[Any] = []
         truncations: list[dict[str, Any]] = []
+        omitted_keys = 0
         remaining = page_budget - 2
         for index in range(start, end):
             key = keys[index] if keys is not None else index
@@ -414,8 +515,18 @@ def _result_page(
                 end = index
                 break
             if allocation < 4:
-                raise ValueError("Tool-result page budget cannot fit the next collection entry")
-            bounded, cuts = bound_result(item, budget_chars=allocation, base_path=child_path(path, key))
+                # Even a key name can exceed the page budget. Count the entry as
+                # visited and supply its compact locator, without copying that key.
+                truncations.append(_omitted_entry(None, item, [*indices, index]))
+                omitted_keys = 1
+                end = index + 1
+                break
+            bounded, cuts = bound_result(
+                item,
+                budget_chars=allocation,
+                base_path=child_path(path, key) if path is not None else None,
+                base_indices=[*indices, index],
+            )
             items.append(bounded)
             truncations.extend(cuts)
             remaining -= min(cost, remaining)
@@ -423,7 +534,7 @@ def _result_page(
                 end = index + 1
                 break
         page = {
-            "path": path,
+            **_locator(path, indices),
             "offset": start,
             "next_offset": end if end < len(target) else None,
             **(_manifest(truncations) if truncations else {}),
@@ -433,7 +544,7 @@ def _result_page(
                 **page,
                 "kind": "object",
                 "total_keys": len(target),
-                "returned_keys": len(items),
+                "returned_keys": len(items) + omitted_keys,
                 "value": dict(zip(keys[start : start + len(items)], items, strict=True)),
             }
         return {**page, "kind": "list", "total_items": len(target), "returned_items": len(items), "items": items}
@@ -448,7 +559,7 @@ def _result_page(
             raise ValueError("Tool-result page budget cannot fit the next text character")
         end = start + len(chunk)
         return {
-            "path": path,
+            **_locator(path, indices),
             "kind": "text",
             "total_chars": len(target),
             "start_char": start,
@@ -457,9 +568,9 @@ def _result_page(
         }
     if start_char is not None:
         raise ValueError(f"{path or 'result'} is not text; start_char applies only to text")
-    bounded, truncations = bound_result(target, budget_chars=page_budget, base_path=path)
+    bounded, truncations = bound_result(target, budget_chars=page_budget, base_path=path, base_indices=indices)
     return {
-        "path": path,
+        **_locator(path, indices),
         "kind": "value",
         "value": bounded,
         **(_manifest(truncations) if truncations else {}),
@@ -475,15 +586,28 @@ def result_page(
     offset: int | None,
     limit: int | None,
     start_char: int | None,
+    path_indices: list[ResultPathIndex] | None = None,
 ) -> dict[str, Any]:
     """Fit a complete retrieval page, including its source ID and continuation metadata."""
-    target = resolve_result_path(value, path) if path else value
+    if path_indices is not None:
+        if path:
+            raise ValueError("Pass either path or path_indices, not both")
+        target = _resolve_index_path(value, path_indices)
+        indices = path_indices
+    else:
+        target, indices = _resolve_named_path(value, path)
     page_budget = max(4, budget_chars - RESULT_PAGE_OVERHEAD_CHARS)
     while True:
         page = {
             "cache_id": cache_id,
             **_result_page(
-                target, path=path, page_budget=page_budget, offset=offset, limit=limit, start_char=start_char
+                target,
+                path=None if path_indices is not None else path,
+                indices=indices,
+                page_budget=page_budget,
+                offset=offset,
+                limit=limit,
+                start_char=start_char,
             ),
         }
         overflow = len(dumps_tool_message(page)) - budget_chars

@@ -1688,6 +1688,7 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
 
     decoded = json.loads(history[2]["content"])
 
+    assert len(history[2]["content"]) <= 1000
     assert decoded["tool_result_type"] == "tool_result_truncated_preview"
     assert decoded["tool_result_schema_version"] == 2
     assert decoded["tool_result_truncated"] is True

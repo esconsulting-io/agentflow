@@ -48,7 +48,7 @@
     "list_admin_runs_api_v1_admin_runs_get": 2.0,
     "list_agent_lab_candidates_api_v1_agent_lab_candidates_get": 4.0,
     "list_agent_lab_sessions_api_v1_agent_lab_sessions_get": 6.0,
-    "list_agents_api_v1_agents_get": 6.0,
+    "list_agents_api_v1_agents_get": 2.0,
     "list_all_conversations_api_v1_conversations_get": 2.0,
     "list_artifacts_api_v1_artifacts_get": 2.0,
     "list_attachments_api_v1_agents__id__attachments_get": 5.0,

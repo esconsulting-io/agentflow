@@ -310,3 +310,83 @@ async def test_object_pages_enumerate_every_key_in_sorted_order(nested):
     assert recovered == fields
     assert first["returned_keys"] == 2
     assert first["next_offset"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key_chars,nested,with_artifacts",
+    [(1025, False, False), (1025, True, False), (20000, False, False), (1025, False, True), (1025, "object", True)],
+)
+async def test_long_object_keys_and_their_values_page_back_through_tool_invocation(key_chars, nested, with_artifacts):
+    key = "z" * key_chars
+    text = "x" * (600_000 - len("END_OF_DOCUMENT!")) + "END_OF_DOCUMENT!"
+    fields = {key: text, "a": "first"}
+    value = {"rows": [fields] if nested is True else fields} if nested else fields
+    if with_artifacts:
+        value["artifact_ids"] = ["art_long_key_fixture"]
+    parent_indices = [sorted(value).index("rows"), *([0] if nested is True else [])] if nested else []
+    key_index = sorted(fields).index(key)
+    indices = [*parent_indices, key_index]
+    async with _executed(value) as executed:
+        envelope = json.loads(executed.fitted())
+        assert executed.output == value
+        manifest = (await executed.page(path="rows", offset=0, limit=1)) if nested is True else envelope
+        assert any(cut.get("path_indices") == indices for cut in manifest["truncations"])
+        # Root enumeration must also continue when even the key name exceeds the page budget.
+        page = await executed.page(path_indices=parent_indices, offset=key_index, limit=1)
+        assert page["kind"] == "object" and page["returned_keys"] == 1
+        assert page["next_offset"] is None
+        for selector, expected in [(indices, text), ([*indices, "key"], key)]:
+            recovered = ""
+            cursor = 0
+            while cursor is not None:
+                page = await executed.page(path_indices=selector, start_char=cursor)
+                recovered += page["text"]
+                following = page["next_start_char"]
+                assert following is None or following > cursor
+                cursor = following
+            assert recovered == expected
+
+
+@pytest.mark.asyncio
+async def test_refitted_partial_object_does_not_retarget_ordinal_paths():
+    key = "z" * 1025
+    text = "original" * 37_500
+    # This earlier-sorting key is absent from the stored preview. Re-indexing
+    # that preview would incorrectly identify the visible text as entry zero.
+    value = {"a" * 200_000: {}, key: text}
+    async with _executed(value) as executed:
+        envelope = json.loads(executed.fitted())
+        assert {"path_indices": [], "kind": "value"} in envelope["truncations"]
+        page = await executed.page(path_indices=[], offset=1, limit=1)
+        assert page["truncations"] == [{"path_indices": [1], "kind": "value"}]
+        recovered = ""
+        cursor = 0
+        while cursor is not None:
+            page = await executed.page(path_indices=[1], start_char=cursor)
+            recovered += page["text"]
+            cursor = page["next_start_char"]
+        assert recovered == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selectors,message",
+    [
+        ({"path": "", "path_indices": []}, "Pass either path or path_indices, not both"),
+        ({"path_indices": [1]}, "path_indices entry 0 does not select a stored collection entry"),
+        ({"path_indices": [0, "key", 0]}, "'key' must be the final selector immediately after an object entry"),
+        ({"path_indices": [0, 0, "key"]}, "'key' must be the final selector immediately after an object entry"),
+    ],
+)
+async def test_index_paths_reject_conflicts_missing_entries_and_invalid_key_targets(selectors, message):
+    async with _executed({"rows": ["first"]}) as executed:
+        events = [
+            event
+            async for event in get_cached_result.get().run(
+                {"cache_id": executed.call_id, **selectors}, runtime=executed.runtime
+            )
+        ]
+        [error] = [event.content for event in events if event.type == EventType.ERROR]
+        assert error["error_type"] == "CachedResultPathInvalid"
+        assert error["error_message"] == message
