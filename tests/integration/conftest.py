@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import os
@@ -136,11 +137,11 @@ def requires_database() -> Iterator[str]:
         set_current_tenant(previous_tenant)
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def disposable_processing_tenant() -> AsyncIterator[str]:
-    """Create a migrated database that cannot alias a configured tenant."""
+@asynccontextmanager
+async def _disposable_tenant() -> AsyncIterator[str]:
+    """Create a migrated database that cannot alias a configured tenant, then drop it."""
     if not os.getenv("DATABASE_URL"):
-        pytest.fail("Ownership integration tests require DATABASE_URL")
+        pytest.fail("Disposable-tenant integration tests require DATABASE_URL")
 
     tenant = f"{_PROCESSING_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
@@ -161,20 +162,52 @@ async def disposable_processing_tenant() -> AsyncIterator[str]:
                 raise RuntimeError(f"Disposable processing database was not dropped: {tenant}")
 
 
+@asynccontextmanager
+async def _bound_tenant(tenant: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    """Bind a test to a generated database and verify the live connection."""
+    monkeypatch.setenv("TENANT", tenant)
+    async with tenant_context(tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            current_database = await session.scalar(sa.text("SELECT current_database()"))
+        if current_database != tenant:
+            raise RuntimeError(
+                f"Refusing disposable-tenant write: expected {tenant!r}, connected to {current_database!r}"
+            )
+        yield tenant
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def disposable_processing_tenant() -> AsyncIterator[str]:
+    """A migrated database that holds no system agents; its tests own every row they create."""
+    async with _disposable_tenant() as tenant:
+        yield tenant
+
+
 @pytest_asyncio.fixture
 async def processing_tenant(
     disposable_processing_tenant: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[str]:
-    """Bind a test to the generated database and verify the live connection."""
-    monkeypatch.setenv("TENANT", disposable_processing_tenant)
-    async with tenant_context(disposable_processing_tenant):
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            current_database = await session.scalar(sa.text("SELECT current_database()"))
-        if current_database != disposable_processing_tenant:
-            raise RuntimeError(
-                f"Refusing ownership test write: expected {disposable_processing_tenant!r}, "
-                f"connected to {current_database!r}"
-            )
-        yield disposable_processing_tenant
+    async with _bound_tenant(disposable_processing_tenant, monkeypatch) as tenant:
+        yield tenant
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def disposable_bootstrapped_tenant() -> AsyncIterator[str]:
+    """A separate migrated database for tests that run real tenant bootstrap.
+
+    Bootstrap seeds the system agents, which ``processing_tenant`` tests create
+    themselves, so the two kinds of test never share a database.
+    """
+    async with _disposable_tenant() as tenant:
+        yield tenant
+
+
+@pytest_asyncio.fixture
+async def bootstrapped_tenant(
+    disposable_bootstrapped_tenant: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[str]:
+    async with _bound_tenant(disposable_bootstrapped_tenant, monkeypatch) as tenant:
+        yield tenant

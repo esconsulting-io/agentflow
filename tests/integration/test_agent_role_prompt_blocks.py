@@ -29,7 +29,7 @@ from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.prompt_config_service import get_prompt_config_service
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("bootstrapped_tenant")]
 
 AGENT_ROLE_BLOCKS = {
     "ResearchAgent": "research_role",
