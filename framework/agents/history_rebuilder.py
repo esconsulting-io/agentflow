@@ -45,6 +45,7 @@ from framework.services.execution_contract import (
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     sub_agent_result_for_parent,
+    tool_result_from_storage,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
@@ -106,7 +107,6 @@ def _tool_result_to_json_string_with_retrieval_source(
         result,
         tool_name=tool_name,
         tool_call_id=tool_call_id,
-        include_retrieval_hint=retrieval_source is not None,
         retrieval_source=retrieval_source,
         error_result=error_result,
     )
@@ -153,8 +153,8 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 9
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 7
+_HISTORY_CACHE_SCHEMA_VERSION = 10
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 8
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -568,6 +568,7 @@ async def rebuild(
         conversation_id,
         limit=None,
         min_seq=cached_max_seq if cached_history else min_seq,
+        hydrate_trace_payloads=False,
     )
     append_delta = (
         initial_append_seq - cached_append_seq
@@ -600,7 +601,9 @@ async def rebuild(
         # correctly. These windows can only see the later rows — abandon the
         # snapshot and rebuild from all active rows.
         logger.debug("History cache delta requires full rebuild")
-        all_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None, min_seq=min_seq)
+        all_parts = await ConversationService.get_conversation_parts(
+            conversation_id, limit=None, min_seq=min_seq, hydrate_trace_payloads=False
+        )
         cached_history = None
         cached_max_seq = None
         cached_append_seq = None
@@ -1480,7 +1483,7 @@ class _HistoryRebuilder:
             return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
             return _tool_result_to_json_string_with_retrieval_source(
-                _llm_visible_execution_output(source.output_data),
+                tool_result_from_storage(source.output_data, metadata=getattr(source, "extra_metadata", None)),
                 source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
@@ -1605,24 +1608,11 @@ def _completed_without_output_content(tool_name: str | None, tool_call_id: str |
         completed_without_output_tool_result(tool_name),
         tool_name=tool_name,
         tool_call_id=tool_call_id,
-        include_retrieval_hint=True,
     )
 
 
 def _is_completed_without_output_marker(output_data: Any, tool_name: str | None) -> bool:
     return isinstance(output_data, dict) and output_data == completed_without_output_tool_result(tool_name)
-
-
-def _llm_visible_execution_output(output_data: Any) -> Any:
-    """Decode the executor's exact scalar persistence envelope for replay."""
-    if (
-        isinstance(output_data, dict)
-        and set(output_data) == {"result", "type"}
-        and output_data.get("type") in {"string", "other"}
-        and isinstance(output_data.get("result"), str)
-    ):
-        return output_data["result"]
-    return output_data
 
 
 def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
@@ -1833,7 +1823,7 @@ def format_tool_response_content(part: Any) -> str:
         return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
         return _tool_result_to_json_string_with_retrieval_source(
-            _llm_visible_execution_output(part.output_data),
+            tool_result_from_storage(part.output_data, metadata=getattr(part, "extra_metadata", None)),
             source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,

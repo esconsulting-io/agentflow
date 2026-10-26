@@ -36,6 +36,7 @@ from framework.mcp.models import (
     CredentialScopePolicy,
     ImportedMcpTool,
     McpServerRecord,
+    McpServerSummaryRecord,
     McpToolConfiguration,
     build_agentflow_tool_name,
     catalog_digest,
@@ -707,6 +708,51 @@ class McpService:
             return await fetch(cast(AsyncSession, raw_session))
 
     @staticmethod
+    async def list_server_summaries(
+        *,
+        server_id: str | None = None,
+        include_catalog_count: bool = True,
+        session: AsyncSession | None = None,
+    ) -> list[McpServerSummaryRecord]:
+        """Project response metadata; omit catalog counting for connection-only reads."""
+        catalog_projection = (
+            ", CASE WHEN jsonb_typeof(last_catalog->'tools') = 'array' "
+            "THEN jsonb_array_length(last_catalog->'tools') ELSE 0 END AS catalog_tool_count"
+            if include_catalog_count
+            else ""
+        )
+        server_uuid = _require_uuid(server_id, field_name="server_id") if server_id is not None else None
+        predicate = "WHERE id = :server_id " if server_uuid is not None else ""
+
+        async def fetch(read_session: AsyncSession) -> list[McpServerSummaryRecord]:
+            result = await read_session.execute(
+                sa.text(
+                    "SELECT id::text AS id, name, display_name, description, endpoint_url, status, auth_type, "
+                    "allowed_credential_scopes, default_credential_scope, tenant_context_header, icon, "
+                    "oauth_issuer, oauth_client_id, oauth_scopes, "
+                    "oauth_client_secret_encrypted IS NOT NULL AS has_oauth_client_secret, "
+                    "catalog_digest, last_discovered_at"
+                    f"{catalog_projection} FROM mcp_servers {predicate}ORDER BY created_at DESC"
+                ),
+                {"server_id": server_uuid},
+            )
+            rows = result.mappings().all()
+            return [McpServerSummaryRecord(**row) for row in rows]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as read_session:
+            return await fetch(read_session)
+
+    @staticmethod
+    async def list_server_display_names() -> dict[str, str]:
+        """Tool catalog enrichment needs only server identities and labels."""
+        async with (await get_database()).async_session_factory() as session:
+            result = await session.execute(sa.text("SELECT id::text AS id, display_name FROM mcp_servers"))
+            rows = result.mappings().all()
+        return {row["id"]: row["display_name"] for row in rows}
+
+    @staticmethod
     async def update_server(
         server_id: str,
         *,
@@ -1270,22 +1316,32 @@ class McpService:
         *,
         server_ids: list[str],
         user_id: str | None,
+        derive_expired_status: bool = True,
         session: AsyncSession | None = None,
     ) -> dict[str, list[McpCredentialSummaryRecord]]:
+        """Visible credentials per server; ``derive_expired_status=False`` returns the stored status verbatim."""
         server_uuids = [_require_uuid(server_id, field_name="server_ids") for server_id in server_ids]
         if user_id is not None and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
             raise McpServiceError("user_id must be a non-empty unpadded string")
         grouped: dict[str, list[McpCredentialSummaryRecord]] = {server_id: [] for server_id in server_uuids}
         if not server_uuids:
             return grouped
+        params: dict[str, Any] = {"server_ids": server_uuids, "user_id": user_id}
+        if derive_expired_status:
+            status_projection = (
+                "CASE WHEN auth_type = 'oauth' AND status = 'active' "
+                "AND refreshable IS FALSE AND token_expires_at <= :now "
+                "THEN 'needs_reauth' ELSE status END AS status"
+            )
+            params["now"] = utc_now_naive()
+        else:
+            status_projection = "status"
 
         async def fetch(read_session: AsyncSession) -> dict[str, list[McpCredentialSummaryRecord]]:
             result = await read_session.execute(
-                sa.text("""
+                sa.text(f"""
                     SELECT server_id, credential_scope, user_id, auth_type,
-                           CASE WHEN auth_type = 'oauth' AND status = 'active'
-                                     AND refreshable IS FALSE AND token_expires_at <= :now
-                                THEN 'needs_reauth' ELSE status END AS status,
+                           {status_projection},
                            background_safe, refreshable
                     FROM mcp_credentials
                     WHERE server_id = ANY(CAST(:server_ids AS uuid[]))
@@ -1295,7 +1351,7 @@ class McpService:
                       )
                     ORDER BY server_id ASC, credential_scope ASC, created_at DESC
                 """),
-                {"server_ids": server_uuids, "user_id": user_id, "now": utc_now_naive()},
+                params,
             )
             summaries = {server_id: [] for server_id in server_uuids}
             for row in result.fetchall():

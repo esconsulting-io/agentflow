@@ -531,7 +531,9 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
         _model: str,
         *,
         credential_mode: str,
+        provider_snapshot=None,
     ) -> ResolvedLiteLLMCredentials:
+        assert provider_snapshot is None
         assert credential_mode == "active"
         return _credentials(versions[tenant_id])
 
