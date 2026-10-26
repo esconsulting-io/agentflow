@@ -43,12 +43,19 @@ async def read_catalog_rows(
                 indexed.chunk_count,
                 indexed.document_count,
                 indexed.total_characters, indexed.total_words, indexed.average_chunk_size,
+                originals.inventory_managed AS has_source_inventory,
+                originals.visible_processing_status,
                 CASE WHEN originals.inventory_managed THEN originals.source_count
                      ELSE indexed.document_count END AS file_count
             FROM catalog k
             LEFT JOIN LATERAL (
                 SELECT EXISTS (SELECT 1 FROM kb_source_files WHERE kb_id = k.id) AS inventory_managed,
-                       COUNT(*) AS source_count
+                       COUNT(*) AS source_count,
+                       CASE WHEN COUNT(*) = 0 THEN NULL
+                            WHEN BOOL_OR(s.state = 'processing') THEN 'processing'
+                            WHEN BOOL_OR(s.state IN ('uploaded', 'queued')) THEN 'queued'
+                            WHEN BOOL_OR(s.state = 'failed') THEN 'failed'
+                            ELSE 'ready' END AS visible_processing_status
                 FROM (
                     SELECT s.state FROM kb_source_files s
                     WHERE s.kb_id = k.id AND s.state <> 'removed'

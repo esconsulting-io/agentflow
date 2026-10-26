@@ -107,6 +107,9 @@ def _serialize_catalog_row(
     source_config = config.get("source_config") or {}
     website_cfg = source_config.get("website") or {}
     processing_status = get_processing_status(source_config)
+    if source_type not in {"url", "website"} and row.get("has_source_inventory"):
+        # The persisted job state is global; catalog processing reflects only the caller's visible originals.
+        processing_status = row["visible_processing_status"]
     processing_error = website_cfg.get("processing_error")
     searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
     searchable_index_version = website_cfg.get("searchable_index_version")
