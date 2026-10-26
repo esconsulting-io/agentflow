@@ -327,6 +327,7 @@ async def fit_recent_tail_to_budget(
 ) -> list[dict[str, Any]]:
     """Shrink the recent tail until token count fits ``max_tokens``.
 
+    Returns an original suffix without rewriting or reordering its messages.
     Drops the OLDEST message in the tail one at a time, then keeps dropping if
     the new head is a ``tool`` message — orphaning a tool result without its
     preceding assistant turn would yield an invalid LLM request.
@@ -682,7 +683,10 @@ class ConversationMemoryManager:
         trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Prepare LLM-ready history from full conversation history.
+        Select retained history using the receiving model's fitted previews for sizing.
+
+        Returned messages keep their original content and sequence metadata; final
+        request preparation owns the model-specific tool previews.
 
         Args:
             history: Full message history. Each message may carry its source
@@ -844,18 +848,12 @@ class ConversationMemoryManager:
         # was requested). Direct callers that omit ``active_model`` use the
         # default summarizer model for this local trigger; message count is not
         # a compaction gate in Phase A.
+        sizing_history: list[dict[str, Any]] | None = None
         if not recovery_mode and not force_refresh_summary and not summarize_even_if_under_limit:
             trigger_model = active_model or DEFAULT_AGENT_LLM_MODEL
             _context_window, trigger_tokens = self.config.compaction_limit_for(trigger_model)
-            projected_token_counts = await asyncio.to_thread(
-                _per_message_token_counts,
-                history,
-                trigger_model,
-                self._token_count_memo,
-                self.MAX_TOKEN_MEMO_ENTRIES,
-                self._token_memo_lock,
-            )
-            projected_tokens = sum(projected_token_counts)
+            sizing_history = await self.fit_tool_messages_to_model(history, model=trigger_model)
+            projected_tokens = await self.count_history_tokens(sizing_history, model=trigger_model)
             if projected_tokens <= trigger_tokens:
                 return history
 
@@ -959,8 +957,15 @@ class ConversationMemoryManager:
                     result=fit_result,
                     parent_call_id=trace_parent_call_id,
                 ):
+                    # Size the same previews the receiving model sees. The selection
+                    # still returns the original suffix, keeping saved content and seqs intact.
+                    sizing_recent = (
+                        sizing_history[-len(recent_msgs) :]
+                        if sizing_history is not None
+                        else await self.fit_tool_messages_to_model(recent_msgs, model=active_model)
+                    )
                     fitted = await fit_recent_tail_to_budget(
-                        recent_msgs,
+                        sizing_recent,
                         max_tokens=max_history_tokens,
                         model=active_model,
                         token_memo=self._token_count_memo,
@@ -969,10 +974,10 @@ class ConversationMemoryManager:
                     )
                     fit_result["retained_message_count"] = len(fitted)
                     fit_result["dropped_message_count"] = len(recent_msgs) - len(fitted)
-                if fitted is not recent_msgs:
-                    dropped = len(recent_msgs) - len(fitted)
+                dropped = len(recent_msgs) - len(fitted)
+                if dropped:
                     target_covered_count += dropped
-                    recent_msgs = fitted
+                    recent_msgs = recent_msgs[dropped:]
                 if not recent_msgs:
                     # Tail collapsed to empty (every surviving message was an
                     # orphaned tool row). Surface as terminal so the operator
@@ -992,7 +997,7 @@ class ConversationMemoryManager:
                         result=tail_result,
                         parent_call_id=trace_parent_call_id,
                     ):
-                        tokens = await self.count_history_tokens(recent_msgs, model=active_model)
+                        tokens = await self.count_history_tokens(fitted, model=active_model)
                         tail_result["token_count"] = tokens
                     if tokens > max_history_tokens:
                         raise HistoryBudgetExceeded(

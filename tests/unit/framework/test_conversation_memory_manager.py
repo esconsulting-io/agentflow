@@ -1,3 +1,5 @@
+from copy import deepcopy
+import json
 import types
 
 import pytest
@@ -1181,25 +1183,69 @@ def test_checkpoint_fingerprint_is_required_for_reuse():
 
 
 @pytest.mark.asyncio
-async def test_window_trigger_ignores_message_count(monkeypatch):
-    """The active model window, not message count, controls compaction."""
-    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 10_000)
-    monkeypatch.setattr(
-        conversation_memory_module,
-        "_count_message_tokens",
-        lambda _messages, _model: 100,
-    )
+@pytest.mark.parametrize("mode", ["automatic", "real-pressure", "manual", "recovery"])
+async def test_history_sizing_uses_tool_previews_but_retains_original_messages(mode, monkeypatch):
+    """Preview-sized history avoids needless summaries and retains complete recent tool turns."""
+    from framework.tools import result_bounding
+
+    model = "anthropic/claude-sonnet-4-5"
+    original_window = conversation_memory_module.get_model_context_window
+
+    def context_window(selected_model):
+        return 8_000 if selected_model == model else original_window(selected_model)
+
+    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", context_window)
+    monkeypatch.setattr(result_bounding, "get_model_context_window", context_window)
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(keep_messages=1),
+        config=MemoryConfig(keep_messages=3, summary_max_tokens=300, compaction_threshold_pct=60, recent_tail_pct=0.5),
         llm_service=llm,
     )
-    history = _history(("user", "u1"), ("assistant", "a1"), ("user", "u2"))
+    older_message = "Remember the approved budget is $4,000."
+    if mode == "real-pressure":
+        older_message += " budget" * 8_000
+    history = _history(
+        ("user", older_message),
+        ("assistant", "I will keep that budget in mind."),
+        ("user", "Look up the supporting evidence."),
+        ("assistant", ""),
+        ("tool", json.dumps({"evidence": "recent-evidence-marker " + "你好🙂" * 5_000}, ensure_ascii=False)),
+        ("user", "What should we do next?"),
+    )
+    history[-3]["tool_calls"] = [
+        {"id": "call_evidence", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    ]
+    history[-2].update(tool_call_id="call_evidence", name="lookup")
+    original_history = deepcopy(history)
+    _, compaction_limit = manager.config.compaction_limit_for(model)
+    assert await manager.count_history_tokens(history, model=model) > compaction_limit
+    projected = await manager.fit_tool_messages_to_model(history, model=model)
+    projected_tokens = await manager.count_history_tokens(projected, model=model)
+    assert (projected_tokens > compaction_limit) is (mode == "real-pressure")
 
-    result = await manager.manage_conversation_history(history, active_model="openai/gpt-5.4")
+    if mode == "recovery":
+        result = await manager.reactive_recovery(history, model=model)
+    else:
+        result = await manager.manage_conversation_history(
+            history,
+            active_model=model,
+            summarize_even_if_under_limit=mode == "manual",
+        )
 
-    assert result is history
-    assert llm.prompts == []
+    assert history == original_history
+    if mode == "automatic":
+        assert result is history
+        assert llm.prompts == []
+    else:
+        assert len(llm.prompts) == 1
+        assert "Remember the approved budget is $4,000." in llm.prompts[0]
+        assert "recent-evidence-marker" not in llm.prompts[0]
+        assert result[1]["content"] == conversation_summary_event("summary-1")
+        assert len(result) == 5
+        assert all(actual is original for actual, original in zip(result[-3:], history[-3:], strict=True))
+    assert await manager.fit_tool_messages_to_model(result, model=model) == (
+        projected if mode == "automatic" else [result[0], result[1], *projected[-3:]]
+    )
 
 
 @pytest.mark.asyncio

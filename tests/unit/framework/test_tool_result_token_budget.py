@@ -75,7 +75,8 @@ def test_missing_token_count_is_an_error_instead_of_a_zero_size_result():
 
 
 @pytest.mark.asyncio
-async def test_result_fitter_reuses_counts_in_the_final_request_guard(monkeypatch):
+@pytest.mark.parametrize("content", ["a" * 4_000, "你好🙂" * 5_000], ids=["fits", "needs-preview"])
+async def test_history_sizing_and_final_guard_reuse_tool_token_counts(content, monkeypatch):
     from framework.agents import conversation_memory
     from framework.agents.conversation_memory import ConversationMemoryManager
     from framework.tools import result_bounding
@@ -94,9 +95,20 @@ async def test_result_fitter_reuses_counts_in_the_final_request_guard(monkeypatc
     plain_chat = [{"role": "user", "content": "hello"}]
     assert await manager.fit_tool_messages_to_model(plain_chat, model="test/no-tool-model-needed") == plain_chat
     assert tool_counts == []
-    messages = [{"role": "tool", "tool_call_id": "call_full", "content": "a" * 4_000}]
-    for model in ("openai/gpt-4o", "anthropic/claude-sonnet-4-5"):
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_full", "type": "function", "function": {"name": "source", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "call_full", "content": content},
+    ]
+    for model in ("openai/gpt-5.4", "anthropic/claude-sonnet-4-5"):
+        assert await manager.manage_conversation_history(messages, active_model=model) is messages
+        calls_after_history = list(tool_counts)
         fitted = await manager.fit_tool_messages_to_model(messages, model=model)
         await manager.count_outbound_context_tokens(fitted, tools=None, model=model)
         assert await manager.fit_tool_messages_to_model(messages, model=model) == fitted
-    assert tool_counts == ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"]
+        assert tool_counts == calls_after_history
+    if content.startswith("a"):
+        assert tool_counts == ["openai/gpt-5.4", "anthropic/claude-sonnet-4-5"]

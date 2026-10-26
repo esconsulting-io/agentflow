@@ -654,64 +654,6 @@ async def test_manage_core_no_active_model_skips_token_ceiling(monkeypatch):
     assert any(m.get("content") == huge for m in pruned)
 
 
-@pytest.mark.asyncio
-async def test_manage_core_uses_fitted_when_same_length_but_different_list(monkeypatch):
-    """If ``fit_recent_tail_to_budget`` returns a same-length-but-different list,
-    ``recent_msgs`` must be reassigned to the fitted result.
-
-    Guards the identity-only check against a future refactor of
-    ``fit_recent_tail_to_budget`` that returns a copy of the same length
-    (e.g., dropping and re-adding a tool boundary message). Without the
-    reassignment the over-budget tail would be passed to the LLM.
-    """
-    _install_checkpoint_store(monkeypatch)
-    _stub_system_events(monkeypatch)
-
-    llm = _FakeLLMService()
-    manager = ConversationMemoryManager(
-        config=MemoryConfig(
-            keep_messages=2,
-            recent_tail_pct=0.5,
-        ),
-        llm_service=llm,
-    )
-
-    history = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "u1"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "original-recent-1"},
-        {"role": "assistant", "content": "original-recent-2"},
-    ]
-
-    sentinel = [
-        {"role": "user", "content": "fitted-recent-1"},
-        {"role": "assistant", "content": "fitted-recent-2"},
-    ]
-
-    async def _fake_fit(  # noqa: ARG001
-        messages, *, max_tokens, model, token_memo=None, token_memo_max_entries=0, token_memo_lock=None
-    ):
-        # Return a different list of the same length (no messages dropped).
-        assert len(messages) == len(sentinel)
-        return sentinel
-
-    monkeypatch.setattr(conv_memory, "fit_recent_tail_to_budget", _fake_fit)
-
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_same_length_swap",
-        active_model="openai/gpt-5.4",
-        summarize_even_if_under_limit=True,
-    )
-
-    contents = [m.get("content") for m in pruned]
-    assert "fitted-recent-1" in contents
-    assert "fitted-recent-2" in contents
-    assert "original-recent-1" not in contents
-    assert "original-recent-2" not in contents
-
-
 # ---------------------------------------------------------------------------
 # _per_message_token_counts — concurrency safety of the shared memo
 # ---------------------------------------------------------------------------
