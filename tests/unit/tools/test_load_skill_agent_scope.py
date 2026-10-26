@@ -118,7 +118,25 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
     # Keep the real list_skills intersection and runtime decision checks; only
     # the database boundary and content hydration are stubbed.
     session = AsyncMock()
-    session.execute.return_value = MagicMock(all=lambda: [(bound.id, bound.name, bound.description, "", [])])
+    row = SimpleNamespace(
+        _mapping={
+            "id": bound.id,
+            "name": bound.name,
+            "description": bound.description,
+            "body": "",
+            "tags": [],
+            "required_tools": [],
+            "required_artifacts": [],
+            "is_available_in_catalog": True,
+            "is_registered_to_agent": True,
+            "created_by_user_id": None,
+            "is_system_skill": False,
+            "created_at": None,
+            "updated_at": None,
+            "revision": 1,
+        }
+    )
+    session.execute.return_value = MagicMock(all=lambda: [row])
     db = MagicMock()
     db.async_session_factory.return_value.__aenter__.return_value = session
     hydrated = AsyncMock(return_value=bound)

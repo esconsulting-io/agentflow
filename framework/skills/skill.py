@@ -181,13 +181,10 @@ def _row_value(row: Any, key: str, index: int, default: Any = None) -> Any:
 
 
 def _row_to_skill(row) -> Skill:
-    mapping = getattr(row, "_mapping", None)
-    if mapping is None:
-        required_tools = frozenset()
-        required_artifacts = frozenset()
-    else:
-        required_tools = frozenset(validate_skill_required_tools(mapping.get("required_tools")))
-        required_artifacts = frozenset(validate_skill_required_artifacts(mapping.get("required_artifacts")))
+    mapping = row._mapping
+    # Requirements gate runtime availability, so a query that omits either column must fail, not read as "none".
+    required_tools = frozenset(validate_skill_required_tools(mapping["required_tools"]))
+    required_artifacts = frozenset(validate_skill_required_artifacts(mapping["required_artifacts"]))
     return Skill(
         id=str(_row_value(row, "id", 0)),
         name=_row_value(row, "name", 1),
@@ -203,9 +200,7 @@ def _row_to_skill(row) -> Skill:
         created_at=_row_value(row, "created_at", 10),
         updated_at=_row_value(row, "updated_at", 11),
         revision=int(_row_value(row, "revision", 12, 1) or 1),
-        frontmatter=validate_skill_frontmatter(mapping["frontmatter"])
-        if mapping is not None and "frontmatter" in mapping
-        else {},
+        frontmatter=validate_skill_frontmatter(mapping["frontmatter"]) if "frontmatter" in mapping else {},
     )
 
 
