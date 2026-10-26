@@ -1,12 +1,11 @@
-import json
 from textwrap import shorten
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from framework.artifacts import StateAction, artifact
-from framework.artifacts.a2mdx_components import validate_component_values
-from framework.services.markdown_render import render_markdown_to_html, render_markdown_to_text
+from framework.artifacts.report_charts import validate_report_charts
+from framework.services.markdown_render import render_markdown_to_text
 
 
 class ReportContent(BaseModel):
@@ -17,39 +16,8 @@ class ReportContent(BaseModel):
 
     @field_validator("content")
     @classmethod
-    def validate_chart_rows(cls, content: str) -> str:
-        specs, _html = render_markdown_to_html(content)
-        names = {"bar": "BarChart", "scatter": "ScatterChart", "bubble": "BubbleChart", "heatmap": "HeatmapChart"}
-        for spec in specs:
-            if spec is None or "rows" not in spec:
-                continue
-            chart_type = spec.get("type", "bar")
-            if not isinstance(chart_type, str) or chart_type not in names:
-                raise ValueError("Structured report charts require bar, scatter, bubble or heatmap")
-            name = names[chart_type]
-            attributes = {"rows": "{{/rows}}", "series": json.dumps(spec.get("series"))}
-            for key in (
-                "label_key",
-                "group_key",
-                "size_key",
-                "x_scale",
-                "y_scale",
-                "x_label",
-                "y_label",
-                "value_format",
-            ):
-                if key not in spec:
-                    continue
-                if not isinstance(spec[key], str):
-                    raise ValueError(f"Report chart {key} must be a string")
-                attributes[key] = spec[key]
-            for key in ("stacked", "horizontal", "show_values"):
-                if key not in spec:
-                    continue
-                if not isinstance(spec[key], bool):
-                    raise ValueError(f"Report chart {key} must be a boolean")
-                attributes[key] = str(spec[key]).lower()
-            validate_component_values(name, attributes, {"rows": spec["rows"]})
+    def validate_charts(cls, content: str) -> str:
+        validate_report_charts(content)
         return content
 
 
@@ -79,16 +47,20 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     The `content` field is full Markdown — use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.
     Do NOT repeat the title as the first heading inside `content` — the title is already displayed separately above the document body.
     Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.
-    For charts, embed a fenced code block with language `chart` containing a JSON object: `{"type":"bar","series":[...],"categories":[...]}`.
-    For grouped scatter, stacked bar, bubble and annotated heatmap charts, prefer the shared data-bound form:
-    {"type":"bubble","title":"Frequency vs share","rows":[{"x":32,"share":0.6,"size":25,"repo":"API"}],
-     "series":[{"key":"share","label":"Author share"}],"label_key":"x","group_key":"repo","size_key":"size","value_format":"percent"}.
-    Types are bar, scatter, bubble or heatmap. Fields and validation match the native inline/A2MDX chart contract.
-    Use stacked=true for stacked bars; horizontal=true for horizontal bars (bar only); show_values=true for annotated heatmaps; x_scale/y_scale="log" for positive
-    numeric axes. Percent values are ratios (0.25 = 25%). Grouping uses one value series and at most eight groups.
-    Omit options to retain shared styling. Do not put inline XML tags inside the report.
-    For other ApexCharts specs, each series uses {"name":"...","data":[...]} aligned to supplied categories.
-    Additional ApexCharts render settings belong inside `options`, not at the chart JSON root.
+    For charts, embed a fenced code block with language `chart` holding one JSON object: a chat chart tag written
+    as JSON. `type` is line, bar, donut, scatter, bubble or heatmap; add an optional `title` and exactly the
+    attributes that tag accepts (label_key, series, group_key, stacked, horizontal, value_format, currency, bands,
+    annotations, ...) as JSON values (arrays and booleans, not strings). One data source: `"ref":"cr_…"` binds a
+    tool dataset (saving the report snapshots its rows), or `"rows":[...]` for small data you authored. At most
+    2,000 rows; reports have no density mode, so aggregate long series in the tool first. For a forecast, bind the
+    forecast_timeseries result with the `report_chart` from its summary, as-is apart from title and formatting.
+    Annotate only with events, causes and targets the user or a tool gave; describe peaks and dips by when and how
+    much, never with drivers you were not told.
+    ```chart
+    {"type":"line","ref":"cr_0123456789ab","title":"Weekly revenue","label_key":"period",
+     "series":[{"key":"revenue","label":"Revenue"}],"value_format":"currency","currency":"USD",
+     "annotations":[{"type":"event","at":"2025-06-02","label":"Checkout outage"}]}
+    ```
     Use this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.
     Do not use this for short inline answers — use it only when the user wants a standalone document they can review, edit, and download.
     To attach the report to an outbound message, call `save_as_file(ref="<art_id>", format="docx")` (or `format="pdf"`) and pass the returned `{file_id, name}` into the message's attachments array.

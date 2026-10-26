@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.artifacts.report_charts import ReportChartError, prepare_report_charts
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.services.artifact_service import ArtifactService
@@ -40,6 +41,11 @@ class AuthoredArtifactContent:
             await asyncio.to_thread(validate_generated_tool_draft, content)
         if artifact_type in ATTACHMENT_CARRIER_TYPES:
             return await self._enrich_attachments(artifact_type, content)
+        if artifact_type == "report" and isinstance(content.get("content"), str):
+            try:
+                return {**content, "content": await prepare_report_charts(self.conversation_id, content["content"])}
+            except ReportChartError as exc:
+                raise AuthoredArtifactValidationError(str(exc)) from exc
         return content
 
     async def _enrich_attachments(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:

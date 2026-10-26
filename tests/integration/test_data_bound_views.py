@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import html
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from docx import Document
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -46,6 +48,12 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import resolve_dataset
+from framework.services.docx_export import markdown_to_docx
+from framework.services.markdown_render import (
+    CHART_PLACEHOLDER_TEXT,
+    extract_chart_file_id,
+    render_markdown_to_html,
+)
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
@@ -1305,7 +1313,7 @@ async def test_weekly_forecast_end_to_end_with_bands_and_a_note(harness):
         notes.append(summary["note"])
         # The summary hands the agent a ready-to-use view tag bound to its own cache id; shown as-is.
         assert summary["view_tag"].startswith(f'<line_chart ref="{latest_cache_id(messages)}"')
-        assert summary["view_instructions"] == "Show this as-is, adjusting only title and formatting."
+        assert summary["report_chart"]["ref"] == latest_cache_id(messages)
         tags.append(summary["view_tag"])
         return f"Forecast: {notes[-1]}\n{tags[-1]}", None
 
@@ -1805,3 +1813,231 @@ async def test_profile_extremes_skip_partial_periods_so_peaks_and_dips_need_no_r
     top = max(by_region, key=lambda row: row["orders"])
     assert orders["top"][0] == {"period": top["period"], "region": top["region"], "orders": top["orders"]}
     assert len(orders["top"]) == len(orders["bottom"]) == 3
+
+
+# ---------------------------------------------------------------------------
+# Report charts: the shared chart spec as JSON, with ref snapshots on save
+# ---------------------------------------------------------------------------
+
+REPORT_FEEDBACK = "artifact failed validation and could not be finalized"
+
+
+def report_xml(title: str, *charts: dict[str, Any]) -> str:
+    blocks = "\n\n".join("```chart\n" + json.dumps(chart) + "\n```" for chart in charts)
+    return f"Here is the report.\n<report><title>{title}</title><content>Summary.\n\n{blocks}\n</content></report>"
+
+
+def saved_charts(markdown: str) -> list[dict[str, Any]]:
+    specs, _html = render_markdown_to_html(markdown)
+    return [spec for spec in specs if spec is not None]
+
+
+async def only_report(conversation_id: str) -> Any:
+    (report,) = [
+        a
+        for a in await ArtifactService.get_artifacts_by_conversation(conversation_id)
+        if a.artifact_type == "report" and a.state.get("stream_status") == "complete"
+    ]
+    return report
+
+
+async def test_report_binds_a_forecast_by_ref_and_saves_a_row_snapshot_outside_model_history(harness):
+    conversation_id = await harness.new_conversation()
+    summaries: list[dict[str, Any]] = []
+
+    def report(messages):
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        summaries.append(summary)
+        return report_xml("Revenue outlook", {**summary["report_chart"], "title": "Weekly revenue forecast"}), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a report with a forecast of weekly revenue.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        report,
+    )
+    (summary,) = summaries
+    forecast_id = summary["report_chart"]["ref"]
+    dataset = await harness.dataset(conversation_id, forecast_id)
+    (chart,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert "ref" not in chart
+    assert chart["rows"] == dataset["rows"]
+    assert chart["source"]["cache_id"] == forecast_id and chart["source"]["tool_name"] == "forecast_timeseries"
+    assert chart["note"] == summary["note"]
+    assert [band["lower"] for band in chart["bands"]] == ["lo80", "lo95"]
+    assert chart["value_format"] == "currency" and chart["currency"] == "USD"
+
+    # The snapshot lives only in the artifact: the next model call sees the marker, never the rows.
+    histories: list[str] = []
+
+    def answer(messages):
+        histories.append(json.dumps(messages, default=str))
+        return "Glad it helps.", None
+
+    await harness.turn(conversation_id, "Thanks!", answer)
+    actuals = [row for row in dataset["rows"] if row["actual"] is not None]
+    assert_no_rows_leak(histories[0], actuals, numeric_key="actual")
+
+
+async def test_report_charts_keep_annotations_currency_and_inline_categories(harness):
+    conversation_id = await harness.new_conversation()
+    annotations = [
+        {"type": "event", "at": "2025-06", "label": "Checkout outage"},
+        {"type": "target", "value": 240000, "label": "Monthly goal"},
+    ]
+    inline = {
+        "type": "bar",
+        "title": "Deals by team",
+        "rows": [{"team": "North", "deals": 12}, {"team": "South", "deals": 8}],
+        "label_key": "team",
+        "series": [{"key": "deals", "label": "Deals"}],
+        "annotations": [{"type": "event", "at": "South", "label": "New rep"}],
+    }
+
+    def report(messages):
+        monthly = {
+            "type": "line",
+            "ref": latest_cache_id(messages),
+            "title": "Monthly revenue",
+            "label_key": "period",
+            "series": [{"key": "revenue", "label": "Revenue"}],
+            "value_format": "currency",
+            "currency": "USD",
+            "annotations": annotations,
+        }
+        return report_xml("2025 review", monthly, inline), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a 2025 review with the outage and our goal marked.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        report,
+    )
+    monthly, categories = saved_charts((await only_report(conversation_id)).content["content"])
+    assert monthly["annotations"] == annotations and monthly["currency"] == "USD"
+    assert [row["period"] for row in monthly["rows"]] == [f"2025-{month:02d}" for month in range(1, 13)]
+    assert categories == inline
+    assert not any(REPORT_FEEDBACK in json.dumps(request) for request in harness.llm.requests)
+
+
+@pytest.mark.parametrize(
+    ("grain", "start", "end", "broken", "expected"),
+    [
+        (
+            "month",
+            "2025-01-01",
+            "2025-12-31",
+            {"series": [{"key": "profit", "label": "Profit"}]},
+            "Unknown field 'profit'",
+        ),
+        ("hour", "2025-01-01", "2025-03-31", {}, "Reports have no density mode"),
+        (
+            "month",
+            "2025-01-01",
+            "2025-12-31",
+            {"annotations": [{"type": "event", "at": "2026-02", "label": "Launch"}]},
+            "is outside the data's range",
+        ),
+    ],
+    ids=["unknown_field", "over_row_limit", "annotation_out_of_range"],
+)
+async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
+    harness, grain, start, end, broken, expected
+):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def chart(cache_id: str, **overrides: Any) -> dict[str, Any]:
+        return {
+            "type": "line",
+            "ref": cache_id,
+            "label_key": "period",
+            "series": [{"key": "revenue", "label": "Revenue"}],
+            **overrides,
+        }
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return None, tool_call("get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"})
+
+    await harness.turn(
+        conversation_id,
+        "Write a revenue report.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end),
+        emit(lambda cache_id: report_xml("Revenue", chart(cache_id, **broken))),
+        repair,
+        emit(lambda cache_id: report_xml("Revenue", chart(cache_id))),
+    )
+    assert expected in feedback[0] and "Chart 1:" in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert len(saved["rows"]) == 12 and "ref" not in saved
+
+
+async def test_legacy_report_charts_stay_readable_and_agent_saves_convert_them(harness):
+    conversation_id = await harness.new_conversation()
+    legacy = {
+        "type": "bar",
+        "series": [{"name": "Revenue", "data": [44, 55, 67]}, {"name": "Cost", "data": [30, 31, 40]}],
+        "categories": ["Q1", "Q2", "Q3"],
+        "options": {"chart": {"stacked": True}},
+    }
+    # An existing saved report written in the legacy shape is still accepted as saved (e.g. a browser re-save).
+    existing = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Old", "content": "```chart\n" + json.dumps(legacy) + "\n```"},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+    )
+    assert saved_charts(existing.content["content"]) == [legacy]
+    await ArtifactService.delete_artifact(existing.id)
+
+    await harness.turn(
+        conversation_id,
+        "Write a quarterly report.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        emit(lambda _cache_id: report_xml("Quarterly", legacy)),
+    )
+    (converted,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert converted == {
+        "type": "bar",
+        "rows": [
+            {"label": "Q1", "Revenue": 44, "Cost": 30},
+            {"label": "Q2", "Revenue": 55, "Cost": 31},
+            {"label": "Q3", "Revenue": 67, "Cost": 40},
+        ],
+        "label_key": "label",
+        "series": [{"key": "Revenue", "label": "Revenue"}, {"key": "Cost", "label": "Cost"}],
+        "stacked": True,
+    }
+
+
+async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_png(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Write a forecast report.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        lambda messages: (
+            report_xml("Outlook", json.loads(tool_messages(messages)[-1])["summary"]["report_chart"]),
+            None,
+        ),
+    )
+    report = await only_report(conversation_id)
+    (chart,) = saved_charts(report.content["content"])
+    # The browser renders each chart (bands, annotations, currency) to a PNG and writes its file id back.
+    rendered = {**chart, "_rendered_png_file_id": "chart-forecast-png"}
+    markdown = "Summary.\n\n```chart\n" + json.dumps(rendered) + "\n```\n"
+    updated = await ArtifactService.update_artifact_content(
+        report.id, {**report.content, "content": markdown}, RealTestDataFactory.create_unique_id("msg")
+    )
+    assert updated is not None
+    specs, _html = render_markdown_to_html(updated.content["content"])
+    assert [extract_chart_file_id(spec) for spec in specs if spec is not None] == ["chart-forecast-png"]
+    docx_bytes = await markdown_to_docx(
+        updated.content["content"], title="Outlook", tenant=os.environ["TENANT"], conversation_id=conversation_id
+    )
+    text = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(docx_bytes)).paragraphs)
+    # The PNG was never uploaded here, so the export places the chart's visible placeholder at its position.
+    assert CHART_PLACEHOLDER_TEXT in text and "Summary." in text

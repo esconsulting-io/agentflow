@@ -65,8 +65,15 @@ def validate_inline_view(view: str, attribute_text: str) -> None:
         raise ValueError(f"rows must be a complete JSON array: {exc.msg}") from exc
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("rows must be a JSON array of objects")
-    names = list(dict.fromkeys(key for row in rows for key in row))
     title, spec = _typed_spec(attributes)
+    validate_rows_spec(view, title, spec, rows)
+
+
+def validate_rows_spec(
+    view: str, title: str | None, spec: dict[str, JsonValue], rows: list[dict[str, JsonValue]]
+) -> None:
+    """Validate a typed view spec over rows it carries itself (inline tags and report chart blocks)."""
+    names = list(dict.fromkeys(key for row in rows for key in row))
     validate_view_spec(
         view, title, spec, rows, [DatasetColumn(name=name, type_family=None) for name in names], bound_by_ref=False
     )
@@ -286,6 +293,7 @@ __all__ = [
     "VIEW_COMPONENTS",
     "parse_view_attributes",
     "validate_inline_view",
+    "validate_rows_spec",
     "view_attribute_names",
     "validate_view_spec",
 ]
