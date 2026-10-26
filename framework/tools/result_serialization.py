@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import os
 import re
 from typing import Any
 
@@ -25,19 +24,19 @@ from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import ToolResponse
 from framework.security.redaction import redact_text
+from framework.tools.result_bounding import (
+    STORED_RESULT_MAX_CHARS,
+    bound_result,
+    dumps_tool_message,
+    fit_tool_message_content,
+    truncated_envelope,
+)
 from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
 
 MAX_ERROR_LENGTH = 10_000
 KEEP_CHARS = 5_000
-MAX_TOOL_HISTORY_RESULT_CHARS = int(os.getenv("AGENTFLOW_TOOL_HISTORY_MAX_CHARS", "100000"))
-HISTORY_RESULT_BUDGET_CHARS = max(2048, MAX_TOOL_HISTORY_RESULT_CHARS // 2)
-HISTORY_RESULT_PREVIEW_CHARS = min(12_000, max(1024, MAX_TOOL_HISTORY_RESULT_CHARS // 4))
-MAX_HISTORY_CONTAINER_ITEMS = 50
-MAX_HISTORY_CONTAINER_KEYS = 80
-TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
-TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 1
 _COMPACT_ERROR_RESULT_KEYS = frozenset({"error_message", "error_type", "retryable"})
 VALID_RETRIEVAL_SOURCES = frozenset({"tool_response", "sub_agent_response"})
 KB_DOCUMENT_CONTEXT_WINDOW_FRACTION = 0.25
@@ -45,10 +44,6 @@ KB_DOCUMENT_RESPONSE_RESERVE_FRACTION = 0.10
 KB_DOCUMENT_MESSAGE_OVERHEAD_TOKENS = 256
 _KB_DOCUMENT_PAGE_HEADER = re.compile(
     r"\*\*Lines:\*\* (?P<start>\d+)-(?P<end>\d+) of (?P<total>\d+)\n\n\*\*Content:\*\*\n"
-)
-_RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR = (
-    "retrieval_source requires include_retrieval_hint=True; "
-    "only pass retrieval_source when a retrieval hint should be emitted."
 )
 
 
@@ -87,22 +82,6 @@ def completed_without_output_tool_result(tool_name: str | None) -> dict[str, Any
     }
 
 
-class _HistoryBudget:
-    def __init__(self, max_chars: int) -> None:
-        self.remaining = max_chars
-        self.truncated = False
-
-    def consume(self, amount: int) -> bool:
-        if self.remaining <= 0:
-            self.truncated = True
-            return False
-        self.remaining -= max(0, amount)
-        if self.remaining < 0:
-            self.truncated = True
-            return False
-        return True
-
-
 def _truncate_head_tail(text: str) -> str:
     """Keep the first and last KEEP_CHARS of a long string.
 
@@ -127,6 +106,46 @@ def _is_compact_error_result(result: Any) -> bool:
 def tool_result_to_jsonable(result: Any) -> Any:
     """Convert a tool result to a JSON-serializable Python structure."""
     return safe_json_serialize(result)
+
+
+def tool_result_to_storage(result: Any) -> dict[str, Any] | None:
+    """Encode a natural result in the execution row's object-valued output column."""
+    if isinstance(result, dict):
+        return dict(result)
+    if isinstance(result, str):
+        return {"result": result, "type": "string"}
+    if result is not None:
+        return {"result": tool_result_to_jsonable(result), "type": "other"}
+    return None
+
+
+def tool_result_storage_metadata(result: Any) -> dict[str, str]:
+    """Mark JSON values and envelope-shaped business objects without changing their data."""
+    if isinstance(result, dict):
+        if set(result) == {"result", "type"} and result.get("type") in ("string", "other"):
+            return {"tool_result_encoding": "object"}
+    elif result is not None and not isinstance(result, str):
+        return {"tool_result_encoding": "json"}
+    return {}
+
+
+def tool_result_from_storage(output_data: Any, *, metadata: dict[str, Any] | None = None) -> Any:
+    """Decode persisted results using framework metadata, preserving unmarked historical rows."""
+    encoding = metadata.get("tool_result_encoding") if metadata is not None else None
+    if encoding == "object":
+        if not isinstance(output_data, dict):
+            raise ToolResultContractError("A stored object tool result must contain an object")
+        return output_data
+    is_envelope = isinstance(output_data, dict) and set(output_data) == {"result", "type"}
+    if encoding == "json":
+        if not is_envelope or output_data["type"] != "other":
+            raise ToolResultContractError("A stored JSON tool result must contain its value envelope")
+        return output_data["result"]
+    if encoding is not None:
+        raise ToolResultContractError(f"Unsupported tool-result encoding: {encoding!r}")
+    if is_envelope and output_data.get("type") in ("string", "other") and isinstance(output_data.get("result"), str):
+        return output_data["result"]
+    return output_data
 
 
 def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
@@ -161,157 +180,58 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
         return jsonable
 
 
-def _truncate_for_history(text: str, budget: _HistoryBudget) -> str:
-    if len(text) <= HISTORY_RESULT_PREVIEW_CHARS and budget.consume(len(text)):
-        return text
-    budget.truncated = True
-    omitted = max(0, len(text) - HISTORY_RESULT_PREVIEW_CHARS)
-    return f"{text[:HISTORY_RESULT_PREVIEW_CHARS]}\n\n... [{omitted} characters truncated] ..."
-
-
-def _bound_value_for_history(value: Any, budget: _HistoryBudget, *, depth: int = 0) -> Any:
-    if value is None or isinstance(value, bool):
-        budget.consume(4)
-        return value
-    if isinstance(value, (int, float)):
-        budget.consume(len(str(value)))
-        return value
-    if isinstance(value, str):
-        return _truncate_for_history(value, budget)
-    if depth >= 6:
-        budget.truncated = True
-        return f"<{type(value).__name__}>"
-
-    if isinstance(value, dict):
-        output: dict[str, Any] = {}
-        # Key order is not part of a result: a persisted result comes back from
-        # JSONB in a different order than the tool produced it. Walking keys in
-        # a fixed order keeps a truncated preview's surviving keys identical
-        # for the live result and its replay.
-        items = sorted(value.items(), key=lambda item: str(item[0]))
-        scalar_items = [(key, item) for key, item in items if not isinstance(item, (dict, list, tuple, set))]
-        container_items = [(key, item) for key, item in items if isinstance(item, (dict, list, tuple, set))]
-        ordered_items = scalar_items + container_items
-        for index, (raw_key, raw_item) in enumerate(ordered_items):
-            if index >= MAX_HISTORY_CONTAINER_KEYS or not budget.consume(len(str(raw_key)) + 8):
-                budget.truncated = True
-                output["__omitted_keys__"] = len(ordered_items) - len(output)
-                break
-            output[str(raw_key)] = _bound_value_for_history(raw_item, budget, depth=depth + 1)
-        return output
-
-    if isinstance(value, (list, tuple, set)):
-        items = list(value)
-        output_list: list[Any] = []
-        for index, raw_item in enumerate(items):
-            if index >= MAX_HISTORY_CONTAINER_ITEMS or budget.remaining <= 0:
-                budget.truncated = True
-                return {
-                    "preview": output_list,
-                    "total_items": len(items),
-                    "omitted_items": len(items) - index,
-                }
-            output_list.append(_bound_value_for_history(raw_item, budget, depth=depth + 1))
-        return output_list
-
-    return safe_json_serialize(value)
-
-
-def _retrieval_hint_for_history(
-    *,
-    tool_call_id: str | None,
-    include_retrieval_hint: bool,
-    retrieval_source: str | None,
-) -> dict[str, str] | None:
-    if retrieval_source is not None and not include_retrieval_hint:
-        raise ValueError(_RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR)
-    if not include_retrieval_hint or not tool_call_id or retrieval_source is None:
-        return None
-    # get_cached_result's only parameter is cache_id; it resolves a tool_call_id
-    # value from persisted execution response output_data. Live callers that
-    # expose the hint before the async outbox applies must ensure missing rows
-    # produce a retryable response instead of a hard failure.
-    return {
-        "tool": "get_cached_result",
-        "source": validate_retrieval_source(retrieval_source),
-        "cache_id": tool_call_id,
-    }
-
-
 def _bound_payload_for_history(
     payload: Any,
     *,
     tool_name: str | None,
     tool_call_id: str | None,
-    include_retrieval_hint: bool,
     retrieval_source: str | None,
 ) -> Any:
-    bounded, truncated = _bound_payload_value_for_history(payload)
-    if not truncated:
+    """Bound a payload to the stored ceiling; requests later fit it to their model's budget."""
+    if retrieval_source is not None:
+        validate_retrieval_source(retrieval_source)
+    artifact_ids = tool_result_artifact_ids(payload)
+    payload_to_bound = (
+        {key: value for key, value in payload.items() if key != "artifact_ids"} if artifact_ids is not None else payload
+    )
+    # Adding a field to a nonempty object costs its single-field JSON size,
+    # including the comma; reserve that exact space before fitting the preview.
+    artifact_chars = len(dumps_tool_message({"artifact_ids": artifact_ids})) if artifact_ids is not None else 0
+    budget_chars = STORED_RESULT_MAX_CHARS - artifact_chars
+    if budget_chars < 4:
+        raise ToolResultContractError("artifact_ids exceed the stored tool-result ceiling")
+    bounded, truncations = bound_result(payload_to_bound, budget_chars=budget_chars)
+    if not truncations:
+        if artifact_ids is not None:
+            bounded["artifact_ids"] = artifact_ids
         return bounded
 
     logger.info(
-        f"Tool result for '{tool_name or 'unknown'}' exceeded the LLM-history size limit; serialized a bounded preview",
+        f"Tool result for '{tool_name or 'unknown'}' exceeded the stored tool-result ceiling; serialized a preview",
         event="tool_result.history_truncated",
         data={
             "tool_name": tool_name,
             "tool_call_id": tool_call_id,
-            "has_retrieval_hint": bool(include_retrieval_hint and tool_call_id and retrieval_source is not None),
-            "max_history_chars": MAX_TOOL_HISTORY_RESULT_CHARS,
-            "budget_chars": HISTORY_RESULT_BUDGET_CHARS,
-            "preview_chars": HISTORY_RESULT_PREVIEW_CHARS,
+            "budget_chars": STORED_RESULT_MAX_CHARS,
+            "truncation_count": len(truncations),
         },
     )
-    result: dict[str, Any] = {
-        "tool_result_type": TRUNCATED_TOOL_RESULT_TYPE,
-        "tool_result_schema_version": TRUNCATED_TOOL_RESULT_SCHEMA_VERSION,
-        "tool_result_truncated": True,
-        "reason": "Tool result exceeded the LLM-history size limit.",
-        "tool_name": tool_name,
-        "preview": bounded,
-    }
-    retrieval_hint = _retrieval_hint_for_history(
+    envelope = truncated_envelope(
+        preview=bounded,
+        truncations=truncations,
+        budget_chars=STORED_RESULT_MAX_CHARS,
+        tool_name=tool_name,
         tool_call_id=tool_call_id,
-        include_retrieval_hint=include_retrieval_hint,
         retrieval_source=retrieval_source,
     )
-    if retrieval_hint is not None:
-        result["retrieval"] = retrieval_hint
-    artifact_ids = tool_result_artifact_ids(payload)
+    encoded = dumps_tool_message(envelope)
+    if len(encoded) > budget_chars:
+        envelope = json.loads(
+            fit_tool_message_content(encoded, budget_chars=budget_chars, tool_name=tool_name, tool_call_id=tool_call_id)
+        )
     if artifact_ids is not None:
-        result["artifact_ids"] = artifact_ids
-    return result
-
-
-def _bound_payload_value_for_history(payload: Any) -> tuple[Any, bool]:
-    """Return the serializer's bounded value and whether it lost content."""
-    artifact_ids = tool_result_artifact_ids(payload)
-    artifact_ids_chars = len(json.dumps(artifact_ids)) if artifact_ids is not None else 0
-    payload_to_bound = (
-        {key: value for key, value in payload.items() if key != "artifact_ids"} if artifact_ids is not None else payload
-    )
-
-    if payload is None or isinstance(payload, (bool, int, float)):
-        return payload, False
-    if isinstance(payload, str):
-        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
-        bounded = _truncate_for_history(payload, budget)
-        if not budget.truncated:
-            return bounded, False
-    else:
-        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
-        bounded = _bound_value_for_history(payload_to_bound, budget)
-        if not budget.truncated:
-            if artifact_ids is not None:
-                bounded["artifact_ids"] = artifact_ids
-            return bounded, False
-    return bounded, True
-
-
-def tool_result_fits_history(result: Any) -> bool:
-    """Whether history serialization can preserve this result completely."""
-    _, truncated = _bound_payload_value_for_history(result)
-    return not truncated
+        envelope["artifact_ids"] = artifact_ids
+    return envelope
 
 
 @dataclass(frozen=True)
@@ -421,22 +341,11 @@ def sub_agent_result_for_parent(result: Any) -> Any:
     return parent_result
 
 
-def _dumps_history_payload(payload: Any) -> str:
-    """Render a bounded tool-result payload for conversation history.
-
-    Keys are sorted so the live tool message and its later rebuild from the
-    persisted JSONB ``output_data`` are the same bytes; otherwise the replayed
-    result stops the provider prompt-cache read at that tool message.
-    """
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-
 def tool_result_to_json_string(
     result: Any,
     *,
     tool_name: str | None = None,
     tool_call_id: str | None = None,
-    include_retrieval_hint: bool = False,
     retrieval_source: str | None = None,
     error_result: bool = False,
 ) -> str:
@@ -448,9 +357,6 @@ def tool_result_to_json_string(
     keys named ``error_message`` or ``error_type`` are treated as ordinary tool
     output fields.
     """
-    if retrieval_source is not None and not include_retrieval_hint:
-        raise ValueError(_RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR)
-
     try:
         content_to_serialize: Any | None = None
         error_info: dict[str, Any] | None = None
@@ -492,10 +398,9 @@ def tool_result_to_json_string(
                 error_info,
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
-                include_retrieval_hint=include_retrieval_hint,
                 retrieval_source=retrieval_source,
             )
-            return _dumps_history_payload(payload)
+            return dumps_tool_message(payload)
 
         if isinstance(content_to_serialize, _ContextBoundToolResult):
             payload = content_to_serialize.value
@@ -506,10 +411,9 @@ def tool_result_to_json_string(
                 else model_visible_tool_result(content_to_serialize, tool_name=tool_name),
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
-                include_retrieval_hint=include_retrieval_hint,
                 retrieval_source=retrieval_source,
             )
-        return _dumps_history_payload(payload)
+        return dumps_tool_message(payload)
 
     except ToolResultContractError:
         raise

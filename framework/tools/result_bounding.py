@@ -1,0 +1,514 @@
+"""Path-preserving tool-result bounding with an explicit truncation manifest.
+
+Every tool result reaches the model through this module, whatever produced it
+(native, custom, or MCP tools and sub-agents). A result that does not fit the
+budget becomes a ``tool_result_truncated_preview`` envelope that names each cut
+by path and points at ``get_cached_result``, which pages through the stored full
+value with the same paths.
+
+Bounding happens twice. Serialization bounds to ``STORED_RESULT_MAX_CHARS`` so
+rendered history and its cache stay model-agnostic. Each LLM request then fits
+tool messages to that model's budget. Both steps are pure functions of their
+input and budget, so a live tool message and its rebuild render the same bytes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import re
+from typing import Any
+
+from framework.llm.model_registry import get_model_context_window
+from framework.logging.enhanced_logger import get_logger
+from framework.utils.sse import safe_json_serialize
+
+logger = get_logger()
+
+TOOL_RESULT_CONTEXT_FRACTION = 0.10
+TOOL_RESULT_CHARS_PER_TOKEN = 3
+MIN_TOOL_RESULT_BUDGET_CHARS = 8_000
+STORED_RESULT_MAX_CHARS = 400_000
+MAX_RESULT_DEPTH = 12
+MAX_MANIFEST_ENTRIES = 25
+# Room for page/envelope metadata so a fitted page is never trimmed again.
+RESULT_PAGE_OVERHEAD_CHARS = 1_500
+
+TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
+TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 2
+_IDENTIFIER_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PATH_TOKEN = re.compile(r'\.?([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]')
+
+
+def tool_result_budget_chars(model: str) -> int:
+    """Characters one tool result may occupy in a request to ``model``."""
+    context_window = get_model_context_window(model)
+    if context_window is None:
+        logger.warning(
+            f"No context window registered for model {model!r}; using the minimum tool-result budget",
+            event="tool_result.budget_unknown_model",
+            data={"model": model, "budget_chars": MIN_TOOL_RESULT_BUDGET_CHARS},
+        )
+        return MIN_TOOL_RESULT_BUDGET_CHARS
+    budget = int(context_window * TOOL_RESULT_CONTEXT_FRACTION * TOOL_RESULT_CHARS_PER_TOKEN)
+    return max(MIN_TOOL_RESULT_BUDGET_CHARS, min(STORED_RESULT_MAX_CHARS, budget))
+
+
+def child_path(base: str, key: str | int) -> str:
+    if isinstance(key, int):
+        return f"{base}[{key}]"
+    if _IDENTIFIER_KEY.fullmatch(key):
+        return f"{base}.{key}" if base else key
+    return f"{base}[{json.dumps(key, ensure_ascii=False)}]"
+
+
+def parse_result_path(path: str) -> list[str | int]:
+    """Parse ``items[3].text`` / ``["odd key"]`` paths emitted by ``child_path``."""
+    tokens: list[str | int] = []
+    position = 0
+    while position < len(path):
+        match = _PATH_TOKEN.match(path, position)
+        if match is None or (position == 0 and match.group(0).startswith(".")):
+            raise ValueError(f"Invalid result path {path!r} at character {position}")
+        name, index, quoted = match.groups()
+        if name is not None:
+            tokens.append(name)
+        elif index is not None:
+            tokens.append(int(index))
+        else:
+            tokens.append(json.loads(quoted))
+        position = match.end()
+    return tokens
+
+
+def resolve_result_path(value: Any, path: str) -> Any:
+    current: Any = value
+    walked = ""
+    for token in parse_result_path(path):
+        if isinstance(token, int):
+            if not isinstance(current, list):
+                raise LookupError(f"{walked or 'result'} is not a list; cannot index [{token}]")
+            if token >= len(current):
+                raise LookupError(f"{walked or 'result'} has {len(current)} items; index {token} is out of range")
+        elif not isinstance(current, dict):
+            raise LookupError(f"{walked or 'result'} is not an object; cannot read key {token!r}")
+        elif token not in current:
+            available = ", ".join(sorted(str(key) for key in current)[:20])
+            raise LookupError(f"{walked or 'result'} has no key {token!r}. Keys: {available}")
+        current = current[token]
+        walked = child_path(walked, token)
+    return current
+
+
+@dataclass
+class _Bounding:
+    remaining: int
+    truncations: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def truncated(self) -> bool:
+        return bool(self.truncations)
+
+
+def _scalar_chars(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False))
+
+
+def _omitted_entry(path: str, value: Any) -> dict[str, Any]:
+    """Describe a value left out entirely, so the model knows it exists and how large it is."""
+    if isinstance(value, list):
+        return {"path": path, "kind": "list", "shown": 0, "total": len(value)}
+    if isinstance(value, str):
+        return {"path": path, "kind": "text", "shown_chars": 0, "total_chars": len(value)}
+    if isinstance(value, dict):
+        return {"path": path, "kind": "object", "shown_keys": 0, "total_keys": len(value)}
+    return {"path": path, "kind": "value"}
+
+
+def _bound(value: Any, state: _Bounding, path: str, depth: int) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        if _scalar_chars(value) > state.remaining:
+            state.remaining -= 4
+            state.truncations.append(_omitted_entry(path, value))
+            return None
+        state.remaining -= _scalar_chars(value)
+        return value
+    if isinstance(value, str):
+        cost = _scalar_chars(value)
+        if cost <= state.remaining:
+            state.remaining -= cost
+            return value
+        low, high = 0, min(len(value), max(0, state.remaining - 2))
+        while low < high:
+            middle = (low + high + 1) // 2
+            if _scalar_chars(value[:middle]) <= state.remaining:
+                low = middle
+            else:
+                high = middle - 1
+        shown = low
+        state.remaining -= _scalar_chars(value[:shown])
+        state.truncations.append({"path": path, "kind": "text", "shown_chars": shown, "total_chars": len(value)})
+        return value[:shown]
+    if depth >= MAX_RESULT_DEPTH:
+        state.remaining -= 4
+        state.truncations.append({"path": path, "kind": "depth"})
+        return None
+    if isinstance(value, dict):
+        state.remaining -= 2  # Opening and closing braces.
+        output: dict[str, Any] = {}
+        # Short scalars (ids, types, statuses) first, then long scalars, then containers.
+        # Persisted JSONB loses key order; a content-determined walk keeps live and
+        # replayed previews identical.
+        items = sorted(value.items(), key=lambda item: str(item[0]))
+        scalars = sorted(
+            (item for item in items if not isinstance(item[1], (dict, list))),
+            key=lambda item: (_scalar_chars(item[1]), str(item[0])),
+        )
+        ordered = scalars + [item for item in items if isinstance(item[1], (dict, list))]
+        for position, (key, item) in enumerate(ordered):
+            key_cost = _scalar_chars(str(key)) + 2 + (2 if output else 0)
+            # Every JSON value can occupy at least four characters (null).
+            if state.remaining < key_cost + 4:
+                state.truncations.extend(
+                    _omitted_entry(child_path(path, str(omitted_key)), omitted_item)
+                    for omitted_key, omitted_item in ordered[position:]
+                )
+                break
+            state.remaining -= key_cost
+            output[str(key)] = _bound(item, state, child_path(path, str(key)), depth + 1)
+        return output
+    if isinstance(value, list):
+        state.remaining -= 2  # Opening and closing brackets.
+        output_list: list[Any] = []
+        for index, item in enumerate(value):
+            # Whole items only. An oversized first record is retrieved by its path,
+            # rather than presented as a partial record or a sliced identifier.
+            separator_cost = 2 if index else 0
+            if state.remaining < separator_cost + 4 or len(dumps_tool_message(item)) + separator_cost > state.remaining:
+                state.truncations.append({"path": path, "kind": "list", "shown": index, "total": len(value)})
+                break
+            state.remaining -= separator_cost
+            output_list.append(_bound(item, state, child_path(path, index), depth + 1))
+        return output_list
+    raise TypeError(f"Unsupported JSON tool-result value: {type(value).__name__}")
+
+
+def bound_result(value: Any, *, budget_chars: int, base_path: str = "") -> tuple[Any, list[dict[str, Any]]]:
+    """Return ``value`` trimmed to ``budget_chars`` and the cuts, keyed by path from ``base_path``."""
+    if budget_chars < 4:
+        raise ValueError("A tool-result budget must fit at least a JSON null (4 characters)")
+    state = _Bounding(remaining=budget_chars)
+    # Normalize once before sizing whole list items. Keep the depth guard at
+    # this module's boundary so every structural cut still gets a manifest path.
+    jsonable = safe_json_serialize(value, _max_depth=MAX_RESULT_DEPTH)
+    return _bound(jsonable, state, base_path, 0), state.truncations
+
+
+def _manifest(truncations: list[dict[str, Any]]) -> dict[str, Any]:
+    entries = truncations[:MAX_MANIFEST_ENTRIES]
+    # Paths can themselves be long; a count limit alone does not bound metadata.
+    while entries and len(dumps_tool_message(entries)) > RESULT_PAGE_OVERHEAD_CHARS // 2:
+        entries = entries[:-1]
+    manifest: dict[str, Any] = {"truncations": entries}
+    if len(truncations) > len(entries):
+        manifest["truncations_omitted"] = len(truncations) - len(entries)
+    return manifest
+
+
+def retrieval_hint(cache_id: str, *, source: str | None = None) -> dict[str, Any]:
+    hint: dict[str, Any] = {
+        "tool": "get_cached_result",
+        "cache_id": cache_id,
+        "how": (
+            "Call get_cached_result with this cache_id and a truncation path. To continue after the preview, "
+            "pass offset=shown for a list or start_char=shown_chars for text; each page reports next_offset "
+            "or next_start_char until it is null. To enumerate every object key, request its path with offset=0 "
+            "and follow next_offset; object pages use sorted key order, independent of the preview."
+        ),
+    }
+    if source is not None:
+        hint["source"] = source
+    return hint
+
+
+def _truncation_reason(budget_chars: int) -> str:
+    return (
+        f"The full result is larger than the {budget_chars}-character tool-result budget; "
+        "preview holds the beginning of each truncated value."
+    )
+
+
+def truncated_envelope(
+    *,
+    preview: Any,
+    truncations: list[dict[str, Any]],
+    budget_chars: int,
+    tool_name: str | None,
+    tool_call_id: str | None,
+    retrieval_source: str | None,
+) -> dict[str, Any]:
+    envelope: dict[str, Any] = {
+        "tool_result_type": TRUNCATED_TOOL_RESULT_TYPE,
+        "tool_result_schema_version": TRUNCATED_TOOL_RESULT_SCHEMA_VERSION,
+        "tool_result_truncated": True,
+        "reason": _truncation_reason(budget_chars),
+        "budget_chars": budget_chars,
+        "tool_name": tool_name,
+        "preview": preview,
+        **_manifest(truncations),
+    }
+    if tool_call_id:
+        envelope["retrieval"] = retrieval_hint(tool_call_id, source=retrieval_source)
+    else:
+        envelope["retrieval_unavailable"] = "This result has no tool call id, so the full value cannot be retrieved."
+    return envelope
+
+
+def _is_envelope(value: Any) -> bool:
+    if not (
+        isinstance(value, dict)
+        and value.get("tool_result_type") == TRUNCATED_TOOL_RESULT_TYPE
+        and value.get("tool_result_schema_version") == TRUNCATED_TOOL_RESULT_SCHEMA_VERSION
+        and value.keys()
+        <= {
+            "tool_result_type",
+            "tool_result_schema_version",
+            "tool_result_truncated",
+            "reason",
+            "budget_chars",
+            "tool_name",
+            "preview",
+            "truncations",
+            "truncations_omitted",
+            "retrieval",
+            "retrieval_unavailable",
+            "artifact_ids",
+        }
+        and "preview" in value
+        and isinstance(value.get("truncations"), list)
+        and ("artifact_ids" not in value or isinstance(value["preview"], dict))
+    ):
+        return False
+    count_fields = {
+        "list": ("shown", "total"),
+        "text": ("shown_chars", "total_chars"),
+        "object": ("shown_keys", "total_keys"),
+        "depth": (),
+        "value": (),
+    }
+    return all(
+        isinstance(entry, dict)
+        and isinstance(entry.get("path"), str)
+        and isinstance(entry.get("kind"), str)
+        and entry["kind"] in count_fields
+        and all(type(entry.get(key)) is int for key in count_fields[entry["kind"]])
+        for entry in value["truncations"]
+    )
+
+
+def _merge_truncations(stored: list[dict[str, Any]], refit: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report each cut against the original value, not the stored preview."""
+    shown_field = {"list": "shown", "text": "shown_chars", "object": "shown_keys"}
+    by_path = {(entry["path"], entry["kind"]): dict(entry) for entry in stored}
+    for entry in refit:
+        original = by_path.setdefault((entry["path"], entry["kind"]), dict(entry))
+        shown = shown_field.get(entry["kind"])
+        if shown is not None:
+            original[shown] = min(original[shown], entry[shown])
+    return sorted(by_path.values(), key=lambda entry: (entry["path"], entry["kind"]))
+
+
+def dumps_tool_message(payload: Any) -> str:
+    """Sorted keys make the live message and its JSONB rebuild the same bytes."""
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
+def fit_tool_message_content(
+    content: str,
+    *,
+    budget_chars: int,
+    tool_call_id: str | None,
+    tool_name: str | None,
+) -> str:
+    """Fit one serialized tool message to a model's budget; content that fits is returned unchanged."""
+    if len(content) <= budget_chars:
+        return content
+    parsed: Any
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        parsed = content
+    stored_envelope = parsed if _is_envelope(parsed) else None
+    value = stored_envelope["preview"] if stored_envelope is not None else parsed
+    artifact_ids = parsed.get("artifact_ids") if isinstance(parsed, dict) else None
+    if artifact_ids is not None and stored_envelope is None:
+        value = {key: item for key, item in value.items() if key != "artifact_ids"}
+    preview_budget = max(4, budget_chars - min(RESULT_PAGE_OVERHEAD_CHARS, budget_chars // 2))
+    while True:
+        cuts: list[dict[str, Any]] = []
+        preview_chars = preview_budget
+        if artifact_ids is not None:
+            visible_ids, cuts = bound_result(
+                artifact_ids, budget_chars=max(4, preview_budget - 4), base_path="artifact_ids"
+            )
+            preview_chars -= len(dumps_tool_message(visible_ids))
+        preview, preview_cuts = bound_result(value, budget_chars=max(4, preview_chars))
+        cuts.extend(preview_cuts)
+        if stored_envelope is not None:
+            cuts = _merge_truncations(stored_envelope["truncations"], cuts)
+        envelope = truncated_envelope(
+            preview=preview,
+            truncations=cuts,
+            budget_chars=budget_chars,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            retrieval_source=None,
+        )
+        if artifact_ids is not None:
+            envelope["artifact_ids"] = visible_ids
+        if stored_envelope is not None:
+            for key in ("retrieval", "retrieval_unavailable", "truncations_omitted"):
+                if key in stored_envelope:
+                    if key == "truncations_omitted":
+                        envelope[key] = envelope.get(key, 0) + stored_envelope[key]
+                    else:
+                        envelope[key] = stored_envelope[key]
+        encoded = dumps_tool_message(envelope)
+        overflow = len(encoded) - budget_chars
+        if overflow <= 0:
+            return encoded
+        preview_budget -= overflow
+        if preview_budget < 4:
+            raise ValueError("Tool-result metadata exceeds the model tool-result budget")
+
+
+def _result_page(
+    target: Any,
+    *,
+    path: str,
+    page_budget: int,
+    offset: int | None,
+    limit: int | None,
+    start_char: int | None,
+) -> dict[str, Any]:
+    """One budget-sized page of the stored value at ``path``."""
+    if isinstance(target, (list, dict)):
+        if start_char is not None:
+            raise ValueError(f"{path or 'result'} is a collection; use offset/limit, not start_char")
+        # JSONB may reorder object fields. Key order must stay stable across storage and retrieval.
+        keys = sorted(target) if isinstance(target, dict) else None
+        start = offset or 0
+        if start > len(target) or (start == len(target) and target):
+            raise ValueError(f"offset {start} is past the end of {path or 'result'} ({len(target)} entries)")
+        end = len(target) if limit is None else min(len(target), start + limit)
+        items: list[Any] = []
+        truncations: list[dict[str, Any]] = []
+        remaining = page_budget - 2
+        for index in range(start, end):
+            key = keys[index] if keys is not None else index
+            item = target[key]
+            overhead = (2 if items else 0) + (len(dumps_tool_message(key)) + 2 if keys is not None else 0)
+            allocation = remaining - overhead
+            cost = len(dumps_tool_message(item)) + overhead
+            if items and (cost > remaining or allocation < 4):
+                end = index
+                break
+            if allocation < 4:
+                raise ValueError("Tool-result page budget cannot fit the next collection entry")
+            bounded, cuts = bound_result(item, budget_chars=allocation, base_path=child_path(path, key))
+            items.append(bounded)
+            truncations.extend(cuts)
+            remaining -= min(cost, remaining)
+            if cuts:
+                end = index + 1
+                break
+        page = {
+            "path": path,
+            "offset": start,
+            "next_offset": end if end < len(target) else None,
+            **(_manifest(truncations) if truncations else {}),
+        }
+        if keys is not None:
+            return {
+                **page,
+                "kind": "object",
+                "total_keys": len(target),
+                "returned_keys": len(items),
+                "value": dict(zip(keys[start : start + len(items)], items, strict=True)),
+            }
+        return {**page, "kind": "list", "total_items": len(target), "returned_items": len(items), "items": items}
+    if offset is not None or limit is not None:
+        raise ValueError(f"{path or 'result'} is not a collection; offset/limit apply only to lists and objects")
+    if isinstance(target, str):
+        start = start_char or 0
+        if start > len(target) or (start == len(target) and target):
+            raise ValueError(f"start_char {start} is past the end of {path or 'result'} ({len(target)} characters)")
+        chunk, _cuts = bound_result(target[start:], budget_chars=page_budget)
+        if not chunk and start < len(target):
+            raise ValueError("Tool-result page budget cannot fit the next text character")
+        end = start + len(chunk)
+        return {
+            "path": path,
+            "kind": "text",
+            "total_chars": len(target),
+            "start_char": start,
+            "text": chunk,
+            "next_start_char": end if end < len(target) else None,
+        }
+    if start_char is not None:
+        raise ValueError(f"{path or 'result'} is not text; start_char applies only to text")
+    bounded, truncations = bound_result(target, budget_chars=page_budget, base_path=path)
+    return {
+        "path": path,
+        "kind": "value",
+        "value": bounded,
+        **(_manifest(truncations) if truncations else {}),
+    }
+
+
+def result_page(
+    value: Any,
+    *,
+    cache_id: str,
+    path: str,
+    budget_chars: int,
+    offset: int | None,
+    limit: int | None,
+    start_char: int | None,
+) -> dict[str, Any]:
+    """Fit a complete retrieval page, including its source ID and continuation metadata."""
+    target = resolve_result_path(value, path) if path else value
+    page_budget = max(4, budget_chars - RESULT_PAGE_OVERHEAD_CHARS)
+    while True:
+        page = {
+            "cache_id": cache_id,
+            **_result_page(
+                target, path=path, page_budget=page_budget, offset=offset, limit=limit, start_char=start_char
+            ),
+        }
+        overflow = len(dumps_tool_message(page)) - budget_chars
+        if overflow <= 0:
+            return page
+        page_budget -= overflow
+        if page_budget < 4:
+            raise ValueError("Tool-result page metadata exceeds the model tool-result budget")
+
+
+def fit_tool_messages_to_model(messages: list[dict[str, Any]], *, model: str) -> list[dict[str, Any]]:
+    """Fit every tool message in an LLM request to ``model``'s tool-result budget."""
+    budget_chars = tool_result_budget_chars(model)
+    fitted: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if message.get("role") == "tool" and isinstance(content, str) and len(content) > budget_chars:
+            message = {
+                **message,
+                "content": fit_tool_message_content(
+                    content,
+                    budget_chars=budget_chars,
+                    tool_call_id=message.get("tool_call_id"),
+                    tool_name=message.get("name"),
+                ),
+            }
+        fitted.append(message)
+    return fitted

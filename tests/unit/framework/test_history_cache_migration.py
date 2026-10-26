@@ -1667,9 +1667,7 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
     ]
 
     with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(result_serialization, "STORED_RESULT_MAX_CHARS", 1000)
         with patch(
             "framework.services.conversation_service.ConversationService.get_conversation_parts",
             new=AsyncMock(return_value=parts),
@@ -1679,14 +1677,15 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
     decoded = json.loads(history[2]["content"])
 
     assert decoded["tool_result_type"] == "tool_result_truncated_preview"
-    assert decoded["tool_result_schema_version"] == 1
+    assert decoded["tool_result_schema_version"] == 2
     assert decoded["tool_result_truncated"] is True
-    assert decoded["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": "tool_response",
-        "cache_id": "tool_1",
-    }
-    assert decoded["preview"]["records"]["total_items"] == 100
+    assert decoded["retrieval"]["cache_id"] == "tool_1"
+    assert decoded["retrieval"]["source"] == "tool_response"
+    [records_cut] = decoded["truncations"]
+    assert records_cut["path"] == "records"
+    assert records_cut["kind"] == "list"
+    assert records_cut["total"] == 100
+    assert len(decoded["preview"]["records"]) == records_cut["shown"]
 
 
 def _rebuild_sync(parts: list) -> list[dict[str, Any]]:
