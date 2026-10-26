@@ -21,6 +21,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.tenant_discovery import build_tenant_database_url
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
 _OWNED_TENANT_PREFIX = "owned-test-"
@@ -212,6 +213,23 @@ async def owned_tenant(migrated_tenant_template: str) -> AsyncIterator[str]:
     try:
         async with tenant_context(tenant):
             yield tenant
+    finally:
+        await _drop_tenant_database(provisioner, tenant)
+
+
+@pytest_asyncio.fixture
+async def owned_database_url(migrated_tenant_template: str) -> AsyncIterator[str]:
+    """Give a test that opens its own engine a freshly migrated database it owns outright.
+
+    For tests of database-wide machinery, such as the budget Redis-epoch singleton and
+    recovery sweeps over every balance, whose real writes and DDL would otherwise race
+    with, or be swept up by, whatever else shares the configured tenant database.
+    """
+    tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
+    try:
+        yield build_tenant_database_url(tenant)
     finally:
         await _drop_tenant_database(provisioner, tenant)
 

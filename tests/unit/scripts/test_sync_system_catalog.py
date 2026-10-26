@@ -1,20 +1,22 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
-import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from config import settings as config_settings
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 from framework.database.connection import get_current_tenant, set_current_tenant
+from framework.extensions import extension_registry
+from framework.extensions.contributions import extension_contribution_registry
+from framework.registry import tool_registry
 from scripts import sync_system_catalog
 
 
-def test_maintenance_discovers_extension_tools_in_a_fresh_process(tmp_path) -> None:
+def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A maintenance process must converge extension contributions as well as core."""
     (tmp_path / "catalog_probe.py").write_text(
         "from framework.extensions.contracts import AgentFlowExtension\n"
@@ -24,28 +26,26 @@ def test_maintenance_discovers_extension_tools_in_a_fresh_process(tmp_path) -> N
         "    tool_registry.register_tool(Tool(name='catalog_probe', description='Probe', func=lambda: None))\n"
         "extension = AgentFlowExtension(id='catalog-probe', version='1.0.0', register=register)\n"
     )
-    root = Path(__file__).resolve().parents[3]
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from scripts.sync_system_catalog import register_runtime_catalog_modules\n"
-            "register_runtime_catalog_modules()\n"
-            "from framework.registry import tool_registry\n"
-            "assert tool_registry.get_tool('catalog_probe').name == 'catalog_probe'\n",
-        ],
-        cwd=root,
-        env={
-            **os.environ,
-            "AGENTFLOW_EXTENSION_MODULES": "catalog_probe",
-            "PYTHONPATH": os.pathsep.join([str(root), str(tmp_path)]),
-        },
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(config_settings, "AGENTFLOW_EXTENSION_MODULES", ["catalog_probe"])
+    assert tool_registry.get_tool("catalog_probe") is None
+
+    extensions_snapshot = extension_registry.snapshot()
+    contributions_snapshot = extension_contribution_registry.snapshot()
+    tools_snapshot = tool_registry.list_all_tools()
+    try:
+        sync_system_catalog.register_runtime_catalog_modules()
+
+        probe = tool_registry.get_tool("catalog_probe")
+        assert probe is not None
+        assert probe.name == "catalog_probe"
+    finally:
+        tool_registry.clear()
+        for registered_tool in tools_snapshot:
+            tool_registry.register_tool(registered_tool)
+        extension_contribution_registry.restore(contributions_snapshot)
+        extension_registry.restore(extensions_snapshot)
+        sys.modules.pop("catalog_probe", None)
 
 
 def test_resolve_tenant_name_prefers_tenant_env(monkeypatch: pytest.MonkeyPatch) -> None:

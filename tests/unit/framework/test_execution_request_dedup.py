@@ -3260,7 +3260,11 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error_mock)
-    monkeypatch.setattr(det_mod, "PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS", 0.001)
+    # asyncio.timeout fixes its deadline before gather schedules the finalizers. If the
+    # deadline has already passed on entry, the timeout is queued ahead of them and the
+    # stuck persistence never starts; 1 ms lapsed that way under parallel load. A future
+    # deadline is a loop timer, which always runs after the already-queued finalizers.
+    monkeypatch.setattr(det_mod, "PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS", 0.25)
     scheduled: list[tuple[str, Any]] = []
 
     def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001

@@ -47,7 +47,6 @@ from framework.budget.rollups import (
 )
 from framework.database.connection import tenant_context
 from framework.plugins.contracts import ScopeRef
-from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -58,16 +57,13 @@ async def budget_tenant_context():
         yield
 
 
-async def test_provider_attempt_service_refreshes_policy_and_epoch_without_restart() -> None:
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
+async def test_provider_attempt_service_refreshes_policy_and_epoch_without_restart(owned_database_url: str) -> None:
     redis_url = os.getenv("BUDGET_TEST_REDIS_URL")
-    if not database_url or not redis_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL and BUDGET_TEST_REDIS_URL are required")
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    if not redis_url:
+        pytest.skip("BUDGET_TEST_REDIS_URL is required")
     aioredis = pytest.importorskip("redis.asyncio")
     redis = aioredis.from_url(redis_url, decode_responses=True)
-    engine = create_async_engine(database_url)
+    engine = create_async_engine(owned_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     unique_id = uuid.uuid4().hex
     tenant_database = f"budget_refresh_{unique_id}"
@@ -93,7 +89,6 @@ async def test_provider_attempt_service_refreshes_policy_and_epoch_without_resta
         provider="openai",
         operation="chat_completion",
     )
-    attempts = []
     namespaces: list[BudgetRedisNamespace] = []
     try:
         async with sessions() as session:
@@ -135,7 +130,6 @@ async def test_provider_attempt_service_refreshes_policy_and_epoch_without_resta
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(first)
         assert first.policy_version == 1
         await manager._escrow.reconcile(
             namespace=first.namespace,
@@ -168,7 +162,6 @@ async def test_provider_attempt_service_refreshes_policy_and_epoch_without_resta
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(refreshed)
         assert refreshed.policy_version == 2
         assert {counter.spec.monthly_cap_usd for counter in refreshed.plan.counters} == {Decimal("10.00000000")}
         await manager._escrow.reconcile(
@@ -197,7 +190,6 @@ async def test_provider_attempt_service_refreshes_policy_and_epoch_without_resta
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(rotated)
         assert rotated.plan.redis_epoch == recovery.progress.redis_epoch
         await manager._escrow.reconcile(
             namespace=rotated.namespace,
@@ -214,54 +206,16 @@ async def test_provider_attempt_service_refreshes_policy_and_epoch_without_resta
             if keys:
                 await redis.delete(*keys)
         await redis.aclose()
-        async with sessions() as session:
-            operation_ids = [attempt.plan.operation_id for attempt in attempts]
-            if operation_ids:
-                await session.execute(
-                    sa.text("DELETE FROM budget_counter_events WHERE operation_id = ANY(:ids)"),
-                    {"ids": operation_ids},
-                )
-                await session.execute(
-                    sa.text("DELETE FROM budget_operation_counters WHERE operation_id = ANY(:ids)"),
-                    {"ids": operation_ids},
-                )
-                await session.execute(
-                    sa.text("DELETE FROM budget_operations WHERE operation_id = ANY(:ids)"),
-                    {"ids": operation_ids},
-                )
-            await session.execute(
-                sa.text(
-                    "DELETE FROM budget_capacity_grants WHERE counter_key IN "
-                    "(SELECT counter_key FROM budget_monthly_balances WHERE subject_key = :subject_key)"
-                ),
-                {"subject_key": canonical_budget_subject_key(context)},
-            )
-            await session.execute(
-                sa.text("DELETE FROM budget_monthly_balances WHERE subject_key = :subject_key"),
-                {"subject_key": canonical_budget_subject_key(context)},
-            )
-            await session.execute(
-                sa.text("DELETE FROM budget_policy_active WHERE policy_id = :policy_id"),
-                {"policy_id": policy_id},
-            )
-            await session.execute(
-                sa.text("DELETE FROM budget_policy_versions WHERE policy_id = :policy_id"),
-                {"policy_id": policy_id},
-            )
-            await session.commit()
         await engine.dispose()
 
 
-async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch) -> None:
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
+async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch, owned_database_url: str) -> None:
     redis_url = os.getenv("BUDGET_TEST_REDIS_URL")
-    if not database_url or not redis_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL and BUDGET_TEST_REDIS_URL are required")
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    if not redis_url:
+        pytest.skip("BUDGET_TEST_REDIS_URL is required")
     aioredis = pytest.importorskip("redis.asyncio")
     redis = aioredis.from_url(redis_url, decode_responses=True)
-    engine = create_async_engine(database_url)
+    engine = create_async_engine(owned_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     tenant_database = f"budget_{uuid.uuid4().hex}"
     shard = TenantShardIdentity.from_tenant_database(
@@ -289,7 +243,6 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
     now = datetime.now(timezone.utc)
     period = BudgetPeriod.from_instant(now)
     exact_cost = Decimal("0.2500000042")
-    attempts = []
     namespace: BudgetRedisNamespace | None = None
     try:
         async with sessions() as session:
@@ -325,7 +278,6 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(attempt)
         await manager.mark_provider_started(attempt)
         snapshot = AttemptPriceSnapshot(
             provider="openai",
@@ -559,7 +511,6 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(uncharged_failure_attempt)
         await manager.mark_provider_started(uncharged_failure_attempt)
         uncharged_failure_usage = replace(
             usage_event,
@@ -598,7 +549,6 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(aborted_attempt)
         await manager.abort_before_provider(aborted_attempt)
         async with sessions() as session:
             aborted_count = int(
@@ -627,7 +577,6 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(recovery_attempt)
         await manager.mark_provider_started(recovery_attempt)
         recovery_usage = LlmUsageOutboxPayload.decode(
             {
@@ -690,7 +639,6 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
             pricing_version="test-v1",
             now=now,
         )
-        attempts.append(breach_attempt)
         await manager.mark_provider_started(breach_attempt)
         breach_usage = replace(
             usage_event,
@@ -744,44 +692,4 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
         if keys:
             await redis.delete(*keys)
         await redis.aclose()
-        async with sessions() as session:
-            if attempts:
-                operation_ids = [attempt.plan.operation_id for attempt in attempts]
-                usage_event_keys = [attempt.plan.event_key for attempt in attempts]
-                await session.execute(
-                    sa.text("DELETE FROM usage_rollup_events WHERE usage_event_key = ANY(:event_keys)"),
-                    {"event_keys": usage_event_keys},
-                )
-                await session.execute(
-                    sa.text("DELETE FROM usage_daily_rollups WHERE subject_key = :subject_key"),
-                    {"subject_key": canonical_budget_subject_key(context)},
-                )
-                await session.execute(
-                    sa.text("DELETE FROM budget_counter_events WHERE operation_id = ANY(:operation_ids)"),
-                    {"operation_ids": operation_ids},
-                )
-                await truncate_exact_usage_events(session)
-                await session.execute(
-                    sa.text("DELETE FROM budget_operation_counters WHERE operation_id = ANY(:operation_ids)"),
-                    {"operation_ids": operation_ids},
-                )
-                await session.execute(
-                    sa.text("DELETE FROM budget_operations WHERE operation_id = ANY(:operation_ids)"),
-                    {"operation_ids": operation_ids},
-                )
-                counter_keys = list(
-                    {counter.spec.counter_key for attempt in attempts for counter in attempt.plan.counters}
-                )
-                await session.execute(
-                    sa.text("DELETE FROM budget_capacity_grants WHERE counter_key = ANY(:keys)"),
-                    {"keys": counter_keys},
-                )
-                await session.execute(
-                    sa.text("DELETE FROM budget_monthly_balances WHERE subject_key = :subject_key"),
-                    {"subject_key": canonical_budget_subject_key(context)},
-                )
-            await session.execute(
-                sa.text("DELETE FROM budget_projection_cursors WHERE projection_name = 'usage_daily_rollups'")
-            )
-            await session.commit()
         await engine.dispose()

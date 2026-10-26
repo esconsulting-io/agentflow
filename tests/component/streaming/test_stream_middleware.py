@@ -2443,7 +2443,7 @@ class TestAllUIComponentTags:
         assert "test content" in result
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("tag", SELF_CLOSING_TAGS)
+    @pytest.mark.parametrize("tag", sorted(SELF_CLOSING_TAGS))
     async def test_self_closing_tags_emitted(self, middleware, tag):
         """Test that all self-closing tags are emitted correctly."""
         content = f'<{tag} attr="value" />'

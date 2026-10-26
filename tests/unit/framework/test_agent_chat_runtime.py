@@ -1118,8 +1118,12 @@ async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(monkeypatch) -> None:
-    async def delayed_terminal_event():
-        await asyncio.sleep(0.02)
+    refreshed = asyncio.Event()
+
+    async def terminal_event_after_heartbeat():
+        # The stream stays open until the heartbeat fires, so the outcome never
+        # depends on how the event loop interleaves two short wall-clock timers.
+        await asyncio.wait_for(refreshed.wait(), timeout=10)
         yield Event(EventType.END, call_id="root", content={"result": "ok"})
 
     async def finish_run(**_kwargs: Any) -> None:
@@ -1128,7 +1132,7 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
-    refresh_run_activity = AsyncMock(return_value=None)
+    refresh_run_activity = AsyncMock(side_effect=lambda _run_id: refreshed.set())
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "refresh_run_activity", refresh_run_activity)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
@@ -1136,7 +1140,7 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
 
     await agent_chat_runtime.consume_agent_chat_stream(
-        event_generator=delayed_terminal_event(),
+        event_generator=terminal_event_after_heartbeat(),
         sink=CollectingSink(),
         conversation_id="conv_123",
         user_id="auth0|u",
