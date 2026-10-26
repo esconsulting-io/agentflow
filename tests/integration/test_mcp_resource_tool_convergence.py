@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -157,5 +157,7 @@ async def test_tool_snapshots_add_resource_tools_only_with_an_mcp_tool(fixture: 
 @pytest.mark.asyncio
 async def test_tool_lookup_by_name_where_an_id_belongs_is_not_found(fixture: _Fixture) -> None:
     assert await ToolService.get_tool(fixture.mcp_tool_name) is None
-    found = await ToolService.get_tool(fixture.mcp_tool_id)
-    assert found is not None and found.name == fixture.mcp_tool_name
+    # IDs arrive both as strings and as driver UUID objects read back from other rows.
+    for tool_id in (fixture.mcp_tool_id, UUID(fixture.mcp_tool_id)):
+        found = await ToolService.get_tool(tool_id)
+        assert found is not None and found.name == fixture.mcp_tool_name
