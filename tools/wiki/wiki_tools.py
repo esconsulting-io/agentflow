@@ -11,7 +11,7 @@ from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_value
-from framework.tools.result_serialization import tool_result_fits_history
+from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, dumps_tool_message
 from framework.wiki import (
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
@@ -212,9 +212,9 @@ async def load_wiki(
                 f"offset: {offset}\ntotal_chars: {len(page.content)}\nnext_offset: {next_offset}\n\n"
                 f"{page.content[offset:end]}"
             )
-            if not tool_result_fits_history(result):
+            if len(dumps_tool_message(result)) > MIN_TOOL_RESULT_BUDGET_CHARS:
                 _raise_tool_error(
-                    "load_wiki", "Wiki page exceeds the history budget; request smaller max_chars.", inputs
+                    "load_wiki", "Wiki page exceeds the tool-result budget; request smaller max_chars.", inputs
                 )
             return result
 

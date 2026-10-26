@@ -378,10 +378,8 @@ async def test_exact_wiki_pages_survive_history_and_reject_mixed_versions():
             await wiki_tools.load_wiki(offset=4096, expected_updated_at=token)
 
 
-async def test_wiki_read_rejects_a_page_that_history_would_truncate(monkeypatch):
-    from framework.tools import result_serialization
-
-    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 256)
+async def test_wiki_read_rejects_a_page_that_the_tool_result_budget_would_truncate(monkeypatch):
+    monkeypatch.setattr(wiki_tools, "MIN_TOOL_RESULT_BUDGET_CHARS", 256)
     with patch.object(wiki_tools, "get_wiki_page", new=AsyncMock(return_value=_page("東京" * 500))):
         with pytest.raises(ToolError, match="smaller max_chars"):
             await wiki_tools.load_wiki(max_chars=500)

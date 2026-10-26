@@ -16,6 +16,7 @@ from typing import Any, Literal, NamedTuple
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.datasets import DatasetPeriods, parse_dataset, period_coverage, profile_dataset
 from framework.tools.result_cache import MAX_RESULT_CACHE_BYTES, get_result_cache
+from framework.tools.tool import get_full_tool_result
 
 logger = get_logger()
 
@@ -36,11 +37,6 @@ CACHED_RESULT_DESCRIPTION_HINT = (
 )
 DEEP_RESEARCH_SUMMARY_CHARS = 2400
 DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT = 8
-
-
-def unbounded_tool_result(result: Any) -> Any:
-    """Recover the full tool result behind a client-bounded event preview."""
-    return getattr(result, "_unbounded_tool_result", result)
 
 
 def _json_length_reaches(obj: Any, limit: int) -> bool:
@@ -419,7 +415,7 @@ async def cache_large_result(
         return None
     if not conversation_id:
         return None
-    full_result = unbounded_tool_result(result)
+    full_result = get_full_tool_result(result)
     if not isinstance(full_result, (dict, list)):
         return None
 
@@ -539,7 +535,6 @@ __all__ = [
     "DatasetDeclaration",
     "dataset_declaration",
     "dataset_profile_summarizer",
-    "unbounded_tool_result",
     "ensure_artifact_result_summarizers_initialized",
     "register_cached_tool",
     "summarize_record_list",
