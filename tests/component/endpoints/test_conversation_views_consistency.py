@@ -189,8 +189,17 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         async def get_conversation_metrics(self, _conversation_id: str):
             return [_metric("a1"), _metric("a2")]
 
-        async def get_conversation_timeline_data(self, _conversation_id: str, *, user_id: str, run_limit: int):
+        async def get_conversation_timeline_data(
+            self,
+            _conversation_id: str,
+            *,
+            user_id: str,
+            run_limit: int,
+            require_user_grant: bool,
+            scope_partition_key: str | None,
+        ):
             return ConversationTimelineData(
+                conversation=conv,
                 metrics=await self.get_conversation_metrics(_conversation_id),
                 attachments=[],
                 parts=parts,
@@ -325,8 +334,17 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
         async def get_conversation_metrics(self, _conversation_id: str):
             return [_metric("a1")]
 
-        async def get_conversation_timeline_data(self, _conversation_id: str, *, user_id: str, run_limit: int):
+        async def get_conversation_timeline_data(
+            self,
+            _conversation_id: str,
+            *,
+            user_id: str,
+            run_limit: int,
+            require_user_grant: bool,
+            scope_partition_key: str | None,
+        ):
             return ConversationTimelineData(
+                conversation=conv,
                 metrics=await self.get_conversation_metrics(_conversation_id),
                 attachments=[],
                 parts=parts,

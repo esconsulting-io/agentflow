@@ -1814,7 +1814,7 @@ def test_get_conversation_timeline_returns_correct_structure():
 
     async def load_timeline(_conversation_id, *, run_limit, **_kwargs):
         return ConversationTimelineData(
-            [metric], [], [user_part, agent_part], markers, runs if run_limit is None else runs[:run_limit]
+            conv, [metric], [], [user_part, agent_part], markers, runs if run_limit is None else runs[:run_limit]
         )
 
     mock_db = AsyncMock()
@@ -1871,7 +1871,7 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
     client = TestClient(app)
     conv = _make_conversation(conversation_id="conv_tenant_timeline")
     mock_db = AsyncMock()
-    mock_db.get_conversation_timeline_data = AsyncMock(return_value=ConversationTimelineData([], [], [], [], []))
+    mock_db.get_conversation_timeline_data = AsyncMock(return_value=ConversationTimelineData(conv, [], [], [], [], []))
     tenant_guard = AsyncMock(return_value=None)
     visible_guard = AsyncMock(side_effect=AssertionError("tenant reads must not use user grants"))
 
@@ -1889,6 +1889,7 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
     assert response.status_code == 200
     tenant_guard.assert_awaited_once()
     visible_guard.assert_not_awaited()
+    assert mock_db.get_conversation_timeline_data.await_args.kwargs["require_user_grant"] is False
 
 
 @pytest.mark.asyncio
@@ -4250,18 +4251,22 @@ def test_unauthorized_access_returns_401():
 
 
 def test_conversation_access_denied_returns_404():
-    """Access control rejects users who don't own the conversation."""
+    """The timeline hides conversations without an active matching grant."""
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
+    mock_db = AsyncMock()
+    mock_db.get_conversation_timeline_data.return_value = None
     with patch.object(
         conversations,
-        "require_conversation_access",
-        new=AsyncMock(side_effect=HTTPException(status_code=404, detail="Conversation not found")),
+        "get_database",
+        new=AsyncMock(return_value=mock_db),
     ):
         response = client.get("/conversations/conv_other_user/timeline")
 
     assert response.status_code == 404
+    assert response.json() == {"detail": "Conversation not found"}
+    assert mock_db.get_conversation_timeline_data.await_args.kwargs["require_user_grant"] is True
 
 
 def test_update_conversation_rejects_empty_updates():

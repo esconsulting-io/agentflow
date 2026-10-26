@@ -12,6 +12,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import (
     Attachment,
     Conversation,
+    ConversationGrant,
     ConversationMarker,
     ConversationPart,
     ConversationRun,
@@ -20,6 +21,80 @@ from framework.database.migration_models import (
 from framework.services.trace_phase_payloads import encode_trace_phase_payload
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.mark.parametrize(
+    ("grant", "partition", "require_grant", "missing", "allowed"),
+    [
+        ("viewer", "partition-a", True, False, True),
+        ("revoked", "partition-a", True, False, False),
+        ("other-user", "partition-a", True, False, False),
+        ("tenant", "partition-a", True, False, True),
+        ("none", "partition-a", True, False, False),
+        ("viewer", "partition-b", True, False, False),
+        ("viewer", None, True, False, True),
+        ("none", "partition-a", False, False, True),
+        ("none", "partition-b", False, False, False),
+        ("viewer", "partition-a", True, True, False),
+    ],
+)
+async def test_timeline_only_reads_contents_after_matching_grant_and_runtime_partition(
+    processing_tenant,
+    grant,
+    partition,
+    require_grant,
+    missing,
+    allowed,
+):
+    db = await get_database()
+    conversation_id, user_id = uuid4().hex, uuid4().hex
+    async with db.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id, owner_user_id=user_id, scope_partition_key="partition-a"))
+        await session.flush()
+        if grant != "none":
+            session.add(
+                ConversationGrant(
+                    id=uuid4().hex,
+                    conversation_id=conversation_id,
+                    grantee_type="tenant" if grant == "tenant" else "user",
+                    grantee_id="*" if grant == "tenant" else "other-user" if grant == "other-user" else user_id,
+                    access_level="viewer",
+                    revoked_at=datetime(2026, 1, 1) if grant == "revoked" else None,
+                )
+            )
+        await session.commit()
+    engine = db.engine.sync_engine
+    counts = {"sql": 0, "checkouts": 0}
+
+    def query(*args):
+        counts["sql"] += 1
+
+    def checkout(*args):
+        counts["checkouts"] += 1
+
+    event.listen(engine, "after_cursor_execute", query)
+    event.listen(engine, "checkout", checkout)
+    try:
+        actual = await db.get_conversation_timeline_data(
+            uuid4().hex if missing else conversation_id,
+            user_id=user_id,
+            run_limit=3,
+            require_user_grant=require_grant,
+            scope_partition_key=partition,
+        )
+        assert (actual is not None) is allowed
+        if actual is not None:
+            assert actual.conversation.id == conversation_id
+            assert actual.parts == []
+            assert actual.conversation.has_active_generation is False
+        assert counts == {"sql": 6 if allowed else 1, "checkouts": 1}
+        assert engine.pool.checkedout() == 0
+    finally:
+        event.remove(engine, "after_cursor_execute", query)
+        event.remove(engine, "checkout", checkout)
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            await session.commit()
 
 
 @pytest.mark.parametrize("count", [1, 40])
@@ -40,6 +115,13 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         await session.flush()
         session.add_all(
             [
+                ConversationGrant(
+                    id=uuid4().hex,
+                    conversation_id=conversation_id,
+                    grantee_type="user",
+                    grantee_id=user_id,
+                    access_level="viewer",
+                ),
                 *[
                     ConversationPart(
                         id=ident,
@@ -106,7 +188,7 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
                         id=uuid4().hex,
                         conversation_id=conversation_id,
                         message_id=ident,
-                        status="failed" if i % 2 else "completed",
+                        status="running" if i == 0 else "failed" if i % 2 else "completed",
                         started_at=now,
                         updated_at=now + timedelta(seconds=i),
                         extra_metadata={"review": i},
@@ -146,6 +228,7 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         )
         await session.commit()
     try:
+        expected_conversation = await db.get_conversation(conversation_id)
         expected = (
             await db.get_conversation_metrics(conversation_id),
             await db.get_conversation_attachments(conversation_id),
@@ -176,12 +259,17 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         finally:
             event.remove(engine, "after_cursor_execute", query)
             event.remove(engine, "checkout", checkout)
-        assert (actual.metrics, actual.attachments, actual.parts, actual.markers, actual.runs) == expected
+        assert actual is not None
+        assert actual.conversation == expected_conversation
+        assert actual.conversation.has_active_generation is True
+        assert actual.metrics == expected[0]
+        assert actual.attachments == expected[1]
+        assert (actual.parts, actual.markers, actual.runs) == expected[2:]
         assert len(actual.parts) == count + 1
         assert actual.parts[-1].input_data == payload["input_data"]
         assert len(actual.markers) == 201
         assert len(actual.runs) == min(count, 3)
-        assert counts == {"sql": 6, "checkouts": 1}
+        assert counts == {"sql": 7, "checkouts": 1}
         assert engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:
@@ -189,23 +277,62 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
             await session.commit()
 
 
-@pytest.mark.parametrize("failure", [SQLAlchemyError, asyncio.CancelledError])
-async def test_timeline_returns_lease_on_query_failure_or_cancellation(processing_tenant, failure):
+@pytest.mark.parametrize(
+    "failure,stage",
+    [(SQLAlchemyError, stage) for stage in range(1, 7)] + [(asyncio.CancelledError, stage) for stage in range(1, 8)],
+)
+async def test_timeline_returns_lease_on_query_failure_or_cancellation(processing_tenant, failure, stage):
     db = await get_database()
     engine = db.engine.sync_engine
+    conversation_id, part_id = uuid4().hex, uuid4().hex
+    async with db.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id))
+        await session.flush()
+        session.add_all(
+            [
+                ConversationGrant(
+                    id=uuid4().hex,
+                    conversation_id=conversation_id,
+                    grantee_type="user",
+                    grantee_id="fixture",
+                    access_level="viewer",
+                ),
+                ConversationPart(
+                    id=part_id,
+                    conversation_id=conversation_id,
+                    part_type="phase_response",
+                    seq=0,
+                    input_data={"stub": True},
+                ),
+            ]
+        )
+        await session.commit()
+    calls = 0
 
     def fail(*args):
-        raise failure("Interrupted timeline read")
+        nonlocal calls
+        calls += 1
+        if calls == stage:
+            raise failure("Interrupted timeline read")
 
-    event.listen(engine, "after_cursor_execute", fail)
     try:
-        with pytest.raises(failure, match="Interrupted timeline read"):
-            await db.get_conversation_timeline_data(uuid4().hex, user_id="fixture", run_limit=3)
+        event.listen(engine, "after_cursor_execute", fail)
+        try:
+            with pytest.raises(failure, match="Interrupted timeline read"):
+                await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=None)
+        finally:
+            event.remove(engine, "after_cursor_execute", fail)
+        assert calls == stage
+        assert engine.pool.checkedout() == 0
+        recovered = await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=None)
+        assert recovered is not None
+        assert recovered.conversation.id == conversation_id
+        assert [(part.id, part.input_data) for part in recovered.parts] == [(part_id, {"stub": True})]
+        assert engine.pool.checkedout() == 0
     finally:
-        event.remove(engine, "after_cursor_execute", fail)
-    assert engine.pool.checkedout() == 0
-    async with db.async_session_factory() as session:
-        assert await session.scalar(text("SELECT 1")) == 1
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            await session.commit()
 
 
 async def test_timeline_keeps_lightweight_parts_when_diagnostic_payload_lookup_fails(processing_tenant):
@@ -214,6 +341,15 @@ async def test_timeline_keeps_lightweight_parts_when_diagnostic_payload_lookup_f
     async with db.async_session_factory() as session:
         session.add(Conversation(id=conversation_id))
         await session.flush()
+        session.add(
+            ConversationGrant(
+                id=uuid4().hex,
+                conversation_id=conversation_id,
+                grantee_type="user",
+                grantee_id="fixture",
+                access_level="viewer",
+            )
+        )
         session.add(
             ConversationPart(
                 id=part_id,
@@ -228,11 +364,104 @@ async def test_timeline_keeps_lightweight_parts_when_diagnostic_payload_lookup_f
         await session.commit()
     try:
         actual = await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=3)
+        assert actual is not None
         assert [part.id for part in actual.parts] == [part_id]
         assert actual.parts[0].input_data == {"stub": True}
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:
             await session.execute(text("ALTER TABLE timeline_test_payloads RENAME TO agent_lab_trace_phase_payloads"))
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            await session.commit()
+
+
+async def test_timeline_http_retains_old_run_identity_and_observes_committed_revocation(processing_tenant):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.endpoints import conversations
+    from framework.execution.runtime_partition import bound_scope_partition
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    db = await get_database()
+    conversation_id, reply_id, grant_id = [uuid4().hex for _ in range(3)]
+    principal = authenticated_principal_fixture(user_id=f"timeline-{uuid4()}", tenant_name=processing_tenant)
+    now = datetime(2026, 1, 1)
+    async with db.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id, scope_partition_key="partition-a"))
+        await session.flush()
+        session.add_all(
+            [
+                ConversationGrant(
+                    id=grant_id,
+                    conversation_id=conversation_id,
+                    grantee_type="user",
+                    grantee_id=principal.user_id,
+                    access_level="viewer",
+                ),
+                ConversationPart(
+                    id=uuid4().hex,
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=0,
+                    content="Hello",
+                    started_at=now,
+                ),
+                ConversationPart(
+                    id=reply_id,
+                    conversation_id=conversation_id,
+                    part_type="agent_text",
+                    seq=1,
+                    call_id=reply_id,
+                    root_call_id=reply_id,
+                    content="Historical reply",
+                    started_at=now,
+                ),
+                *[
+                    ConversationRun(
+                        id=uuid4().hex,
+                        conversation_id=conversation_id,
+                        root_call_id=reply_id if i == 0 else uuid4().hex,
+                        status="completed",
+                        started_at=now + timedelta(seconds=i),
+                        updated_at=now + timedelta(seconds=i),
+                        extra_metadata={"agent_id": "historical-agent"} if i == 0 else {},
+                    )
+                    for i in range(501)
+                ],
+            ]
+        )
+        await session.commit()
+    app = FastAPI()
+    app.include_router(conversations.router)
+    app.dependency_overrides[conversations.get_current_principal] = lambda: principal
+    path = f"/conversations/{conversation_id}/timeline"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            with bound_scope_partition("partition-a"):
+                response = await client.get(path)
+                assert response.status_code == 200
+                reply = next(m for m in response.json()["messages"] if m["role"] == "assistant")
+                assert reply["content"] == "Historical reply"
+                assert reply["metadata"]["agent_id"] == "historical-agent"
+                denied = await client.get(path, params={"scope": "tenant"})
+                assert denied.status_code == 403
+            with bound_scope_partition("partition-b"):
+                denied = await client.get(path)
+                assert denied.status_code == 404
+                assert denied.json() == {"detail": "Conversation not found"}
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    text("UPDATE conversation_grants SET revoked_at = :now WHERE id = :id"),
+                    {"now": now, "id": grant_id},
+                )
+                await session.commit()
+            with bound_scope_partition("partition-a"):
+                denied = await client.get(path)
+                assert denied.status_code == 404
+                assert denied.json() == {"detail": "Conversation not found"}
+            assert db.engine.sync_engine.pool.checkedout() == 0
+    finally:
+        async with db.async_session_factory() as session:
             await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
             await session.commit()

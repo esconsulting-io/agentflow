@@ -97,6 +97,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import fixture_scope
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
@@ -3107,22 +3108,19 @@ async def get_conversation_timeline(
     """
     if scope == "tenant":
         await _require_tenant_scope_conversation_access(current_user)
-    else:
-        await require_conversation_access(
-            conversation_id,
-            current_user.user_id,
-        )
-
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
     timeline = await db.get_conversation_timeline_data(
         conversation_id,
         user_id=current_user.user_id,
         run_limit=None,
+        require_user_grant=scope == "visible",
+        scope_partition_key=current_runtime_scope_partition(),
     )
+    if timeline is None:
+        detail = "Conversation not found" if scope == "visible" else f"Conversation {conversation_id} not found"
+        raise HTTPException(status_code=404, detail=detail)
+    conversation = timeline.conversation
     ui_messages = _build_timeline_from_parts(
         parts=timeline.parts,
         metrics=timeline.metrics,
