@@ -14,13 +14,13 @@ from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
-from framework.tools.result_serialization import HISTORY_RESULT_PREVIEW_CHARS, tool_result_fits_history
+from framework.tools.result_bounding import dumps_tool_message
 
 ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT_ID_PATTERN.pattern)]
 _CONTENT_HASH_PATTERN = re.compile(r"^[a-f0-9]{64}$")
 ContentHash = Annotated[str, Field(pattern=_CONTENT_HASH_PATTERN.pattern)]
 PageOffset = Annotated[int, Field(strict=True, ge=0)]
-PageLimit = Annotated[int, Field(strict=True, ge=1, le=min(8192, HISTORY_RESULT_PREVIEW_CHARS))]
+PageLimit = Annotated[int, Field(strict=True, ge=1, le=8192)]
 
 
 @tool(
@@ -46,7 +46,7 @@ PageLimit = Annotated[int, Field(strict=True, ge=1, le=min(8192, HISTORY_RESULT_
 async def read_artifact(
     artifact_id: ArtifactId,
     offset: PageOffset = 0,
-    limit: PageLimit = min(4096, HISTORY_RESULT_PREVIEW_CHARS),
+    limit: PageLimit = 4096,
     content_hash: ContentHash | None = None,
     *,
     runtime: ToolRuntimeContext,
@@ -65,6 +65,12 @@ async def read_artifact(
         raise ToolError("Invalid content_hash.", tool_name="read_artifact")
     if offset > 0 and content_hash is None:
         raise ToolError("content_hash is required for subsequent pages.", tool_name="read_artifact")
+    budget_chars = runtime.execution.result_budget_chars
+    if budget_chars is None:
+        raise ToolError(
+            "read_artifact requires an agent run with a resolved model tool-result budget.",
+            tool_name="read_artifact",
+        )
     conversation_id = runtime.conversation.conversation_id
     user_id = runtime.identity.user_id
     if not conversation_id or not user_id:
@@ -108,9 +114,9 @@ async def read_artifact(
         "next_offset": end if end < len(serialized) else None,
         "content_fragment": serialized[offset:end],
     }
-    if not tool_result_fits_history(result):
+    if len(dumps_tool_message(result)) > budget_chars:
         raise ToolError(
-            "Artifact page exceeds the tool-history budget. Request a smaller limit.",
+            "Artifact page exceeds the model tool-result budget. Request a smaller limit.",
             tool_name="read_artifact",
             error_type="ArtifactPageTooLarge",
         )
