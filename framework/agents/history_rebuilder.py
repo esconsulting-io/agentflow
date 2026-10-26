@@ -568,6 +568,8 @@ async def rebuild(
         conversation_id,
         limit=None,
         min_seq=cached_max_seq if cached_history else min_seq,
+        # A cached tool result replays as its summary, never its full output (which may hold every row).
+        omit_summarized_tool_output=True,
         hydrate_trace_payloads=False,
     )
     append_delta = (
@@ -602,7 +604,11 @@ async def rebuild(
         # snapshot and rebuild from all active rows.
         logger.debug("History cache delta requires full rebuild")
         all_parts = await ConversationService.get_conversation_parts(
-            conversation_id, limit=None, min_seq=min_seq, hydrate_trace_payloads=False
+            conversation_id,
+            limit=None,
+            min_seq=min_seq,
+            omit_summarized_tool_output=True,
+            hydrate_trace_payloads=False,
         )
         cached_history = None
         cached_max_seq = None

@@ -125,7 +125,7 @@ from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_trace_service import get_conversation_trace
-from framework.services.dataset_service import DatasetNotDeclaredError, resolve_dataset
+from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
@@ -144,7 +144,7 @@ from framework.services.goal_start_follow_up import (
 )
 from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.timeline_service import TimelineBuilder
-from framework.tools.datasets import DatasetColumn, DatasetContractError
+from framework.tools.datasets import DatasetColumn
 from framework.tools.result_cache import get_result_cache
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import (
@@ -3066,12 +3066,8 @@ async def get_conversation_dataset(
         raise HTTPException(status_code=404, detail="Dataset not found")
     try:
         resolved = await resolve_dataset(conversation_id, cache_id)
-    except DatasetNotDeclaredError as exc:
+    except DatasetUnavailableError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except DatasetContractError as exc:
-        raise HTTPException(
-            status_code=422, detail=f"The source tool's output does not match its declared dataset: {exc}"
-        ) from exc
     if resolved is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     return ConversationDatasetResponse(
@@ -3327,7 +3323,9 @@ async def update_conversation_part_feedback(
         await _require_writable_agent_lab_conversation(conversation)
 
     db = await get_database()
-    conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+    conv_parts = await ConversationService.get_conversation_parts(
+        conversation_id, limit=None, omit_summarized_tool_output=True
+    )
     part = next((p for p in conv_parts if p.id == part_id), None)
     if part is None:
         raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
@@ -3377,7 +3375,9 @@ async def delete_conversation_messages_from_part(
         required_access_level="editor",
     )
 
-    conversation_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+    conversation_parts = await ConversationService.get_conversation_parts(
+        conversation_id, limit=None, omit_summarized_tool_output=True
+    )
     part = next((candidate for candidate in conversation_parts if candidate.id == part_id), None)
     if part is None or part.part_type != "user" or not _is_visible_flat_message_part(part):
         raise HTTPException(status_code=404, detail=f"Conversation message {part_id} not found")
@@ -3628,7 +3628,7 @@ async def get_conversation_llm_format(
     )
 
     conv_parts, llm_history = await asyncio.gather(
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
         Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None),
     )
     llm_messages = []
@@ -4008,7 +4008,7 @@ async def get_full_conversation(
             detail=f"Conversation not found: {conversation_id}",
         )
 
-    parts = await ConversationService.get_conversation_parts(conversation_id)
+    parts = await ConversationService.get_conversation_parts(conversation_id, omit_summarized_tool_output=True)
 
     conversation_summary = ConversationSummary(**_conversation_summary_payload(conversation)).model_copy(
         update={

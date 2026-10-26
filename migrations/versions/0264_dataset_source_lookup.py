@@ -7,7 +7,11 @@ that lookup a single bounded index probe per (conversation, cache id).
 
 ``cached_results.tool_name`` / ``tool_call_id`` let the stream-time validator
 resolve a dataset during the short window before the outbox has applied the
-tool_response part; the durable part remains the source of truth.
+tool_response part; the durable part remains the source of truth. Cache-ref artifact
+tags read only provenance-bearing rows, so live rows written before this revision are
+backfilled from the tool_response part that recorded their cache id. A live row with
+no such part yet (a write still in flight during the deploy) cannot be attributed;
+it expires within its TTL and a ref to it asks the model to re-run the tool.
 """
 
 from alembic import op
@@ -19,6 +23,20 @@ branch_labels = None
 depends_on = None
 
 _INDEX = "idx_cp_cached_result_lookup"
+
+BACKFILL_CACHE_PROVENANCE = sa.text(
+    """
+    UPDATE cached_results AS cr
+    SET tool_name = cp.tool_name, tool_call_id = cp.call_id
+    FROM conversation_parts AS cp
+    WHERE cr.tool_call_id IS NULL
+      AND (cr.expires_at IS NULL OR cr.expires_at > now())
+      AND cp.conversation_id = cr.conversation_id
+      AND cp.part_type = 'tool_response'
+      AND cp.extra_metadata ? 'cached_tool_result'
+      AND (cp.extra_metadata -> 'cached_tool_result' ->> 'cache_id') = cr.id
+    """
+)
 
 
 def upgrade() -> None:
@@ -32,6 +50,7 @@ def upgrade() -> None:
                 "WHERE part_type = 'tool_response' AND extra_metadata ? 'cached_tool_result'"
             )
         )
+    op.execute(BACKFILL_CACHE_PROVENANCE)
 
 
 def downgrade() -> None:
