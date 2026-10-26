@@ -79,7 +79,13 @@ async def get_active_sub_agent_relationships(
         )
         rows = result.fetchall()
 
-    relationships: dict[str, list[ActiveSubAgentRelationship]] = {parent_id: [] for parent_id in requested_ids}
+    return sub_agent_relationships_from_rows(requested_ids, rows)
+
+
+def sub_agent_relationships_from_rows(
+    parent_ids: Collection[str], rows: list[Any]
+) -> dict[str, tuple[ActiveSubAgentRelationship, ...]]:
+    relationships: dict[str, list[ActiveSubAgentRelationship]] = {parent_id: [] for parent_id in parent_ids}
     for row in rows:
         parent_id = str(row[0])
         child_id = str(row[1])

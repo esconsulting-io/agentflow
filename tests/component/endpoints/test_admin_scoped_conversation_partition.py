@@ -95,7 +95,13 @@ class _PartitionedConversationStore:
         return row.model_copy(update={"access_level": "owner"})
 
     async def verify_conversation_access(
-        self, conversation_id: str, user_id: str, *, required_access_level: str, scope_partition_key: str | None = None
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        required_access_level: str,
+        scope_partition_key: str | None = None,
+        session: Any | None = None,
     ) -> bool:
         return (
             await self.get_conversation(conversation_id, user_id=user_id, scope_partition_key=scope_partition_key)
