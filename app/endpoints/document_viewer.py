@@ -16,7 +16,7 @@ from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_media_type,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentViewerLocator
-from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
+from app.endpoints.shared import _resolve_agent_db_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
 from framework.attachments.policy import AttachmentProcessingStatus
@@ -30,6 +30,7 @@ from framework.knowledge.kb_source_objects import (
     read_kb_source_object,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.s3_service import get_s3_service
 from framework.utils.file_utils import MAX_FILE_SIZE
 
@@ -314,7 +315,7 @@ async def get_attachment_document_view(
 
     agent_scope_id = None
     if normalized_agent_id:
-        agent = await get_agent_by_id(normalized_agent_id)
+        agent = await get_active_agent_catalog_entry(normalized_agent_id)
         agent_scope_id = _resolve_agent_db_id(agent, normalized_agent_id)
 
     metadata = await get_authorized_attachment_metadata(

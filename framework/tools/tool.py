@@ -178,18 +178,22 @@ MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "
 class _ClientBoundedToolResult(dict):
     """Dict-shaped public preview that keeps the full value for internal cache/history paths.
 
-    Invariant: the full payload rides on the ``_unbounded_tool_result``
-    instance attribute, NOT in the dict body, and is recovered downstream
-    by ``result_summarizers.unbounded_tool_result`` via ``getattr``. Because a
-    plain ``dict(...)`` / ``{**copy}`` of this object yields a real ``dict``
-    that silently drops the attribute, any code on the path between here and
-    ``cache_large_result`` must pass this object through by reference and
-    never shallow-copy it into a bare dict, or large results stop caching.
+    The complete value lives on ``_unbounded_tool_result`` until the executor
+    extracts it for model history and persistence. Public event serialization
+    sees only the bounded dictionary. Preserve this object until extraction;
+    a plain dict copy would discard the complete value.
     """
 
     def __init__(self, preview_payload: dict[str, Any], unbounded_result: Any) -> None:
         super().__init__(preview_payload)
         self._unbounded_tool_result = unbounded_result
+
+
+def get_full_tool_result(result: Any) -> Any:
+    """Extract a client preview's complete result for internal processing."""
+    if isinstance(result, _ClientBoundedToolResult):
+        return result._unbounded_tool_result
+    return result
 
 
 # Worst-case characters a single source character can expand to in a compact

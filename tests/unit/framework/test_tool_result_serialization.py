@@ -4,10 +4,10 @@ import pytest
 
 from framework.models.core_models import ErrorInfo, ToolResponse
 from framework.tools import result_serialization
+from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
 from framework.tools.result_serialization import (
     ToolResultContractError,
     completed_without_output_tool_result,
-    tool_result_fits_history,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
@@ -25,11 +25,12 @@ def test_tool_history_serialization_preserves_every_artifact_id():
 
     decoded = json.loads(
         tool_result_to_json_string(
-            {"artifact_ids": artifact_ids, "result": "x" * 20_000},
+            {"artifact_ids": artifact_ids, "result": "x" * (STORED_RESULT_MAX_CHARS + 1)},
             tool_name="artifact_fixture",
         )
     )
 
+    assert len(json.dumps(decoded, ensure_ascii=False)) <= STORED_RESULT_MAX_CHARS
     assert decoded["artifact_ids"] == artifact_ids
     assert "artifact_ids" not in decoded["preview"]
 
@@ -37,8 +38,11 @@ def test_tool_history_serialization_preserves_every_artifact_id():
 def test_tool_history_serialization_preserves_artifact_ids_beyond_the_preview_budget():
     artifact_ids = [f"art_{index:04d}_{'x' * 120}" for index in range(500)]
 
-    decoded = json.loads(tool_result_to_json_string({"artifact_ids": artifact_ids, "result": "done"}))
+    decoded = json.loads(
+        tool_result_to_json_string({"artifact_ids": artifact_ids, "result": "x" * (STORED_RESULT_MAX_CHARS + 1)})
+    )
 
+    assert len(json.dumps(decoded, ensure_ascii=False)) <= STORED_RESULT_MAX_CHARS
     assert decoded["artifact_ids"] == artifact_ids
     assert "artifact_ids" not in decoded["preview"]
 
@@ -54,134 +58,6 @@ def test_tool_history_serialization_rejects_invalid_artifact_ids(artifact_ids):
 
 def test_tool_history_serialization_accepts_an_empty_artifact_id_list():
     assert json.loads(tool_result_to_json_string({"artifact_ids": []})) == {"artifact_ids": []}
-
-
-def test_tool_history_serialization_truncates_oversized_success_result(monkeypatch):
-    payload = {
-        "records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)],
-        "next_page": "cursor_2",
-    }
-    log_calls = []
-
-    with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-        budget_patch.setattr(
-            result_serialization.logger,
-            "info",
-            lambda msg, **kwargs: log_calls.append((msg, kwargs)),
-        )
-        serialized = tool_result_to_json_string(
-            payload,
-            tool_name="oversized_fixture",
-            tool_call_id="call_oversized_fixture",
-            include_retrieval_hint=True,
-            retrieval_source="tool_response",
-        )
-
-    decoded = json.loads(serialized)
-
-    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
-    assert decoded["tool_result_schema_version"] == 1
-    assert decoded["tool_result_truncated"] is True
-    assert decoded["tool_name"] == "oversized_fixture"
-    # get_cached_result's schema is extra="forbid" with a single cache_id
-    # parameter, so the hint must name exactly the keys a model can replay.
-    assert decoded["retrieval"] == {
-        "tool": "get_cached_result",
-        "source": "tool_response",
-        "cache_id": "call_oversized_fixture",
-    }
-    assert decoded["preview"]["next_page"] == "cursor_2"
-    assert decoded["preview"]["records"]["total_items"] == 100
-    assert decoded["preview"]["records"]["omitted_items"] > 0
-    assert len(serialized) < 2000
-    assert log_calls == [
-        (
-            "Tool result for 'oversized_fixture' exceeded the LLM-history size limit; serialized a bounded preview",
-            {
-                "event": "tool_result.history_truncated",
-                "data": {
-                    "tool_name": "oversized_fixture",
-                    "tool_call_id": "call_oversized_fixture",
-                    "has_retrieval_hint": True,
-                    "max_history_chars": 2000,
-                    "budget_chars": 1000,
-                    "preview_chars": 300,
-                },
-            },
-        )
-    ]
-
-
-def test_tool_history_serialization_omits_retrieval_without_tool_call_id(monkeypatch):
-    payload = {"records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)]}
-
-    with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-        decoded = json.loads(tool_result_to_json_string(payload, tool_name="oversized_fixture"))
-
-    assert decoded["tool_result_truncated"] is True
-    assert "retrieval" not in decoded
-
-
-def test_tool_history_serialization_omits_retrieval_unless_enabled(monkeypatch):
-    payload = {"records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)]}
-
-    with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-        decoded = json.loads(
-            tool_result_to_json_string(
-                payload,
-                tool_name="oversized_fixture",
-                tool_call_id="call_oversized_fixture",
-            )
-        )
-
-    assert decoded["tool_result_truncated"] is True
-    assert "retrieval" not in decoded
-
-
-def test_tool_history_serialization_rejects_retrieval_source_without_hint_flag():
-    with pytest.raises(ValueError, match="only pass retrieval_source when a retrieval hint should be emitted"):
-        tool_result_to_json_string(
-            {"records": [{"id": "one"}]},
-            tool_name="oversized_fixture",
-            tool_call_id="call_oversized_fixture",
-            retrieval_source="tool_response",
-        )
-
-
-def test_tool_history_serialization_bounds_oversized_error_payload(monkeypatch):
-    payload = {"error_message": "x" * 5_000, "error_type": "ToolError"}
-
-    with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-        decoded = json.loads(
-            tool_result_to_json_string(
-                payload,
-                tool_name="oversized_error_fixture",
-                tool_call_id="call_oversized_error_fixture",
-                include_retrieval_hint=True,
-                retrieval_source="tool_response",
-                error_result=True,
-            )
-        )
-
-    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
-    assert decoded["tool_result_schema_version"] == 1
-    assert decoded["tool_result_truncated"] is True
-    assert decoded["tool_name"] == "oversized_error_fixture"
-    assert decoded["preview"]["error_type"] == "ToolError"
-    assert len(decoded["preview"]["error_message"]) < 500
-    assert decoded["retrieval"]["cache_id"] == "call_oversized_error_fixture"
 
 
 def test_compact_error_serialization_redacts_secrets():
@@ -213,61 +89,10 @@ def test_serialization_failure_redacts_fallback_error(monkeypatch):
     assert "[REDACTED]" in decoded["error_message"]
 
 
-def test_tool_history_serialization_counts_omitted_dict_keys(monkeypatch):
-    payload = {f"scalar_{index}": index for index in range(150)}
-    payload.update({f"container_{index}": [index] for index in range(10)})
-
-    with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 20_000)
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
-        decoded = json.loads(tool_result_to_json_string(payload, tool_name="many_keys_fixture"))
-
-    assert decoded["tool_result_truncated"] is True
-    assert decoded["preview"]["__omitted_keys__"] == 80
-    assert sum(1 for key in decoded["preview"] if key.startswith("scalar_")) == 80
-    assert not any(key.startswith("container_") for key in decoded["preview"])
-
-
 def test_tool_history_serialization_preserves_small_success_result():
     payload = {"answer": 42, "items": [{"id": "one"}]}
 
     assert json.loads(tool_result_to_json_string(payload, tool_name="small_fixture")) == payload
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"answer": 42, "items": [{"id": "one"}]},
-        "short text",
-        None,
-    ],
-)
-def test_tool_result_fits_history_accepts_values_the_serializer_preserves(payload):
-    assert tool_result_fits_history(payload) is True
-    assert json.loads(tool_result_to_json_string(payload)) == payload
-
-
-@pytest.mark.parametrize(
-    ("payload", "limit_name", "limit_value"),
-    [
-        ({"text": "x" * 301}, "HISTORY_RESULT_PREVIEW_CHARS", 300),
-        ({f"key_{index}": index for index in range(81)}, "MAX_HISTORY_CONTAINER_KEYS", 80),
-        ({"items": list(range(51))}, "MAX_HISTORY_CONTAINER_ITEMS", 50),
-        ({"one": {"two": {"three": {"four": {"five": {"six": {"seven": "too deep"}}}}}}}, None, None),
-    ],
-)
-def test_tool_result_fits_history_rejects_every_serializer_truncation_dimension(
-    monkeypatch,
-    payload,
-    limit_name,
-    limit_value,
-):
-    if limit_name is not None:
-        monkeypatch.setattr(result_serialization, limit_name, limit_value)
-
-    assert tool_result_fits_history(payload) is False
-    assert json.loads(tool_result_to_json_string(payload))["tool_result_truncated"] is True
 
 
 @pytest.mark.parametrize(
@@ -363,23 +188,65 @@ def test_tool_response_error_serialization_preserves_retryable_hint():
     }
 
 
-def test_tool_history_serialization_preserves_unicode_without_escape_bloat(monkeypatch):
-    message = "会议👍"
-    payload = {"message": message}
-
-    with monkeypatch.context() as budget_patch:
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", len("message") + 8 + len(message))
-        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 32)
-        serialized = tool_result_to_json_string(payload, tool_name="unicode_fixture")
-
-    assert "\\u" not in serialized
-    assert message in serialized
-    assert json.loads(serialized) == payload
-
-
 def test_completed_without_output_tool_result_handles_missing_tool_name():
     assert completed_without_output_tool_result(None) == {
         "status": "completed",
         "result": None,
         "note": "Tool completed without returning any output.",
     }
+
+
+@pytest.mark.parametrize("size", [STORED_RESULT_MAX_CHARS - 10, STORED_RESULT_MAX_CHARS + 1])
+def test_stored_history_ceiling_includes_preview_envelope_metadata(size):
+    encoded = tool_result_to_json_string({"body": "x" * size}, tool_name="source", tool_call_id="call_full")
+    assert len(encoded) <= STORED_RESULT_MAX_CHARS
+    envelope = json.loads(encoded)
+    assert envelope["retrieval"]["cache_id"] == "call_full"
+    assert envelope["truncations"] == [
+        {"path": "body", "kind": "text", "shown_chars": len(envelope["preview"]["body"]), "total_chars": size}
+    ]
+
+
+def test_tool_history_serialization_preserves_json_supported_native_list_values():
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from uuid import UUID
+
+    from pydantic import BaseModel
+
+    class Record(BaseModel):
+        id: UUID
+
+    identifier = UUID("00000000-0000-0000-0000-000000000001")
+    value = ["first", datetime(2026, 10, 25, tzinfo=timezone.utc), Decimal("1.25"), Record(id=identifier)]
+    encoded = tool_result_to_json_string(value, tool_name="native_values")
+    assert json.loads(encoded) == ["first", "2026-10-25 00:00:00+00:00", "1.25", {"id": str(identifier)}]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [{"document": "complete"}],
+        True,
+        42,
+        {"type": "other", "result": [{"document": "business payload"}]},
+        {"type": "string", "result": "business payload"},
+        {"type": "string", "result": {"document": "business payload"}},
+    ],
+)
+def test_execution_storage_preserves_json_values_and_envelope_shaped_business_objects(value):
+    from framework.tools.result_serialization import (
+        tool_result_from_storage,
+        tool_result_storage_metadata,
+        tool_result_to_storage,
+    )
+
+    stored = tool_result_to_storage(value)
+    assert tool_result_from_storage(stored, metadata=tool_result_storage_metadata(value)) == value
+
+
+def test_unmarked_other_object_keeps_its_historical_business_shape():
+    from framework.tools.result_serialization import tool_result_from_storage
+
+    business_value = {"type": "other", "result": ["preserve", "this", "object"]}
+    assert tool_result_from_storage(business_value) == business_value
