@@ -24,6 +24,8 @@ TOOL_SOURCE_VALUES = frozenset(
 PLANNING_TOOL_NAMES = ("planning", "update_plan")
 SKILL_LOADER_TOOL_NAME = "load_skill"
 ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
+# Agents that can call a connected MCP server can also read the resources it publishes.
+MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 
 # This product default is not a tool type or an eligibility rule. Creation UIs
 # preselect these tools and submit the user's exact final choice.
@@ -60,6 +62,7 @@ RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(KB_CAPABILITY_TOOL_NAMES, ("Knowledge bases",)),
     SKILL_LOADER_TOOL_NAME: ("Skills",),
     ARTIFACT_LOADER_TOOL_NAME: ("Artifacts",),
+    **dict.fromkeys(MCP_RESOURCE_TOOL_NAMES, ("MCP servers",)),
 }
 
 

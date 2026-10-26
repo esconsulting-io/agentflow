@@ -67,7 +67,8 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
   becomes a `tool_result_truncated_preview` envelope listing each cut by path plus a `get_cached_result` retrieval
   id, and `get_cached_result(cache_id, path, offset/limit | start_char)` pages back the complete stored value for
   `cr_`, `art_`, and tool-call ids alike. Object pages enumerate sorted keys with `offset`/`limit` and
-  `next_offset`, starting at zero independently of preview order.
+  `next_offset`, starting at zero independently of preview order. History compaction counts each tool message in
+  the fitted form the model receives.
 
 ## Decorators Cheat Sheet
 Every extension point is a single decorator or function call, all evaluated at import time. Full details in `.cursor/rules/02-agents-and-tools.mdc`.
@@ -97,8 +98,8 @@ or eligibility rule, and the submitted user selection remains authoritative. Fla
 reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
 their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
 capabilities and related sub-agents. Resources converge their required tools: KBs require `read_kb_document` and
-`retrieval`, skills require `load_skill` plus declared skill tool requirements, and artifacts require
-`load_artifact_spec`.
+`retrieval`, skills require `load_skill` plus declared skill tool requirements, artifacts require
+`load_artifact_spec`, and any assigned MCP-server tool requires `list_mcp_resources` and `read_mcp_resource`.
 
 ## Extension Layout (Content Primitives)
 | Kind | Folder | Canonical file | Discovery |

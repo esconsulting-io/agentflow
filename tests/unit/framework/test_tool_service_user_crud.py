@@ -392,7 +392,7 @@ async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatc
     monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
 
     result = await ToolService.set_tool_approval_config(
-        "tool-1",
+        "6f0b8f3e-2c1d-4a8e-9b7f-1d2e3f4a5b6c",
         require_approval=True,
         approval_timeout=180,
     )
@@ -409,7 +409,7 @@ async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatc
     )
     update_sql, update_params = next((sql, params) for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert "SELECT * FROM tools WHERE id = :tool_id" in select_sql
-    assert select_params["tool_id"] == "tool-1"
+    assert select_params["tool_id"] == "6f0b8f3e-2c1d-4a8e-9b7f-1d2e3f4a5b6c"
     assert "UPDATE tools" in update_sql
     assert "configuration = CAST(:configuration AS jsonb)" in update_sql
     assert update_params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED

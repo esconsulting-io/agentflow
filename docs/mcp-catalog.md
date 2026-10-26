@@ -108,8 +108,9 @@ URI. A server counts as connected for a run only when at least one enabled tool 
 tool catalog. That catalog already applies agent assignment, scoped-runtime `mcp_server` enablement, and per-user
 OAuth visibility. The resource request then goes through that tool's server record and credential path: OAuth
 refresh, interactive-only enforcement, grant access checks, and marking the credential `needs_reauth` on a 401.
-A server that has no tools assigned to the agent is unreachable. Assign both resource tools to an agent explicitly;
-they are not default assignments.
+A server that has no tools assigned to the agent is unreachable. Assigning any MCP-server tool to an agent, through
+the single-tool enable endpoint or a tool snapshot, converges both resource tools onto it (the Tools UI labels them
+"required for MCP servers").
 
 The URI must be sent exactly as the server listed it, or exactly as expanded from a listed template. The MCP SDK
 serializes URIs canonically, so a non-canonical URI (for example an uppercase scheme) is rejected before any request

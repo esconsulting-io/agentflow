@@ -1274,6 +1274,12 @@ async def test_update_tool_enabled_allows_existing_system_tool_assignments(monke
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
+    converged: list[tuple[object, str]] = []
+
+    async def fake_converge_agent_required_tools(db, agent_id: str) -> None:
+        converged.append((db, agent_id))
+
+    monkeypatch.setattr(management, "converge_agent_required_tools", fake_converge_agent_required_tools)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
     monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeRegistry())
@@ -1285,6 +1291,7 @@ async def test_update_tool_enabled_allows_existing_system_tool_assignments(monke
         current_user=_user_principal(),
     )
 
+    assert converged == [(fake_db, "agent-main")]
     assert fake_db.assigned == [("agent-main", "planning")]
     assert result.name == "planning"
     assert result.enabled is True
@@ -1373,6 +1380,12 @@ async def test_update_tool_enabled_allows_new_active_catalog_tool_for_customized
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
+    converged: list[tuple[object, str]] = []
+
+    async def fake_converge_agent_required_tools(db, agent_id: str) -> None:
+        converged.append((db, agent_id))
+
+    monkeypatch.setattr(management, "converge_agent_required_tools", fake_converge_agent_required_tools)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
     monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeRegistry())
@@ -1385,6 +1398,7 @@ async def test_update_tool_enabled_allows_new_active_catalog_tool_for_customized
         current_user=_user_principal(),
     )
 
+    assert converged == [(fake_db, "customized-agent")]
     assert fake_db.assigned == [("customized-agent", "future-tool-id")]
     assert FakeAgent.registered == ["future_tool"]
     assert result.name == "future_tool"

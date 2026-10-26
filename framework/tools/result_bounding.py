@@ -618,21 +618,25 @@ def result_page(
             raise ValueError("Tool-result page metadata exceeds the model tool-result budget")
 
 
+def fit_tool_message_to_model(message: dict[str, Any], *, model: str) -> dict[str, Any]:
+    """Return ``message`` as ``model`` receives it: a tool message over budget is fitted; anything else is unchanged."""
+    content = message.get("content")
+    if message.get("role") != "tool" or not isinstance(content, str):
+        return message
+    budget_chars = tool_result_budget_chars(model)
+    if len(content) <= budget_chars:
+        return message
+    return {
+        **message,
+        "content": fit_tool_message_content(
+            content,
+            budget_chars=budget_chars,
+            tool_call_id=message.get("tool_call_id"),
+            tool_name=message.get("name"),
+        ),
+    }
+
+
 def fit_tool_messages_to_model(messages: list[dict[str, Any]], *, model: str) -> list[dict[str, Any]]:
     """Fit every tool message in an LLM request to ``model``'s tool-result budget."""
-    budget_chars = tool_result_budget_chars(model)
-    fitted: list[dict[str, Any]] = []
-    for message in messages:
-        content = message.get("content")
-        if message.get("role") == "tool" and isinstance(content, str) and len(content) > budget_chars:
-            message = {
-                **message,
-                "content": fit_tool_message_content(
-                    content,
-                    budget_chars=budget_chars,
-                    tool_call_id=message.get("tool_call_id"),
-                    tool_name=message.get("name"),
-                ),
-            }
-        fitted.append(message)
-    return fitted
+    return [fit_tool_message_to_model(message, model=model) for message in messages]

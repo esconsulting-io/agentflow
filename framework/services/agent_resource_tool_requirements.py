@@ -9,7 +9,12 @@ from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.skills.validation import validate_skill_required_tools
-from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, SKILL_LOADER_TOOL_NAME
+from framework.tools.catalog import (
+    ARTIFACT_LOADER_TOOL_NAME,
+    MCP_RESOURCE_TOOL_NAMES,
+    MCP_SERVER_TOOL_SOURCE,
+    SKILL_LOADER_TOOL_NAME,
+)
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 
@@ -66,6 +71,18 @@ async def _expand_required_tool_ids_in_session(
         required_names.append(SKILL_LOADER_TOOL_NAME)
     if artifact_ids:
         required_names.append(ARTIFACT_LOADER_TOOL_NAME)
+    if tool_ids:
+        has_mcp_tool = await session.scalar(
+            text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM tools
+                    WHERE id::text = ANY(CAST(:tool_ids AS text[])) AND source = :source AND is_active = true
+                )
+            """),
+            {"tool_ids": tool_ids, "source": MCP_SERVER_TOOL_SOURCE},
+        )
+        if has_mcp_tool:
+            required_names.extend(MCP_RESOURCE_TOOL_NAMES)
 
     if skill_ids:
         # ``enabled`` is runtime visibility, not referential integrity: an assigned
@@ -165,6 +182,23 @@ async def resolve_agent_tool_snapshot(
         artifact_ids=requested_artifact_ids if requested_artifact_ids is not None else current_artifact_ids,
     )
     return expanded, requested_tool_ids is None
+
+
+async def converge_agent_required_tools(db: Any, agent_id: str) -> None:
+    """Add the tools the agent's current tools and resources require, keeping existing assignment sources."""
+    async with db.async_session_factory() as session:
+        await acquire_locks(session, [agent_lock_key(agent_id)])
+        tool_ids, _kb_ids, skill_ids, artifact_ids = await _current_resource_ids_in_session(session, agent_id)
+        # KB capability rows have their own convergence owner, which respects a durable user disable.
+        expanded_tool_ids = await _expand_required_tool_ids_in_session(
+            session, tool_ids=tool_ids, kb_ids=[], skill_ids=skill_ids, artifact_ids=artifact_ids
+        )
+        if expanded_tool_ids == tool_ids:
+            return
+        await db.replace_agent_assignments_in_session(
+            session, agent_id, tool_ids=expanded_tool_ids, preserve_existing_tool_sources=True
+        )
+        await session.commit()
 
 
 def _with_resource_id(current_ids: list[str], resource_id: str) -> list[str]:
