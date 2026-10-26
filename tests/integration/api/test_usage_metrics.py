@@ -549,7 +549,8 @@ async def test_usage_metrics_reports_complete_unless_a_deadline_is_configured(au
 @pytest.mark.asyncio
 async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lease(authed_client, monkeypatch):
     # Managed registry with its documented defaults: 12 leases per tenant and
-    # a 1 s admission wait. Five reports can ask for 20 leases, so eight wait.
+    # a 1 s admission wait. Five reports share one gate of four leases, so no
+    # report waits on bounded admission behind another report's queries.
     # Count queries on every checkout directly: two queries per lease must
     # fail this contract regardless of connection startup or runner speed.
     # Artificial pg_sleep pacing would also charge cold connection setup
@@ -573,10 +574,16 @@ async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lea
     )
     db = await registry.get_or_create(TENANT)
     checkouts: list[int] = []
+    leases = {"held": 0, "peak": 0}
 
     def checkout(_conn, record, _proxy):
         record.info["usage_test_lease"] = len(checkouts)
         checkouts.append(0)
+        leases["held"] += 1
+        leases["peak"] = max(leases["peak"], leases["held"])
+
+    def checkin(_conn, _record):
+        leases["held"] -= 1
 
     def record_statement(conn, _cursor, _statement, _parameters, _context, _many):
         checkouts[conn.info["usage_test_lease"]] += 1
@@ -585,6 +592,7 @@ async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lea
         return db
 
     sa.event.listen(db.engine.sync_engine, "checkout", checkout)
+    sa.event.listen(db.engine.sync_engine, "checkin", checkin)
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record_statement)
     monkeypatch.setattr(usage_endpoints, "get_database", managed_database)
     try:
@@ -597,6 +605,9 @@ async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lea
     assert [resp.status_code for resp in responses] == [200] * 5, [resp.text[:200] for resp in responses]
     # One query per lease, as before queries shared a session.
     assert checkouts == [1] * (29 * 5)
+    # Overlapping reports share one gate: usage never holds more than four of
+    # the tenant's twelve leases, whatever the runner speed.
+    assert leases["peak"] <= usage_endpoints._USAGE_METRICS_QUERY_CONCURRENCY
 
 
 @pytest.mark.asyncio
