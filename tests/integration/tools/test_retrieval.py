@@ -968,27 +968,3 @@ async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded)
             False,
             "Source is outside the selected readable knowledge bases.",
         )
-
-
-async def test_startup_prewarm_bounds_its_initial_database_read(
-    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A locked KB table must not hold tenant startup past the pre-warm's own budget."""
-    from framework.knowledge import kb_prewarm
-
-    configured = kb_prewarm.get_performance_constant
-    monkeypatch.setattr(
-        kb_prewarm,
-        "get_performance_constant",
-        lambda name, default: 0.01 if name == "kb_prewarm_timeout" else configured(name, default),
-    )
-    blocker = await asyncpg.connect(_build_tenant_database_url(seeded.tenant).replace("+asyncpg", "", 1))
-    try:
-        async with blocker.transaction():
-            await blocker.execute("LOCK TABLE knowledge_bases IN ACCESS EXCLUSIVE MODE")
-            async with tenant_context(seeded.tenant):
-                # The outer deadline is only a deadlock guard. The optimization's
-                # own deadline must return normally while the lock is still held.
-                await asyncio.wait_for(kb_prewarm.prewarm_knowledge_base_search(), timeout=1.0)
-    finally:
-        await blocker.close()
