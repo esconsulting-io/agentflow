@@ -2364,3 +2364,22 @@ async def test_forecast_of_a_dataset_without_whole_periods_is_a_tool_error(harne
         record,
     )
     assert expected in errors[0] and CACHE_ID.search(errors[0]) is None
+
+
+async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"label": month, "revenue": 100} for month in ("Jan", "Feb", "Mar")], separators=(",", ":"))
+    feedback: list[str] = []
+
+    def tag(target: int) -> str:
+        marker = _annotations([{"type": "target", "value": target, "label": "Goal"}])
+        return f"<line_chart rows='{rows}' {SERIES_REVENUE} {marker} />"
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return tag(140), None
+
+    await harness.turn(conversation_id, "Chart flat revenue against the goal.", lambda _m: (tag(160), None), repair)
+    assert "Chart annotation target 160 is far outside the data (100 to 100)" in feedback[0]
+    assert "by half the value, at least 0.5, when every value is equal" in feedback[0]
+    assert tag(140) in await agent_text(conversation_id)

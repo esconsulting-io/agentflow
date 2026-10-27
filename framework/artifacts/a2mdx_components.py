@@ -889,7 +889,8 @@ def _validate_annotations(
                 if not low - margin <= target <= high + margin:
                     raise ValueError(
                         f"Chart annotation target {target:g} is far outside the data ({low:g} to {high:g}); "
-                        "a target must lie within the data's range extended by half of it"
+                        "a target must lie within the data's range extended by half of it (by half the value, "
+                        "at least 0.5, when every value is equal)"
                     )
 
 
