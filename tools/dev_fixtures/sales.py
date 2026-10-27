@@ -5,13 +5,16 @@ in production-like environments). Daily revenue for five regions over two
 years is a pure function of (region, day), so ``sales_fixture_manifest`` states
 the exact totals, peaks and per-region sums a live run must reproduce. Region
 names deliberately contain punctuation, markup, emoji and CJK text.
+``query_sales_warehouse`` returns per-region aggregates in the warehouse SQL result
+shape, with the ``Decimal`` values Snowflake's DictCursor returns for scaled NUMBER columns.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import date, timedelta
+from decimal import Decimal
 import math
 import random
 from typing import Any, Literal
@@ -21,6 +24,7 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.registry import tool_registry
 from framework.tools.datasets import DatasetPeriods
+from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import dataset_profile_summarizer, register_cached_tool
 
 REGIONS: tuple[str, ...] = (
@@ -40,7 +44,8 @@ Grain = Literal["hour", "day", "week", "month", "total"]
 GroupBy = Literal["none", "region"]
 TIMESERIES_TOOL_NAME = "get_sales_timeseries"
 ORDERS_TOOL_NAME = "get_sales_orders"
-SALES_FIXTURE_TOOL_NAMES = frozenset({TIMESERIES_TOOL_NAME, ORDERS_TOOL_NAME})
+WAREHOUSE_TOOL_NAME = "query_sales_warehouse"
+SALES_FIXTURE_TOOL_NAMES = frozenset({TIMESERIES_TOOL_NAME, ORDERS_TOOL_NAME, WAREHOUSE_TOOL_NAME})
 SALES_PERIODS = DatasetPeriods(
     column="period",
     start_key="start",
@@ -282,6 +287,58 @@ def _hourly_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _warehouse_column(name: str, warehouse_type: str, family: str, scale: int | None) -> dict[str, Any]:
+    return {
+        "name": name,
+        "type": warehouse_type,
+        "type_family": family,
+        "nullable": True,
+        "precision": None if scale is None else 38,
+        "scale": scale,
+    }
+
+
+def sales_warehouse_summary(start: str, end: str) -> dict[str, Any]:
+    """Revenue, average order value and order count per region, as a Snowflake SQL result.
+
+    ``revenue`` is NUMBER(38,2) and ``avg_order_value`` NUMBER(38,6), so the driver returns
+    ``Decimal`` for both (AVG is rarely integral); ``orders`` is NUMBER(38,0) and arrives as ``int``.
+    """
+    revenue_by_region: dict[str, list[int]] = defaultdict(list)
+    for order in sales_orders(start, end)["rows"]:
+        revenue_by_region[order["region"]].append(order["revenue"])
+    records = [
+        {
+            "region": region,
+            "revenue": Decimal(sum(amounts)).quantize(Decimal("0.01")),
+            "avg_order_value": (Decimal(sum(amounts)) / Decimal(len(amounts))).quantize(Decimal("0.000001")),
+            "orders": len(amounts),
+        }
+        for region, amounts in revenue_by_region.items()
+    ]
+    columns = [
+        _warehouse_column("region", "TEXT", "string", None),
+        _warehouse_column("revenue", "FIXED", "numeric", 2),
+        _warehouse_column("avg_order_value", "FIXED", "numeric", 6),
+        _warehouse_column("orders", "FIXED", "numeric", 0),
+    ]
+    return {
+        "records": records,
+        "fields": [column["name"] for column in columns],
+        "columns": columns,
+        "total": len(records),
+        "truncated": False,
+        "effective_limit": None,
+        "sql_executed": (
+            "SELECT region, SUM(revenue) AS revenue, AVG(revenue) AS avg_order_value, COUNT(*) AS orders "
+            "FROM sales.orders WHERE order_date BETWEEN %(start)s AND %(end)s GROUP BY region"
+        ),
+        "validation_issues": [],
+        "query_id": "fixture-query",
+        "dialect": "snowflake",
+    }
+
+
 def sales_fixture_manifest() -> dict[str, Any]:
     """Exact expected answers for live verification, computed from the same generator."""
     full = (FIXTURE_START.isoformat(), FIXTURE_END.isoformat())
@@ -359,12 +416,40 @@ async def get_sales_orders(start: str, end: str) -> dict[str, Any]:
     return sales_orders(start, end)
 
 
+async def query_sales_warehouse(start: str, end: str) -> AsyncIterator[ToolProgress | dict[str, Any]]:
+    """Return revenue, average order value and order count per region from the synthetic sales warehouse.
+
+    Args:
+        start: First order date to include, YYYY-MM-DD.
+        end: Last order date to include, YYYY-MM-DD.
+    """
+    yield ToolProgress(phase="executing", status="Executing warehouse query")
+    yield sales_warehouse_summary(start, end)
+
+
 def register_sales_fixture_tools() -> None:
     """Register both fixture tools as cached, view-bindable datasets."""
     if tool_registry.get_tool(TIMESERIES_TOOL_NAME) is not None:
         return
     _register_fixture_tool(get_sales_timeseries, "Get Sales Timeseries", periods=SALES_PERIODS)
     _register_fixture_tool(get_sales_orders, "Get Sales Orders", periods=None)
+    tool(
+        name=WAREHOUSE_TOOL_NAME,
+        label="Query Sales Warehouse",
+        icon="presentation_chart_bar",
+        tags=["fixture", "sales", "dataset"],
+        group="Development Fixtures",
+        cache="always",
+    )(query_sales_warehouse)
+    # Declared exactly as the warehouse SQL tool's result: rows under records, the tool's own truncation flag.
+    register_cached_tool(
+        tool_name=WAREHOUSE_TOOL_NAME,
+        summarizer=dataset_profile_summarizer(items_key="records", columns_key="columns"),
+        ttl_seconds=AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS,
+        items_key="records",
+        dataset_columns_key="columns",
+        dataset_truncated_key="truncated",
+    )
 
 
 def _register_fixture_tool(func: Callable[..., Any], label: str, *, periods: DatasetPeriods | None) -> None:
