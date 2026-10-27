@@ -211,13 +211,16 @@ def safe_json_serialize(
     *,
     _seen: set[int] | None = None,
     _depth: int = 0,
-    _max_depth: int = 6,
+    _max_depth: int | None = 6,
 ) -> Any:
     """
     Safely serialize objects to JSON, handling problematic types.
 
     Args:
         obj: Object to serialize
+        _max_depth: Nesting depth past which values become ``"<type>"`` placeholders.
+            ``None`` disables the depth cap for complete wire payloads; cycle detection
+            and non-JSON-native handling still apply.
 
     Returns:
         JSON-serializable representation of the object
@@ -232,7 +235,7 @@ def safe_json_serialize(
         _seen = set()
 
     # Depth/cycle guard for complex objects
-    if _depth > _max_depth:
+    if _max_depth is not None and _depth > _max_depth:
         return f"<{type(obj).__name__}>"
     obj_id = id(obj)
     if obj_id in _seen:
@@ -900,8 +903,10 @@ def create_sse_response(
                     yield _encode_sse_frame(event_data)
 
                 else:
-                    # Handle non-Event objects with safe serialization
-                    safe_event = safe_json_serialize(event)
+                    # A plain payload is the complete wire frame, so it must not be
+                    # depth-truncated; nested event content sits below several
+                    # envelope levels (e.g. conversation stream snapshots/updates).
+                    safe_event = safe_json_serialize(event, _max_depth=None)
                     if isinstance(safe_event, dict):
                         safe_event = dict(safe_event)
                         safe_event.setdefault("seq", seq)
