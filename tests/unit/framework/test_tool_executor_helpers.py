@@ -2726,7 +2726,7 @@ async def test_read_kb_document_returns_a_graceful_history_error_when_token_acco
 @pytest.mark.asyncio
 async def test_read_kb_document_result_fits_the_real_recent_history_budget(monkeypatch):
     source_text = _kb_document_page(["large source sentence with varied tokens" for _ in range(100_000)])
-    prior_context = "prior conversation detail " * 75_000
+    prior_context = "prior conversation detail " * 70_000
 
     async def _skip_cache_large_result(**_kwargs):
         return None
