@@ -1295,3 +1295,76 @@ async def test_series_of_very_different_magnitude_are_fed_back_as_separate_chart
     )
     assert "differ by more than 50x" in feedback[0] and "separate charts" in feedback[0]
     assert len(view_tags(await agent_text(conversation_id))) == 2
+
+
+async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harness, monkeypatch):
+    """The boundary checks numeric columns only; a malformed label reaching a ref view is author feedback."""
+    monthly = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)
+    broken_rows = [dict(row) for row in monthly["rows"]]
+    broken_rows[3]["period"] = [broken_rows[3]["period"]]
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *_args: {**monthly, "rows": broken_rows})
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    explanation = "One month's period label is malformed, so I can't chart this result."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue for 2025.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        explain,
+    )
+    assert "LineChart row label must be a nonempty string" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and view_tags(persisted) == []
+
+
+async def test_inline_rows_with_an_integer_beyond_float_range_are_fed_back_for_repair(harness):
+    conversation_id = await harness.new_conversation()
+    huge = "1" + "0" * 400
+    rows = f'[{{"month":"Jan","revenue":{huge},"orders":1}},{{"month":"Feb","revenue":2,"orders":3}}]'
+    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
+    feedback: list[str] = []
+    explanation = "January's revenue is not a finite number, so I can't chart it."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Chart this revenue and orders.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"month\" {both} />", None),
+        explain,
+    )
+    assert "LineChart series revenue must be a finite number" in feedback[0]
+    assert explanation in await agent_text(conversation_id)
+
+
+async def test_integer_beyond_float_range_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {
+        **orders,
+        "rows": [{**row, "revenue": 10**400} if index == 2 else row for index, row in enumerate(orders["rows"])],
+    }
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "numeric column 'revenue' holds" in tool_output and "finite JSON numbers or null" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        return "The order query returned an out-of-range revenue value.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
