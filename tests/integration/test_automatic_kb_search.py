@@ -85,7 +85,7 @@ async def test_config_patch_round_trips_without_replacing_kb_assignments(process
         assert await db.get_knowledge_bases(agent_id) == [str(kb_id)]
 
 
-async def test_authoritative_empty_kb_scope_skips_catalog_lease_without_restricting_children(processing_tenant):
+async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_independent(processing_tenant):
     from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
     from framework.context.tool_context import (
         bind_resource_scopes_from_request_context,
@@ -101,58 +101,102 @@ async def test_authoritative_empty_kb_scope_skips_catalog_lease_without_restrict
     from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
     db = await get_database()
-    parent_id, child_id, kb_id = str(uuid4()), str(uuid4()), uuid4()
-    user_id = canonical_test_user_id("empty-kb-scope-reader")
+    parent_id, child_id, child_kb_id = str(uuid4()), str(uuid4()), uuid4()
+    user_id = canonical_test_user_id("default-kb-scope-reader")
+    public_kbs = [
+        KnowledgeBaseModel(id=uuid4(), name=f"Readable knowledge {i}", config={}, is_public=True) for i in range(50)
+    ]
+    private_kb = KnowledgeBaseModel(
+        id=uuid4(),
+        name="Another user's private knowledge",
+        config={},
+        is_public=False,
+        created_by_user_id=canonical_test_user_id("another-kb-scope-reader"),
+    )
     async with db.async_session_factory() as session:
         session.add_all(
             [
-                AgentModel(id=parent_id, name=f"EmptyParent{parent_id}", is_system_agent=False),
-                AgentModel(id=child_id, name=f"CatalogChild{child_id}", is_system_agent=False),
-                KnowledgeBaseModel(id=kb_id, name=f"Child knowledge {kb_id}", config={}, is_public=True),
+                AgentModel(id=parent_id, name=f"ScopeParent{parent_id}", is_system_agent=False),
+                AgentModel(id=child_id, name=f"ScopeChild{child_id}", is_system_agent=False),
+                KnowledgeBaseModel(id=child_kb_id, name=f"Child knowledge {child_kb_id}", config={}, is_public=True),
+                private_kb,
+                *public_kbs,
             ]
         )
         await session.commit()
-    await db.assign_knowledge_base(child_id, str(kb_id))
+    await db.assign_knowledge_base(child_id, str(child_kb_id))
+    async with db.async_session_factory() as session:
+        session.add(AgentKnowledgeBases(agent_id=parent_id, knowledge_base_id=private_kb.id))
+        await session.commit()
     principal = set_full_context_fixture(None, get_current_tenant(), user_id, agent_id=parent_id)
-    checkouts = []
+    checkouts, statements = [], []
 
     def checkout(*_args):
         checkouts.append(1)
 
-    try:
-        allowed = await resolve_requested_agent_knowledge_base_scope(
-            db=db,
-            agent_db_id=parent_id,
-            agent_name=f"EmptyParent{parent_id}",
-            requested_kb_ids=None,
-            current_user=principal,
-            resolve_default_catalog=True,
-        )
-        assert allowed == []
-        set_knowledge_bases(allowed)
-        sa.event.listen(db.engine.sync_engine, "checkout", checkout)
-        with pytest.raises(PromptBlockEmpty):
-            await render()
-        assert checkouts == []
+    def query(_conn, _cursor, statement, *_args):
+        statements.append(statement)
 
-        # Omitting a caller ceiling lets the child use its own live assignments.
+    async def measure(call):
+        checkouts.clear()
+        statements.clear()
+        sa.event.listen(db.engine.sync_engine, "checkout", checkout)
+        sa.event.listen(db.engine.sync_engine, "before_cursor_execute", query)
+        try:
+            return await call()
+        finally:
+            sa.event.remove(db.engine.sync_engine, "checkout", checkout)
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", query)
+
+    try:
+        previous_count = 0
+        for count in (0, 1, 50):
+            async with db.async_session_factory() as session:
+                session.add_all(
+                    [
+                        AgentKnowledgeBases(agent_id=parent_id, knowledge_base_id=kb.id)
+                        for kb in public_kbs[previous_count:count]
+                    ]
+                )
+                await session.commit()
+            previous_count = count
+            allowed = await measure(
+                lambda: resolve_requested_agent_knowledge_base_scope(
+                    db=db,
+                    agent_db_id=parent_id,
+                    agent_name=f"ScopeParent{parent_id}",
+                    requested_kb_ids=None,
+                    current_user=principal,
+                    resolve_default_catalog=True,
+                )
+            )
+            assert set(allowed) == {str(kb.id) for kb in public_kbs[:count]}
+            assert str(private_kb.id) not in allowed
+            assert len(checkouts) == len(statements) == 1
+            assert "JOIN agent_knowledge_bases" in statements[0]
+            if count == 0:
+                set_knowledge_bases(allowed)
+                with pytest.raises(PromptBlockEmpty):
+                    await measure(render)
+                assert checkouts == statements == []
+
+        # An omitted caller ceiling lets the child use its own live assignments.
         child_context = RuntimeContext(knowledge_bases=None).for_child_agent()
         set_full_context_fixture(None, get_current_tenant(), user_id, agent_id=child_id)
         bind_resource_scopes_from_request_context(child_context)
         assert get_knowledge_bases() is None
-        assert str(kb_id) in await render()
-        assert len(checkouts) == 1
+        child_catalog = await measure(render)
+        assert str(child_kb_id) in child_catalog
+        assert all(str(kb.id) not in child_catalog for kb in public_kbs)
+        assert len(checkouts) == len(statements) == 1
 
-        checkouts.clear()
-        set_knowledge_bases([str(kb_id)])
-        assert str(kb_id) in await render()
-        assert len(checkouts) == 1
+        set_knowledge_bases([str(child_kb_id)])
+        assert str(child_kb_id) in await measure(render)
+        assert len(checkouts) == len(statements) == 1
 
-        checkouts.clear()
         set_knowledge_bases([])
         with pytest.raises(PromptBlockEmpty):
-            await render()
-        assert checkouts == []
+            await measure(render)
+        assert checkouts == statements == []
     finally:
-        sa.event.remove(db.engine.sync_engine, "checkout", checkout)
         clear_context()
