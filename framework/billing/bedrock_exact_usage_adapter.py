@@ -13,8 +13,14 @@ from litellm.litellm_core_utils.streaming_chunk_builder_utils import ChunkProces
 from litellm.llms.bedrock.chat.converse_transformation import AmazonConverseConfig
 from litellm.llms.bedrock.chat.invoke_handler import AWSEventStreamDecoder
 
-_PINNED_LITELLM_VERSION = "1.88.6"
-_TRANSFORM_USAGE_PARAMETERS = ("self", "usage", "reasoning_content")
+_PINNED_LITELLM_VERSION = "1.100.4"
+_TRANSFORM_USAGE_PARAMETERS = (
+    "self",
+    "usage",
+    "reasoning_content",
+    "thinking_ran",
+    "provider_reasoning_tokens",
+)
 _CONVERSE_CHUNK_PARAMETERS = ("self", "chunk_data")
 _CALCULATE_USAGE_PARAMETERS = (
     "self",
@@ -24,9 +30,9 @@ _CALCULATE_USAGE_PARAMETERS = (
     "messages",
     "reasoning_tokens",
 )
-_TRANSFORM_USAGE_SOURCE_SHA256 = "a314b7bdc42a6848eb690a189af2ab13de51bb4f00a2c7f36023116a40e5abc7"
-_CONVERSE_CHUNK_SOURCE_SHA256 = "8fffa344cca5c7183aac10e28cdf8aa54649a8c5ddd283deb31dbd58fbbcb9ac"
-_CALCULATE_USAGE_SOURCE_SHA256 = "a16cf6c458a4781258868883d8374d166771818c2b527a05ac96846abfa1c6a4"
+_TRANSFORM_USAGE_SOURCE_SHA256 = "11def58193e8ee8764dcd7a66663e7f73a8c90fc30510fa2f4dabcc87cce055d"
+_CONVERSE_CHUNK_SOURCE_SHA256 = "fe24cc4fe75ab2c9e427ecb80ee9d9f53a318224cf7b21d03f5467ef4ebec868"
+_CALCULATE_USAGE_SOURCE_SHA256 = "951aba3e518030ba72e274512c70bff1049d71feb0dbc74f395aff5a5a4592e6"
 _ADAPTER_MARKER = "__agentflow_bedrock_exact_usage_adapter__"
 
 
@@ -47,10 +53,10 @@ def _assert_pinned_litellm_surface() -> None:
 
     surfaces = (
         (
-            AmazonConverseConfig._transform_usage,
+            AmazonConverseConfig.transform_usage,
             _TRANSFORM_USAGE_PARAMETERS,
             _TRANSFORM_USAGE_SOURCE_SHA256,
-            "AmazonConverseConfig._transform_usage",
+            "AmazonConverseConfig.transform_usage",
         ),
         (
             AWSEventStreamDecoder.converse_chunk_parser,
@@ -133,11 +139,11 @@ def _copy_bedrock_evidence(source: Any, target: Any) -> None:
 
 def install_bedrock_exact_usage_adapter() -> None:
     """Install the pinned, idempotent Bedrock Converse usage adapter."""
-    if getattr(AmazonConverseConfig._transform_usage, _ADAPTER_MARKER, False):
+    if getattr(AmazonConverseConfig.transform_usage, _ADAPTER_MARKER, False):
         return
 
     _assert_pinned_litellm_surface()
-    original_transform_usage = AmazonConverseConfig._transform_usage
+    original_transform_usage = AmazonConverseConfig.transform_usage
     original_converse_chunk_parser = AWSEventStreamDecoder.converse_chunk_parser
     original_calculate_usage = ChunkProcessor.calculate_usage
 
@@ -146,9 +152,17 @@ def install_bedrock_exact_usage_adapter() -> None:
         self: AmazonConverseConfig,
         usage: Any,
         reasoning_content: str | None = None,
+        thinking_ran: bool = False,
+        provider_reasoning_tokens: int | None = None,
     ) -> Any:
         details = _cache_details(usage)
-        transformed = original_transform_usage(self, usage, reasoning_content)
+        transformed = original_transform_usage(
+            self,
+            usage,
+            reasoning_content=reasoning_content,
+            thinking_ran=thinking_ran,
+            provider_reasoning_tokens=provider_reasoning_tokens,
+        )
         if details is not None:
             setattr(transformed, "cache_details", details)  # noqa: B010
         return transformed
@@ -204,6 +218,6 @@ def install_bedrock_exact_usage_adapter() -> None:
     setattr(transform_usage, _ADAPTER_MARKER, True)
     setattr(converse_chunk_parser, _ADAPTER_MARKER, True)
     setattr(calculate_usage, _ADAPTER_MARKER, True)
-    AmazonConverseConfig._transform_usage = transform_usage
+    AmazonConverseConfig.transform_usage = transform_usage
     AWSEventStreamDecoder.converse_chunk_parser = converse_chunk_parser
     ChunkProcessor.calculate_usage = calculate_usage
