@@ -55,7 +55,7 @@ series:
 - `{"type":"target","value":<number>,"label":<1–40 chars>}`
 
 On a date axis, `at`/`from`/`to` are dates within the data's range; on a category axis they are existing
-`label_key` values. `from` comes before `to`. A target lies within the data's range extended by half of it. Labels
+`label_key` values. `from` comes before `to`. A target lies within the data's range extended by half of it (by half the value, at least 0.5, when every value is equal). Labels
 are plain text. Annotate only with events, causes and targets the user or a tool provided; never attribute a cause
 to a spike or dip you weren't told about.
 

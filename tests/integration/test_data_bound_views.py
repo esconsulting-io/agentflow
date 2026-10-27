@@ -2917,3 +2917,54 @@ async def test_forecast_of_a_long_hourly_series_keeps_its_band_chart_within_the_
     assert dataset["total_rows"] == 2000
     assert dataset["rows"][1975]["date"] == "2025-04-30T23:00" and dataset["rows"][1976]["date"] == "2025-05-01T00:00"
     assert "fitted on 2000 hours" in dataset["note"] and "chart shows the last 1976 hours of history" in dataset["note"]
+
+
+@pytest.mark.parametrize(
+    ("empty", "expected"),
+    [
+        (False, "The dataset has no history rows to forecast outside its partial periods"),
+        (True, "The dataset has no history rows to forecast; provide at least 8 periods"),
+    ],
+    ids=["only_a_partial_month", "no_rows"],
+)
+async def test_forecast_of_a_dataset_without_whole_periods_is_a_tool_error(harness, monkeypatch, empty, expected):
+    if empty:
+        monkeypatch.setattr(
+            sales_fixture,
+            "sales_timeseries",
+            lambda *args: {**sales_timeseries(*args), "rows": [], "partial_periods": []},
+        )
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "There is no whole period of history to forecast from.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue from mid-March.",
+        fetch("get_sales_timeseries", grain="month", start="2025-03-05", end="2025-03-20"),
+        forecast_of(date_key="period", value_key="revenue", horizon=1),
+        record,
+    )
+    assert expected in errors[0] and CACHE_ID.search(errors[0]) is None
+
+
+async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"label": month, "revenue": 100} for month in ("Jan", "Feb", "Mar")], separators=(",", ":"))
+    feedback: list[str] = []
+
+    def tag(target: int) -> str:
+        marker = _annotations([{"type": "target", "value": target, "label": "Goal"}])
+        return f"<line_chart rows='{rows}' {SERIES_REVENUE} {marker} />"
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return tag(140), None
+
+    await harness.turn(conversation_id, "Chart flat revenue against the goal.", lambda _m: (tag(160), None), repair)
+    assert "Chart annotation target 160 is far outside the data (100 to 100)" in feedback[0]
+    assert "by half the value, at least 0.5, when every value is equal" in feedback[0]
+    assert tag(140) in await agent_text(conversation_id)
