@@ -832,7 +832,7 @@ def _validate_annotations(
         raise ValueError(
             f"{label_key} mixes date-times with and without a UTC offset; annotations need one form for every label"
         )
-    order = {label: index for index, label in reversed(list(enumerate(labels))) if isinstance(label, (str, int, float))}
+    order = {label: index for index, label in reversed(list(enumerate(labels))) if isinstance(label, str)}
     values = [
         float(row[key])
         for row in rows
@@ -860,8 +860,8 @@ def _validate_annotations(
                     f"Chart annotation {field} {point!r} is outside the data's range "
                     f"{min(labels, key=_axis_moment)}..{max(labels, key=_axis_moment)}"
                 )
-            return moment.timestamp()
-        if point not in order:
+            return (moment - min(known)).total_seconds()
+        if not isinstance(point, str) or point not in order:
             raise ValueError(f"Chart annotation {field} {point!r} must equal an existing {label_key} value")
         return float(order[point])
 
@@ -973,8 +973,6 @@ def _validate_chart_series(
                 per_group.setdefault(_string(record.get(group_key), f"{name} group value"), []).append(record)
             for group_records in per_group.values():
                 _validate_band_rows(name, bands, roles, group_records)
-    if "annotations" in attributes:
-        _validate_annotations(name, attributes["annotations"], records, label_key, keys)
     for row in records:
         group: str | None = None
         if group_key is not None:
@@ -1011,6 +1009,9 @@ def _validate_chart_series(
             y = _number(row[key], f"{name} series {key}")
             if attributes.get("y_scale") == "log" and y <= 0:
                 raise ValueError(f"{name} logarithmic y values must be positive")
+    # After the row contracts, so every label and series value the annotations are checked against is valid.
+    if "annotations" in attributes:
+        _validate_annotations(name, attributes["annotations"], records, label_key, keys)
 
 
 def _validate_video_captions(value: JsonValue) -> None:

@@ -1874,6 +1874,62 @@ async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
     assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
 
 
+_CATEGORY_ROWS = [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}]
+
+
+@pytest.mark.parametrize(
+    ("rows", "entries", "expected"),
+    [
+        (
+            _CATEGORY_ROWS,
+            [{"type": "event", "at": ["South"], "label": "New rep"}],
+            "at ['South'] must equal an existing",
+        ),
+        (_CATEGORY_ROWS, [{"type": "event", "at": {"South": 1}, "label": "New rep"}], "must equal an existing label"),
+        (
+            _CATEGORY_ROWS,
+            [{"type": "range", "from": ["North"], "to": "West", "label": "Pilot"}],
+            "from ['North'] must equal an existing label value",
+        ),
+        (
+            [*_CATEGORY_ROWS[:2], {"label": "West", "deals": 10**400}],
+            [{"type": "target", "value": 14, "label": "Quota"}],
+            "BarChart series deals must be a finite number",
+        ),
+    ],
+    ids=["list_at", "object_at", "list_from", "row_beyond_float_range"],
+)
+async def test_malformed_categorical_annotations_and_rows_are_fed_back(harness, rows, entries, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the markers out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart deals by region with markers.",
+        lambda _m: (
+            f"<bar_chart rows='{json.dumps(rows, separators=(',', ':'))}' {deals} {_annotations(entries)} />",
+            None,
+        ),
+        explain,
+    )
+    assert expected in feedback[0]
+
+
+async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"day": f"0001-01-0{day}", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":"))
+    marker = _annotations([{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}])
+    tag = f"<line_chart rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
+    await harness.turn(conversation_id, "Chart revenue with launch week marked.", lambda _m: (tag, None))
+    assert tag in await agent_text(conversation_id)
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
 # ---------------------------------------------------------------------------
 # Phase C live-run fixes: long-format groups, pasteable series entries, plain fallbacks
 # ---------------------------------------------------------------------------

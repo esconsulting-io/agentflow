@@ -298,7 +298,11 @@ def profile_dataset(dataset: Dataset, *, partial: tuple[str, list[str]] | None =
     """
     label_columns = [column.name for column in dataset.columns if column.type_family != "numeric"]
     excluded = set(partial[1]) if partial is not None else set()
-    extreme_rows = [row for row in dataset.rows if partial is None or row.get(partial[0]) not in excluded]
+    extreme_rows = [
+        row
+        for row in dataset.rows
+        if partial is None or not (isinstance(row.get(partial[0]), str) and row[partial[0]] in excluded)
+    ]
     columns = [_column_profile(column, dataset.rows, label_columns, extreme_rows) for column in dataset.columns]
     profile: dict[str, Any] = {
         "row_count": len(dataset.rows),
