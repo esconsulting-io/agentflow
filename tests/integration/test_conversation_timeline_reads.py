@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import delete, event, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.database._conversation_timeline_mixin import TimelineAttachment, TimelineMetric
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Attachment,
@@ -18,6 +19,7 @@ from framework.database.migration_models import (
     ConversationRun,
     ExecutionMetric,
 )
+from framework.services.timeline_service import TimelineBuilder
 from framework.services.trace_phase_payloads import encode_trace_phase_payload
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -262,8 +264,8 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         assert actual is not None
         assert actual.conversation == expected_conversation
         assert actual.conversation.has_active_generation is True
-        assert actual.metrics == expected[0]
-        assert actual.attachments == expected[1]
+        assert actual.metrics == [TimelineMetric.model_validate(row.model_dump()) for row in expected[0]]
+        assert actual.attachments == [TimelineAttachment.model_validate(row.model_dump()) for row in expected[1]]
         assert (actual.parts, actual.markers, actual.runs) == expected[2:]
         assert len(actual.parts) == count + 1
         assert actual.parts[-1].input_data == payload["input_data"]
@@ -274,6 +276,106 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
     finally:
         async with db.async_session_factory() as session:
             await session.execute(delete(Conversation).where(Conversation.id.in_([conversation_id, other_id])))
+            await session.commit()
+
+
+async def test_timeline_projection_preserves_rendered_metrics_and_uploads(processing_tenant):
+    db = await get_database()
+    conversation_id, user_part_id, call_id, attachment_id = [uuid4().hex for _ in range(4)]
+    now = datetime(2026, 1, 1)
+    async with db.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id))
+        await session.flush()
+        session.add_all(
+            [
+                ConversationGrant(
+                    id=uuid4().hex,
+                    conversation_id=conversation_id,
+                    grantee_type="user",
+                    grantee_id="fixture",
+                    access_level="viewer",
+                ),
+                ConversationPart(
+                    id=user_part_id,
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=0,
+                    content="Read this upload",
+                    started_at=now,
+                ),
+                ConversationPart(
+                    id=uuid4().hex,
+                    conversation_id=conversation_id,
+                    part_type="agent_text",
+                    seq=1,
+                    content="Here is the answer",
+                    call_id=call_id,
+                    root_call_id=call_id,
+                    started_at=datetime(1960, 1, 1),
+                ),
+                ExecutionMetric(
+                    id=uuid4().hex,
+                    call_id=call_id,
+                    conversation_id=conversation_id,
+                    execution_type="agent",
+                    timestamp=now,
+                    duration_ms=123,
+                    models_used=["unrelated-model"] * 100,
+                    error_message="unused diagnostic" * 1000,
+                    custom_metrics={
+                        "primary_model": "openai/gpt-4.1",
+                        "primary_provider": "openai",
+                        "primary_total_tokens": 100,
+                        "primary_input_tokens": 80,
+                        "primary_output_tokens": 20,
+                        "primary_context_window_size": 128000,
+                        "primary_context_usage_percentage": 0.078125,
+                    },
+                ),
+            ]
+        )
+        await session.flush()
+        session.add(
+            Attachment(
+                id=attachment_id,
+                conversation_id=conversation_id,
+                part_id=user_part_id,
+                filename="Fixture.pdf",
+                file_type="pdf",
+                file_size=10,
+                file_path="storage/path.pdf",
+                uploaded_at=now,
+                extra_metadata={"estimated_tokens": 25, "summary": "Upload summary"},
+            )
+        )
+        await session.commit()
+    try:
+        expected = TimelineBuilder(
+            await db.get_conversation_parts(conversation_id),
+            await db.get_conversation_metrics(conversation_id),
+            await db.get_conversation_attachments(conversation_id),
+        ).build()
+        bundle = await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=3)
+        assert bundle is not None
+        actual = TimelineBuilder(bundle.parts, bundle.metrics, bundle.attachments).build()
+        assert actual == expected
+        assert actual[0]["attachments"] == [
+            {
+                "file_id": attachment_id,
+                "original_name": "Fixture.pdf",
+                "file_type": "pdf",
+                "file_size": 10,
+                "estimated_tokens": 25,
+                "summary": "Upload summary",
+            }
+        ]
+        assert actual[1]["timestamp"] == 1767225600000
+        assert actual[1]["metadata"]["duration"] == 123
+        assert actual[1]["metadata"]["tokens"] == 100
+        assert actual[1]["metadata"]["model"] == "openai/gpt-4.1"
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
             await session.commit()
 
 
