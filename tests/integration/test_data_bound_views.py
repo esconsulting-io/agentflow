@@ -61,6 +61,7 @@ from tools.dev_fixtures.sales import (
     sales_fixture_manifest,
     sales_orders,
     sales_timeseries,
+    sales_warehouse_summary,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -696,46 +697,46 @@ async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_respon
     assert (source.tool_name, source.tool_call_id) == ("get_sales_timeseries", part.call_id)
 
 
-async def test_decimal_numeric_values_reach_the_dataset_endpoint_as_json_numbers(harness, monkeypatch):
-    """A warehouse-shaped result (Snowflake DictCursor returns Decimal for fixed-point NUMBER columns)."""
-    orders = sales_orders("2024-01-01", "2024-03-31")
-    warehouse_rows = [
-        {**row, "revenue": Decimal(row["revenue"]) + Decimal("0.25"), "units": Decimal(row["units"])}
-        for row in orders["rows"]
+async def test_warehouse_decimal_money_and_averages_reach_the_dataset_endpoint_as_json_numbers(harness):
+    """Snowflake's DictCursor returns Decimal for scaled NUMBER columns: SUM of money and AVG."""
+    warehouse = sales_warehouse_summary("2024-01-01", "2024-03-31")
+    assert {type(record["revenue"]) for record in warehouse["records"]} == {Decimal}
+    assert {type(record["avg_order_value"]) for record in warehouse["records"]} == {Decimal}
+    expected = [
+        {
+            **record,
+            # An integral Decimal is an exact int; any other finite Decimal is the nearest double.
+            "revenue": int(record["revenue"]),
+            "avg_order_value": float(record["avg_order_value"]),
+        }
+        for record in warehouse["records"]
     ]
-    warehouse_columns = [
-        {**column, "type": "FIXED", "nullable": True, "precision": 38, "scale": 2}
-        if column["type_family"] == "numeric"
-        else {**column, "type": "TEXT", "nullable": True, "precision": None, "scale": None}
-        for column in orders["columns"]
-    ]
-    monkeypatch.setattr(
-        sales_fixture,
-        "sales_orders",
-        lambda _start, _end: {**orders, "rows": warehouse_rows, "columns": warehouse_columns},
-    )
+    assert all(not row["avg_order_value"].is_integer() for row in expected)
     conversation_id = await harness.new_conversation()
     await harness.turn(
         conversation_id,
-        "List Q1 2024 orders.",
-        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        "Show Q1 2024 revenue and average order value by region.",
+        fetch("query_sales_warehouse", start="2024-01-01", end="2024-03-31"),
         emit(lambda cache_id: f'<table ref="{cache_id}" />'),
     )
     cache_id = latest_cache_id(harness.llm.requests[-1])
-    expected = [{**row, "revenue": row["revenue"] + 0.25, "units": row["units"]} for row in orders["rows"]]
+    assert view_tags(await agent_text(conversation_id)) == [f'<table ref="{cache_id}" />']
 
-    def assert_numbers(rows: list[dict[str, Any]]) -> None:
-        assert rows == expected
-        assert all(type(row["revenue"]) is float and type(row["units"]) is int for row in rows)
+    def assert_numbers(dataset: dict[str, Any]) -> None:
+        assert dataset["tool_name"] == "query_sales_warehouse" and dataset["truncated"] is False
+        assert dataset["rows"] == expected
+        for row in dataset["rows"]:
+            assert type(row["revenue"]) is int and type(row["orders"]) is int
+            assert type(row["avg_order_value"]) is float
 
-    assert_numbers((await harness.dataset(conversation_id, cache_id))["rows"])
-    # The durable tool_response part holds the same numbers once the cache row is gone.
+    assert_numbers(await harness.dataset(conversation_id, cache_id))
+    # The durable tool_response part serves the same numbers once the result cache row is gone.
     await durable_tool_response(conversation_id, cache_id)
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
         await session.commit()
-    assert_numbers((await harness.dataset(conversation_id, cache_id))["rows"])
+    assert_numbers(await harness.dataset(conversation_id, cache_id))
 
 
 async def test_non_numeric_value_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
