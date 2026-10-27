@@ -30,7 +30,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.models.executable import ExecutionContext
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.result_serialization import READ_PAGE_CHARS, tool_result_to_json_string
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
     InMemoryS3,
@@ -171,6 +171,7 @@ async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_wh
     while True:
         page = tool_result(await _read(world, world.trace_id, cursor))
         pages.append(page)
+        assert len(_content(page)) <= READ_PAGE_CHARS
         assert json.loads(tool_result_to_json_string(page, tool_name="read_attachment")) == page
         cursor = _header_value(page, "Next cursor") or ""
         if not cursor:
@@ -179,7 +180,6 @@ async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_wh
         assert page.splitlines()[-1] == f"**Next cursor:** {cursor}"
 
     assert "".join(_content(page) for page in pages) == _TRACE
-    assert len(pages) > 3
     assert pages[0].splitlines()[:5] == [
         f"**Attachment:** sensor_trace.txt (.txt) · file_id {world.trace_id}",
         f"**Showing:** chars 1-{len(_content(pages[0]))} of {len(_TRACE)}",

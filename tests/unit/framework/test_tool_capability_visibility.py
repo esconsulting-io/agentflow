@@ -9,10 +9,11 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import _background_child_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.registry import tool_registry
-import tools.basic.file_operations  # noqa: F401
+import tools.basic.attachment_tools  # noqa: F401
 import tools.internal.ask_question  # noqa: F401
 import tools.internal.background_sub_agents  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
+import tools.knowledge.read_kb_document  # noqa: F401
 
 pytestmark = [pytest.mark.unit, pytest.mark.core]
 
