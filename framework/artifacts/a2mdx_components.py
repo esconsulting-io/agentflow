@@ -835,7 +835,7 @@ def _validate_chart_series(
     # Line and bar charts draw one point per label (per group with group_key), so a repeated
     # label would silently zigzag one series; reject it and point at group_key.
     categorical = name in {"LineChart", "BarChart"}
-    seen_labels: set[tuple[str | None, JsonValue]] = set()
+    seen_labels: set[tuple[str | None, str]] = set()
     bands = _forecast_bands(name, attributes, roles, keys, label_key)
     if bands and row_limit is None:
         # Bands are drawn point by point; the density (downsampled) view never applies to them.
@@ -858,16 +858,6 @@ def _validate_chart_series(
             groups.add(group)
             if len(groups) > 8:
                 raise ValueError(f"{name} cannot contain more than 8 groups")
-        if categorical and label_key in row:
-            identity = (group, row[label_key])
-            if identity in seen_labels:
-                if group_key is None:
-                    raise ValueError(
-                        f"{name} has repeated {label_key} value {row[label_key]!r}. Long-format rows need "
-                        "group_key naming the column that splits them into series (at most 8 groups, one series)."
-                    )
-                raise ValueError(f"{name} repeats {label_key} value {row[label_key]!r} within group {group!r}")
-            seen_labels.add(identity)
         if size_key is not None and _number(row.get(size_key), f"{name} bubble size") <= 0:
             raise ValueError(f"{name} bubble size must be positive")
         if label_key not in row:
@@ -877,7 +867,18 @@ def _validate_chart_series(
             if attributes.get("x_scale") == "log" and x <= 0:
                 raise ValueError(f"{name} logarithmic x values must be positive")
         else:
-            _string(row[label_key], f"{name} row label")
+            label = _string(row[label_key], f"{name} row label")
+            if categorical:
+                identity = (group, label)
+                if identity in seen_labels:
+                    if group_key is None:
+                        raise ValueError(
+                            f"{name} has repeated {label_key} value {label!r}. Long-format rows need "
+                            "group_key naming the column that splits them into series (at most 8 groups, one "
+                            "series)."
+                        )
+                    raise ValueError(f"{name} repeats {label_key} value {label!r} within group {group!r}")
+                seen_labels.add(identity)
         for key in keys:
             if key not in row:
                 raise ValueError(f"{name} row is missing series {key}")
