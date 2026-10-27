@@ -168,7 +168,12 @@ def _bounded(value: Any) -> Any:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[str, Any]:
