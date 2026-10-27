@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException, Request
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import delete, event, text
 
 from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, management, prompts, skills
 from framework.agents.agent_factory import AgentFactory
@@ -27,11 +27,32 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.mark.parametrize("size", [1, 50])
-async def test_settings_reads_are_independent_of_execution_graph(processing_tenant, monkeypatch, size):
+@pytest.fixture
+async def settings_rows(processing_tenant, size):
+    """Own generated IDs before setup writes, including when setup or assertions fail."""
     db = await get_database()
     ids = [str(uuid4()) for _ in range(size)]
     resource_ids = [uuid4() for _ in range(size)]
+    try:
+        yield db, ids, resource_ids
+    finally:
+        async with db.async_session_factory() as session:
+            # Agent deletion cascades to assignments, sub-agent edges and prompt
+            # config; skill deletion also removes its files. Keep shared catalog
+            # definitions and every row owned by other tests intact.
+            for model, owned_ids in (
+                (Agent, ids),
+                (KnowledgeBaseModel, resource_ids),
+                (ArtifactModel, resource_ids),
+                (SkillModel, resource_ids),
+            ):
+                await session.execute(delete(model).where(model.id.in_(owned_ids)))
+            await session.commit()
+
+
+@pytest.mark.parametrize("size", [1, 50])
+async def test_settings_reads_are_independent_of_execution_graph(settings_rows, monkeypatch, size):
+    db, ids, resource_ids = settings_rows
     user = authenticated_principal_fixture(
         user_id="settings-reader",
         tenant_name=get_current_tenant(),
