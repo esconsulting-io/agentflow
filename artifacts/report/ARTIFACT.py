@@ -89,6 +89,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Omit options to retain shared styling. Do not put inline XML tags inside the report.
     For other ApexCharts specs, each series uses {"name":"...","data":[...]} aligned to supplied categories.
     Additional ApexCharts render settings belong inside `options`, not at the chart JSON root.
+    Place `chart` fences at the top level of the Markdown, never inside a list or block quote — a nested fence renders as a plain code block.
     Use this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.
     Do not use this for short inline answers — use it only when the user wants a standalone document they can review, edit, and download.
     To attach the report to an outbound message, call `save_as_file(ref="<art_id>", format="docx")` (or `format="pdf"`) and pass the returned `{file_id, name}` into the message's attachments array.
