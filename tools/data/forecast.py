@@ -21,6 +21,7 @@ import pandas as pd
 from pydantic import Field
 
 from framework import ToolRuntimeContext
+from framework.artifacts.a2mdx_components import CHART_ROW_LIMIT
 from framework.artifacts.forecast_views import (
     ACTUAL_COLUMN,
     DATE_COLUMN,
@@ -249,10 +250,12 @@ def _rows_for(
     intervals: dict[int, tuple[list[float], list[float]]],
     levels: list[int],
     group: dict[str, str],
+    shown_history: int,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    labels, values = axis.labels[-shown_history:], values[-shown_history:]
     last = len(values) - 1
-    for index, (label, value) in enumerate(zip(axis.labels, values, strict=True)):
+    for index, (label, value) in enumerate(zip(labels, values, strict=True)):
         # The forecast and its bands start at the last actual point so the line and bands connect.
         at_join = index == last
         row: dict[str, Any] = {
@@ -328,6 +331,9 @@ def _forecast(
             f"Choose a horizon of {limit} or fewer, or tell the user the longest forecast this history supports.",
             "ForecastHorizonTooLong",
         )
+    # A band chart draws every row (bands have no density view), so each group keeps only the most recent
+    # history that fits the chart row limit beside its forecast; the model is still fitted on full history.
+    shown_history = CHART_ROW_LIMIT // len(prepared) - horizon
     output: list[dict[str, Any]] = []
     models: list[str] = []
     mapes: list[float] = []
@@ -337,7 +343,13 @@ def _forecast(
         result = _forecast_series(values, axis, horizon, levels)
         output.extend(
             _rows_for(
-                axis, values, result.mean, result.intervals, levels, {GROUP_COLUMN: group} if group is not None else {}
+                axis,
+                values,
+                result.mean,
+                result.intervals,
+                levels,
+                {GROUP_COLUMN: group} if group is not None else {},
+                shown_history,
             )
         )
         models.append(result.model)
@@ -374,6 +386,8 @@ def _forecast(
     if clipped:
         floor = "$0" if currency == "USD" else (f"0 {currency}" if currency else "0")
         exclusion += f"; lower bounds clipped at {floor}"
+    if any(len(values) > shown_history for _, _, values in prepared):
+        exclusion += f"; chart shows the last {shown_history} {grain}s of history"
     return {
         "rows": output,
         "columns": columns,

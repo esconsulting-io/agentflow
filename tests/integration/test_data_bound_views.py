@@ -2894,3 +2894,26 @@ async def test_forecast_view_with_a_non_string_series_key_is_fed_back(harness):
     )
     assert "This dataset is a forecast" in feedback[0]
     assert view_tags(await agent_text(conversation_id)) == []
+
+
+async def test_forecast_of_a_long_hourly_series_keeps_its_band_chart_within_the_row_limit(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def chart(messages):
+        tags.append(json.loads(tool_messages(messages)[-1])["summary"]["view_tag"])
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast tomorrow's hourly revenue.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-01-01", end="2025-04-30"),
+        forecast_of(date_key="period", value_key="revenue", horizon=24),
+        chart,
+    )
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["total_rows"] == 2000
+    assert dataset["rows"][1975]["date"] == "2025-04-30T23:00" and dataset["rows"][1976]["date"] == "2025-05-01T00:00"
+    assert "fitted on 2000 hours" in dataset["note"] and "chart shows the last 1976 hours of history" in dataset["note"]
