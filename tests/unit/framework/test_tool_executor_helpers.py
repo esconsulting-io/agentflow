@@ -492,7 +492,7 @@ def test_terminal_tool_dispatch_persistence_failure_replaces_every_final_project
         "error_type": "ToolPersistenceError",
     }
 
-    failed = completed.replaced_by_failure(persistence_error)
+    failed = completed.replaced_by_persistence_failure(persistence_error)
     batch_projection = failed.to_batch_tool_result(
         tool_name="dispatch_probe",
         retrieval_source="tool_response",

@@ -421,10 +421,6 @@ async def cache_large_result(
     threshold = 0 if mode == "always" else CACHE_THRESHOLD
     if mode == "threshold" and not _json_length_reaches(full_result, threshold):
         return None
-    if config.columns_key is not None:
-        # A declared dataset that violates its own schema is a producer bug; fail the call
-        # instead of degrading to an unbindable cache row or a full result in model context.
-        parse_dataset(full_result, items_key=config.items_key, columns_key=config.columns_key)
     try:
         # Serialize the result exactly once for the whole cache path: the
         # threshold check below and ``ResultCache.store`` both consume this

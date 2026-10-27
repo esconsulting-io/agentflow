@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from decimal import Decimal
 import html
 import importlib.util
 import json
@@ -705,6 +706,70 @@ async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_respon
     source = await cache.get_source(conversation_id, cache_id)
     assert source is not None
     assert (source.tool_name, source.tool_call_id) == ("get_sales_timeseries", part.call_id)
+
+
+async def test_decimal_numeric_values_reach_the_dataset_endpoint_as_json_numbers(harness, monkeypatch):
+    """A warehouse-shaped result (Snowflake DictCursor returns Decimal for fixed-point NUMBER columns)."""
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    warehouse_rows = [
+        {**row, "revenue": Decimal(row["revenue"]) + Decimal("0.25"), "units": Decimal(row["units"])}
+        for row in orders["rows"]
+    ]
+    warehouse_columns = [
+        {**column, "type": "FIXED", "nullable": True, "precision": 38, "scale": 2}
+        if column["type_family"] == "numeric"
+        else {**column, "type": "TEXT", "nullable": True, "precision": None, "scale": None}
+        for column in orders["columns"]
+    ]
+    monkeypatch.setattr(
+        sales_fixture,
+        "sales_orders",
+        lambda _start, _end: {**orders, "rows": warehouse_rows, "columns": warehouse_columns},
+    )
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        emit(lambda cache_id: f'<table ref="{cache_id}" />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    expected = [{**row, "revenue": row["revenue"] + 0.25, "units": row["units"]} for row in orders["rows"]]
+
+    def assert_numbers(rows: list[dict[str, Any]]) -> None:
+        assert rows == expected
+        assert all(type(row["revenue"]) is float and type(row["units"]) is int for row in rows)
+
+    assert_numbers((await harness.dataset(conversation_id, cache_id))["rows"])
+    # The durable tool_response part holds the same numbers once the cache row is gone.
+    await durable_tool_response(conversation_id, cache_id)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+    assert_numbers((await harness.dataset(conversation_id, cache_id))["rows"])
+
+
+async def test_non_numeric_value_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {**orders, "rows": [{**row, "revenue": str(row["revenue"])} for row in orders["rows"]]}
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "numeric column 'revenue' holds" in tool_output and "finite JSON numbers or null" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        return "The order query returned malformed revenue values.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
 
 
 async def test_dataset_violating_its_declared_schema_fails_the_tool_call(harness, monkeypatch):
