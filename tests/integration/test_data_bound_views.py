@@ -2289,6 +2289,44 @@ async def test_retired_chart_types_in_the_shared_spec_name_their_replacement(har
     assert saved["type"] == "bar"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("rows", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
+        ("ref", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
+        ("legacy", "legacy ['bar'] charts have no shared equivalent"),
+    ],
+)
+async def test_non_string_report_chart_types_are_fed_back(harness, source, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    shared = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}]}
+    legacy = {"series": [{"name": "Revenue", "data": [3, 2]}], "categories": ["North", "South"]}
+
+    def broken(cache_id: str) -> dict[str, Any]:
+        if source == "rows":
+            return {"type": ["bar"], **shared, "rows": rows}
+        if source == "ref":
+            return {"type": {"kind": "bar"}, **shared, "label_key": "period", "ref": cache_id}
+        return {"type": ["bar"], **legacy}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return report_xml("Regions", {"type": "bar", **shared, "rows": rows}), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a report with a chart of revenue by region.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: report_xml("Regions", broken(cache_id))),
+        repair,
+    )
+    assert "Chart 1:" in feedback[0] and expected in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert saved["type"] == "bar"
+
+
 async def test_report_ref_to_a_pre_deploy_preview_source_is_fed_back_as_a_re_run(harness):
     conversation_id = await harness.new_conversation()
     await harness.turn(

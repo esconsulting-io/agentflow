@@ -53,7 +53,7 @@ def _is_shared_spec(spec: dict[str, Any]) -> bool:
 
 def _view_spec(spec: dict[str, Any]) -> tuple[str, str | None, dict[str, JsonValue]]:
     chart_type = spec.get("type")
-    if chart_type not in REPORT_CHART_VIEWS:
+    if not isinstance(chart_type, str) or chart_type not in REPORT_CHART_VIEWS:
         replacement = _RETIRED_TYPES.get(chart_type) if isinstance(chart_type, str) else None
         raise ReportChartError(
             f"type {chart_type!r} is not a chart type: {replacement}"
@@ -147,7 +147,7 @@ def _legacy_object(container: dict[str, Any], key: str) -> dict[str, Any]:
 def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
     """Convert a legacy ApexCharts block (type/series/categories) into the shared spec."""
     legacy_type = spec.get("type", "bar")
-    if legacy_type not in _LEGACY_TYPES:
+    if not isinstance(legacy_type, str) or legacy_type not in _LEGACY_TYPES:
         raise ReportChartError(
             f"legacy {legacy_type!r} charts have no shared equivalent; write the block in the shared chart spec"
         )
