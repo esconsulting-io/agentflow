@@ -46,6 +46,7 @@ from framework.guardrails.plan_cache import invalidate_agent_guardrail_cache
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.brand_value_utils import has_brand_value
 from framework.services.tenant_llm_service import (
     get_available_guardrail_model_ids,
@@ -400,11 +401,11 @@ def apply_runtime_brand_assets(assets: dict[str, Any], principal: Any) -> dict[s
     return {**assets, **json.loads(json.dumps(overlay))}
 
 
-async def get_persisted_brand_assets() -> dict[str, str | None]:
+async def get_persisted_brand_assets(*, session: AsyncSession | None = None) -> dict[str, str | None]:
     """Return the tenant-owned brand assets without a runtime scope overlay."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa_text(
                 "SELECT website_url, favicon_url, logo_url, icon_url FROM tenant_config WHERE id = CAST(:id AS UUID)"
             ),
@@ -424,7 +425,7 @@ async def get_persisted_brand_assets() -> dict[str, str | None]:
     return assets
 
 
-async def get_brand_assets() -> dict[str, str | None]:
+async def get_brand_assets(*, session: AsyncSession | None = None) -> dict[str, str | None]:
     """Return brand assets effective for the current authenticated session.
 
     Tenant defaults are overlaid by the signed runtime scope snapshot when a
@@ -432,7 +433,7 @@ async def get_brand_assets() -> dict[str, str | None]:
     use :func:`get_persisted_brand_assets` so session policy can never leak
     back into tenant-owned state.
     """
-    return apply_runtime_brand_assets(await get_persisted_brand_assets(), get_auth_principal())
+    return apply_runtime_brand_assets(await get_persisted_brand_assets(session=session), get_auth_principal())
 
 
 async def update_brand_assets(
