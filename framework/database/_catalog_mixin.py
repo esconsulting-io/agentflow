@@ -6,6 +6,7 @@ import json
 from typing import Any
 import uuid
 
+from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contracts import ScopeRef
+from framework.services.agent_tool_assignment_service import session_scope
+from framework.skills.frontmatter import validate_skill_frontmatter
 
 logger = get_logger()
 
@@ -58,7 +62,7 @@ class _ContentCatalogMixin:
                         "WITH target AS ("
                         "  SELECT id, name, available, owner_provider, owner_scope_type, owner_scope_id "
                         "  FROM knowledge_bases "
-                        "  WHERE id = CAST(:id AS uuid) AND is_active = true "
+                        "  WHERE id = CAST(:id AS uuid) AND (is_active = true OR source_index_empty = true) "
                         "  FOR UPDATE"
                         "), updated AS ("
                         "  UPDATE knowledge_bases AS kb "
@@ -164,9 +168,11 @@ class _ContentCatalogMixin:
         body: str,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
         is_system_skill: bool = False,
+        creation_scope_path: tuple[ScopeRef, ...] = (),
     ) -> dict[str, Any]:
         """Idempotent upsert of a skill row + its support files.
 
@@ -184,12 +190,15 @@ class _ContentCatalogMixin:
                         "body": body,
                         "tags": json.dumps(list(tags or [])),
                         "required_tools": json.dumps(list(required_tools or [])),
+                        "frontmatter": json.dumps(
+                            validate_skill_frontmatter({} if frontmatter is None else frontmatter)
+                        ),
                         "created_by_user_id": created_by_user_id,
                         "is_system_skill": is_system_skill,
                         "enabled": True,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"tags", "required_tools"}),
+                    jsonb_fields=frozenset({"tags", "required_tools", "frontmatter"}),
                     update_fields=frozenset(
                         {
                             "name",
@@ -197,6 +206,7 @@ class _ContentCatalogMixin:
                             "body",
                             "tags",
                             "required_tools",
+                            "frontmatter",
                             "is_system_skill",
                             "is_active",
                         }
@@ -208,14 +218,51 @@ class _ContentCatalogMixin:
                         text("DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid)"),
                         {"id": id},
                     )
-                    for path, content in files.items():
+                    if files:
                         await session.execute(
                             text(
                                 "INSERT INTO skill_files (skill_id, path, content) "
                                 "VALUES (CAST(:id AS uuid), :path, :content)"
                             ),
-                            {"id": id, "path": path, "content": content},
+                            [{"id": id, "path": path, "content": content} for path, content in files.items()],
                         )
+
+                if creation_scope_path:
+                    from framework.services.scoped_resource_binding_service import (
+                        upsert_scoped_resource_binding_in_session,
+                    )
+
+                    root, leaf = creation_scope_path[0], creation_scope_path[-1]
+                    creation = {
+                        "scoped_creation": True,
+                        "scoped_creation_scope_type": leaf.scope_type,
+                        "scoped_creation_scope_id": leaf.scope_id,
+                    }
+                    # Skills remain enabled in the tenant catalog so runtime
+                    # assignments can load them. Scope decisions narrow that
+                    # baseline: siblings inherit the exclusion, descendants of
+                    # the creation scope inherit its explicit inclusion.
+                    if root != leaf:
+                        await upsert_scoped_resource_binding_in_session(
+                            session,
+                            provider=root.provider,
+                            scope_type=root.scope_type,
+                            scope_id=root.scope_id,
+                            resource_type="skill",
+                            resource_id=id,
+                            binding_action="remove",
+                            binding_document={**creation, "enabled": False},
+                        )
+                    await upsert_scoped_resource_binding_in_session(
+                        session,
+                        provider=leaf.provider,
+                        scope_type=leaf.scope_type,
+                        scope_id=leaf.scope_id,
+                        resource_type="skill",
+                        resource_id=id,
+                        binding_action="add",
+                        binding_document={**creation, "enabled": True},
+                    )
 
                 await session.commit()
             return await self.get_db_skill(id=id, include_disabled=True) or {}
@@ -240,7 +287,7 @@ class _ContentCatalogMixin:
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, "
                             "enabled, "
-                            "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                            "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
                         ),
                         {"id": id},
@@ -250,7 +297,7 @@ class _ContentCatalogMixin:
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, "
                             "enabled, "
-                            "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                            "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
                         ),
                         {"name": name},
@@ -285,8 +332,10 @@ class _ContentCatalogMixin:
         body: str,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
+        creation_scope_path: tuple[ScopeRef, ...] = (),
     ) -> dict[str, Any]:
         return await self.upsert_db_skill(
             id=str(uuid.uuid4()),
@@ -295,9 +344,11 @@ class _ContentCatalogMixin:
             body=body,
             tags=tags,
             required_tools=required_tools,
+            frontmatter=frontmatter,
             files=files,
             created_by_user_id=created_by_user_id,
             is_system_skill=False,
+            creation_scope_path=creation_scope_path,
         )
 
     async def update_db_skill(
@@ -308,6 +359,7 @@ class _ContentCatalogMixin:
         body: str | None = None,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        frontmatter: dict[str, JsonValue] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
         expected_revision: int | None = None,
@@ -330,6 +382,10 @@ class _ContentCatalogMixin:
         if required_tools is not None:
             sets.append("required_tools = CAST(:required_tools AS jsonb)")
             params["required_tools"] = json.dumps(list(required_tools))
+
+        if frontmatter is not None:
+            sets.append("frontmatter = CAST(:frontmatter AS jsonb)")
+            params["frontmatter"] = json.dumps(validate_skill_frontmatter(frontmatter))
 
         if not sets and upsert_files is None and delete_file_paths is None:
             return await self.get_db_skill(id=skill_id, include_disabled=True)
@@ -539,8 +595,8 @@ class _ContentCatalogMixin:
         column is retained for schema compatibility; runtime eligibility is
         resolved from the tenant model policy. Effective values, including
         cadence, follow new defaults only until a tenant customizes the
-        guardrail. Runtime participation belongs exclusively to the per-agent
-        assignment.
+        guardrail. Tenant enablement is preserved independently of configuration
+        customization and gates every existing agent assignment.
         """
         try:
             previous = await self.get_db_guardrail(id=id)
@@ -591,6 +647,23 @@ class _ContentCatalogMixin:
                                 THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
                             is_active = true,
                             updated_at = CURRENT_TIMESTAMP
+                        WHERE (guardrails.slug, guardrails.label, guardrails.description,
+                               guardrails.stage, guardrails.execution_mode, guardrails.evaluator_type,
+                               guardrails.allowed_models, guardrails.default_policy, guardrails.default_model,
+                               guardrails.default_config, guardrails.default_replacement_message,
+                               guardrails.default_cadence, guardrails.is_active)
+                            IS DISTINCT FROM
+                              (EXCLUDED.slug, EXCLUDED.label, EXCLUDED.description,
+                               EXCLUDED.stage, EXCLUDED.execution_mode, EXCLUDED.evaluator_type,
+                               EXCLUDED.allowed_models, EXCLUDED.default_policy, EXCLUDED.default_model,
+                               EXCLUDED.default_config, EXCLUDED.default_replacement_message,
+                               EXCLUDED.default_cadence, true)
+                           OR (NOT guardrails.is_custom AND
+                               (guardrails.policy, guardrails.model, guardrails.config,
+                                guardrails.replacement_message, guardrails.cadence)
+                               IS DISTINCT FROM
+                               (EXCLUDED.default_policy, EXCLUDED.default_model, EXCLUDED.default_config,
+                                EXCLUDED.default_replacement_message, EXCLUDED.default_cadence))
                         """
                     ),
                     {
@@ -613,7 +686,21 @@ class _ContentCatalogMixin:
             guardrail = await self.get_db_guardrail(id=id)
             if guardrail is None:
                 raise RuntimeError(f"Upserted guardrail {id!r} not found")
-            if previous is not None:
+            snapshot_fields = (
+                "slug",
+                "label",
+                "description",
+                "stage",
+                "execution_mode",
+                "evaluator_type",
+                "policy",
+                "model",
+                "allowed_models",
+                "config",
+                "replacement_message",
+                "cadence",
+            )
+            if previous is not None and any(previous[field] != guardrail[field] for field in snapshot_fields):
                 await self._refresh_system_default_guardrail_instances(id, previous)
             return guardrail
         except SQLAlchemyError as e:
@@ -714,7 +801,7 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get guardrail ({id=}, {slug=}): {e}")
             raise
 
-    async def list_active_db_guardrails(self) -> list[dict[str, Any]]:
+    async def list_active_db_guardrails(self, *, session: AsyncSession | None = None) -> list[dict[str, Any]]:
         """Active guardrail rows regardless of catalog visibility (soft-deletes excluded).
 
         The authority for enforcement/runtime and tenant settings reads:
@@ -722,8 +809,8 @@ class _ContentCatalogMixin:
         the catalog UI, never whether it enforces.
         """
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE is_active = true ORDER BY slug")
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
@@ -1040,10 +1127,12 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get mention type availability for {mention_type_key!r}: {e}")
             raise
 
-    async def list_db_mention_type_availability(self) -> dict[str, bool]:
+    async def list_db_mention_type_availability(self, *, session: AsyncSession | None = None) -> dict[str, bool]:
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(text("SELECT mention_type_key, enabled FROM mention_type_availability"))
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
+                    text("SELECT mention_type_key, enabled FROM mention_type_availability")
+                )
                 return {row.mention_type_key: row.enabled for row in result.fetchall()}
         except SQLAlchemyError as e:
             logger.error(f"Failed to list mention type availability: {e}")
@@ -1157,15 +1246,15 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get mention type ({id=}, {key=}): {e}")
             raise
 
-    async def list_db_mention_types(self) -> list[dict[str, Any]]:
+    async def list_db_mention_types(self, *, session: AsyncSession | None = None) -> list[dict[str, Any]]:
         cols = (
             "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
             "source_config, display_config, drawer_config, hover_config, enrichment_config, "
             "created_by_user_id, created_at, updated_at"
         )
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(f"SELECT {cols} FROM mention_types WHERE is_active = true ORDER BY key")
                 )
                 return [dict(row._mapping) for row in result.fetchall()]

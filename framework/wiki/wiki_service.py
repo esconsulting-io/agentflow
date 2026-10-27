@@ -24,8 +24,9 @@ from framework.database.base import (
     WikiTreeEntryData,
 )
 from framework.database.connection import get_database
-from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.read_budget import prompt_database_read
 
 MAX_WIKI_PATH_CHARS = 500
 
@@ -83,8 +84,8 @@ logger = get_logger()
 
 
 def active_wiki_scope_partition() -> str | None:
-    """Bind Personal Wiki to the partition frozen into the signed runtime session."""
-    return current_runtime_scope_partition()
+    """Bind Personal Wiki to the active signed-session, selected-scope, or background partition."""
+    return current_personal_scope_partition()
 
 
 def _scope_partition_kwargs(scope_partition_key: str | None) -> dict[str, str]:
@@ -557,12 +558,13 @@ async def list_wiki_page_summaries(
         raise ValueError("limit must be at least 1")
     prefix = validate_wiki_directory_prefix(directory)
     db = await get_database()
-    return await db.list_wiki_page_summaries(
-        user_id,
-        prefix=prefix,
-        limit=limit,
-        **_resolved_partition_kwargs(partition),
-    )
+    async with prompt_database_read(db):
+        return await db.list_wiki_page_summaries(
+            user_id,
+            prefix=prefix,
+            limit=limit,
+            **_resolved_partition_kwargs(partition),
+        )
 
 
 async def list_wiki_page_summary_page(
@@ -667,11 +669,12 @@ async def list_wiki_directory_summaries(
     if limit < 1:
         raise ValueError("limit must be at least 1")
     db = await get_database()
-    return await db.list_wiki_directory_summaries(
-        user_id,
-        limit=limit,
-        **_resolved_partition_kwargs(partition),
-    )
+    async with prompt_database_read(db):
+        return await db.list_wiki_directory_summaries(
+            user_id,
+            limit=limit,
+            **_resolved_partition_kwargs(partition),
+        )
 
 
 async def list_wiki_tree_page(

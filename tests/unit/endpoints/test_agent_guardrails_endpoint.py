@@ -7,12 +7,20 @@ unknown agents/guardrails. Layout parallels ``test_agent_skills_endpoint``.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
 
 from app.endpoints import agent_guardrails as guardrails_endpoint
+
+
+@asynccontextmanager
+async def _read_session():
+    yield AsyncMock()
+
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -51,6 +59,7 @@ def _catalog_setting(
         "allowed_models": ["openai/gpt-5.4-mini"] if evaluator_type == "llm" else [],
         "cadence": cadence,
         "enabled": enabled,
+        "mandatory": False,
         "available_in_catalog": available_in_catalog,
         "is_custom": False,
     }
@@ -78,6 +87,8 @@ _CATALOG = [
 
 
 class _FakeDB:
+    async_session_factory = staticmethod(_read_session)
+
     def __init__(
         self,
         *,
@@ -94,7 +105,7 @@ class _FakeDB:
     async def get_db_guardrail(self, *, slug: str) -> dict | None:
         return self._rows_by_slug.get(slug)
 
-    async def list_agent_guardrail_instances(self, agent_id: str) -> list[dict]:  # noqa: ARG002
+    async def list_agent_guardrail_instances(self, agent_id: str, *, session=None) -> list[dict]:  # noqa: ARG002
         instances = []
         for assignment in self._assigned:
             setting = next(item for item in _CATALOG if item["id"] == assignment["slug"])
@@ -159,7 +170,7 @@ def _default_rows() -> dict[str, dict]:
 
 
 def _patch(monkeypatch: pytest.MonkeyPatch, db: _FakeDB, *, admin_error: HTTPException | None = None) -> None:
-    async def _get_agent_by_id(_id: str):
+    async def _get_agent_by_id(_id: str, *, session=None):
         return SimpleNamespace(_db_agent_id="agent-db-id")
 
     async def _get_database():
@@ -169,10 +180,11 @@ def _patch(monkeypatch: pytest.MonkeyPatch, db: _FakeDB, *, admin_error: HTTPExc
         if admin_error is not None:
             raise admin_error
 
-    async def _get_guardrail_settings():
+    async def _get_guardrail_settings(*, session=None):
         return list(_CATALOG)
 
     monkeypatch.setattr(guardrails_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(guardrails_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(guardrails_endpoint, "get_database", _get_database)
     monkeypatch.setattr(guardrails_endpoint, "require_tenant_admin_principal", _require_admin)
     monkeypatch.setattr(guardrails_endpoint, "get_guardrail_settings", _get_guardrail_settings)
@@ -219,7 +231,7 @@ async def test_get_agent_guardrails_keeps_assigned_instance_when_catalog_row_is_
     db = _FakeDB(assigned=[{"slug": "pii_detection", "policy": "Agent-owned policy"}])
     _patch(monkeypatch, db)
 
-    async def _hidden_catalog():
+    async def _hidden_catalog(*, session=None):
         return [setting for setting in _CATALOG if setting["id"] != "pii_detection"]
 
     monkeypatch.setattr(guardrails_endpoint, "get_guardrail_settings", _hidden_catalog)
@@ -240,7 +252,7 @@ async def test_get_agent_guardrails_reads_model_options_from_an_llm_setting(
     db = _FakeDB()
     _patch(monkeypatch, db)
 
-    async def _deterministic_first_catalog() -> list[dict]:
+    async def _deterministic_first_catalog(*, session=None) -> list[dict]:
         return [_CATALOG[3], *_CATALOG[:3], *_CATALOG[4:]]
 
     monkeypatch.setattr(guardrails_endpoint, "get_guardrail_settings", _deterministic_first_catalog)

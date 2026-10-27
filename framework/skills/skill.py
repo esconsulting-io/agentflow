@@ -19,8 +19,12 @@ from datetime import datetime
 from typing import Any
 import uuid
 
+from pydantic import JsonValue
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.services.agent_tool_assignment_service import session_scope
+from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_tools
 
 
@@ -41,6 +45,7 @@ class Skill:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     revision: int = 1
+    frontmatter: dict[str, JsonValue] = field(default_factory=dict)
 
     @property
     def is_available(self) -> bool:
@@ -52,17 +57,14 @@ class Skill:
         """Return whether this skill's required tools are callable this turn."""
         return self.required_tools <= available_tool_names
 
-    async def load_content(self, db, file_path: str | None = None) -> str:
+    async def load_content(self, db, file_path: str | None = None, *, session: AsyncSession | None = None) -> str:
         """Return the SKILL.md body, or the contents of a support file."""
         if not file_path:
-            files = await self._list_file_paths(db)
-            if files:
-                listing = "\n".join(f"  {f}" for f in files)
-                return f"{self.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n{listing}"
-            return self.body
+            files = await self._list_file_paths(db, session=session)
+            return self.body_with_file_listing(files)
 
-        async with db.async_session_factory() as session:
-            row = await session.execute(
+        async with session_scope(db, session) as scoped_session:
+            row = await scoped_session.execute(
                 sa_text("SELECT content FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid) AND path = :path"),
                 {"skill_id": self.id, "path": file_path},
             )
@@ -71,6 +73,12 @@ class Skill:
         if result is None:
             raise ValueError(f"File '{file_path}' not found for skill '{self.name}'")
         return result[0]
+
+    def body_with_file_listing(self, files: Sequence[str]) -> str:
+        if not files:
+            return self.body
+        listing = "\n".join(f"  {path}" for path in files)
+        return f"{self.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n{listing}"
 
     async def list_files(self, db, directory: str | None = None) -> str:
         """List support files in the skill, optionally narrowed to a sub-directory."""
@@ -94,11 +102,12 @@ class Skill:
                     results.append(f"{path}:{i}: {line.strip()}")
         return "\n".join(results[:20]) if results else f"No matches for '{query}'"
 
-    async def _list_file_rows(self, db, *, directory: str | None = None) -> list[tuple[str, int]]:
+    async def _list_file_rows(
+        self, db, *, directory: str | None = None, session: AsyncSession | None = None
+    ) -> list[tuple[str, int]]:
         """``(path, byte_size)`` rows for this skill's support files, sorted by path
-        (excludes SKILL.md). The byte size is harmless when the caller only wants
-        paths and lets ``_list_file_paths`` and ``list_file_entries`` share one
-        query + session block."""
+        (excludes SKILL.md). Used by detail views that display file sizes.
+        """
         sql = (
             "SELECT path, octet_length(content) FROM skill_files "
             "WHERE skill_id = CAST(:skill_id AS uuid) AND path <> 'SKILL.md'"
@@ -108,19 +117,31 @@ class Skill:
             sql += " AND path LIKE :prefix"
             params["prefix"] = f"{directory.rstrip('/')}/%"
         sql += " ORDER BY path"
-        async with db.async_session_factory() as session:
-            rows = await session.execute(sa_text(sql), params)
+        async with session_scope(db, session) as scoped_session:
+            rows = await scoped_session.execute(sa_text(sql), params)
             return [(path, int(size)) for path, size in rows.all()]
 
-    async def _list_file_paths(self, db, directory: str | None = None) -> list[str]:
-        return [path for path, _ in await self._list_file_rows(db, directory=directory)]
+    async def _list_file_paths(
+        self, db, directory: str | None = None, *, session: AsyncSession | None = None
+    ) -> list[str]:
+        sql = "SELECT path FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid) AND path <> 'SKILL.md'"
+        params: dict[str, str] = {"skill_id": self.id}
+        if directory:
+            sql += " AND path LIKE :prefix"
+            params["prefix"] = f"{directory.rstrip('/')}/%"
+        async with session_scope(db, session) as scoped_session:
+            result = await scoped_session.execute(sa_text(sql + " ORDER BY path"), params)
+            paths = result.scalars().all()
+        return list(paths)
 
     async def list_file_entries(self, db) -> list[dict]:
         """Path + byte size for every support file (excludes SKILL.md), sorted by path."""
         return [{"path": path, "size": size} for path, size in await self._list_file_rows(db)]
 
 
-async def list_skill_file_entries(db, skill_ids: Sequence[str]) -> dict[str, list[dict]]:
+async def list_skill_file_entries(
+    db, skill_ids: Sequence[str], *, session: AsyncSession | None = None
+) -> dict[str, list[dict]]:
     """Return support-file metadata grouped by skill id in one tenant DB query.
 
     Every requested skill id is present in the result, including skills without
@@ -131,8 +152,8 @@ async def list_skill_file_entries(db, skill_ids: Sequence[str]) -> dict[str, lis
     if not entries_by_skill:
         return entries_by_skill
 
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
+    async with session_scope(db, session) as scoped_session:
+        rows = await scoped_session.execute(
             sa_text(
                 "SELECT skill_id::text, path, octet_length(content) "
                 "FROM skill_files "
@@ -176,6 +197,9 @@ def _row_to_skill(row) -> Skill:
         created_at=_row_value(row, "created_at", 10),
         updated_at=_row_value(row, "updated_at", 11),
         revision=int(_row_value(row, "revision", 12, 1) or 1),
+        frontmatter=validate_skill_frontmatter(mapping["frontmatter"])
+        if mapping is not None and "frontmatter" in mapping
+        else {},
     )
 
 
@@ -184,14 +208,14 @@ def filter_skills_for_available_tools(skills: Sequence[Skill], available_tool_na
     return [skill for skill in skills if skill.is_available_for_tools(available_tool_names)]
 
 
-async def count_skills_by_agent_ids(db, agent_ids: Sequence[str]) -> dict[str, int]:
+async def count_skills_by_agent_ids(db, agent_ids: Sequence[str], *, session=None) -> dict[str, int]:
     """Return enabled, active skill counts for every requested agent."""
     counts = {str(agent_id): 0 for agent_id in agent_ids}
     if not counts:
         return counts
 
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
+    async with session_scope(db, session) as scoped_session:
+        rows = await scoped_session.execute(
             sa_text(
                 "SELECT a.agent_id::text, COUNT(*) "
                 "FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
@@ -212,6 +236,7 @@ async def list_skills(
     agent_id: str | None = None,
     scope: list[str] | None = None,
     include_disabled: bool = False,
+    session: AsyncSession | None = None,
 ) -> list[Skill]:
     """Skills visible to an agent, sorted by name.
 
@@ -220,10 +245,10 @@ async def list_skills(
       it can't grant skills the agent isn't already entitled to via the
       ``agent_skills`` junction.
     """
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped_session:
         if agent_id:
             disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, "
                     "s.enabled AS is_available_in_catalog, "
@@ -239,7 +264,7 @@ async def list_skills(
             )
         else:
             disabled_filter = "" if include_disabled else "AND enabled = true"
-            result = await session.execute(
+            result = await scoped_session.execute(
                 sa_text(
                     "SELECT id, name, description, '' AS body, tags, required_tools, "
                     "enabled AS is_available_in_catalog, "
@@ -258,22 +283,34 @@ async def list_skills(
     return catalog
 
 
-async def get_skill(db, id_or_name: str, *, include_disabled: bool = False) -> Skill | None:
-    """Look up a skill by id (UUID) or name. Tries name first, then id."""
-    async with db.async_session_factory() as session:
-        disabled_filter = "" if include_disabled else "AND enabled = true"
-        select_sql = (
-            "SELECT id, name, description, body, tags, required_tools, "
-            "enabled AS is_available_in_catalog, "
-            "NULL AS is_registered_to_agent, "
-            "created_by_user_id, is_system_skill, created_at, updated_at, revision FROM skills "
-            "WHERE {predicate} AND is_active = true "
-            f"{disabled_filter} "
-            "LIMIT 1"
-        )
-        for predicate in ("name = :v", "id::text = :v"):
-            row = await session.execute(sa_text(select_sql.format(predicate=predicate)), {"v": id_or_name})
-            result = row.first()
-            if result:
-                return _row_to_skill(result)
-    return None
+async def get_skill(
+    db,
+    id_or_name: str,
+    *,
+    include_disabled: bool = False,
+    include_body: bool = True,
+    session: AsyncSession | None = None,
+) -> Skill | None:
+    """One indexed lookup; exact names precede canonical UUIDs."""
+    try:
+        parsed_id = uuid.UUID(id_or_name)
+        canonical_id = id_or_name if str(parsed_id) == id_or_name else None
+    except ValueError:
+        canonical_id = None
+    disabled_filter = "" if include_disabled else "AND enabled = true"
+    columns = (
+        "id, name, description, " + ("body" if include_body else "'' AS body") + ", tags, required_tools, "
+        "enabled AS is_available_in_catalog, NULL AS is_registered_to_agent, "
+        "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter"
+    )
+    sql = (
+        f"SELECT * FROM (SELECT {columns}, 0 AS lookup_priority FROM skills "
+        f"WHERE name = :v AND is_active = true {disabled_filter} "
+        f"UNION ALL SELECT {columns}, 1 AS lookup_priority FROM skills "
+        f"WHERE id = CAST(:id AS uuid) AND is_active = true {disabled_filter}) AS matches "
+        "ORDER BY lookup_priority LIMIT 1"
+    )
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(sa_text(sql), {"v": id_or_name, "id": canonical_id})
+        row = result.first()
+    return _row_to_skill(row) if row is not None else None

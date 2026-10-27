@@ -19,10 +19,11 @@ import json
 from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
 
-from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or_, select, text, true
+from sqlalchemy import Integer, Select, and_, case, cast, delete, desc, exists, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.artifacts.json_contract import json_values_equal
@@ -31,6 +32,7 @@ from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin
 from framework.database._conversation_search_mixin import _ConversationSearchMixin
+from framework.database._conversation_timeline_mixin import _ConversationTimelineMixin
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database._postgresql_helpers import (
     _attachment_link_conflicts as _attachment_link_conflicts,
@@ -121,6 +123,7 @@ from framework.memory.recall import (
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -159,6 +162,7 @@ class PostgreSQLDatabase(
     _ContentCatalogMixin,
     _ConversationPartsMixin,
     _ConversationSearchMixin,
+    _ConversationTimelineMixin,
     _GrantsMixin,
     _WikiMixin,
 ):
@@ -201,7 +205,18 @@ class PostgreSQLDatabase(
             self.engine = engine
             self._async_session_factory = session_factory
 
-            install_connection_metrics(engine.sync_engine)
+            pool_id = install_connection_metrics(
+                engine.sync_engine,
+                pool_settings={
+                    "retained_size": self.config.pool_size,
+                    "max_overflow": self.config.max_overflow,
+                    "timeout_seconds": self.config.pool_timeout,
+                    "recycle_seconds": self.config.pool_recycle,
+                    "pre_ping": self.config.pool_pre_ping,
+                    "lifo": self.config.pool_use_lifo,
+                    "pgbouncer_mode": self.config.pgbouncer_mode,
+                },
+            )
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
@@ -211,7 +226,9 @@ class PostgreSQLDatabase(
                 f"(pool_size={self.config.pool_size}, max_overflow={self.config.max_overflow}, "
                 f"pool_timeout={self.config.pool_timeout}, pool_recycle={self.config.pool_recycle}, "
                 f"pool_pre_ping={self.config.pool_pre_ping}, pool_use_lifo={self.config.pool_use_lifo}, "
-                f"pgbouncer_mode={self.config.pgbouncer_mode})"
+                f"pgbouncer_mode={self.config.pgbouncer_mode})",
+                event="database.pool.initialized",
+                data={"pool_id": pool_id},
             )
 
         except Exception as e:
@@ -1202,10 +1219,11 @@ class PostgreSQLDatabase(
         created_from: date | None = None,
         created_before: date | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(Conversation).where(
                     *self._conversation_list_filters(
                         user_id=user_id,
@@ -1231,11 +1249,11 @@ class PostgreSQLDatabase(
                 )
 
                 stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit).offset(offset)
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 conversations = result.scalars().all()
 
                 return await self._list_conversation_data_with_run_flags(
-                    session,
+                    scoped_session,
                     conversations,
                     attention_user_id=attention_user_id,
                 )
@@ -1265,10 +1283,11 @@ class PostgreSQLDatabase(
         created_from: date | None = None,
         created_before: date | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(func.count())
                     .select_from(Conversation)
@@ -1296,7 +1315,7 @@ class PostgreSQLDatabase(
                         )
                     )
                 )
-                return int((await session.scalar(stmt)) or 0)
+                return int((await scoped_session.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
             logger.error(
                 "Failed to count conversations",
@@ -1330,6 +1349,7 @@ class PostgreSQLDatabase(
         viewer_user_id: str | None = None,
         allow_tenant_scope: bool = False,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationInboxCountsData:
         """Count every inbox badge bucket for a user-scoped or explicit tenant-scoped snapshot."""
         if user_id is None and not allow_tenant_scope:
@@ -1338,7 +1358,7 @@ class PostgreSQLDatabase(
             raise ValueError("conversation inbox counts require a viewer user id")
         if attention_user_id is not None and attention_user_id != viewer_user_id:
             raise ValueError("conversation inbox counts require attention_user_id and viewer_user_id to match")
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped_session:
             base_filters = self._conversation_list_filters(
                 user_id=user_id,
                 agent_id=agent_id,
@@ -1390,7 +1410,7 @@ class PostgreSQLDatabase(
             )
 
             try:
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 row = result.mappings().one_or_none()
                 if row is None:
                     raise InvalidRequestError("conversation inbox count query returned no row")
@@ -1834,6 +1854,29 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to record guardrail evaluation for run {run_id}: {e}")
             raise
 
+    @staticmethod
+    def _conversation_runs_query(
+        conversation_id: str,
+        *,
+        status: str | None = None,
+        statuses: Sequence[str] | None = None,
+        message_id: str | None = None,
+        message_ids: Sequence[str] | None = None,
+        limit: int | None = 50,
+        offset: int = 0,
+    ) -> Select[tuple[ConversationRun]]:
+        stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
+        if status:
+            stmt = stmt.where(ConversationRun.status == status)
+        if statuses is not None:
+            stmt = stmt.where(ConversationRun.status.in_(statuses))
+        if message_id is not None:
+            stmt = stmt.where(ConversationRun.message_id == message_id)
+        if message_ids is not None:
+            stmt = stmt.where(ConversationRun.message_id.in_(message_ids))
+        stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+        return stmt
+
     async def list_conversation_runs(
         self,
         conversation_id: str,
@@ -1842,7 +1885,7 @@ class PostgreSQLDatabase(
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
@@ -1854,16 +1897,15 @@ class PostgreSQLDatabase(
             if message_ids_tuple == ():
                 return []
             async with self.async_session_factory() as session:
-                stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
-                if status:
-                    stmt = stmt.where(ConversationRun.status == status)
-                if statuses_tuple is not None:
-                    stmt = stmt.where(ConversationRun.status.in_(statuses_tuple))
-                if message_id is not None:
-                    stmt = stmt.where(ConversationRun.message_id == message_id)
-                if message_ids_tuple is not None:
-                    stmt = stmt.where(ConversationRun.message_id.in_(message_ids_tuple))
-                stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+                stmt = self._conversation_runs_query(
+                    conversation_id,
+                    status=status,
+                    statuses=statuses_tuple,
+                    message_id=message_id,
+                    message_ids=message_ids_tuple,
+                    limit=limit,
+                    offset=offset,
+                )
                 result = await session.execute(stmt)
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]
         except SQLAlchemyError as e:
@@ -2295,6 +2337,29 @@ class PostgreSQLDatabase(
             *cls._marker_attribute_filter_clauses(user_id=user_id, kind=kind, state=state),
         ]
 
+    def _conversation_markers_query(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        limit: int | None = 100,
+        offset: int = 0,
+    ) -> Select[tuple[ConversationMarker]]:
+        clauses = self._marker_filter_clauses(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            kind=kind,
+            state=state,
+        )
+        stmt = select(ConversationMarker).where(*clauses).order_by(desc(ConversationMarker.updated_at))
+        if offset:
+            stmt = stmt.offset(offset)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return stmt
+
     async def list_conversation_markers(
         self,
         conversation_id: str,
@@ -2308,17 +2373,14 @@ class PostgreSQLDatabase(
         """List markers for a conversation."""
         try:
             async with self.async_session_factory() as session:
-                clauses = self._marker_filter_clauses(
-                    conversation_id=conversation_id,
+                stmt = self._conversation_markers_query(
+                    conversation_id,
                     user_id=user_id,
                     kind=kind,
                     state=state,
+                    limit=limit,
+                    offset=offset,
                 )
-                stmt = select(ConversationMarker).where(*clauses).order_by(desc(ConversationMarker.updated_at))
-                if offset:
-                    stmt = stmt.offset(offset)
-                if limit is not None:
-                    stmt = stmt.limit(limit)
                 result = await session.execute(stmt)
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
@@ -2454,16 +2516,21 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get execution metrics for call {call_id}: {e}")
             raise
 
+    @staticmethod
+    def _conversation_metrics_query(conversation_id: str) -> Select[tuple[ExecutionMetric]]:
+        stmt = (
+            select(ExecutionMetric)
+            .where(ExecutionMetric.conversation_id == conversation_id)
+            .order_by(ExecutionMetric.timestamp)
+        )
+
+        return stmt
+
     async def get_conversation_metrics(self, conversation_id: str) -> list[ExecutionMetricData]:
         """Get all execution metrics for a conversation."""
         try:
             async with self.async_session_factory() as session:
-                stmt = (
-                    select(ExecutionMetric)
-                    .where(ExecutionMetric.conversation_id == conversation_id)
-                    .order_by(ExecutionMetric.timestamp)
-                )
-
+                stmt = self._conversation_metrics_query(conversation_id)
                 result = await session.execute(stmt)
                 metrics = result.scalars().all()
 
@@ -2559,6 +2626,15 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get attachment {attachment_id}: {e}")
             raise
 
+    async def get_attachments_by_ids(
+        self, attachment_ids: Sequence[str], *, session: AsyncSession
+    ) -> list[AttachmentData]:
+        """Read an attachment batch without opening nested sessions."""
+        if not attachment_ids:
+            return []
+        result = await session.execute(select(Attachment).where(Attachment.id.in_(attachment_ids)))
+        return [self._attachment_to_data(row) for row in result.scalars().all()]
+
     async def update_attachment_metadata(self, attachment_id: str, metadata: dict[str, Any]) -> bool:
         """Replace attachment metadata while preserving the durable original row."""
         try:
@@ -2578,6 +2654,19 @@ class PostgreSQLDatabase(
         """Delete an attachment record."""
         return await self._delete_by_id(Attachment, attachment_id, "attachment")
 
+    @staticmethod
+    def _conversation_attachments_query(
+        conversation_id: str, *, file_type: str | None = None, limit: int = 100
+    ) -> Select[tuple[Attachment]]:
+        stmt = select(Attachment).where(Attachment.conversation_id == conversation_id)
+
+        if file_type:
+            stmt = stmt.where(Attachment.file_type == file_type)
+
+        stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
+
+        return stmt
+
     async def get_conversation_attachments(
         self,
         conversation_id: str,
@@ -2587,13 +2676,7 @@ class PostgreSQLDatabase(
         """Get attachments for a conversation with optional filtering."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Attachment).where(Attachment.conversation_id == conversation_id)
-
-                if file_type:
-                    stmt = stmt.where(Attachment.file_type == file_type)
-
-                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
-
+                stmt = self._conversation_attachments_query(conversation_id, file_type=file_type, limit=limit)
                 result = await session.execute(stmt)
                 attachments = result.scalars().all()
 
@@ -2618,10 +2701,12 @@ class PostgreSQLDatabase(
         source: str | None = None,
         content_hash: str | None = None,
         uploaded_before: datetime | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[AttachmentData]:
         """Search attachments by various criteria."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(Attachment).where(
                     *self._attachment_search_filters(
                         query=query,
@@ -2639,7 +2724,7 @@ class PostgreSQLDatabase(
                 )
                 stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).offset(offset).limit(limit)
 
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 attachments = result.scalars().all()
 
                 return [self._attachment_to_data(att) for att in attachments]
@@ -2658,10 +2743,12 @@ class PostgreSQLDatabase(
         agent_id: str | None = None,
         viewer_user_id: str | None = None,
         scope_partition_key: str | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count attachments using the same filters as ``search_attachments``."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(func.count(Attachment.id)).where(
                     *self._attachment_search_filters(
                         query=query,
@@ -2675,7 +2762,7 @@ class PostgreSQLDatabase(
                     )
                 )
 
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return int(result.scalar_one())
         except SQLAlchemyError as e:
             logger.error(f"Failed to count attachments: {e}")
@@ -2774,10 +2861,15 @@ class PostgreSQLDatabase(
     async def _lock_artifact_review_marker_projection(
         session: AsyncSession,
         projection: ArtifactPersistenceProjection,
+        *,
+        include_archived: bool = False,
     ) -> ArtifactReviewMarkerProjector | None:
         result = await session.execute(
-            text("SELECT updated_at FROM artifacts WHERE name = :artifact_type AND is_active = true FOR SHARE"),
-            {"artifact_type": projection.artifact_type},
+            text(
+                "SELECT updated_at FROM artifacts WHERE name = :artifact_type "
+                "AND (is_active = true OR :include_archived) FOR SHARE"
+            ),
+            {"artifact_type": projection.artifact_type, "include_archived": include_archived},
         )
         catalog_updated_at = result.scalar_one_or_none()
         if catalog_updated_at != projection.catalog_updated_at:
@@ -2790,7 +2882,10 @@ class PostgreSQLDatabase(
         artifact_id: str,
         projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactInstance | None, ArtifactReviewMarkerProjector | None]:
-        projector = await self._lock_artifact_review_marker_projection(session, projection)
+        # Archival gates creation, while existing instances remain readable and
+        # retain their interaction state (including viewed). Keep the same
+        # locked catalog-version check for these updates.
+        projector = await self._lock_artifact_review_marker_projection(session, projection, include_archived=True)
         result = await session.execute(
             select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
         )
@@ -3979,16 +4074,18 @@ class PostgreSQLDatabase(
             raise
 
     # Prompt config operations
-    async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
+    async def get_prompt_config(
+        self, agent_id: str, user_id: str | None, *, session: AsyncSession | None = None
+    ) -> PromptConfigData | None:
         """Get a prompt config row for an agent/user scope."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
                 if user_id is None:
                     stmt = stmt.where(PromptConfig.user_id.is_(None))
                 else:
                     stmt = stmt.where(PromptConfig.user_id == user_id)
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 db_config = result.scalar_one_or_none()
                 return self._prompt_config_to_data(db_config) if db_config else None
         except SQLAlchemyError as e:
@@ -4095,6 +4192,7 @@ class PostgreSQLDatabase(
                     id=uuid.uuid4(),
                     name=block_id,
                     owner_agent_id=agent_id,
+                    owner_scope=block.get("owner_scope"),
                     description=block["description"],
                     message=block["message"],
                     block_type=block["type"],
@@ -4204,6 +4302,7 @@ class PostgreSQLDatabase(
                             id=uuid.uuid4(),
                             name=block_id,
                             owner_agent_id=agent_id,
+                            owner_scope=mutation.get("owner_scope"),
                             description=mutation["description"],
                             message=mutation["message"],
                             block_type=mutation["type"],
@@ -4310,6 +4409,50 @@ class PostgreSQLDatabase(
             raise
 
     # Prompt block operations
+    async def read_prompt_block_impact(
+        self,
+        name: str,
+        *,
+        owner_agent_id: str | None = None,
+        authorize: Callable[[PromptBlockData | None], None],
+    ) -> tuple[PromptBlockData | None, list[dict[str, Any]]]:
+        """Authorize the definition, then enumerate references with one checkout."""
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(PromptBlock).where(
+                    PromptBlock.name == name,
+                    PromptBlock.is_active.is_(True),
+                    PromptBlock.owner_agent_id == owner_agent_id,
+                )
+            )
+            db_block = result.scalar_one_or_none()
+            block = self._prompt_block_to_data(db_block) if db_block is not None else None
+            authorize(block)
+            return block, await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
+
+    async def get_prompt_block_usage(self, name: str, *, owner_agent_id: str | None = None) -> list[dict[str, Any]]:
+        """Read every saved reference and shadow in one query, without per-agent I/O."""
+        async with self.async_session_factory() as session:
+            return await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
+
+    async def _prompt_block_usage_rows(
+        self, session: AsyncSession, name: str, *, owner_agent_id: str | None
+    ) -> list[dict[str, Any]]:
+        shadow = exists().where(
+            PromptBlock.name == name,
+            PromptBlock.owner_agent_id == PromptConfig.agent_id,
+            PromptBlock.is_active.is_(True),
+        )
+        result = await session.execute(
+            select(Agent.id, Agent.name, shadow.label("has_override"))
+            .join(PromptConfig, PromptConfig.agent_id == Agent.id)
+            .where(PromptConfig.block_ids.contains([name]))
+            .where(PromptConfig.agent_id == owner_agent_id if owner_agent_id is not None else true())
+            .distinct()
+            .order_by(Agent.name, Agent.id)
+        )
+        return [{"id": row.id, "name": row.name, "has_override": row.has_override} for row in result.all()]
+
     async def create_prompt_block(
         self,
         *,
@@ -4324,6 +4467,7 @@ class PostgreSQLDatabase(
         ttl: int | None,
         agents: list[str],
         owner_agent_id: str | None = None,
+        owner_scope: dict[str, str] | None = None,
         body: str | None,
         enabled: bool,
         created_by_user_id: str | None,
@@ -4344,6 +4488,7 @@ class PostgreSQLDatabase(
                     ttl=ttl,
                     agents=agents,
                     owner_agent_id=owner_agent_id,
+                    owner_scope=owner_scope,
                     body=body,
                     previous=None,
                     enabled=enabled,
@@ -4381,14 +4526,21 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         include_all_owned: bool = False,
+        include_body: bool = True,
+        include_previous: bool = True,
+        session: AsyncSession | None = None,
     ) -> list[PromptBlockData]:
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(PromptBlock)
                     .where(PromptBlock.is_active.is_(True))
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
+                if not include_body:
+                    stmt = stmt.options(defer(PromptBlock.body, raiseload=True))
+                if not include_previous:
+                    stmt = stmt.options(defer(PromptBlock.previous, raiseload=True))
                 if include_all_owned and (agent_name is not None or owner_agent_id is not None):
                     raise ValueError("include_all_owned cannot be combined with agent filters")
                 if not include_all_owned:
@@ -4407,8 +4559,11 @@ class PostgreSQLDatabase(
                         stmt = stmt.where(shared_target)
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
-                result = await session.execute(stmt)
-                return [self._prompt_block_to_data(row) for row in result.scalars().all()]
+                result = await scoped_session.execute(stmt)
+                return [
+                    self._prompt_block_to_data(row, include_body=include_body, include_previous=include_previous)
+                    for row in result.scalars().all()
+                ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise
@@ -4510,7 +4665,10 @@ class PostgreSQLDatabase(
                         updated_by=db_block.created_by_user_id,
                     )
                 references_result = await session.execute(
-                    select(PromptConfig.agent_id).distinct().where(PromptConfig.block_ids.contains([name]))
+                    select(PromptConfig.agent_id)
+                    .distinct()
+                    .where(PromptConfig.block_ids.contains([name]))
+                    .where(PromptConfig.agent_id == owner_agent_id if owner_agent_id is not None else true())
                 )
                 references = sorted(references_result.scalars().all())
                 if references:
@@ -4672,7 +4830,9 @@ class PostgreSQLDatabase(
             updated_at=db_config.updated_at,
         )
 
-    def _prompt_block_to_data(self, db_block: PromptBlock) -> PromptBlockData:
+    def _prompt_block_to_data(
+        self, db_block: PromptBlock, *, include_body: bool = True, include_previous: bool = True
+    ) -> PromptBlockData:
         return PromptBlockData(
             id=str(db_block.id),
             name=db_block.name,
@@ -4686,8 +4846,9 @@ class PostgreSQLDatabase(
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
             owner_agent_id=db_block.owner_agent_id,
-            body=db_block.body,
-            previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
+            owner_scope=db_block.owner_scope,
+            body=db_block.body if include_body else None,
+            previous=dict(db_block.previous) if include_previous and isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
             revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,

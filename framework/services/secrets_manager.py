@@ -13,9 +13,10 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-VALID_PROVIDERS = {"openai", "anthropic", "google", "xai", "bedrock", "openrouter"}
+VALID_PROVIDERS = {"openai", "anthropic", "google", "xai", "bedrock", "openrouter", "cohere"}
 
 _PLATFORM_PROVIDER_API_KEY_ENV_NAMES = {
+    "cohere": "COHERE_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GEMINI_API_KEY",
@@ -42,6 +43,7 @@ class SecretsManagerService:
     def __init__(self):
         self.region = os.getenv("AWS_REGION", "us-east-1")
         self.environment = os.getenv("ENVIRONMENT", "dev")
+        self.bedrock_api_key_secret_id = os.getenv("BEDROCK_API_KEY_SECRET_ID", "").strip()
         self.client = None
         self._client_lock = threading.Lock()
         self._inflight_fetch_lock = asyncio.Lock()
@@ -95,6 +97,8 @@ class SecretsManagerService:
 
         Secret format: {AGENTFLOW_SECRET_PREFIX}/{environment}/llm/{provider}
         Secret value: {"api_key": "sk-..."}
+        Bedrock is opt-in via BEDROCK_API_KEY_SECRET_ID; without it, return
+        None so callers can use AWS credential-chain authentication.
 
         Caches successful results for ``_POSITIVE_CACHE_TTL`` seconds (1 hour
         default, tunable via SECRETS_CACHE_TTL_SEC env var) and failed
@@ -105,6 +109,10 @@ class SecretsManagerService:
         """
         if provider not in VALID_PROVIDERS:
             raise ValueError(f"Invalid provider: {provider}. Must be one of {VALID_PROVIDERS}")
+        # Bedrock normally authenticates through AWS's default credential chain.
+        # Only probe Secrets Manager when an API-key secret is explicitly configured.
+        if provider == "bedrock" and not self.bedrock_api_key_secret_id:
+            return None
 
         now = time.monotonic()
         cached = self._cache.get(provider)
@@ -153,6 +161,10 @@ class SecretsManagerService:
         """Synchronous boto3 fetch — always called via asyncio.to_thread."""
         secret_prefix = os.getenv("AGENTFLOW_SECRET_PREFIX", "agentflow").strip("/") or "agentflow"
         secret_name = f"{secret_prefix}/{self.environment}/llm/{provider}"
+        if provider == "bedrock":
+            if not self.bedrock_api_key_secret_id:
+                return None
+            secret_name = self.bedrock_api_key_secret_id
 
         try:
             response = self._get_client().get_secret_value(SecretId=secret_name)

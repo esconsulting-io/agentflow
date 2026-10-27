@@ -9,18 +9,20 @@ import os
 import shutil
 import tempfile
 from typing import Any, Literal, overload
-from urllib.parse import quote
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints.attachment_access import (
     get_authorized_attachment_metadata,
     require_attachment_access_via_artifact,
 )
 from app.endpoints.document_viewer import get_attachment_document_view
+from app.endpoints.download_headers import download_headers
+from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -36,9 +38,11 @@ from framework.attachments import (
     ingest_file,
     search_attachment_files,
 )
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.conversation_service import ConversationService
 
 # Module-level singleton to avoid B008 linting error
@@ -52,6 +56,7 @@ logger = get_logger()
 router = APIRouter(
     prefix="/agents",
     tags=["attachments"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -185,32 +190,9 @@ def _agent_metadata_id(agent, fallback_id: str) -> str:
     return fallback_id
 
 
-async def _get_agent_metadata_id(agent_id: str) -> str:
-    agent = await get_agent_by_id(agent_id)
+async def _get_agent_metadata_id(agent_id: str, *, session: AsyncSession | None = None) -> str:
+    agent = await get_active_agent_catalog_entry(agent_id, session=session)
     return _agent_metadata_id(agent, agent_id)
-
-
-def _content_disposition(filename: str, *, disposition: str) -> str:
-    safe_name = str(filename or "attachment").replace("\r", "").replace("\n", "")
-    safe_name = safe_name.replace("/", "_").replace("\\", "_").strip() or "attachment"
-    ascii_name = safe_name.encode("ascii", "ignore").decode("ascii").replace('"', "_") or "attachment"
-    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name, safe='')}"
-
-
-def _download_headers(filename: str, media_type: str | None) -> dict[str, str]:
-    """Pick safe Content-Disposition + sniff-block for attachment downloads.
-
-    HTML payloads force ``attachment`` to prevent the browser from rendering
-    user-uploaded markup inline (XSS surface). ``X-Content-Type-Options:
-    nosniff`` is set on every response so a wrong MIME never gets upgraded to
-    HTML by the browser's content sniffer.
-    """
-    disposition = "attachment" if media_type and media_type.startswith("text/html") else "inline"
-    return {
-        "Content-Disposition": _content_disposition(filename, disposition=disposition),
-        "Cache-Control": "private, no-store",
-        "X-Content-Type-Options": "nosniff",
-    }
 
 
 def _upload_size_error(file_size: int) -> HTTPException:
@@ -322,40 +304,46 @@ async def list_attachments(
     List attachments for an agent, optionally filtered by conversation, type, or name.
     """
 
-    agent_metadata_id = await _get_agent_metadata_id(id)
-    conversation_id = _validate_conversation_id(conversation_id, required=False)
-    size_category = _validate_size_category(size_category)
-    if conversation_id:
-        await require_conversation_access(conversation_id, current_user.user_id)
-
     viewer_user_id = (
         None if await is_tenant_admin_principal(current_user, detail="Tenant admin required.") else current_user.user_id
     )
 
     try:
-        # Search attachments
-        results = await search_attachment_files(
-            query=query if query is not None else "",
-            file_type=file_type if file_type is not None else "",
-            file_types=file_types,
-            size_category=size_category,
-            conversation_id=conversation_id or "",
-            agent_id=agent_metadata_id,
-            limit=limit,
-            offset=offset,
-            viewer_user_id=viewer_user_id,
-            tenant=current_user.tenant_name,
-        )
-        total_count = await count_attachment_files(
-            query=query if query is not None else "",
-            file_type=file_type if file_type is not None else "",
-            file_types=file_types,
-            size_category=size_category,
-            conversation_id=conversation_id or "",
-            agent_id=agent_metadata_id,
-            viewer_user_id=viewer_user_id,
-            tenant=current_user.tenant_name,
-        )
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            agent_metadata_id = await _get_agent_metadata_id(id, session=session)
+            # Query validation stays behind the agent lookup: an unknown agent
+            # answers 404 before a malformed parameter answers 400.
+            conversation_id = _validate_conversation_id(conversation_id, required=False)
+            size_category = _validate_size_category(size_category)
+            if conversation_id:
+                await require_conversation_access(conversation_id, current_user.user_id, session=session)
+            # Search attachments
+            results = await search_attachment_files(
+                query=query if query is not None else "",
+                file_type=file_type if file_type is not None else "",
+                file_types=file_types,
+                size_category=size_category,
+                conversation_id=conversation_id or "",
+                agent_id=agent_metadata_id,
+                limit=limit,
+                offset=offset,
+                viewer_user_id=viewer_user_id,
+                tenant=current_user.tenant_name,
+                session=session,
+            )
+            total_count = await count_attachment_files(
+                query=query if query is not None else "",
+                file_type=file_type if file_type is not None else "",
+                file_types=file_types,
+                size_category=size_category,
+                conversation_id=conversation_id or "",
+                agent_id=agent_metadata_id,
+                viewer_user_id=viewer_user_id,
+                tenant=current_user.tenant_name,
+                session=session,
+            )
 
         # Convert to response format
         attachments = [AttachmentResponse.model_validate(att) for att in results]
@@ -505,7 +493,7 @@ async def download_attachment(
     response = Response(
         content=file_content,
         media_type=media_type,
-        headers=_download_headers(metadata["original_name"], media_type),
+        headers=download_headers(metadata["original_name"], media_type),
     )
     return response
 
@@ -514,6 +502,7 @@ async def download_attachment(
 universal_router = APIRouter(
     prefix="/attachments",
     tags=["universal-attachments"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -638,35 +627,39 @@ async def list_universal_attachments(
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
     size_category = _validate_size_category(size_category)
-    if conversation_id:
-        await require_conversation_access(conversation_id, current_user.user_id)
-
     viewer_user_id = (
         None if await is_tenant_admin_principal(current_user, detail="Tenant admin required.") else current_user.user_id
     )
 
-    # Search attachments without agent_id filter
-    results = await search_attachment_files(
-        query=query if query is not None else "",
-        file_type=file_type if file_type is not None else "",
-        file_types=file_types,
-        size_category=size_category,
-        conversation_id=conversation_id or "",
-        agent_id="",  # Empty agent_id means search all
-        limit=limit,
-        offset=offset,
-        viewer_user_id=viewer_user_id,
-        tenant=current_user.tenant_name,
-    )
-    total_count = await count_attachment_files(
-        query=query if query is not None else "",
-        file_type=file_type if file_type is not None else "",
-        file_types=file_types,
-        size_category=size_category,
-        conversation_id=conversation_id or "",
-        viewer_user_id=viewer_user_id,
-        tenant=current_user.tenant_name,
-    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        if conversation_id:
+            await require_conversation_access(conversation_id, current_user.user_id, session=session)
+        # Search attachments without agent_id filter
+        results = await search_attachment_files(
+            query=query if query is not None else "",
+            file_type=file_type if file_type is not None else "",
+            file_types=file_types,
+            size_category=size_category,
+            conversation_id=conversation_id or "",
+            agent_id="",  # Empty agent_id means search all
+            limit=limit,
+            offset=offset,
+            viewer_user_id=viewer_user_id,
+            tenant=current_user.tenant_name,
+            session=session,
+        )
+        total_count = await count_attachment_files(
+            query=query if query is not None else "",
+            file_type=file_type if file_type is not None else "",
+            file_types=file_types,
+            size_category=size_category,
+            conversation_id=conversation_id or "",
+            viewer_user_id=viewer_user_id,
+            tenant=current_user.tenant_name,
+            session=session,
+        )
 
     # Convert to response format
     attachments = [AttachmentResponse.model_validate(att) for att in results]
@@ -828,6 +821,6 @@ async def download_universal_attachment(
     response = Response(
         content=file_content,
         media_type=media_type,
-        headers=_download_headers(metadata["original_name"], media_type),
+        headers=download_headers(metadata["original_name"], media_type),
     )
     return response

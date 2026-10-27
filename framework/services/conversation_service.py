@@ -12,6 +12,7 @@ import uuid
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
@@ -542,6 +543,8 @@ class ConversationService:
         topic_id: str | None = None,
         created_from: date | None = None,
         created_before: date | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
         validate_conversation_origin_type_filter(origin_type)
@@ -594,6 +597,8 @@ class ConversationService:
             list_kwargs["created_from"] = created_from
         if created_before is not None:
             list_kwargs["created_before"] = created_before
+        if session is not None:
+            list_kwargs["session"] = session
         return await db.list_conversations(**list_kwargs)
 
     @staticmethod
@@ -616,6 +621,8 @@ class ConversationService:
         topic_id: str | None = None,
         created_from: date | None = None,
         created_before: date | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         validate_conversation_origin_type_filter(origin_type)
@@ -666,6 +673,8 @@ class ConversationService:
             count_kwargs["created_from"] = created_from
         if created_before is not None:
             count_kwargs["created_before"] = created_before
+        if session is not None:
+            count_kwargs["session"] = session
         return await db.count_conversations(**count_kwargs)
 
     @staticmethod
@@ -679,6 +688,8 @@ class ConversationService:
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationInboxCountsData:
         """Count conversation inbox badge buckets in one database query."""
         validate_conversation_origin_type_filter(origin_type)
@@ -709,6 +720,7 @@ class ConversationService:
             viewer_user_id=resolved_viewer_user_id,
             allow_tenant_scope=user_id is None,
             scope_partition_key=current_runtime_scope_partition(),
+            **({"session": session} if session is not None else {}),
         )
 
     @staticmethod
@@ -1080,7 +1092,7 @@ class ConversationService:
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List conversation runs, newest first."""
@@ -1706,6 +1718,8 @@ class ConversationService:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        *,
+        hydrate_trace_payloads: bool = True,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
@@ -1716,7 +1730,8 @@ class ConversationService:
         provided, only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
         cancellation needs to see replaced rows whose underlying execution may
-        still be running.
+        still be running. LLM replay skips diagnostic payload hydration while
+        retaining every row for cache cursor accounting.
         """
         db = await get_database()
         return await db.get_conversation_parts(
@@ -1730,6 +1745,7 @@ class ConversationService:
             root_call_id=root_call_id,
             extra_metadata_contains=extra_metadata_contains,
             include_replaced=include_replaced,
+            hydrate_trace_payloads=hydrate_trace_payloads,
         )
 
     @staticmethod

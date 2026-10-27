@@ -1,5 +1,6 @@
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 from fastapi import HTTPException, Request
 import pytest
@@ -9,6 +10,12 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge_bases import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+@asynccontextmanager
+async def _read_session():
+    yield AsyncMock()
+
 
 pytestmark = pytest.mark.unit
 
@@ -50,22 +57,37 @@ def _agent():
     return SimpleNamespace(_db_agent_id="agent-db-id")
 
 
+@pytest.fixture
+def count_database():
+    session = AsyncMock()
+    result = MagicMock()
+    result.mappings.return_value.all.return_value = [
+        {"id": "kb-1", "file_count": 0, "chunk_count": 0},
+        {"id": "kb-owned", "file_count": 0, "chunk_count": 0},
+    ]
+    session.execute.return_value = result
+    factory = MagicMock()
+    factory.return_value.__aenter__ = AsyncMock(return_value=session)
+    return SimpleNamespace(async_session_factory=factory)
+
+
 @pytest.mark.asyncio
-async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
+async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch, count_database):
     captured: dict[str, object] = {}
 
-    async def _get_agent_by_id(agent_id: str):
+    async def _get_agent_by_id(agent_id: str, *, session=None):
         assert agent_id == "MainAgent"
         return _agent()
 
     async def _get_database():
-        return object()
+        return count_database
 
     async def _list_knowledge_bases(**kwargs):
         captured.update(kwargs)
         return [KnowledgeBase(id="kb-1", name="Knowledge", description="Assigned KB")]
 
     monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(catalog, "get_database", _get_database)
     monkeypatch.setattr(catalog, "list_knowledge_bases", _list_knowledge_bases)
 
@@ -73,13 +95,18 @@ async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
 
     assert captured["agent_id"] == "agent-db-id"
     assert captured["enforce_read_policy"] is True
-    assert result == [{"id": "kb-1", "name": "Knowledge", "description": "Assigned KB"}]
+    assert result == [
+        {"id": "kb-1", "name": "Knowledge", "description": "Assigned KB", "file_count": 0, "chunk_count": 0}
+    ]
 
 
 @pytest.mark.asyncio
 async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(catalog, "get_agent_by_id", AsyncMock(return_value=_agent()))
-    monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(catalog, "get_active_agent_catalog_entry", AsyncMock(return_value=_agent()))
+    monkeypatch.setattr(
+        catalog, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=_read_session))
+    )
     monkeypatch.setattr(
         catalog,
         "list_knowledge_bases",
@@ -92,10 +119,13 @@ async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
-async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(
+    monkeypatch: pytest.MonkeyPatch, count_database
+) -> None:
     owner = ScopeRef(provider="external", scope_type="account", scope_id="account-1")
     monkeypatch.setattr(catalog, "get_agent_by_id", AsyncMock(return_value=_agent()))
-    monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=count_database))
+    monkeypatch.setattr(catalog, "get_active_agent_catalog_entry", AsyncMock(return_value=_agent()))
     monkeypatch.setattr(
         catalog,
         "list_knowledge_bases",
@@ -116,7 +146,7 @@ async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(monkeypatch: py
 
     result = await catalog.get_agent_knowledge_bases(request=_request(), id="MainAgent", current_user=_scoped_user())
 
-    assert result == [{"id": "kb-owned", "name": "Owned", "description": None}]
+    assert result == [{"id": "kb-owned", "name": "Owned", "description": None, "file_count": 0, "chunk_count": 0}]
     assert allows.await_args.kwargs["owner_scope"] == owner
 
 

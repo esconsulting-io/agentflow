@@ -19,7 +19,7 @@ import contextlib
 import copy
 from datetime import datetime
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, lru_cache
 import json
 from typing import Any, Optional, cast
 import uuid
@@ -132,6 +132,87 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
     }
 
 
+def _control_field_names(implementation: type) -> frozenset[str]:
+    custom_input_model = getattr(implementation, "_sub_agent_input_model", None)
+    if custom_input_model is None:
+        return _SUB_AGENT_CONTROL_FIELD_NAMES
+    return frozenset(name for name in _SUB_AGENT_CONTROL_FIELD_NAMES if name not in custom_input_model.model_fields)
+
+
+def _args_schema(implementation: type, name: str) -> type[BaseModel]:
+    custom_input_model = getattr(implementation, "_sub_agent_input_model", None)
+    model_factory = cast(Any, create_model)
+    if custom_input_model is not None:
+        control_field_names = _control_field_names(implementation)
+        control_fields = {
+            field_name: field
+            for field_name, field in _sub_agent_control_fields().items()
+            if field_name in control_field_names
+        }
+        if not control_fields:
+            return custom_input_model
+        return cast(
+            type[BaseModel],
+            model_factory(
+                f"{custom_input_model.__name__}WithSubAgentControls",
+                __base__=custom_input_model,
+                **control_fields,
+            ),
+        )
+
+    schema_model_name = f"{name.replace(' ', '_')}ToolInputModel"
+    fields = {
+        "message": (
+            str,
+            Field(
+                ...,
+                description="The specific task, request, or question to delegate to this specialized agent.",
+            ),
+        ),
+        **_sub_agent_control_fields(),
+    }
+    return cast(
+        type[BaseModel],
+        model_factory(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields),
+    )
+
+
+def _input_schema_openai(implementation: type, name: str) -> dict[str, Any]:
+    schema = get_parameter_schema_clean(_args_schema(implementation, name))
+    hidden_fields = _LLM_HIDDEN_CONTROL_FIELD_NAMES & _control_field_names(implementation)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for field_name in hidden_fields:
+            properties.pop(field_name, None)
+
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
+
+    return compact_tool_schema(schema)
+
+
+def _tool_definition(name: str, description: str | None, parameters: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description or f"Sub-agent: {name}",
+            "parameters": parameters,
+        },
+    }
+
+
+@lru_cache(maxsize=512)
+def _catalog_input_schema_openai(implementation: type, name: str) -> dict[str, Any]:
+    return _input_schema_openai(implementation, name)
+
+
+def sub_agent_tool_definition(implementation: type, *, name: str, description: str | None) -> dict[str, Any]:
+    """``SubAgent.get_tool_definition()`` from metadata alone, without an instance."""
+    return copy.deepcopy(_tool_definition(name, description, _catalog_input_schema_openai(implementation, name)))
+
+
 class SubAgent(Agent):
     """Sub-agent callable as a tool by parent agents."""
 
@@ -193,10 +274,7 @@ class SubAgent(Agent):
         named ``voice``, ``style``, or ``verbosity`` should remain structured
         business input when the custom model declares it.
         """
-        custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
-        if custom_input_model is None:
-            return _SUB_AGENT_CONTROL_FIELD_NAMES
-        return frozenset(name for name in _SUB_AGENT_CONTROL_FIELD_NAMES if name not in custom_input_model.model_fields)
+        return _control_field_names(type(self))
 
     @cached_property
     def args_schema(self) -> type[BaseModel]:
@@ -206,66 +284,17 @@ class SubAgent(Agent):
         tool-protocol surface as ``Tool`` and can be stored directly in
         ``ToolManager`` (no fake-Tool wrapper).
         """
-        custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
-        model_factory = cast(Any, create_model)
-        if custom_input_model is not None:
-            control_fields = {
-                name: field for name, field in _sub_agent_control_fields().items() if name in self.control_field_names
-            }
-            if not control_fields:
-                return custom_input_model
-            return cast(
-                type[BaseModel],
-                model_factory(
-                    f"{custom_input_model.__name__}WithSubAgentControls",
-                    __base__=custom_input_model,
-                    **control_fields,
-                ),
-            )
-
-        schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
-        fields = {
-            "message": (
-                str,
-                Field(
-                    ...,
-                    description="The specific task, request, or question to delegate to this specialized agent.",
-                ),
-            ),
-            **_sub_agent_control_fields(),
-        }
-        return cast(
-            type[BaseModel],
-            model_factory(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields),
-        )
+        return _args_schema(type(self), self.name)
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
         """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
-        schema = get_parameter_schema_clean(self.args_schema)
-        hidden_fields = _LLM_HIDDEN_CONTROL_FIELD_NAMES & self.control_field_names
-        properties = schema.get("properties")
-        if isinstance(properties, dict):
-            for field_name in hidden_fields:
-                properties.pop(field_name, None)
-
-        required = schema.get("required")
-        if isinstance(required, list):
-            schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
-
-        return compact_tool_schema(schema)
+        return _input_schema_openai(type(self), self.name)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
         """Cached OpenAI function calling format. API verified: openai v1.x."""
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description or f"Sub-agent: {self.name}",
-                "parameters": self.input_schema_openai,
-            },
-        }
+        return _tool_definition(self.name, self.description, self.input_schema_openai)
 
     def get_tool_definition(self) -> dict[str, Any]:
         """Return a defensive copy of the OpenAI function-calling definition."""

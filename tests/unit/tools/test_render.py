@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -170,13 +172,21 @@ def test_render_part_line_sanitizes_assistant_part():
     assert rendered == [f"[seq:11 | Assistant] Working on it. {ARTIFACT_PLACEHOLDER}"]
 
 
-async def test_render_conversation_recall_prefaces_quoted_records(monkeypatch):
+@pytest.mark.parametrize("max_total_chars", [500, 5_000])
+async def test_render_conversation_recall_frames_records_and_preserves_evidence_within_budget(
+    monkeypatch, max_total_chars
+):
+    """Even the smallest memory budget must retain framing and the recalled fact."""
     from framework.agents.agent import Agent
 
     async def fake_rebuild(*, conversation_id, parent_call_id):  # noqa: ARG001
         return [
-            {"role": "user", "content": "find the renewal email", SEQ_KEY: 1},
-            {"role": "assistant", "content": "Found it — renewal is due Friday.", SEQ_KEY: 2},
+            {"role": "user", "content": "renewal is due Friday. Acknowledge only.", SEQ_KEY: 1},
+            {
+                "role": "assistant",
+                "content": "Found it — renewal is due Friday." + " Other context." * 100,
+                SEQ_KEY: 2,
+            },
         ]
 
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
@@ -186,38 +196,59 @@ async def test_render_conversation_recall_prefaces_quoted_records(monkeypatch):
         anchor_seq=1,
         score=1.0,
     )
-
-    body = await render_conversation_recall([match], max_total_chars=5_000, max_matches=3)
-
-    assert body.startswith(RECALL_RECORDS_PREFACE)
-    assert "[seq:1 | User] find the renewal email" in body
-    # The preface does not perturb section counting used for telemetry.
-    assert count_rendered_conversations(body) == 1
-
-
-async def test_render_conversation_recall_keeps_preface_within_char_budget(monkeypatch):
-    from framework.agents.agent import Agent
-
-    async def fake_rebuild(*, conversation_id, parent_call_id):  # noqa: ARG001
-        return [
-            {"role": "user", "content": "find the renewal email", SEQ_KEY: 1},
-            {"role": "assistant", "content": "Found it — renewal is due Friday.", SEQ_KEY: 2},
-        ]
-
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
-    now = datetime.now(timezone.utc)
-    match = ConversationRecallMatch(
-        conversation=ConversationData(id="conv-1", title="Renewal", created_at=now, updated_at=now),
-        anchor_seq=1,
-        score=1.0,
-    )
-    max_total_chars = len(RECALL_RECORDS_PREFACE) + 80
 
     body = await render_conversation_recall([match], max_total_chars=max_total_chars, max_matches=3)
 
     assert len(body) <= max_total_chars
     assert body.startswith(RECALL_RECORDS_PREFACE)
-    assert "[Conversation] " in body
+    assert '[Conversation] id="conv-1" title="Renewal"' in body
+    assert "[seq:1 | User] renewal is due Friday. Acknowledge only." in body
+    assert "[seq:2 | Assistant] Found it — renewal is due Friday." in body
+    # The preface does not perturb section counting used for telemetry.
+    assert count_rendered_conversations(body) == 1
+
+
+async def test_recall_keeps_source_id_when_a_long_title_exhausts_the_budget(monkeypatch):
+    """A truncated excerpt must still identify the conversation for drill-in."""
+    from framework.agents.agent import Agent
+
+    async def fake_rebuild(**_kwargs):
+        return [{"role": "user", "content": "renewal is due Friday", SEQ_KEY: 1}]
+
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
+    now = datetime.now(timezone.utc)
+    match = ConversationRecallMatch(
+        conversation=ConversationData(id="conv-source", title="Long title " * 100, created_at=now, updated_at=now),
+        anchor_seq=1,
+        score=1.0,
+    )
+    body = await render_conversation_recall([match], max_total_chars=500, max_matches=1)
+
+    assert len(body) <= 500
+    assert '[Conversation] id="conv-source"' in body
+
+
+async def test_recall_omits_a_final_excerpt_when_its_source_id_would_be_truncated(monkeypatch):
+    """Every surfaced excerpt must have a complete, usable source ID."""
+    from framework.agents.agent import Agent
+
+    async def fake_rebuild(**_kwargs):
+        return [{"role": "user", "content": "renewal is due Friday" + " More context." * 20, SEQ_KEY: 1}]
+
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
+    now = datetime.now(timezone.utc)
+    matches = [
+        ConversationRecallMatch(
+            conversation=ConversationData(id=conv_id, title="Renewal", created_at=now, updated_at=now),
+            anchor_seq=1,
+            score=1.0,
+        )
+        for conv_id in ("conv-first", "conv-second")
+    ]
+    first = await render_conversation_recall(matches[:1], max_total_chars=5_000, max_matches=1)
+    body = await render_conversation_recall(matches, max_total_chars=len(first) + 40, max_matches=2)
+
+    assert body == first
 
 
 async def test_current_recall_renders_separated_match_windows_without_duplicate_parts(monkeypatch):

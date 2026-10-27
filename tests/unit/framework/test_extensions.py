@@ -383,6 +383,10 @@ def test_extension_scheduled_jobs_require_async_handlers() -> None:
         ({"id": "Syncly", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
         ({"id": "syncly", "version": "latest", "register": lambda: None}, "semantic version"),
         ({"id": "syncly", "version": "1.0.0"}, "register, content_root, migrations"),
+        (
+            {"id": "test", "version": "1.0.0", "register": lambda: None, "tenant_chat_settings": "false"},
+            "must be a boolean",
+        ),
     ),
 )
 def test_extension_descriptor_rejects_ambiguous_identity(kwargs, message):

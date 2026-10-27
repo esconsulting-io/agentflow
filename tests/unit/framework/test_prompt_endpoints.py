@@ -38,7 +38,7 @@ def _agent(
         name=name,
         role=role,
         _db_agent_id=agent_id,
-        config=SimpleNamespace(),
+        config=SimpleNamespace(retrieval_mode="both"),
         resolve_selected_tool_names=Mock(return_value=set()),
     )
 
@@ -379,6 +379,7 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
     )
     preview = AsyncMock(return_value=expected)
     monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(prompts_endpoint, "get_active_agent_catalog_entry", AsyncMock(return_value=agent))
     monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
 
     result = await prompts_endpoint.preview_system_prompt(
@@ -453,6 +454,7 @@ async def test_subagent_full_preview_wrapper_uses_canonical_selected_subagent(
     )
     preview = AsyncMock(return_value=expected)
     monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", AsyncMock(return_value=parent))
+    monkeypatch.setattr(prompts_endpoint, "get_active_agent_catalog_entry", AsyncMock(return_value=parent))
     monkeypatch.setattr(prompts_endpoint, "require_sub_agent", AsyncMock(return_value=subagent))
     monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
 

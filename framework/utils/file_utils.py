@@ -299,6 +299,10 @@ async def validate_single_file(file: UploadFile) -> int:
     # Validate filename
     if not file.filename or file.filename.strip() == "":
         raise HTTPException(status_code=400, detail="File must have a valid filename")
+    if len(file.filename) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in file.filename):
+        raise HTTPException(
+            status_code=400, detail="Filename must be at most 255 characters and contain no control characters"
+        )
 
     # Check for dangerous filenames
     dangerous_patterns = ["..", "/", "\\", ":", "*", "?", '"', "<", ">", "|"]
@@ -324,13 +328,21 @@ async def save_uploaded_file(file: UploadFile, kb_dir: Path) -> Path:
     """Save an uploaded file to the KB directory."""
     # Generate unique filename to avoid conflicts
     file_id = uuid.uuid4().hex[:8]
-    filename = f"{file_id}_{safe_upload_filename(file.filename)}"
+    safe_name = safe_upload_filename(file.filename)
+    suffix = Path(safe_name).suffix
+    # The randomized prefix shares the filesystem's 255-byte component limit.
+    # Original display names are retained separately by source custody.
+    filename = f"{file_id}_{Path(safe_name).stem[: 246 - len(suffix)]}{suffix}"
     file_path = resolve_path_under_root(kb_dir, filename, detail="Upload filename cannot escape KB directory")
 
     # Stream to disk without buffering the whole upload in memory
     file.file.seek(0)
-    with open(file_path, "wb") as f:
-        shutil.copyfileobj(file.file, f, length=1024 * 1024)
+    with open(file_path, "xb") as f:
+        try:
+            shutil.copyfileobj(file.file, f, length=1024 * 1024)
+        except BaseException:
+            file_path.unlink(missing_ok=True)
+            raise
 
     logger.debug(f"Saved uploaded file: {file_path}")
     return file_path
@@ -349,9 +361,14 @@ async def save_uploaded_files(files: list[UploadFile], *, tenant: str, kb_id: st
 
     saved_files = []
 
-    for file in files:
-        file_path = await save_uploaded_file(file, kb_dir)
-        saved_files.append(str(file_path))
+    try:
+        for file in files:
+            file_path = await save_uploaded_file(file, kb_dir)
+            saved_files.append(str(file_path))
+    except BaseException:
+        for saved_path in saved_files:
+            Path(saved_path).unlink(missing_ok=True)
+        raise
 
     return saved_files
 

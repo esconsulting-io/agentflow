@@ -11,7 +11,6 @@ Covers:
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -88,7 +87,7 @@ class TestExplicitRoot:
         [skill] = load_skill_defaults(root=tmp_path, strict=True)
         assert skill.required_tools == ["create_podcast_episode"]
 
-    def test_requires_any_tools_field_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
+    def test_requires_any_tools_is_preserved_without_runtime_requirements(self, tmp_path: Path):
         skill_dir = tmp_path / "visual-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -99,10 +98,11 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import load_skill_defaults
 
-        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_any_tools"):
-            load_skill_defaults(root=tmp_path, strict=True)
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.frontmatter == {"requires_any_tools": ["create_html_canvas", "create_motion_html_canvas"]}
+        assert skill.required_tools == []
 
-    def test_legacy_requires_tools_verb_key_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
+    def test_requires_tools_is_preserved_without_runtime_requirements(self, tmp_path: Path):
         skill_dir = tmp_path / "legacy-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -112,8 +112,9 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import load_skill_defaults
 
-        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_tools"):
-            load_skill_defaults(root=tmp_path, strict=True)
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.frontmatter == {"requires_tools": ["create_podcast_episode"]}
+        assert skill.required_tools == []
 
     def test_folder_name_must_match_the_exact_contract(self, tmp_path: Path):
         decomposed = "café-skill"  # "café-skill" with combining acute
@@ -173,72 +174,6 @@ class TestExplicitRoot:
 
         with pytest.raises(ValueError, match="Missing SKILL.md"):
             load_skill_defaults(root=tmp_path, strict=True)
-
-    @pytest.mark.asyncio
-    async def test_get_skill_prefers_name_before_id_without_or_limit_lookup(self):
-        from framework.skills import get_skill
-
-        uuid_like = "11111111-2222-3333-4444-555555555555"
-        name_row = (
-            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            uuid_like,
-            "Name match",
-            "Body",
-            [],
-            [],
-            True,
-            None,
-            None,
-            None,
-        )
-        id_row = (
-            uuid_like,
-            "id-match",
-            "ID match",
-            "Body",
-            [],
-            [],
-            True,
-            None,
-            None,
-            None,
-        )
-
-        class _Result:
-            def __init__(self, row):
-                self._row = row
-
-            def first(self):
-                return self._row
-
-        class _Session:
-            def __init__(self):
-                self.predicates: list[str] = []
-
-            async def execute(self, statement, _params):
-                sql = str(statement)
-                if "name = :v" in sql:
-                    self.predicates.append("name")
-                    return _Result(name_row)
-                if "id::text = :v" in sql:
-                    self.predicates.append("id")
-                    return _Result(id_row)
-                raise AssertionError(f"Unexpected SQL: {sql}")
-
-        session = _Session()
-
-        class _DB:
-            @staticmethod
-            @asynccontextmanager
-            async def async_session_factory():
-                yield session
-
-        skill = await get_skill(_DB(), uuid_like, include_disabled=True)
-
-        assert skill is not None
-        assert skill.name == uuid_like
-        assert skill.description == "Name match"
-        assert session.predicates == ["name"]
 
 
 def test_podcast_skill_requires_podcast_tool():
@@ -606,9 +541,8 @@ class TestTagsField:
         assert load_skill_defaults(root=tmp_path) == []
         assert any(f"exceeds {MAX_TAG_LENGTH} chars" in m for m in warnings)
 
-    def test_unknown_frontmatter_field_still_rejected_alongside_tags(self, monkeypatch, tmp_path: Path):
-        """tags is now in ALLOWED_FRONTMATTER_FIELDS but other unknown keys
-        must still be rejected — confirms the allowlist didn't widen further."""
+    def test_unknown_frontmatter_is_preserved_with_warning_alongside_tags(self, monkeypatch, tmp_path: Path):
+        """Vendor metadata survives discovery without changing runtime fields."""
         _write_skill_with_frontmatter(
             tmp_path,
             "extra-key-skill",
@@ -619,8 +553,10 @@ class TestTagsField:
         from framework.skills.defaults import load_skill_defaults
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert load_skill_defaults(root=tmp_path) == []
-        assert any("Unexpected frontmatter fields" in m for m in warnings)
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.frontmatter == {"foo": "bar"}
+        assert skill.tags == ["ok"]
+        assert any("without applying them: ['foo']" in message for message in warnings)
 
 
 class TestEnabledEnvField:

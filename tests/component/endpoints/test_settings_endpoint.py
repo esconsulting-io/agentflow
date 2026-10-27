@@ -11,6 +11,8 @@ import pytest
 
 from app.endpoints import settings as settings_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.extensions import AgentFlowExtension, ExtensionRegistry
+from framework.extensions.registry import LoadedExtension
 from framework.services.settings_service import SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -36,7 +38,7 @@ def _test_user() -> AuthenticatedPrincipal:
 
 
 def _settings_patch_passed_to_service(mock_svc: AsyncMock) -> dict:
-    settings = mock_svc.update_user_settings.await_args.kwargs["settings"]
+    settings = mock_svc.update_settings.await_args.kwargs["settings"]
     assert isinstance(settings, settings_endpoint.SettingsPatch)
     return settings.to_update_dict()
 
@@ -45,7 +47,15 @@ def _complete_settings(overrides: dict) -> dict:
     return SettingsService._complete_settings(overrides)
 
 
-def test_get_settings_returns_merged_settings():
+@pytest.mark.parametrize("shared", [False, True])
+def test_get_settings_returns_merged_settings(monkeypatch, shared):
+    registry = ExtensionRegistry()
+    registry.register(
+        LoadedExtension(
+            "test", AgentFlowExtension(id="test", version="1.0.0", register=lambda: None, tenant_chat_settings=shared)
+        )
+    )
+    monkeypatch.setattr(settings_endpoint, "extension_registry", registry)
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -64,9 +74,41 @@ def test_get_settings_returns_merged_settings():
     assert response.status_code == 200
     body = response.json()
     assert body["settings"] == merged
-    assert body["user_id"] == canonical_test_user_id("auth0|user_test")
+    assert body["user_id"] == (None if shared else canonical_test_user_id("auth0|user_test"))
     assert "auth0_user_id" not in body
     assert body["tenant_name"] == "tenant-a"
+
+
+@pytest.mark.parametrize("operation", ["patch", "reset"])
+@pytest.mark.parametrize("admin", [False, True])
+def test_shared_settings_mutations_require_signed_admin_authority(monkeypatch, operation, admin):
+    registry = ExtensionRegistry()
+    registry.register(
+        LoadedExtension(
+            "test", AgentFlowExtension(id="test", version="1.0.0", register=lambda: None, tenant_chat_settings=True)
+        )
+    )
+    monkeypatch.setattr(settings_endpoint, "extension_registry", registry)
+    principal = _test_user().model_copy(update={"token_scopes": ("agentflow:admin",) if admin else ()})
+    client = TestClient(_build_test_app(lambda: principal))
+    service = AsyncMock()
+    service.update_settings.return_value = _complete_settings({})
+    service.reset_settings.return_value = _complete_settings({})
+    load_service = AsyncMock(return_value=service)
+    monkeypatch.setattr(settings_endpoint, "get_settings_service", load_service)
+    response = (
+        client.patch("/settings", json={"settings": {}}) if operation == "patch" else client.post("/settings/reset")
+    )
+    if not admin:
+        assert response.status_code == 403
+        assert response.json() == {"detail": "Tenant admin permission required for shared chat settings."}
+        load_service.assert_not_awaited()
+    else:
+        assert response.status_code == 200
+        assert response.json() == {"settings": _complete_settings({}), "user_id": None, "tenant_name": "tenant-a"}
+        mutation = service.update_settings if operation == "patch" else service.reset_settings
+        assert mutation.await_args.kwargs["is_tenant_admin"] is True
+        assert mutation.await_args.kwargs["user_id"] == principal.user_id
 
 
 def test_get_settings_rejects_partial_internal_response_contract():
@@ -100,7 +142,7 @@ def test_update_settings_allows_null_nullable_model_settings():
 
     merged = _complete_settings({"model": {"selectedChatAgentId": None}})
     mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=merged)
+    mock_svc.update_settings = AsyncMock(return_value=merged)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch(
@@ -118,7 +160,7 @@ def test_update_settings_validates_personalization_settings():
 
     merged = _complete_settings({"personalization": {"aboutUser": "CSM leader"}})
     mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=merged)
+    mock_svc.update_settings = AsyncMock(return_value=merged)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch(
@@ -188,7 +230,7 @@ def test_update_settings_accepts_valid_partial_patch_for_every_section(settings_
     app = _build_test_app(_test_user)
     client = TestClient(app)
     mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=_complete_settings(expected_patch))
+    mock_svc.update_settings = AsyncMock(return_value=_complete_settings(expected_patch))
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch("/settings", json={"settings": settings_patch})

@@ -23,6 +23,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
+from framework.prompts.read_budget import prompt_database_read
 
 logger = get_logger()
 
@@ -73,9 +74,11 @@ def make_scope_key(
     """
 
     def _key() -> str:
+        from framework.agents.access import can_access_admin_agents
+
         agent_token = get_agent_id() or "_"
         scope = scope_getter()
-        policy_token = _runtime_policy_token()
+        policy_token = f"{_runtime_policy_token()}:admin:{can_access_admin_agents(get_auth_principal())}"
         if extra_scope_getter is None and scope is None:
             return f"agent:{agent_token}:scope:all:policy:{policy_token}"
         scope_token = _scope_token(scope)
@@ -141,7 +144,8 @@ async def render_catalog_block(
         raise PromptBlockEmpty()
     try:
         db = await get_database()
-        catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
+        async with prompt_database_read(db):
+            catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
         safe_increment("prompt_block.catalog_fetch_failed", tags=[f"resource:{resource_label}"])
         logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")

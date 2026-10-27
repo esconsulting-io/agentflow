@@ -55,6 +55,7 @@ from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.custom_artifact_service import (
@@ -87,6 +88,8 @@ _DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents(
 
 
 async def _require_artifact_type_admin(current_user: AuthenticatedPrincipal) -> None:
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for artifact type changes.")
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for artifact type changes."
     )
@@ -323,12 +326,16 @@ async def get_artifact_types(
     if include_unavailable or include_archived:
         await _require_artifact_type_admin(current_user)
     db = await get_database()
-    if include_archived:
-        specs = await list_artifacts(db=db, include_unavailable=True, include_archived=True)
-    else:
-        specs = await list_artifacts(db=db, include_unavailable=include_unavailable)
-    specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
-    agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
+    async with db.async_session_factory() as session:
+        specs = await list_artifacts(
+            db=db,
+            include_unavailable=include_unavailable or include_archived,
+            include_archived=include_archived,
+            include_body=False,
+            session=session,
+        )
+        specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
+        agents_map = await db.get_agent_names_by_artifact([s.id for s in specs], session=session)
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
 
@@ -725,12 +732,15 @@ async def get_agent_artifacts(
 ):
     if include_unavailable:
         await _require_artifact_type_admin(current_user)
-    agent = await get_agent_by_id(id)
     db = await get_database()
-    agent_db_id = _resolve_agent_db_id(agent, id)
-    specs = await list_artifacts(db=db, agent_id=agent_db_id, include_unavailable=include_unavailable)
-    specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
-    agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
+    async with agent_metadata_read_session(db, agent_id=id) as session:
+        agent = await get_active_agent_catalog_entry(id, session=session)
+        agent_db_id = _resolve_agent_db_id(agent, id)
+        specs = await list_artifacts(
+            db=db, agent_id=agent_db_id, include_unavailable=include_unavailable, session=session
+        )
+        specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
+        agents_map = await db.get_agent_names_by_artifact([s.id for s in specs], session=session)
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
 

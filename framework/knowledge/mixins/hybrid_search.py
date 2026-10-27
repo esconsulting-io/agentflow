@@ -48,6 +48,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
+        denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         """Return an over-fetched candidate pool ranked by blended similarity.
 
@@ -60,7 +61,11 @@ class HybridSearchMixin(MetadataFilterMixin):
 
     @abstractmethod
     async def _keyword_search(
-        self, query: str, top_k: int, metadata_filters: dict | None = None
+        self,
+        query: str,
+        top_k: int,
+        metadata_filters: dict | None = None,
+        denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         """Perform keyword search using full-text lexical ranking."""
         pass
@@ -86,6 +91,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         query_title_embedding: list[float] | None = None,
         field_alphas: dict[str, float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
+        denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         """
         Perform hybrid search combining semantic and keyword search.
@@ -138,6 +144,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                 field_alphas=field_alphas,
                 query_title_embedding=query_title_embedding,
                 query_field_embeddings=query_field_embeddings,
+                denied_resource_ids=denied_resource_ids,
             )
             # Gate on the undecayed relevance score, then apply freshness for
             # ranking only — decay must not push an aged-but-relevant doc
@@ -147,7 +154,9 @@ class HybridSearchMixin(MetadataFilterMixin):
             if freshness_boost:
                 results = apply_freshness_boost(results, half_life)
         elif search_type == "keyword":
-            results = await self._keyword_search(query, top_k, metadata_filters)
+            results = await self._keyword_search(
+                query, top_k, metadata_filters, denied_resource_ids=denied_resource_ids
+            )
             if freshness_boost:
                 results = apply_freshness_boost(results, half_life)
         else:  # hybrid
@@ -165,6 +174,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                 query_title_embedding=query_title_embedding,
                 field_alphas=field_alphas,
                 query_field_embeddings=query_field_embeddings,
+                denied_resource_ids=denied_resource_ids,
             )
 
         # Deterministic sort + limit. The threshold was already applied on the
@@ -193,6 +203,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         query_title_embedding: list[float] | None,
         field_alphas: dict[str, float] | None,
         query_field_embeddings: dict[str, list[float]] | None,
+        denied_resource_ids: list[str] | None,
     ) -> list[tuple[Document, float]]:
         """
         Execute hybrid search with both semantic and keyword.
@@ -215,8 +226,9 @@ class HybridSearchMixin(MetadataFilterMixin):
             field_alphas=field_alphas,
             query_title_embedding=query_title_embedding,
             query_field_embeddings=query_field_embeddings,
+            denied_resource_ids=denied_resource_ids,
         )
-        keyword_task = self._keyword_search(query, top_k, metadata_filters)
+        keyword_task = self._keyword_search(query, top_k, metadata_filters, denied_resource_ids=denied_resource_ids)
         semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
 
         # Gate the semantic branch on the undecayed relevance score before any
@@ -238,7 +250,6 @@ class HybridSearchMixin(MetadataFilterMixin):
                 results,
                 semantic_results,
                 keyword_results,
-                get_doc_id_fn=self._get_doc_id if hasattr(self, "_get_doc_id") else None,
             )
         except Exception as e:
             logger.error(f"Error enriching search results with source metadata: {e}", exc_info=True)

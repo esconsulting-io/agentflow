@@ -572,6 +572,13 @@ class McpServerRecord:
 
 
 @dataclass(frozen=True)
+class McpServerSummaryRecord(McpServerRecord):
+    """Management metadata; cached tool schemas are not loaded."""
+
+    catalog_tool_count: int | None = None  # None means the connection-only projection omitted the count.
+
+
+@dataclass(frozen=True)
 class McpToolConfiguration:
     server_id: str
     remote_tool_name: str
@@ -632,13 +639,23 @@ class ImportedMcpTool:
     mcp: McpToolConfiguration
 
     def configuration_with_catalog_metadata(
-        self, catalog_status: CatalogStatus, *, title: str | None = None
+        self,
+        catalog_status: CatalogStatus,
+        *,
+        title: str | None = None,
+        discovered_schema: McpToolConfiguration | None = None,
     ) -> dict[str, Any]:
         next_status = cast(
             CatalogStatus,
             _require_literal(catalog_status, field_name="mcp.catalog_status", allowed=CATALOG_STATUSES),
         )
         updated_mcp_configuration = dict(self.configuration[MCP_CONFIG_KEY])
+        if discovered_schema is not None:
+            updated_mcp_configuration.update(
+                input_schema=discovered_schema.input_schema,
+                output_schema=discovered_schema.output_schema,
+                tool_digest=discovered_schema.tool_digest,
+            )
         updated_mcp_configuration["catalog_status"] = next_status
         updated_configuration = dict(self.configuration)
         updated_configuration[MCP_CONFIG_KEY] = updated_mcp_configuration

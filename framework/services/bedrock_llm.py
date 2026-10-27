@@ -265,9 +265,17 @@ def _is_supported_bedrock_model(model_id: str) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class BedrockDiscoveryEvidence:
+    models: tuple[BedrockDiscoveredModel, ...]
+    observed_at: float
+    expires_at: float
+
+
 class BedrockModelDiscovery:
     def __init__(self) -> None:
-        self._cache: OrderedDict[str, tuple[list[BedrockDiscoveredModel], float]] = OrderedDict()
+        self._cache: OrderedDict[str, BedrockDiscoveryEvidence] = OrderedDict()
+        self._inflight: dict[str, asyncio.Task[BedrockDiscoveryEvidence]] = {}
 
     def invalidate_tenant(self, tenant_id: str) -> None:
         stale_keys = [cache_key for cache_key in self._cache if cache_key.startswith(f"{tenant_id}:")]
@@ -282,20 +290,125 @@ class BedrockModelDiscovery:
         refresh: bool = False,
         target_model_ids: Collection[str] | None = None,
     ) -> list[BedrockDiscoveredModel]:
+        evidence = await self.discover_evidence(
+            tenant_id, credentials, refresh=refresh, target_model_ids=target_model_ids
+        )
+        return list(evidence.models)
+
+    async def discover_evidence(
+        self,
+        tenant_id: str,
+        credentials: BedrockCredentialPayload,
+        *,
+        refresh: bool = False,
+        target_model_ids: Collection[str] | None = None,
+    ) -> BedrockDiscoveryEvidence:
         cache_key = self._cache_key(tenant_id, credentials, target_model_ids=target_model_ids)
         cached = self._cache.get(cache_key)
         if cached is not None and not refresh:
-            value, expiry = cached
-            if time.monotonic() < expiry:
+            if time.monotonic() < cached.expires_at:
                 self._cache.move_to_end(cache_key)
-                return value
+                return cached
             del self._cache[cache_key]
+        task = self._inflight.get(cache_key)
+        if task is None:
+            task = asyncio.create_task(
+                self._discover_and_cache(cache_key, credentials, target_model_ids, refresh=refresh)
+            )
+            self._inflight[cache_key] = task
+            task.add_done_callback(lambda completed: self._discovery_completed(cache_key, completed))
+        return await asyncio.shield(task)
 
-        models = await self.discover_from_payload(credentials, target_model_ids=target_model_ids)
+    def _discovery_completed(self, key: str, task: asyncio.Task[BedrockDiscoveryEvidence]) -> None:
+        if self._inflight.get(key) is task:
+            del self._inflight[key]
+        if not task.cancelled():
+            task.exception()
+
+    async def _discover_and_cache(
+        self,
+        key: str,
+        credentials: BedrockCredentialPayload,
+        target_model_ids: Collection[str] | None,
+        *,
+        refresh: bool,
+    ) -> BedrockDiscoveryEvidence:
+        observed_at = time.monotonic()
+        if (
+            credentials.auth_mode == BEDROCK_AUTH_MODE_AWS_CREDENTIALS
+            and target_model_ids
+            and all(self._is_profile_target(model_id) for model_id in target_model_ids)
+        ):
+            # Main and helper selectors ask for different exact targets, but
+            # ListInferenceProfiles reads the same credential-scoped inventory.
+            inventory = await self._profile_evidence(key.rsplit(":", 1)[0], credentials, refresh=refresh)
+            targets = set(target_model_ids)
+            evidence = BedrockDiscoveryEvidence(
+                tuple(model for model in inventory.models if model.id in targets),
+                inventory.observed_at,
+                inventory.expires_at,
+            )
+        else:
+            models = await self.discover_from_payload(credentials, target_model_ids=target_model_ids)
+            evidence = BedrockDiscoveryEvidence(
+                tuple(models), observed_at, observed_at + _BEDROCK_MODEL_DISCOVERY_CACHE_TTL
+            )
         if len(self._cache) >= _BEDROCK_MODEL_DISCOVERY_CACHE_MAX:
             self._cache.popitem(last=False)
-        self._cache[cache_key] = (models, time.monotonic() + _BEDROCK_MODEL_DISCOVERY_CACHE_TTL)
-        return models
+        self._cache[key] = evidence
+        return evidence
+
+    async def _profile_evidence(
+        self, scope_key: str, credentials: BedrockCredentialPayload, *, refresh: bool
+    ) -> BedrockDiscoveryEvidence:
+        key = f"{scope_key}:profiles"
+        cached = self._cache.get(key)
+        if cached is not None and not refresh and time.monotonic() < cached.expires_at:
+            self._cache.move_to_end(key)
+            return cached
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(self._read_profiles(key, credentials))
+            self._inflight[key] = task
+            task.add_done_callback(lambda completed: self._discovery_completed(key, completed))
+        return await asyncio.shield(task)
+
+    async def _read_profiles(self, key: str, credentials: BedrockCredentialPayload) -> BedrockDiscoveryEvidence:
+        observed_at = time.monotonic()
+
+        def read() -> list[BedrockDiscoveredModel]:
+            try:
+                client = boto3.client(
+                    "bedrock",
+                    region_name=credentials.aws_region,
+                    aws_access_key_id=credentials.aws_access_key_id,
+                    aws_secret_access_key=credentials.aws_secret_access_key,
+                    aws_session_token=credentials.aws_session_token,
+                )
+            except NoCredentialsError as exc:
+                raise BedrockModelDiscoveryError(
+                    "Bedrock AWS credentials are unavailable for model discovery."
+                ) from exc
+            except (BotoCoreError, ClientError) as exc:
+                raise BedrockModelDiscoveryError("Bedrock model discovery failed for AWS credentials.") from exc
+            try:
+                return sort_bedrock_discovered_models(self._discover_bedrock_inference_profiles_sync(client))
+            finally:
+                client.close()
+
+        models = await asyncio.to_thread(read)
+        evidence = BedrockDiscoveryEvidence(
+            tuple(models), observed_at, observed_at + _BEDROCK_MODEL_DISCOVERY_CACHE_TTL
+        )
+        if len(self._cache) >= _BEDROCK_MODEL_DISCOVERY_CACHE_MAX:
+            self._cache.popitem(last=False)
+        self._cache[key] = evidence
+        return evidence
+
+    @staticmethod
+    def _is_profile_target(model_id: str) -> bool:
+        raw = model_id.removeprefix(f"{BEDROCK_PROVIDER_ID}/")
+        return raw.startswith("arn:") or raw.partition(".")[0] in {"apac", "au", "eu", "global", "jp", "us"}
 
     async def discover_from_payload(
         self,
@@ -324,8 +437,13 @@ class BedrockModelDiscovery:
         *,
         target_model_ids: Collection[str] | None = None,
     ) -> str:
-        secret_marker = credentials.api_key or credentials.aws_access_key_id or ""
-        fingerprint = credential_fingerprint(secret_marker) if secret_marker else "platform"
+        material = (
+            credentials.api_key,
+            credentials.aws_access_key_id,
+            credentials.aws_secret_access_key,
+            credentials.aws_session_token,
+        )
+        fingerprint = credential_fingerprint(json.dumps(material)) if any(material) else "platform"
         target_marker = "inventory"
         if target_model_ids is not None:
             canonical_targets = "\0".join(sorted(set(target_model_ids)))
@@ -484,16 +602,7 @@ class BedrockModelDiscovery:
             if not _is_supported_bedrock_model(model_id):
                 continue
             raw_model_id = model_id.removeprefix(f"{BEDROCK_PROVIDER_ID}/")
-            first_component = raw_model_id.partition(".")[0]
-            is_profile = raw_model_id.startswith("arn:") or first_component in {
-                "apac",
-                "au",
-                "eu",
-                "global",
-                "jp",
-                "us",
-            }
-            if is_profile:
+            if self._is_profile_target(model_id):
                 profile_targets.add(model_id)
                 continue
             foundation_targets[raw_model_id] = model_id
@@ -578,7 +687,11 @@ class BedrockModelDiscovery:
             raise ValueError("Bedrock model availability API is not available in the configured AWS SDK.")
         try:
             response = get_availability(modelId=model_id)
-        except (BotoCoreError, ClientError) as exc:
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"AccessDeniedException", "UnauthorizedException"}:
+                return False
+            raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
+        except BotoCoreError as exc:
             raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
         if not isinstance(response, dict):
             raise ValueError("Bedrock model availability response must be an object.")

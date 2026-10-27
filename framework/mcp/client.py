@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from pydantic import BaseModel
+from mcp.types import InitializeResult, Tool as McpToolDefinition
+from pydantic import AnyUrl, BaseModel, ValidationError
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.mcp.credentials import validate_mcp_header_map
@@ -73,6 +76,23 @@ class McpDiscoveryResult:
             "server_version": self.server_version,
             "tools": tools,
         }
+
+
+McpResourceListKind = Literal["resources", "templates"]
+
+
+@dataclass(frozen=True)
+class McpResourcePage:
+    """One ``resources/list`` or ``resources/templates/list`` page.
+
+    ``supported`` is false when the server's initialize result does not
+    advertise the ``resources`` capability; no list request is sent then.
+    """
+
+    kind: McpResourceListKind
+    supported: bool
+    items: list[dict[str, Any]]
+    next_cursor: str | None
 
 
 def _model_to_jsonable(value: Any) -> Any:
@@ -148,6 +168,55 @@ def _create_mcp_http_client(
     return httpx.AsyncClient(**kwargs)
 
 
+def validate_mcp_resource_uri(uri: str) -> AnyUrl:
+    """Accept only a URI that the SDK sends byte-for-byte as given.
+
+    The SDK serializes ``AnyUrl`` canonically (lowercased scheme/host, trailing
+    root slash, percent-encoding). Listed URIs are already in that form, so a
+    mismatch means the caller rewrote or invented the URI.
+    """
+    if not isinstance(uri, str) or not uri:
+        raise ValueError("MCP resource uri must be a non-empty string")
+    try:
+        parsed = AnyUrl(uri)
+    except ValidationError as exc:
+        raise ValueError(f"MCP resource uri {uri!r} is not a valid URI") from exc
+    if str(parsed) != uri:
+        raise ValueError(f"MCP resource uri {uri!r} is not canonical; pass the exact uri the server listed")
+    return parsed
+
+
+def _parse_discovered_tool(tool: McpToolDefinition) -> DiscoveredMcpTool:
+    remote_tool_name = validate_mcp_name_segment(tool.name, field_name="MCP tool name")
+    input_schema = validate_json_schema(
+        _model_to_jsonable(tool.inputSchema),
+        field_name=f"MCP tool {remote_tool_name!r} inputSchema",
+        require_object=True,
+    )
+    output_schema = _model_to_jsonable(tool.outputSchema)
+    if output_schema is not None and not isinstance(output_schema, dict):
+        raise McpClientError(f"MCP tool {remote_tool_name!r} returned a non-object outputSchema")
+    if output_schema is not None:
+        output_schema = validate_json_schema(
+            output_schema,
+            field_name=f"MCP tool {remote_tool_name!r} outputSchema",
+        )
+    description = tool.description
+    return DiscoveredMcpTool(
+        remote_tool_name=remote_tool_name,
+        title=tool.title or (tool.annotations.title if tool.annotations else None),
+        description=description,
+        input_schema=input_schema,
+        output_schema=output_schema,
+        digest=tool_digest(
+            remote_tool_name=remote_tool_name,
+            description=description,
+            input_schema=input_schema,
+            output_schema=output_schema,
+        ),
+    )
+
+
 class StreamableHttpMcpClient:
     """Small wrapper around the MCP SDK's Streamable HTTP client."""
 
@@ -155,58 +224,44 @@ class StreamableHttpMcpClient:
         self.timeout_seconds = timeout_seconds
         self.read_timeout_seconds = read_timeout_seconds
 
-    async def discover(self, endpoint_url: str, *, headers: dict[str, str] | None = None) -> McpDiscoveryResult:
-        endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
+    @asynccontextmanager
+    async def _initialized_session(
+        self,
+        endpoint: str,
+        *,
+        headers: dict[str, str] | None,
+    ) -> AsyncIterator[tuple[ClientSession, InitializeResult]]:
         http_client = _create_mcp_http_client(
             headers=headers,
             timeout=httpx.Timeout(self.timeout_seconds, read=self.read_timeout_seconds),
         )
+        async with (
+            http_client,
+            streamable_http_client(
+                endpoint,
+                http_client=http_client,
+            ) as (read, write, _get_session_id),
+            ClientSession(read, write) as session,
+        ):
+            yield session, await session.initialize()
+
+    async def discover(self, endpoint_url: str, *, headers: dict[str, str] | None = None) -> McpDiscoveryResult:
+        endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
         try:
-            async with (
-                http_client,
-                streamable_http_client(
-                    endpoint,
-                    http_client=http_client,
-                ) as (read, write, _get_session_id),
-                ClientSession(read, write) as session,
-            ):
-                initialized = await session.initialize()
+            async with self._initialized_session(endpoint, headers=headers) as (session, initialized):
                 listed = await session.list_tools()
         except Exception as exc:
             raise _client_error(f"MCP discovery failed for {endpoint}", exc) from exc
 
         tools: list[DiscoveredMcpTool] = []
+        errors: list[str] = []
         for tool in listed.tools:
-            remote_tool_name = validate_mcp_name_segment(tool.name, field_name="MCP tool name")
-            input_schema = validate_json_schema(
-                _model_to_jsonable(tool.inputSchema),
-                field_name=f"MCP tool {remote_tool_name!r} inputSchema",
-                require_object=True,
-            )
-            output_schema = _model_to_jsonable(tool.outputSchema)
-            if output_schema is not None and not isinstance(output_schema, dict):
-                raise McpClientError(f"MCP tool {remote_tool_name!r} returned a non-object outputSchema")
-            if output_schema is not None:
-                output_schema = validate_json_schema(
-                    output_schema,
-                    field_name=f"MCP tool {remote_tool_name!r} outputSchema",
-                )
-            description = tool.description
-            tools.append(
-                DiscoveredMcpTool(
-                    remote_tool_name=remote_tool_name,
-                    title=tool.title or (tool.annotations.title if tool.annotations else None),
-                    description=description,
-                    input_schema=input_schema,
-                    output_schema=output_schema,
-                    digest=tool_digest(
-                        remote_tool_name=remote_tool_name,
-                        description=description,
-                        input_schema=input_schema,
-                        output_schema=output_schema,
-                    ),
-                )
-            )
+            try:
+                tools.append(_parse_discovered_tool(tool))
+            except (TypeError, ValueError, McpClientError) as exc:
+                errors.append(f"tool {tool.name!r}: {exc}")
+        if errors:
+            raise McpClientError(redact_text("MCP catalog validation failed: " + "; ".join(errors)))
 
         tools.sort(key=lambda item: item.remote_tool_name)
         catalog_entries = [tool.catalog_entry() for tool in tools]
@@ -230,20 +285,8 @@ class StreamableHttpMcpClient:
         remote_tool_name = validate_mcp_name_segment(remote_tool_name, field_name="remote_tool_name")
         if not isinstance(arguments, dict):
             raise TypeError("MCP tools/call arguments must be an object")
-        http_client = _create_mcp_http_client(
-            headers=headers,
-            timeout=httpx.Timeout(self.timeout_seconds, read=self.read_timeout_seconds),
-        )
         try:
-            async with (
-                http_client,
-                streamable_http_client(
-                    endpoint,
-                    http_client=http_client,
-                ) as (read, write, _get_session_id),
-                ClientSession(read, write) as session,
-            ):
-                await session.initialize()
+            async with self._initialized_session(endpoint, headers=headers) as (session, _initialized):
                 result = await session.call_tool(remote_tool_name, arguments)
         except Exception as exc:
             safe_args = redact_value(arguments)
@@ -255,4 +298,59 @@ class StreamableHttpMcpClient:
         if payload.get("isError") is True:
             safe_payload = redact_value(payload)
             raise McpClientError(redact_text(f"MCP tool {remote_tool_name!r} returned isError=true: {safe_payload}"))
+        return payload
+
+    async def list_resources(
+        self,
+        endpoint_url: str,
+        *,
+        kind: McpResourceListKind,
+        cursor: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> McpResourcePage:
+        if kind not in ("resources", "templates"):
+            raise ValueError("MCP resource list kind must be 'resources' or 'templates'")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise ValueError("MCP resource list cursor must be a non-empty string when provided")
+        endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
+        method = "resources/list" if kind == "resources" else "resources/templates/list"
+        try:
+            async with self._initialized_session(endpoint, headers=headers) as (session, initialized):
+                if initialized.capabilities.resources is None:
+                    return McpResourcePage(kind=kind, supported=False, items=[], next_cursor=None)
+                if kind == "resources":
+                    listed = await session.list_resources(cursor)
+                    items = listed.resources
+                else:
+                    listed = await session.list_resource_templates(cursor)
+                    items = listed.resourceTemplates
+        except Exception as exc:
+            raise _client_error(f"MCP {method} failed for {endpoint}", exc) from exc
+        return McpResourcePage(
+            kind=kind,
+            supported=True,
+            items=[_model_to_jsonable(item) for item in items],
+            next_cursor=listed.nextCursor,
+        )
+
+    async def read_resource(
+        self,
+        endpoint_url: str,
+        *,
+        uri: str,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        parsed_uri = validate_mcp_resource_uri(uri)
+        endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
+        try:
+            async with self._initialized_session(endpoint, headers=headers) as (session, initialized):
+                supported = initialized.capabilities.resources is not None
+                result = await session.read_resource(parsed_uri) if supported else None
+        except Exception as exc:
+            raise _client_error(f"MCP resources/read failed for {uri!r}", exc) from exc
+        if result is None:
+            raise McpClientError(f"MCP server at {endpoint} does not advertise the resources capability")
+        payload = _model_to_jsonable(result)
+        if not isinstance(payload, dict) or not isinstance(payload.get("contents"), list):
+            raise McpClientError(f"MCP resources/read for {uri!r} returned no contents list")
         return payload

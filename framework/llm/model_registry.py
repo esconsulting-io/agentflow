@@ -259,6 +259,7 @@ class ModelSpec:
     # Native function/tool calling support. ``None`` means the provider has
     # not published capability metadata; it is distinct from explicit false.
     supports_tools: bool | None = False
+    supports_json_object_response_format: bool = False
     supports_json_schema_response_format: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
@@ -774,6 +775,7 @@ _STATIC_REASONING_FIELDS = frozenset(item.name for item in fields(ReasoningCapab
 _STATIC_BOOLEAN_FIELDS = frozenset(
     {
         "supports_vision",
+        "supports_json_object_response_format",
         "supports_json_schema_response_format",
         "supports_prompt_caching",
         "top_p_max_inclusive",
@@ -1062,6 +1064,14 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8192,
         "bedrock",
         "Amazon Bedrock text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_price
+            * Decimal("1000")
+            / OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_size,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-05-30",
     ),
     "openrouter/openai/text-embedding-3-small": ModelSpec(
@@ -1363,7 +1373,16 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     return _code_model_specs()[canonical_id]
 
 
-_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset({"openai/gpt-5.6-sol", "openai/gpt-5.6-terra", "openai/gpt-5.6-luna"})
+_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset(
+    {
+        "openai/gpt-5.6-sol",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-luna",
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+    }
+)
 _GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(
     {
         "gemini/gemini-3.1-pro-preview",
@@ -1669,7 +1688,9 @@ SupportedModelId: TypeAlias = Annotated[
 ]
 
 
-def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> None:
+def _validate_llm_config_values(
+    config: Mapping[str, Any], field_name: str, *, check_response_format_model: bool = True
+) -> None:
     if "model" in config:
         normalize_supported_model_id(
             config["model"],
@@ -1712,12 +1733,8 @@ def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> N
     if response_format is not None:
         validate_response_format(response_format)
         model = config.get("model")
-        if (
-            response_format["type"] == "json_schema"
-            and isinstance(model, str)
-            and not supports_json_schema_response_format(model)
-        ):
-            raise ValueError(f"{field_name}.model '{model}' does not support strict JSON Schema response_format")
+        if check_response_format_model and isinstance(model, str):
+            validate_model_response_format(model, response_format)
 
 
 def build_llm_config(
@@ -1725,6 +1742,7 @@ def build_llm_config(
     *,
     field_name: str = "llm_config",
     defaults: Mapping[str, Any] | None = None,
+    check_response_format_model: bool = True,
 ) -> dict[str, Any]:
     """Build a newly authored LLM config, omitting optional null values."""
     if not isinstance(config, dict):
@@ -1737,7 +1755,7 @@ def build_llm_config(
         raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
 
     merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
-    _validate_llm_config_values(merged, field_name)
+    _validate_llm_config_values(merged, field_name, check_response_format_model=check_response_format_model)
     if merged.get("top_p") is not None and isinstance(merged.get("model"), str):
         validate_top_p_capability(merged["model"], field_name=field_name)
     return merged
@@ -1817,6 +1835,26 @@ def supports_tools(model: str) -> bool:
     """Check if a model supports native function/tool calling."""
     spec = get_model_spec(model)
     return spec.supports_tools is True if spec else False
+
+
+def supports_json_object_response_format(model: str) -> bool:
+    """Check declared support for unrestricted JSON-object responses."""
+    spec = get_model_spec(model)
+    return spec.supports_json_object_response_format if spec else False
+
+
+def validate_model_response_format(model: str, response_format: Mapping[str, Any] | None) -> None:
+    """Reject a response format the selected model cannot enforce."""
+    if response_format is None:
+        return
+    if response_format["type"] == "json_object":
+        supported, label = supports_json_object_response_format(model), "JSON object"
+    elif response_format["type"] == "json_schema":
+        supported, label = supports_json_schema_response_format(model), "strict JSON Schema"
+    else:
+        raise ValueError(f"Unsupported response format: {response_format['type']!r}")
+    if not supported:
+        raise ValueError(f"Model {model!r} does not support {label} responses")
 
 
 def supports_json_schema_response_format(model: str) -> bool:

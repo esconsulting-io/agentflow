@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import copy
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any
+from typing import Any, TypeVar
 
 from jsonschema import ValidationError
 from jsonschema.validators import validator_for
@@ -35,7 +36,7 @@ from framework.mcp.token_refresh import (
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
-from framework.tools.clean_validation import compact_tool_schema, parse_tool_input_to_args
+from framework.tools.clean_validation import compact_tool_schema
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import (
     _UNSET,
@@ -44,6 +45,10 @@ from framework.tools.tool import (
     _Sentinel,
     _strip_reserved_params_from_schema,
 )
+
+T = TypeVar("T")
+
+McpServerRequest = Callable[[StreamableHttpMcpClient, str, dict[str, str]], Awaitable[T]]
 
 
 async def _mcp_runtime_placeholder() -> None:
@@ -90,6 +95,63 @@ class _McpAuthRequiredError(McpCredentialError):
             "server_id": self.server.id,
             "server_name": self.server.name,
         }
+
+
+MCP_REQUEST_FAILURES = (
+    McpReauthRequiredError,
+    _McpAuthRequiredError,
+    McpClientError,
+    McpCredentialError,
+    McpTokenRefreshError,
+    ValueError,
+    TypeError,
+)
+
+
+def mcp_request_tool_error(
+    exc: Exception,
+    *,
+    tool_name: str,
+    inputs: dict[str, Any],
+    call_id: str,
+) -> ToolExecutionError:
+    """Map an MCP server request failure (any ``MCP_REQUEST_FAILURES``) to a redacted tool error."""
+    if isinstance(exc, McpReauthRequiredError):
+        # Scope-aware so the agent can tell the user who must re-authorize.
+        return ToolExecutionError(
+            message=redact_text(str(exc)),
+            tool_name=tool_name,
+            inputs=redact_value(inputs),
+            execution_id=call_id,
+            is_retryable=False,
+            error_type="MCP_REAUTH_REQUIRED",
+            details={
+                "auth_type": "oauth",
+                "server_id": exc.server_id,
+                "server_name": exc.server_name,
+                "credential_scope": exc.credential_scope,
+                "reason": "reauth_required",
+                "resume_safe": False,
+            },
+        )
+    if isinstance(exc, _McpAuthRequiredError):
+        return ToolExecutionError(
+            message=redact_text(str(exc)),
+            tool_name=tool_name,
+            inputs=redact_value(inputs),
+            execution_id=call_id,
+            is_retryable=False,
+            error_type=exc.error_type,
+            details=exc.details,
+        )
+    return ToolExecutionError(
+        message=redact_text(str(exc)),
+        tool_name=tool_name,
+        inputs=redact_value(inputs),
+        execution_id=call_id,
+        is_retryable=False,
+        error_type="MCP_EXECUTION_ERROR",
+    )
 
 
 class McpTool(Tool):
@@ -169,7 +231,6 @@ class McpTool(Tool):
             auth=auth,
             supports_async=supports_async,
             runtime_visibility=runtime_visibility,
-            args_schema=self._mcp_input_schema,
             strict_runtime_contract=True,
             timeout=float(execution_timeout),
         )
@@ -210,13 +271,16 @@ class McpTool(Tool):
         return fixture_arguments
 
     def _parse_and_validate_input(self, input: str | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
-        args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
-        validated_args = super()._parse_and_validate_input(args, **kwargs)
+        args = super()._parse_and_validate_input(input, **kwargs)
+        return self.validate_parameters(args)
+
+    def validate_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Validate remote JSON keys directly, without Python field names or coercion."""
         schema = self._mcp_input_schema
         validator_cls = validator_for(schema)
         validator_cls.check_schema(schema)
         validator = validator_cls(schema)
-        errors = sorted(validator.iter_errors(validated_args), key=lambda error: list(error.path))
+        errors = list(validator.iter_errors(args))
         if errors:
             first = errors[0]
             path = ".".join(str(part) for part in first.path)
@@ -225,10 +289,10 @@ class McpTool(Tool):
             raise ToolValidationError(
                 message=redact_text(message),
                 tool_name=self.name,
-                details={"inputs": redact_value(validated_args)},
+                details={"inputs": redact_value(args)},
                 execution_id=f"validate_{self.name}",
             )
-        return validated_args
+        return args
 
     async def _resolve_server(self) -> McpServerRecord:
         from framework.mcp.service import McpService
@@ -244,16 +308,16 @@ class McpTool(Tool):
         self,
         *,
         server: McpServerRecord,
-        context: ExecutionContext,
         runtime: ToolRuntimeContext,
     ) -> _ResolvedCredentialContext:
+        tenant_id = runtime.identity.tenant_id
         credential_scope = credential_scope_for_auth_type(server.auth_type)
         if credential_scope is None:
             headers = {}
             if server.tenant_context_header:
-                if not context.tenant_id:
+                if not tenant_id:
                     raise McpCredentialError("MCP tenant context header requires a runtime tenant_id")
-                headers[server.tenant_context_header] = context.tenant_id
+                headers[server.tenant_context_header] = tenant_id
             return _ResolvedCredentialContext(headers=headers, credential=None, credential_scope=None)
         if server.auth_type == "oauth" and (
             not runtime.client.interactive
@@ -332,7 +396,7 @@ class McpTool(Tool):
             credential,
             credential_scope=credential_scope,
             supports_async=self.supports_async,
-            tenant_id=context.tenant_id,
+            tenant_id=tenant_id,
             tenant_context_header=server.tenant_context_header,
         )
         return _ResolvedCredentialContext(
@@ -374,6 +438,20 @@ class McpTool(Tool):
             server_name=server.name,
             credential_scope=resolved.credential_scope,
         )
+
+    async def request_server(self, request: McpServerRequest[T], *, runtime: ToolRuntimeContext) -> T:
+        """Run one request against this tool's server with its resolved credentials.
+
+        Resource reads reuse an assigned tool's server, credential and grant
+        checks so they never reach a server the agent could not call.
+        """
+        server = await self._resolve_server()
+        resolved = await self._resolve_credential_context(server=server, runtime=runtime)
+        try:
+            return await request(self._mcp_client, server.endpoint_url, resolved.headers)
+        except McpClientError as exc:
+            await self._handle_mcp_call_error(exc, server=server, resolved=resolved)
+            raise
 
     def _validate_output(self, payload: dict[str, Any], context: ExecutionContext) -> None:
         output_schema = self.mcp_config.output_schema
@@ -424,18 +502,15 @@ class McpTool(Tool):
             timeout_seconds = self._effective_execution_timeout(execution_timeout_override)
 
             async def _execute_mcp_call() -> Any:
-                server = await self._resolve_server()
-                resolved = await self._resolve_credential_context(server=server, context=context, runtime=runtime)
-                try:
-                    result = await self._mcp_client.call_tool(
-                        server.endpoint_url,
+                result = await self.request_server(
+                    lambda client, endpoint_url, headers: client.call_tool(
+                        endpoint_url,
                         remote_tool_name=self.mcp_config.remote_tool_name,
                         arguments=validated_args,
-                        headers=resolved.headers,
-                    )
-                except McpClientError as exc:
-                    await self._handle_mcp_call_error(exc, server=server, resolved=resolved)
-                    raise
+                        headers=headers,
+                    ),
+                    runtime=runtime,
+                )
                 self._validate_output(result, context)
                 return result
 
@@ -457,40 +532,10 @@ class McpTool(Tool):
                 error_type="MCP_TIMEOUT",
                 details={"timeout_seconds": timeout_seconds},
             ) from exc
-        except McpReauthRequiredError as exc:
-            # Scope-aware so the agent can tell the user who must re-authorize.
-            raise ToolExecutionError(
-                message=redact_text(str(exc)),
+        except MCP_REQUEST_FAILURES as exc:
+            raise mcp_request_tool_error(
+                exc,
                 tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=context.call_id,
-                is_retryable=False,
-                error_type="MCP_REAUTH_REQUIRED",
-                details={
-                    "auth_type": "oauth",
-                    "server_id": exc.server_id,
-                    "server_name": exc.server_name,
-                    "credential_scope": exc.credential_scope,
-                    "reason": "reauth_required",
-                    "resume_safe": False,
-                },
-            ) from exc
-        except _McpAuthRequiredError as exc:
-            raise ToolExecutionError(
-                message=redact_text(str(exc)),
-                tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=context.call_id,
-                is_retryable=False,
-                error_type=exc.error_type,
-                details=exc.details,
-            ) from exc
-        except (McpClientError, McpCredentialError, McpTokenRefreshError, ValueError, TypeError) as exc:
-            raise ToolExecutionError(
-                message=redact_text(str(exc)),
-                tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=context.call_id,
-                is_retryable=False,
-                error_type="MCP_EXECUTION_ERROR",
+                inputs=validated_args,
+                call_id=context.call_id,
             ) from exc

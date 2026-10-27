@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,6 +11,12 @@ import pytest
 
 from app.endpoints import shared as shared_endpoint, skills as skills_endpoint
 from framework.skills import Skill
+
+
+@asynccontextmanager
+async def _read_session():
+    yield AsyncMock()
+
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -53,21 +60,23 @@ async def test_agent_skills_include_registered_support_files(monkeypatch: pytest
     magazine = _skill(id="22222222-3333-4444-5555-666666666666", name="account-magazine")
 
     class _FakeDB:
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async_session_factory = staticmethod(_read_session)
+
+        async def get_agent_names_by_skill(self, skill_ids: list[str], *, session=None) -> dict[str, list[str]]:
             return {sid: ["SnowflakeAgent"] for sid in skill_ids}
 
-    async def _get_agent_by_id(_id: str):
+    async def _get_agent_by_id(_id: str, *, session=None):
         return type("_FakeAgent", (), {"_db_agent_id": "agent-1"})()
 
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False, session=None) -> list[Skill]:
         assert agent_id == "agent-1"
         assert include_disabled is False
         return [brand, magazine]
 
-    async def _list_skill_file_entries(_db: _FakeDB, skill_ids: list[str]) -> dict[str, list[dict]]:
+    async def _list_skill_file_entries(_db: _FakeDB, skill_ids: list[str], *, session=None) -> dict[str, list[dict]]:
         assert skill_ids == [brand.id, magazine.id]
         return {
             brand.id: [{"path": "references/visual-identity.md", "size": 128}],
@@ -78,6 +87,7 @@ async def test_agent_skills_include_registered_support_files(monkeypatch: pytest
         }
 
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
     monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
@@ -123,17 +133,19 @@ async def test_agent_skills_file_query_count_is_constant(
     query_counts = {"catalog": 0, "agents": 0, "files": 0}
 
     class _FakeDB:
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async_session_factory = staticmethod(_read_session)
+
+        async def get_agent_names_by_skill(self, skill_ids: list[str], *, session=None) -> dict[str, list[str]]:
             query_counts["agents"] += 1
             return {skill_id: ["MainAgent"] for skill_id in skill_ids}
 
-    async def _get_agent_by_id(_id: str):
+    async def _get_agent_by_id(_id: str, *, session=None):
         return SimpleNamespace(_db_agent_id="agent-db-id")
 
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False) -> list[Skill]:
+    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False, session=None) -> list[Skill]:
         query_counts["catalog"] += 1
         assert agent_id == "agent-db-id"
         return skills
@@ -141,6 +153,8 @@ async def test_agent_skills_file_query_count_is_constant(
     async def _list_skill_file_entries(
         db: _FakeDB,
         skill_ids: list[str],
+        *,
+        session=None,
     ) -> dict[str, list[dict[str, int | str]]]:
         query_counts["files"] += 1
         assert skill_ids == [skill.id for skill in skills]
@@ -150,6 +164,7 @@ async def test_agent_skills_file_query_count_is_constant(
         raise AssertionError(f"per-skill file query ran for {self.id}")
 
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
     monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
@@ -186,6 +201,7 @@ async def test_attach_skill_validates_before_assigning_and_provisions(monkeypatc
 
     _stub_skill_write(monkeypatch)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     transaction = AsyncMock()
@@ -231,6 +247,7 @@ async def test_attach_skill_409_leaves_assignment_unpersisted(monkeypatch: pytes
 
     _stub_skill_write(monkeypatch)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(
@@ -283,6 +300,7 @@ async def test_enable_skill_registration_provisions_and_invalidates(monkeypatch:
 
     _stub_skill_write(monkeypatch)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
@@ -330,6 +348,7 @@ async def test_disable_skill_registration_404_when_not_assigned(monkeypatch: pyt
 
     _stub_skill_write(monkeypatch)
     monkeypatch.setattr(skills_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(skills_endpoint, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(
@@ -386,12 +405,12 @@ async def test_delete_skill_invalidates_tenant_runtime_caches(monkeypatch: pytes
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
     monkeypatch.setattr(skills_endpoint, "record_audit_event", AsyncMock())
-    _patch_admin_lookup(monkeypatch, is_admin=False)
+    _patch_admin_lookup(monkeypatch, is_admin=True)
 
     response = await skills_endpoint.delete_skill(
         id_or_name="custom-skill",
         current_user=SimpleNamespace(
-            tenant_name="tenant-a", user_id="auth0|user", principal_type="user", token_scopes=[]
+            tenant_name="tenant-a", user_id="auth0|admin", principal_type="user", token_scopes=["agentflow:admin"]
         ),
     )
 
