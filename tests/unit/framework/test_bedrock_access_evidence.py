@@ -1,6 +1,7 @@
 """Regression: targeted discovery must not deny unrelated chat/helper models."""
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from botocore.exceptions import ClientError
@@ -184,3 +185,93 @@ async def test_discovery_failure_does_not_cache_denial_and_can_retry() -> None:
         recovered = await discovery.discover_evidence("tenant:v1", credentials, target_model_ids=[HAIKU])
         assert [model.id for model in recovered.models] == [HAIKU]
         assert remote.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_profile_inventory_reuses_different_targets_without_renewing_or_crossing_scope(monkeypatch):
+    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+
+    clock = [100.0]
+    monkeypatch.setattr(access.time, "monotonic", lambda: clock[0])
+    client = MagicMock()
+    monkeypatch.setattr(
+        "framework.services.bedrock_llm._is_supported_bedrock_model", lambda model: model in {SONNET, HAIKU}
+    )
+    client.list_inference_profiles.return_value = {
+        "inferenceProfileSummaries": [
+            {"inferenceProfileId": model.removeprefix("bedrock/"), "status": "ACTIVE"} for model in (SONNET, HAIKU)
+        ]
+    }
+    monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", lambda *_a, **_k: client)
+    discovery = BedrockModelDiscovery()
+    credentials = BedrockCredentialPayload(
+        auth_mode="aws_credentials",
+        aws_region="us-west-2",
+        aws_access_key_id="key",
+        aws_secret_access_key="secret",
+        aws_session_token="token",
+    )
+
+    async def read(model, *, owner="tenant:v1:platform", payload=credentials, refresh=False):
+        return await discovery.discover_evidence(owner, payload, target_model_ids=[model], refresh=refresh)
+
+    sonnet, haiku = await asyncio.gather(read(SONNET), read(HAIKU))
+    assert sonnet.models == (BedrockDiscoveredModel(SONNET),)
+    assert haiku.models == (BedrockDiscoveredModel(HAIKU),)
+    assert client.list_inference_profiles.call_count == 1
+    clock[0] = 200
+    # A previously unchecked/absent profile must remain denied, with the original age.
+    absent = await read("bedrock/us.anthropic.claude-absent")
+    assert absent.models == ()
+    assert (absent.observed_at, absent.expires_at) == (100, 400)
+    assert client.list_inference_profiles.call_count == 1
+    await read(SONNET, refresh=True)
+    assert client.list_inference_profiles.call_count == 2
+    for owner in ("other:v1:platform", "tenant:v2:platform", "tenant:v1:byo"):
+        await read(SONNET, owner=owner)
+    for payload in (
+        replace(credentials, aws_region="us-east-1"),
+        replace(credentials, aws_secret_access_key="rotated-secret"),
+        replace(credentials, aws_session_token="rotated-token"),
+    ):
+        await read(SONNET, payload=payload)
+    assert client.list_inference_profiles.call_count == 8
+    clock[0] = 501
+    await read(HAIKU)
+    assert client.list_inference_profiles.call_count == 9
+
+
+@pytest.mark.asyncio
+async def test_shared_profile_failure_retries_and_waiter_cancellation_does_not_cancel_peer(monkeypatch):
+    from threading import Event
+
+    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+
+    entered, release = asyncio.Event(), Event()
+    loop = asyncio.get_running_loop()
+    client = MagicMock()
+
+    def profiles(**_kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "retry"}}, "ListInferenceProfiles")
+
+    client.list_inference_profiles.side_effect = profiles
+    monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", lambda *_a, **_k: client)
+    discovery = BedrockModelDiscovery()
+    credentials = BedrockCredentialPayload(auth_mode="aws_credentials", aws_region="us-west-2")
+    first = asyncio.create_task(discovery.discover_evidence("tenant:v1", credentials, target_model_ids=[SONNET]))
+    await entered.wait()
+    second = asyncio.create_task(discovery.discover_evidence("tenant:v1", credentials, target_model_ids=[HAIKU]))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    with pytest.raises(ValueError, match="inference-profile discovery failed"):
+        await second
+    assert client.list_inference_profiles.call_count == 1
+    client.list_inference_profiles.side_effect = None
+    client.list_inference_profiles.return_value = {"inferenceProfileSummaries": []}
+    assert (await discovery.discover_evidence("tenant:v1", credentials, target_model_ids=[SONNET])).models == ()
+    assert client.list_inference_profiles.call_count == 2
