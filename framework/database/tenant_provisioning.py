@@ -17,6 +17,7 @@ Usage:
 
 import asyncio
 from dataclasses import dataclass
+import json
 import os
 import sys
 
@@ -252,6 +253,40 @@ class TenantProvisioner:
             logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
 
+    async def initialize_model_defaults(self, tenant: str) -> None:
+        """Save current model defaults for a database created by this provision call.
+
+        Historical migrations retain their original model snapshots. Call this
+        only after migrating a newly created database so retries and existing
+        tenants retain their saved selections. Failure uses the provisioner's
+        existing caller-owned rollback contract.
+        """
+        from framework.extensions import load_configured_extensions
+        from framework.llm.model_registry import get_default_enabled_model_ids
+
+        tenant = validate_tenant_name(tenant)
+        load_configured_extensions()
+        # Provisioning may target a different server from the runtime DB registry.
+        connection = await asyncpg.connect(
+            self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False),
+            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
+        )
+        try:
+            async with connection.transaction():
+                row_id = await connection.fetchval(
+                    """
+                    UPDATE tenant_config
+                    SET llm_enabled_models = $1::jsonb, updated_at = NOW()
+                    WHERE id = '00000000-0000-0000-0000-000000000001'
+                    RETURNING id
+                    """,
+                    json.dumps(get_default_enabled_model_ids()),
+                )
+                if row_id is None:
+                    raise RuntimeError("Tenant configuration row is missing after migrations.")
+        finally:
+            await connection.close()
+
     async def provision_s3_bucket(
         self,
         tenant: str,
@@ -339,6 +374,8 @@ class TenantProvisioner:
         if run_migrations:
             await self.run_migrations(tenant)
             result["migrations_run"] = True
+            if result["database_created"]:
+                await self.initialize_model_defaults(tenant)
 
         # Step 4: Bootstrap system data. Must be explicit (not lazy) so a crash
         # between "create DB" and "first request" cannot leave a tenant that
