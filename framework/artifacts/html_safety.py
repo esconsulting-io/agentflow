@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 import html5lib
 
 MAX_HTML_BYTES = 512 * 1024
+MAX_HTML_DEPTH = 128
 MAX_MOTION_DURATION_SECONDS = 600
 
 _HTML_NS = "http://www.w3.org/1999/xhtml"
@@ -149,6 +150,8 @@ def validate_html_canvas_document(html: str, *, require_motion: bool = False) ->
     root = _parse_document(html)
     _validate_tree(root, svg_depth=0)
     canonical = _serialize_document(root)
+    if len(canonical.encode("utf-8")) > MAX_HTML_BYTES:
+        raise HtmlValidationError(f"HTML exceeds the {MAX_HTML_BYTES // 1024}KB limit.")
 
     # The browser parses the canonical string, so validate that parse too and
     # require the serialization to be a fixed point of parse + serialize.
@@ -188,10 +191,13 @@ def _attribute_name(key: str) -> str:
 
 
 def _elements_with_parents(root: ET.Element) -> Iterator[tuple[ET.Element, ET.Element | None]]:
-    yield root, None
-    for parent in root.iter():
-        for child in parent:
-            yield child, parent
+    pending: list[tuple[ET.Element, ET.Element | None, int]] = [(root, None, 1)]
+    while pending:
+        element, parent, depth = pending.pop()
+        if depth > MAX_HTML_DEPTH:
+            raise HtmlValidationError(f"HTML nesting exceeds the {MAX_HTML_DEPTH}-element limit.")
+        yield element, parent
+        pending.extend((child, element, depth + 1) for child in reversed(element))
 
 
 def _validate_tree(root: ET.Element, *, svg_depth: int) -> None:
