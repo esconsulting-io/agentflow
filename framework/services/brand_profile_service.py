@@ -27,6 +27,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.prompts.read_budget import prompt_database_read
 from framework.services.brand_template_renderer import render_brand_skill
 from framework.skills.defaults import load_skill_defaults
 
@@ -161,13 +162,13 @@ async def get_tenant_overview() -> dict[str, str | None]:
     from framework.services.tenant_config_service import get_brand_assets
 
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with prompt_database_read(db), db.async_session_factory() as session:
         result = await session.execute(
             sa_text("SELECT company_name, overview FROM brand_profile WHERE id = CAST(:id AS UUID)"),
             {"id": _SINGLETON_ID},
         )
         row = result.first()
-    website_url = (await get_brand_assets())["website_url"]
+        website_url = (await get_brand_assets(session=session))["website_url"]
     overview = (
         {"company_name": None, "website_url": website_url, "overview": None}
         if row is None
