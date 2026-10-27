@@ -74,10 +74,17 @@ def forecast_view_issue(levels: list[int], spec: dict[str, Any], *, grouped: boo
     """Why a line_chart spec over a forecast dataset does not draw it as a forecast, or None when it does."""
     raw_series = spec.get("series")
     series = raw_series if isinstance(raw_series, list) else []
-    roles = {item.get("key"): item.get("role") for item in series if isinstance(item, dict)}
+    # Only well-typed entries are compared here; the component contracts reject malformed ones.
+    roles = {
+        item["key"]: item.get("role") for item in series if isinstance(item, dict) and isinstance(item.get("key"), str)
+    }
     raw_bands = spec.get("bands")
     bands = raw_bands if isinstance(raw_bands, list) else []
-    drawn = {(band.get("for"), band.get("lower"), band.get("upper")) for band in bands if isinstance(band, dict)}
+    drawn = {
+        (band["for"], band["lower"], band["upper"])
+        for band in bands
+        if isinstance(band, dict) and all(isinstance(band.get(key), str) for key in ("for", "lower", "upper"))
+    }
     missing: list[str] = []
     if grouped and spec.get("group_key") != GROUP_COLUMN:
         missing.append(f'group_key="{GROUP_COLUMN}" so each group gets its own forecast')

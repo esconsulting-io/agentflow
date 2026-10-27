@@ -255,8 +255,6 @@ def validate_view_spec(
     for key in numeric_fields:
         if isinstance(key, str) and families.get(key) not in {"numeric", None}:
             raise ValueError(f"Field {key!r} is {families[key]}, not numeric; plot a numeric column")
-    if view in _SHARED_AXIS_CHARTS:
-        _require_comparable_series(view, series_items, rows)
     component = VIEW_COMPONENTS[view]
     if view == "table":
         validate_table_view(attributes, rows)
@@ -284,6 +282,9 @@ def validate_view_spec(
         null_series_gaps=view in _NULL_GAP_CHARTS,
         row_limit=None if bound_by_ref and view == "line_chart" and "bands" not in spec else CHART_ROW_LIMIT,
     )
+    # After the component contracts, so every compared series value is already a finite number.
+    if view in _SHARED_AXIS_CHARTS:
+        _require_comparable_series(view, series_items, rows)
 
 
 __all__ = [

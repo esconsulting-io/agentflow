@@ -1890,6 +1890,62 @@ async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
     assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
 
 
+_CATEGORY_ROWS = [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}]
+
+
+@pytest.mark.parametrize(
+    ("rows", "entries", "expected"),
+    [
+        (
+            _CATEGORY_ROWS,
+            [{"type": "event", "at": ["South"], "label": "New rep"}],
+            "at ['South'] must equal an existing",
+        ),
+        (_CATEGORY_ROWS, [{"type": "event", "at": {"South": 1}, "label": "New rep"}], "must equal an existing label"),
+        (
+            _CATEGORY_ROWS,
+            [{"type": "range", "from": ["North"], "to": "West", "label": "Pilot"}],
+            "from ['North'] must equal an existing label value",
+        ),
+        (
+            [*_CATEGORY_ROWS[:2], {"label": "West", "deals": 10**400}],
+            [{"type": "target", "value": 14, "label": "Quota"}],
+            "BarChart series deals must be a finite number",
+        ),
+    ],
+    ids=["list_at", "object_at", "list_from", "row_beyond_float_range"],
+)
+async def test_malformed_categorical_annotations_and_rows_are_fed_back(harness, rows, entries, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the markers out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart deals by region with markers.",
+        lambda _m: (
+            f"<bar_chart rows='{json.dumps(rows, separators=(',', ':'))}' {deals} {_annotations(entries)} />",
+            None,
+        ),
+        explain,
+    )
+    assert expected in feedback[0]
+
+
+async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"day": f"0001-01-0{day}", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":"))
+    marker = _annotations([{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}])
+    tag = f"<line_chart rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
+    await harness.turn(conversation_id, "Chart revenue with launch week marked.", lambda _m: (tag, None))
+    assert tag in await agent_text(conversation_id)
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
 # ---------------------------------------------------------------------------
 # Phase C live-run fixes: long-format groups, pasteable series entries, plain fallbacks
 # ---------------------------------------------------------------------------
@@ -2596,3 +2652,207 @@ async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness
     )
     assert "ForecastDatasetUnavailable" in errors[0]
     assert "Re-run get_sales_timeseries" in errors[0]
+
+
+async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harness, monkeypatch):
+    """The boundary checks numeric columns only; a malformed label reaching a ref view is author feedback."""
+    monthly = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)
+    broken_rows = [dict(row) for row in monthly["rows"]]
+    broken_rows[3]["period"] = [broken_rows[3]["period"]]
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *_args: {**monthly, "rows": broken_rows})
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    explanation = "One month's period label is malformed, so I can't chart this result."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue for 2025.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        explain,
+    )
+    assert "LineChart row label must be a nonempty string" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and view_tags(persisted) == []
+
+
+async def test_inline_rows_with_an_integer_beyond_float_range_are_fed_back_for_repair(harness):
+    conversation_id = await harness.new_conversation()
+    huge = "1" + "0" * 400
+    rows = f'[{{"month":"Jan","revenue":{huge},"orders":1}},{{"month":"Feb","revenue":2,"orders":3}}]'
+    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
+    feedback: list[str] = []
+    explanation = "January's revenue is not a finite number, so I can't chart it."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Chart this revenue and orders.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"month\" {both} />", None),
+        explain,
+    )
+    assert "LineChart series revenue must be a finite number" in feedback[0]
+    assert explanation in await agent_text(conversation_id)
+
+
+async def test_integer_beyond_float_range_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {
+        **orders,
+        "rows": [{**row, "revenue": 10**400} if index == 2 else row for index, row in enumerate(orders["rows"])],
+    }
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "numeric column 'revenue' holds" in tool_output and "finite JSON numbers or null" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        return "The order query returned an out-of-range revenue value.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+
+
+def _relabel_month_past_december(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "period": f"2025-{index + 2:02d}"} for index, row in enumerate(result["rows"])]
+    return {**result, "rows": rows}
+
+
+def _mix_utc_offsets(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "period": f"{row['period']}T00:00"} for row in result["rows"]]
+    rows[-1]["period"] += "+00:00"
+    return {**result, "rows": rows}
+
+
+def _space_separated_times(result: dict[str, Any]) -> dict[str, Any]:
+    return {**result, "rows": [{**row, "period": f"{row['period']} 00:00"} for row in result["rows"]]}
+
+
+def _blank_first_region(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "region": "" if row["region"] == REGIONS[0] else row["region"]} for row in result["rows"]]
+    return {**result, "rows": rows}
+
+
+@pytest.mark.parametrize(
+    ("source", "relabel", "group_key", "expected"),
+    [
+        (("month", "2025-01-01", "2025-12-31", "none"), _relabel_month_past_december, None, "'2025-13' is not one of"),
+        (("day", "2025-03-01", "2025-03-31", "none"), _mix_utc_offsets, None, "mixes time labels"),
+        (("day", "2025-03-01", "2025-03-31", "none"), _space_separated_times, None, "'2025-03-01 00:00' is not one"),
+        (
+            ("week", "2025-01-06", "2025-12-28", "region"),
+            _blank_first_region,
+            "region",
+            "region values must be nonempty strings",
+        ),
+    ],
+    ids=["month_13", "mixed_utc_offsets", "space_separated_times", "blank_group"],
+)
+async def test_forecast_rejects_malformed_period_labels_and_blank_groups(
+    harness, monkeypatch, source, relabel, group_key, expected
+):
+    grain, start, end, group_by = source
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *args: relabel(sales_timeseries(*args)))
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "The source periods are malformed, so I can't forecast them.", None
+
+    grouping = {"group_key": group_key} if group_key is not None else {}
+    await harness.turn(
+        conversation_id,
+        "Forecast revenue.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end, group_by=group_by),
+        forecast_of(date_key="period", value_key="revenue", horizon=2, **grouping),
+        record,
+    )
+    assert expected in errors[0] and CACHE_ID.search(errors[0]) is None
+
+
+async def test_forecast_future_periods_keep_the_history_label_form(harness, monkeypatch):
+    def utc_seconds(*args: Any) -> dict[str, Any]:
+        result = sales_timeseries(*args)
+        return {**result, "rows": [{**row, "period": f"{row['period']}:00Z"} for row in result["rows"]]}
+
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", utc_seconds)
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Forecast hourly revenue.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-03-03", end="2025-03-09"),
+        forecast_of(date_key="period", value_key="revenue", horizon=3, levels=[80]),
+        lambda messages: (f'<table ref="{latest_cache_id(messages)}" />', None),
+    )
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert [row["date"] for row in dataset["rows"][-3:]] == [
+        "2025-03-10T00:00:00Z",
+        "2025-03-10T01:00:00Z",
+        "2025-03-10T02:00:00Z",
+    ]
+
+
+async def test_unhashable_series_roles_and_band_groups_are_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [
+        {"d": "a", "g": ["x"], "a": 10, "f": 10, "lo": 10, "hi": 10},
+        {"d": "b", "g": ["x"], "a": None, "f": 12, "lo": 11, "hi": 13},
+    ]
+    roles = [{"key": "a", "label": "Actual", "role": ["actual"]}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    series = [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    bands = json.dumps([{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}], separators=(",", ":"))
+
+    def tag(series_items: list[dict[str, Any]], extra: str = "") -> str:
+        return (
+            f"<line_chart rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\"{extra} "
+            f"series='{json.dumps(series_items, separators=(',', ':'))}' bands='{bands}' />"
+        )
+
+    def explain(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        return "The chart's roles and groups were malformed, so I left it out.", None
+
+    def grouped(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        return tag(series, ' group_key="g"'), None
+
+    await harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag(roles), None), grouped, explain)
+    assert 'LineChart series role must be "actual" or "forecast"' in feedback[0]
+    assert "LineChart group value must be a nonempty string" in feedback[1]
+
+
+async def test_forecast_view_with_a_non_string_series_key_is_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    malformed = 'series=\'[{"key":["actual"],"label":"Actual","role":"actual"}]\''
+
+    def hinted(messages):
+        feedback.extend(_feedbacks(messages))
+        return "The chart's series were malformed, so I left it out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=6),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {malformed} />'),
+        hinted,
+    )
+    assert "This dataset is a forecast" in feedback[0]
+    assert view_tags(await agent_text(conversation_id)) == []

@@ -48,7 +48,12 @@ MAX_GROUPS = 8
 Grain = Literal["hour", "day", "week", "month"]
 _SEASON_LENGTH: dict[str, int] = {"hour": 24, "day": 7, "week": 52, "month": 12}
 _SEASON_NAME: dict[str, str] = {"hour": "daily", "day": "weekly", "week": "yearly", "month": "yearly"}
-_MONTH_LABEL = re.compile(r"^\d{4}-\d{2}$")
+_MONTH_LABEL = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
+_DATE_LABEL = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIME_LABEL = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?P<seconds>:[0-9]{2})?(?P<offset>Z|[+-][0-9]{2}:[0-9]{2})?"
+)
+LABEL_FORMS = "YYYY-MM months, YYYY-MM-DD dates, or YYYY-MM-DDTHH:MM[:SS] times with an optional Z or ±HH:MM offset"
 
 CacheId = Annotated[str, Field(pattern=r"^cr_[a-f0-9]{12}$", description="cache_id of the dataset to forecast.")]
 MAX_HORIZON = 104
@@ -64,13 +69,18 @@ Levels = Annotated[
 
 @dataclass(frozen=True, slots=True)
 class _Axis:
+    """Regularly spaced period labels; future labels are written in the same form as the history's."""
+
     grain: Grain
     labels: list[str]
-    month_labels: bool
+    form: Literal["month", "date", "time"]
+    # Time labels only: whether they carry seconds, and the offset suffix ("", "Z" or "±HH:MM") they end with.
+    seconds: bool = False
+    offset: str = ""
 
     def future(self, count: int) -> list[str]:
         last = self.labels[-1]
-        if self.month_labels:
+        if self.form == "month":
             year, month = (int(part) for part in last.split("-"))
             out = []
             for _ in range(count):
@@ -80,9 +90,10 @@ class _Axis:
                 out.append(f"{year:04d}-{month:02d}")
             return out
         step = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(weeks=1)}[self.grain]
-        if "T" in last:
-            moment = datetime.fromisoformat(last)
-            return [(moment + step * (i + 1)).strftime("%Y-%m-%dT%H:%M") for i in range(count)]
+        if self.form == "time":
+            moment = datetime.fromisoformat(last).replace(tzinfo=None)
+            timespec = "seconds" if self.seconds else "minutes"
+            return [(moment + step * (i + 1)).isoformat(timespec=timespec) + self.offset for i in range(count)]
         day = date.fromisoformat(last)
         return [(day + step * (i + 1)).isoformat() for i in range(count)]
 
@@ -96,24 +107,46 @@ def _axis(labels: list[Any], date_key: str) -> _Axis:
         raise _error(f"{date_key} must hold date strings", "ForecastInvalidDates")
     if len(set(labels)) != len(labels):
         raise _error(f"{date_key} values repeat; pass group_key for one series per group", "ForecastInvalidDates")
-    if all(_MONTH_LABEL.match(label) for label in labels):
+    if all(_MONTH_LABEL.fullmatch(label) for label in labels):
         months = [int(label[:4]) * 12 + int(label[5:7]) for label in labels]
         if any(b - a != 1 for a, b in zip(months, months[1:], strict=False)):
             raise _error(f"{date_key} is not regularly spaced by month", "ForecastIrregularSpacing")
-        return _Axis("month", labels, month_labels=True)
+        return _Axis("month", labels, "month")
+    times = [match for match in (_TIME_LABEL.fullmatch(label) for label in labels) if match is not None]
+    if all(_DATE_LABEL.fullmatch(label) for label in labels):
+        form: Literal["date", "time"] = "date"
+    elif len(times) == len(labels):
+        if len({(match["seconds"] is None, match["offset"] is None) for match in times}) != 1:
+            raise _error(
+                f"{date_key} mixes time labels with and without seconds or a UTC offset; use one form throughout",
+                "ForecastInvalidDates",
+            )
+        form = "time"
+    else:
+        invalid = [
+            label
+            for label in labels
+            if not (_MONTH_LABEL.fullmatch(label) or _DATE_LABEL.fullmatch(label) or _TIME_LABEL.fullmatch(label))
+        ]
+        problem = f"value {invalid[0]!r} is not one of" if invalid else "mixes label forms; use exactly one of"
+        raise _error(f"{date_key} {problem} {LABEL_FORMS}", "ForecastInvalidDates")
     try:
         moments = [datetime.fromisoformat(label) for label in labels]
     except ValueError as exc:
-        raise _error(f"{date_key} must hold ISO dates or YYYY-MM months: {exc}", "ForecastInvalidDates") from exc
+        raise _error(f"{date_key} holds an invalid date or time: {exc}", "ForecastInvalidDates") from exc
     steps = {b - a for a, b in zip(moments, moments[1:], strict=False)}
-    grains = {timedelta(hours=1): "hour", timedelta(days=1): "day", timedelta(weeks=1): "week"}
+    grains: dict[timedelta, Grain] = {timedelta(hours=1): "hour", timedelta(days=1): "day", timedelta(weeks=1): "week"}
     if len(steps) != 1 or next(iter(steps)) not in grains:
         raise _error(
             f"{date_key} is not regularly spaced (found steps {sorted(str(step) for step in steps)}); forecasting "
             "needs one hourly, daily, weekly or monthly step with no gaps",
             "ForecastIrregularSpacing",
         )
-    return _Axis(grains[next(iter(steps))], labels, month_labels=False)  # type: ignore[arg-type]
+    grain = grains[next(iter(steps))]
+    if form == "date":
+        return _Axis(grain, labels, "date")
+    last = times[-1]
+    return _Axis(grain, labels, "time", seconds=last["seconds"] is not None, offset=last["offset"] or "")
 
 
 def _fit(values: np.ndarray, season: int | None, error: Literal["add", "mul"] = "add") -> Any:
@@ -261,9 +294,9 @@ def _forecast(
     for row in rows:
         if row.get(date_key) in partial_periods:
             continue
-        key = row.get(group_key) if group_key else None
-        if group_key is not None and not isinstance(key, str):
-            raise _error(f"{group_key} values must be strings", "ForecastInvalidGroups")
+        key = row.get(group_key) if group_key is not None else None
+        if group_key is not None and (not isinstance(key, str) or not key.strip()):
+            raise _error(f"{group_key} values must be nonempty strings", "ForecastInvalidGroups")
         groups.setdefault(key, []).append(row)
     if len(groups) > MAX_GROUPS:
         raise _error(
@@ -280,8 +313,8 @@ def _forecast(
             )
         if len(values) < MIN_HISTORY:
             raise _error(
-                f"{len(values)} periods of history{f' for {group}' if group else ''} is too short to forecast; "
-                f"provide at least {MIN_HISTORY}",
+                f"{len(values)} periods of history{f' for {group}' if group is not None else ''} is too short to "
+                f"forecast; provide at least {MIN_HISTORY}",
                 "ForecastHistoryTooShort",
             )
         prepared.append((group, axis, [float(v) for v in values]))
@@ -303,7 +336,9 @@ def _forecast(
     for group, axis, values in prepared:
         result = _forecast_series(values, axis, horizon, levels)
         output.extend(
-            _rows_for(axis, values, result.mean, result.intervals, levels, {GROUP_COLUMN: group} if group else {})
+            _rows_for(
+                axis, values, result.mean, result.intervals, levels, {GROUP_COLUMN: group} if group is not None else {}
+            )
         )
         models.append(result.model)
         fitted_counts.append(result.fitted)
@@ -329,7 +364,7 @@ def _forecast(
         summary = f"{names} per {group_key} ({len(models)} models), {history}; {accuracy}"
     level_text = "/".join(f"{level}%" for level in levels)
     columns: list[dict[str, Any]] = [{"name": DATE_COLUMN, "type_family": "temporal"}]
-    if group_key:
+    if group_key is not None:
         columns.append({"name": GROUP_COLUMN, "type_family": "string"})
     # The forecast is in the source column's units; carry its declared currency to every value column.
     money = {"currency": currency} if currency else {}
@@ -397,7 +432,7 @@ async def forecast_timeseries(
     if resolved is None:
         raise _error(f"{dataset} is not a cached dataset issued in this conversation", "ForecastDatasetNotFound")
     names = set(resolved.dataset.column_names)
-    for key in (date_key, value_key, *([group_key] if group_key else [])):
+    for key in (date_key, value_key, *([group_key] if group_key is not None else [])):
         if key not in names:
             raise _error(f"Unknown column {key!r}; dataset columns are {sorted(names)}", "ForecastUnknownColumn")
     chosen_levels = sorted(set(levels if levels is not None else [80, 95]))

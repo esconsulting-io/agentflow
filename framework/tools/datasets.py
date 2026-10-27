@@ -187,7 +187,12 @@ def _bounded(value: Any) -> Any:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 _SIMPLE_COLUMN_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -293,7 +298,11 @@ def profile_dataset(dataset: Dataset, *, partial: tuple[str, list[str]] | None =
     """
     label_columns = [column.name for column in dataset.columns if column.type_family != "numeric"]
     excluded = set(partial[1]) if partial is not None else set()
-    extreme_rows = [row for row in dataset.rows if partial is None or row.get(partial[0]) not in excluded]
+    extreme_rows = [
+        row
+        for row in dataset.rows
+        if partial is None or not (isinstance(row.get(partial[0]), str) and row[partial[0]] in excluded)
+    ]
     columns = [_column_profile(column, dataset.rows, label_columns, extreme_rows) for column in dataset.columns]
     profile: dict[str, Any] = {
         "row_count": len(dataset.rows),
