@@ -972,6 +972,30 @@ class ConversationMemoryManager:
                         token_memo_max_entries=self.MAX_TOKEN_MEMO_ENTRIES,
                         token_memo_lock=self._token_memo_lock,
                     )
+                    if not fitted:
+                        # The latest unanswered tool turn is indivisible. Parallel
+                        # results can each fit their 25% allowance but jointly exceed
+                        # the recent-tail target. Keep that turn if the window has
+                        # room after prefix/summary reserves; the outbound guard
+                        # still enforces tool-schema and output-token reserves.
+                        tool_turn_start = len(sizing_recent) - 1
+                        while (
+                            tool_turn_start > 0 and normalize_role(sizing_recent[tool_turn_start].get("role")) == "tool"
+                        ):
+                            tool_turn_start -= 1
+                        tool_turn = sizing_recent[tool_turn_start:]
+                        if (
+                            normalize_role(tool_turn[0].get("role")) == "assistant"
+                            and tool_turn[0].get("tool_calls")
+                            and normalize_role(tool_turn[-1].get("role")) == "tool"
+                        ):
+                            tool_turn_tokens = await self.count_history_tokens(tool_turn, model=active_model)
+                            available_tokens = (
+                                self.config.context_window_for(active_model) - prefix_tokens - summary_reserve
+                            )
+                            if tool_turn_tokens <= available_tokens:
+                                fitted = tool_turn
+                                fit_result["retained_tool_turn_tokens"] = tool_turn_tokens
                     fit_result["retained_message_count"] = len(fitted)
                     fit_result["dropped_message_count"] = len(recent_msgs) - len(fitted)
                 dropped = len(recent_msgs) - len(fitted)
