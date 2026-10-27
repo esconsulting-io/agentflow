@@ -10,6 +10,7 @@ model sees only ``profile_dataset``'s bounded profile.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 import html
 import json
 import math
@@ -117,13 +118,66 @@ def parse_dataset(result: Any, *, items_key: str, columns_key: str) -> Dataset:
     if len(set(names)) != len(names):
         raise DatasetContractError("Dataset column names must be unique")
     declared = set(names)
+    numeric = [column.name for column in columns if column.type_family == "numeric"]
     for index, row in enumerate(raw_rows):
         if not isinstance(row, dict):
             raise DatasetContractError(f"Dataset row {index} must be an object")
         undeclared = row.keys() - declared
         if undeclared:
             raise DatasetContractError(f"Dataset row {index} has undeclared columns: {sorted(undeclared)}")
+        for name in numeric:
+            value = row.get(name)
+            if value is not None and not _is_number(value):
+                raise DatasetContractError(
+                    f"Dataset row {index} numeric column {name!r} holds {_bounded(repr(value))}; "
+                    "numeric values must be finite JSON numbers or null"
+                )
     return Dataset(rows=raw_rows, columns=columns)
+
+
+def _json_number(value: Decimal) -> int | float:
+    if not value.is_finite():
+        raise DatasetContractError(f"Dataset numeric value {value} is not finite")
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _with_path(result: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
+    head, _, rest = path.partition(".")
+    return {**result, head: _with_path(result[head], rest, value) if rest else value}
+
+
+def canonical_dataset_result(result: Any, *, items_key: str, columns_key: str) -> Any:
+    """The dataset boundary: ``result`` with numeric-column ``Decimal`` values as JSON numbers, validated.
+
+    Database drivers return exact ``Decimal`` for fixed-point columns (money, averages). An integral
+    ``Decimal`` becomes an exact ``int``; any other finite one becomes the nearest IEEE-754 double, the
+    precision a JSON number keeps in the browser. Every other value in a numeric column must already be a
+    finite number or null: a string, bool, NaN or infinity fails the contract instead of being parsed.
+    """
+    raw_rows = _resolve_path(result, items_key)
+    raw_columns = _resolve_path(result, columns_key)
+    numeric = (
+        {
+            column["name"]
+            for column in raw_columns
+            if isinstance(column, dict) and column.get("type_family") == "numeric"
+        }
+        if isinstance(raw_columns, list)
+        else set()
+    )
+    if numeric and isinstance(raw_rows, list):
+        rows = [
+            {
+                key: _json_number(value) if key in numeric and isinstance(value, Decimal) else value
+                for key, value in row.items()
+            }
+            if isinstance(row, dict)
+            else row
+            for row in raw_rows
+        ]
+        result = _with_path(result, items_key, rows)
+    parse_dataset(result, items_key=items_key, columns_key=columns_key)
+    return result
 
 
 def _bounded(value: Any) -> Any:
@@ -172,7 +226,6 @@ def _column_profile(
     if column.type_family == "numeric":
         profile["series_entry"] = series_entry(column.name)
         numbers = [value for value in present if _is_number(value)]
-        profile["non_numeric_count"] = len(present) - len(numbers)
         if numbers:
             minimum = min(numbers)
             maximum = max(numbers)
@@ -265,6 +318,7 @@ __all__ = [
     "DatasetContractError",
     "ISO_4217_CODES",
     "DatasetPeriods",
+    "canonical_dataset_result",
     "partial_period_labels",
     "period_coverage",
     "parse_dataset",

@@ -110,7 +110,6 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
-from framework.tools.datasets import DatasetContractError
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
 from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, tool_result_budget_chars
 from framework.tools.result_serialization import (
@@ -550,10 +549,6 @@ async def _cache_tool_result(
             tool_call_id=tool_call_id,
             mode=mode,
         )
-    except DatasetContractError as exc:
-        # A declared dataset that violates its own schema is a producer bug: the call fails.
-        cache_phase_error = exc
-        raise
     except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
         cache_phase_error = exc
         logger.warning(
@@ -652,17 +647,17 @@ class _TerminalToolDispatchOutcome:
             projection["cached_summary"] = cached_summary
         return projection
 
-    def replaced_by_failure(
+    def replaced_by_persistence_failure(
         self,
-        failure: dict[str, Any],
+        persistence_error: dict[str, Any],
     ) -> "_TerminalToolDispatchOutcome":
         return dataclasses.replace(
             self,
             kind="failed",
-            llm_result=failure,
+            llm_result=persistence_error,
             llm_success=False,
-            persistence_output_data=dict(failure),
-            persistence_error_info={"error_message": failure["error_message"]},
+            persistence_output_data=dict(persistence_error),
+            persistence_error_info={"error_message": persistence_error["error_message"]},
             persistence_status="failed",
             terminal_outcome=None,
         )
@@ -3676,7 +3671,6 @@ class ToolExecutor:
                 _start_tool_result_finalize_phase()
 
                 cached_summary = None
-                dataset_contract_failure: dict[str, str] | None = None
                 if tool_call_id:
                     batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
                         tool_name=tool_name,
@@ -3692,32 +3686,16 @@ class ToolExecutor:
                     and tool_call_id is not None
                     and cache_mode != "never"
                 ):
-                    try:
-                        cached_summary, result_cache_duration_ms = await _cache_tool_result(
-                            dispatch_outcome.llm_result,
-                            tool_name=tool_name,
-                            tool_call_id=tool_call_id,
-                            conversation_id=context.conversation_id,
-                            mode=cache_mode,
-                            context=context,
-                            event_queue=batch.event_queue,
-                            parent_call_id=tool_result_finalize_phase.call_id if tool_result_finalize_phase else None,
-                        )
-                    except DatasetContractError as exc:
-                        logger.error(
-                            "Tool returned a dataset that violates its declared schema; failing the call",
-                            event="tool.dataset_contract_violation",
-                            data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": str(exc)},
-                        )
-                        dataset_contract_failure = {
-                            "error_message": (
-                                f"{tool_name} returned a result that violates its declared dataset schema: "
-                                f"{redact_text(str(exc))}"
-                            ),
-                            "error_type": "DatasetContractError",
-                        }
-                        dispatch_outcome = dispatch_outcome.replaced_by_failure(dataset_contract_failure)
-                        _mark_failed_tool_llmobs_span(tool_llmobs_handle, dispatch_outcome)
+                    cached_summary, result_cache_duration_ms = await _cache_tool_result(
+                        dispatch_outcome.llm_result,
+                        tool_name=tool_name,
+                        tool_call_id=tool_call_id,
+                        conversation_id=context.conversation_id,
+                        mode=cache_mode,
+                        context=context,
+                        event_queue=batch.event_queue,
+                        parent_call_id=tool_result_finalize_phase.call_id if tool_result_finalize_phase else None,
+                    )
                     batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
                         tool_name=tool_name,
                         retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
@@ -3743,18 +3721,6 @@ class ToolExecutor:
 
                 await _await_sub_agent_setup()
                 await _await_tool_start()
-                if dataset_contract_failure is not None and tool_call_id:
-                    await _emit_terminal_error_once(
-                        Event.error(
-                            call_id=tool_call_id,
-                            error_message=dataset_contract_failure["error_message"],
-                            error_type=dataset_contract_failure["error_type"],
-                            parent_call_id=context.call_id,
-                            root_call_id=context.root_call_id,
-                            metadata=context.metadata,
-                            seq=context.next_seq(),
-                        )
-                    )
 
                 if context.conversation_id and tool_call_id and execution_part_started:
                     try:
@@ -3858,7 +3824,7 @@ class ToolExecutor:
                                 "original_error_type": redact_text(type(e).__name__, max_chars=256),
                                 "original_error_message": redact_text(str(e)),
                             }
-                            dispatch_outcome = dispatch_outcome.replaced_by_failure(persistence_error)
+                            dispatch_outcome = dispatch_outcome.replaced_by_persistence_failure(persistence_error)
                             _mark_failed_tool_llmobs_span(tool_llmobs_handle, dispatch_outcome)
                             cached_summary = None
                             batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
