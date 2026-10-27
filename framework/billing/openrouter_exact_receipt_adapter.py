@@ -24,7 +24,7 @@ from framework.billing.provider_receipts import (
     attach_provider_cost_receipt,
 )
 
-_PINNED_LITELLM_VERSION = "1.88.6"
+_PINNED_LITELLM_VERSION = "1.100.4"
 _TRANSFORM_PARAMETERS = (
     "self",
     "model",

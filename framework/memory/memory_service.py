@@ -17,6 +17,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
 from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
+from framework.prompts.read_budget import prompt_database_read
 from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
@@ -331,15 +332,16 @@ async def list_memories(
     """List active memories visible under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
     db = await get_database()
-    return await db.list_memories(
-        user_id,
-        scope=db_scope,
-        agent_id=agent_id,
-        kind=checked_kind,
-        limit=limit,
-        offset=offset,
-        **_resolved_partition_kwargs(partition),
-    )
+    async with prompt_database_read(db):
+        return await db.list_memories(
+            user_id,
+            scope=db_scope,
+            agent_id=agent_id,
+            kind=checked_kind,
+            limit=limit,
+            offset=offset,
+            **_resolved_partition_kwargs(partition),
+        )
 
 
 async def count_memories(

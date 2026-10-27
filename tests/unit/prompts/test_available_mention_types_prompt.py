@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -10,7 +12,10 @@ from config.settings import MAIN_AGENT_NAME
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block_registry
 from framework.prompts.catalog import build_prompt_block_catalog
-from prompts.dynamic.available_mention_types import PROMPT as available_mention_types_prompt
+
+available_mention_types_prompt = sys.modules[
+    prompt_block_registry.get_block("available_mention_types").builder.__module__
+]
 
 pytestmark = pytest.mark.unit
 
@@ -18,16 +23,35 @@ pytestmark = pytest.mark.unit
 class _FakeDb:
     """Tenant DB stub with no custom mention types and no availability overrides."""
 
+    def __init__(self):
+        self.checkouts = 0
+        self.session = object()
+        self.active = False
+
+    @asynccontextmanager
+    async def async_session_factory(self):
+        self.checkouts += 1
+        self.active = True
+        try:
+            yield self.session
+        finally:
+            self.active = False
+
     async def list_db_mention_types(self, *, session=None):
+        assert self.active and session is self.session
         return []
 
     async def list_db_mention_type_availability(self, *, session=None):
+        assert self.active and session is self.session
         return {}
 
 
 async def test_renders_core_mention_types_from_framework_registry():
-    with patch.object(available_mention_types_prompt, "get_database", AsyncMock(return_value=_FakeDb())):
+    db = _FakeDb()
+    with patch.object(available_mention_types_prompt, "get_database", AsyncMock(return_value=db)):
         rendered = await available_mention_types_prompt.render()
+    assert db.checkouts == 1
+    assert not db.active
 
     assert rendered.startswith("<available_mention_types>")
     assert rendered.endswith("</available_mention_types>")
