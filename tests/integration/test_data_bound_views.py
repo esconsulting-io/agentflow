@@ -2968,3 +2968,73 @@ async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(har
     assert "Chart annotation target 160 is far outside the data (100 to 100)" in feedback[0]
     assert "by half the value, at least 0.5, when every value is equal" in feedback[0]
     assert tag(140) in await agent_text(conversation_id)
+
+
+async def test_charts_over_identical_rows_keep_their_own_png_stamps_through_an_agent_edit(harness):
+    conversation_id = await harness.new_conversation()
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    shared = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "rows": rows}
+    line = {"type": "line", **shared, "_rendered_png_file_id": "line-png", "_rendered_png_spec_hash": "1111aaaa"}
+    bar = {"type": "bar", **shared, "_rendered_png_file_id": "bar-png", "_rendered_png_spec_hash": "2222bbbb"}
+    body = "Summary.\n\n" + "\n\n".join("```chart\n" + json.dumps(chart) + "\n```" for chart in (line, bar)) + "\n"
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Regions", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+    )
+    outcomes: list[str] = []
+
+    def revise(messages):
+        document, content_hash = read_document(messages)
+        assert "_rendered_png" not in document["content"]
+        return None, text_patch(report.id, content_hash, "Summary.", "Summary, revised.")
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Done.", None
+
+    await harness.turn(conversation_id, "Revise the summary.", read_artifact_call(report.id), revise, record)
+    assert '"saved": true' in outcomes[-1]
+    saved = await ArtifactService.get_artifact(report.id)
+    assert saved is not None and saved.content["content"].startswith("Summary, revised.")
+    specs, _html = render_markdown_to_html(saved.content["content"])
+    assert [(spec["type"], extract_chart_file_id(spec)) for spec in specs if spec is not None] == [
+        ("line", "line-png"),
+        ("bar", "bar-png"),
+    ]
+
+
+async def test_a_new_chart_fence_that_is_not_one_json_object_is_rejected_on_save(harness):
+    conversation_id = await harness.new_conversation()
+    conversation = await ConversationService.get_conversation(conversation_id)
+    assert conversation is not None and conversation.owner_user_id is not None
+    # Saved before chart fences were required to parse: it stays editable while unchanged.
+    body = 'Summary.\n\n```chart\n{"type": "bar", "rows": [\n```\n'
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Draft", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+        validate_content=False,
+    )
+    edited_body = body.replace("Summary.", "Summary, reviewed.")
+    edited = await ArtifactService.update_artifact_content_for_user(
+        report.id,
+        {**report.content, "content": edited_body},
+        RealTestDataFactory.create_unique_id("msg"),
+        conversation.owner_user_id,
+    )
+    assert edited is not None and edited.content["content"] == edited_body
+    for added, expected in (
+        ("{not json", "Chart 2: must be one JSON object"),
+        ("[1, 2]", "Chart 2: must be one JSON object"),
+    ):
+        with pytest.raises(ArtifactContentValidationError) as rejected:
+            await ArtifactService.update_artifact_content_for_user(
+                report.id,
+                {**edited.content, "content": edited_body + "\n```chart\n" + added + "\n```\n"},
+                RealTestDataFactory.create_unique_id("msg"),
+                conversation.owner_user_id,
+            )
+        assert expected in rejected.value.feedback

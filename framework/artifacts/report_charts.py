@@ -17,7 +17,7 @@ from pydantic import JsonValue
 
 from framework.artifacts.data_views import validate_rows_spec, validate_view_spec
 from framework.services.dataset_service import DatasetNotDeclaredError, DatasetUnavailableError, resolve_dataset
-from framework.services.markdown_render import chart_fences, render_markdown_to_html
+from framework.services.markdown_render import chart_fences
 
 REPORT_CHART_VIEWS: dict[str, str] = {
     "line": "line_chart",
@@ -114,20 +114,26 @@ def _saved_block_key(spec: dict[str, Any]) -> str:
 
 
 def validate_report_charts(markdown: str, *, saved_markdown: str | None) -> None:
-    """Check the shared-spec blocks a save adds or changes; legacy ApexCharts blocks stay readable as saved.
+    """Check the chart blocks a save adds or changes; legacy ApexCharts blocks stay readable as saved.
 
     ``saved_markdown`` is the report body this save replaces (``None`` for a new report). A block it
     already holds, unchanged apart from renderer stamps, keeps the contract it was saved under, so
-    edits elsewhere in the document and PNG write-backs never re-judge it against newer rules.
+    edits elsewhere in the document and PNG write-backs never re-judge it against newer rules. A new or
+    changed block must be one JSON object.
     """
-    saved = (
-        frozenset(_saved_block_key(spec) for spec in _object_fences(saved_markdown)[1].values())
-        if saved_markdown is not None
-        else frozenset()
-    )
-    specs, _html = render_markdown_to_html(markdown)
-    for number, spec in enumerate(specs, start=1):
-        if spec is not None and _is_shared_spec(spec) and _saved_block_key(spec) not in saved:
+    saved_fences, saved_specs = _object_fences(saved_markdown) if saved_markdown is not None else ([], {})
+    saved = frozenset(_saved_block_key(spec) for spec in saved_specs.values())
+    saved_bodies = frozenset(token.content for token in saved_fences)
+    for number, token in enumerate(chart_fences(markdown), start=1):
+        if token.content in saved_bodies:
+            continue
+        try:
+            spec = json.loads(token.content)
+        except json.JSONDecodeError as exc:
+            raise ReportChartError(f"Chart {number}: must be one JSON object ({exc.msg})") from exc
+        if not isinstance(spec, dict):
+            raise ReportChartError(f"Chart {number}: must be one JSON object")
+        if _is_shared_spec(spec) and _saved_block_key(spec) not in saved:
             try:
                 validate_report_chart(spec)
             except ReportChartError as exc:
@@ -268,8 +274,14 @@ def _object_fences(markdown: str) -> tuple[list[Token], dict[int, dict[str, Any]
     return fences, specs
 
 
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
 def _rows_stub(spec: dict[str, Any], rows: list[Any]) -> str:
-    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+    """The placeholder for a block's rows: unique to the whole saved block, so two blocks over the same rows
+    never share a stub (and never trade renderer stamps when an edit restores them)."""
+    digest = _digest({**{key: value for key, value in spec.items() if key not in _RENDERER_KEYS}, "rows": rows})
     source = spec.get("source")
     origin = f"snapshotted from {source['cache_id']}" if isinstance(source, dict) and "cache_id" in source else "inline"
     return f"<{len(rows)} rows {origin}; not shown #{digest}>"
@@ -305,6 +317,7 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
         for spec in saved_specs.values()
         if isinstance(spec.get("rows"), list)
     }
+    saved_snapshot_rows = {_digest(spec["rows"]) for spec in saved_specs.values() if isinstance(spec.get("rows"), list)}
     fences, specs = _object_fences(edited_markdown)
     restored: dict[int, dict[str, Any]] = {}
     for index, edited in specs.items():
@@ -323,7 +336,7 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
                     f"Chart {index + 1}: rows {rows!r} is not a saved rows stub. Keep the stub as read, or bind "
                     'new data with "ref" (it replaces the rows).'
                 )
-        elif isinstance(rows, list) and "source" in spec and _rows_stub(spec, rows) not in saved_by_stub:
+        elif isinstance(rows, list) and "source" in spec and _digest(rows) not in saved_snapshot_rows:
             raise ReportChartError(
                 f'Chart {index + 1}: snapshot rows cannot be edited directly; rebind its "ref" to change the data.'
             )
