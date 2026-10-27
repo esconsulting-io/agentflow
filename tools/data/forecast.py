@@ -291,10 +291,15 @@ def _forecast(
     currency: str | None = None,
 ) -> dict[str, Any]:
     """Forecast each group; boundary periods the source flags as partial are left out of the fit."""
+
+    def partial(row: dict[str, Any]) -> bool:
+        label = row.get(date_key)
+        return isinstance(label, str) and label in partial_periods
+
     groups: dict[str | None, list[dict[str, Any]]] = {}
-    excluded = sorted({str(row.get(date_key)) for row in rows if row.get(date_key) in partial_periods})
+    excluded = sorted({row[date_key] for row in rows if partial(row)})
     for row in rows:
-        if row.get(date_key) in partial_periods:
+        if partial(row):
             continue
         key = row.get(group_key) if group_key is not None else None
         if group_key is not None and (not isinstance(key, str) or not key.strip()):
@@ -303,6 +308,12 @@ def _forecast(
     if len(groups) > MAX_GROUPS:
         raise _error(
             f"{group_key} has {len(groups)} groups; forecasting supports at most {MAX_GROUPS}", "ForecastTooManyGroups"
+        )
+    if not groups:
+        raise _error(
+            f"The dataset has no history rows to forecast{' outside its partial periods' if excluded else ''}; "
+            f"provide at least {MIN_HISTORY} periods",
+            "ForecastHistoryTooShort",
         )
     prepared: list[tuple[str | None, _Axis, list[float]]] = []
     for group, group_rows in groups.items():
