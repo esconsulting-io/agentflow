@@ -796,11 +796,12 @@ def _validate_chart_series(
                 f"{name} series require exactly key and label"
                 + (' (plus an optional role of "actual" or "forecast")' if name == "LineChart" else "")
             )
-        if "role" in item:
-            if item["role"] not in {"actual", "forecast"}:
-                raise ValueError(f'{name} series role must be "actual" or "forecast"')
-            roles[str(item["key"])] = str(item["role"])
         key = _string(item["key"], f"{name} series key")
+        if "role" in item:
+            role = item["role"]
+            if not isinstance(role, str) or role not in {"actual", "forecast"}:
+                raise ValueError(f'{name} series role must be "actual" or "forecast"')
+            roles[key] = role
         label = _string(item["label"], f"{name} series label")
         if key == label_key or key in keys or label in labels:
             raise ValueError(f"{name} series keys and labels must be unique and separate from label_key")
@@ -846,9 +847,9 @@ def _validate_chart_series(
             _validate_band_rows(name, bands, roles, records)
         else:
             # Band, nesting and connection rules hold within each group's own series.
-            per_group: dict[JsonValue, list[dict[str, JsonValue]]] = {}
+            per_group: dict[str, list[dict[str, JsonValue]]] = {}
             for record in records:
-                per_group.setdefault(record.get(group_key), []).append(record)
+                per_group.setdefault(_string(record.get(group_key), f"{name} group value"), []).append(record)
             for group_records in per_group.values():
                 _validate_band_rows(name, bands, roles, group_records)
     for row in records:
