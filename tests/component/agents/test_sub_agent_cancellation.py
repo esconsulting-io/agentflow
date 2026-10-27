@@ -206,18 +206,21 @@ async def test_execute_as_tool_without_token_isolates_sub_agent():
 
 @pytest.mark.asyncio
 async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_waiting(monkeypatch):
-    started = threading.Event()
+    # The tool thread signals the loop directly, so waiting for it never needs
+    # another executor worker beside the one the blocked tool occupies.
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
     release = threading.Event()
-    finished = threading.Event()
+    finished = asyncio.Event()
     monkeypatch.setattr(
         "framework.agents._prompt_mixin.load_db_prompt_blocks",
         AsyncMock(return_value=[]),
     )
 
     def blocking_lookup(query: str, cancellation_token: asyncio.Event | None = None):  # noqa: ARG001
-        started.set()
+        loop.call_soon_threadsafe(started.set)
         release.wait()
-        finished.set()
+        loop.call_soon_threadsafe(finished.set)
         return {"released": True}
 
     sub = _SyncToolCallingSubAgent()
@@ -247,7 +250,7 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
         ]
 
     task = asyncio.create_task(_consume())
-    await asyncio.to_thread(started.wait)
+    await started.wait()
 
     parent_token.set()
     # The tool thread stays blocked until ``release`` is set below, so the
@@ -255,7 +258,7 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
     events = await task
     assert not finished.is_set()
     release.set()
-    await asyncio.to_thread(finished.wait)
+    await finished.wait()
 
     assert sub.chat_calls == 1
     assert any(
