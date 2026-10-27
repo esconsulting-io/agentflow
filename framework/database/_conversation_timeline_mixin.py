@@ -1,27 +1,55 @@
 """Canonical timeline reads use one lease; projection and decoding run after release."""
 
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy import exists, select
 
 from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
-    AttachmentData,
     ConversationData,
     ConversationMarkerData,
     ConversationPartData,
     ConversationRunData,
-    ExecutionMetricData,
     validate_conversation_grant_values,
 )
-from framework.database.migration_models import Conversation, ConversationRun
+from framework.database.migration_models import (
+    Attachment,
+    Conversation,
+    ConversationPart,
+    ConversationRun,
+    ExecutionMetric,
+)
+
+# The part DTO fields are storage columns; avoid creating an ORM instance for every history row.
+_TIMELINE_PART_COLUMNS = tuple(getattr(ConversationPart, name) for name in ConversationPartData.model_fields)
+
+
+class TimelineMetric(BaseModel):
+    id: str
+    call_id: str
+    conversation_id: str | None
+    duration_ms: int | None
+    custom_metrics: dict[str, Any] | None
+    timestamp: datetime
+
+
+class TimelineAttachment(BaseModel):
+    id: str
+    part_id: str | None
+    filename: str
+    file_type: str
+    file_size: int
+    metadata: dict[str, Any] | None
 
 
 @dataclass(frozen=True)
 class ConversationTimelineData:
     conversation: ConversationData
-    metrics: list[ExecutionMetricData]
-    attachments: list[AttachmentData]
+    metrics: list[TimelineMetric]
+    attachments: list[TimelineAttachment]
     parts: list[ConversationPartData]
     markers: list[ConversationMarkerData]
     runs: list[ConversationRunData]
@@ -54,9 +82,43 @@ class _ConversationTimelineMixin:
             conversation = (await session.execute(conversation_query)).one_or_none()
             if conversation is None:
                 return None
-            metrics = (await session.execute(self._conversation_metrics_query(conversation_id))).scalars().all()
-            attachments = (await session.execute(self._conversation_attachments_query(conversation_id))).scalars().all()
-            parts = (await session.execute(self._conversation_parts_query(conversation_id))).scalars().all()
+            metrics = (
+                (
+                    await session.execute(
+                        self._conversation_metrics_query(conversation_id).with_only_columns(
+                            ExecutionMetric.id,
+                            ExecutionMetric.call_id,
+                            ExecutionMetric.conversation_id,
+                            ExecutionMetric.duration_ms,
+                            ExecutionMetric.custom_metrics,
+                            ExecutionMetric.timestamp,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            attachments = (
+                (
+                    await session.execute(
+                        self._conversation_attachments_query(conversation_id).with_only_columns(
+                            Attachment.id,
+                            Attachment.part_id,
+                            Attachment.filename,
+                            Attachment.file_type,
+                            Attachment.file_size,
+                            Attachment.extra_metadata.label("metadata"),
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            parts = (
+                await session.execute(
+                    self._conversation_parts_query(conversation_id).with_only_columns(*_TIMELINE_PART_COLUMNS)
+                )
+            ).all()
             markers = (
                 (
                     await session.execute(
@@ -79,10 +141,10 @@ class _ConversationTimelineMixin:
 
         return ConversationTimelineData(
             conversation=self._conversation_to_data(conversation[0], has_active_generation=conversation[1]),
-            metrics=[self._execution_metric_to_data(row) for row in metrics],
-            attachments=[self._attachment_to_data(row) for row in attachments],
+            metrics=[TimelineMetric.model_validate(row) for row in metrics],
+            attachments=[TimelineAttachment.model_validate(row) for row in attachments],
             parts=self._decode_trace_phase_payload_rows(
-                [self._conversation_part_to_data(row) for row in parts],
+                [ConversationPartData.model_validate(row._mapping) for row in parts],
                 phase_payloads,
             ),
             markers=[self._conversation_marker_to_data(row) for row in markers],
