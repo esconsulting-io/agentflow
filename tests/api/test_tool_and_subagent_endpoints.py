@@ -1443,7 +1443,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
             "request_id": ANY,
         },
     )
-    assert resp.json()["detail"] == "We couldn't complete your request. Please try again."
+    assert resp.json()["detail"] == "Internal error"
     persist_error.assert_awaited_once_with(
         "c_sub_stream_fail",
         error_type="RuntimeError",
@@ -3076,7 +3076,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
             "request_id": ANY,
         },
     )
-    assert resp.json()["detail"] == "We couldn't complete your request. Please try again."
+    assert resp.json()["detail"] == "Internal error"
 
 
 @pytest.mark.asyncio
