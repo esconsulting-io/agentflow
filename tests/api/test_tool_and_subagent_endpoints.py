@@ -469,6 +469,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
 async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent memory policy")
     sub = InputCapturingSubAgent()
+    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-agent-memory"
     master.register_sub_agent(sub)
 
@@ -609,6 +610,9 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
     master = Agent(name="MainAgent", description="direct sub-agent context parity")
     sub = InputCapturingSubAgent()
     sub.config.retrieval_mode = "both" if automatic else "tool_calls"
+    from tools.internal.retrieval import retrieval
+
+    sub.register_tool(retrieval.get())
     sub._db_agent_id = "db-sub-agent-context"
     master.register_sub_agent(sub)
 
@@ -757,6 +761,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
 async def test_subagent_run_direct_image_attachment_overrides_text_only_model(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent image model parity")
     sub = InputCapturingSubAgent()
+    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-agent-image"
     master.register_sub_agent(sub)
 
@@ -982,6 +987,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
     master = Agent(name="MainAgent", description="direct sub-agent ownership")
     master._db_agent_id = "db-parent-main"
     sub = SeqCapturingSubAgent()
+    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-seqmini"
     master.register_sub_agent(sub)
 
