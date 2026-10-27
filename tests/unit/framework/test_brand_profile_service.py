@@ -10,7 +10,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 def test_company_context_cache_key_separates_sibling_runtime_policy_snapshots():
     from framework.prompts.block_registry import prompt_block_registry
-    from prompts.dynamic.company_context import PROMPT as company_context_prompt  # noqa: F401
 
     registration = prompt_block_registry.get_block("company_context")
     assert registration is not None
@@ -116,30 +115,39 @@ def test_runtime_brand_assets_are_noop_without_authenticated_scope_path():
 
 @pytest.mark.asyncio
 async def test_get_tenant_overview_includes_canonical_website(monkeypatch):
-    from framework.services import brand_profile_service
+    from framework.services import brand_profile_service, tenant_config_service
+
+    checkouts = []
+    queries = []
 
     class _FakeSession:
         async def __aenter__(self):
+            checkouts.append(self)
             return self
 
         async def __aexit__(self, *_args):
             return None
 
-        async def execute(self, *_args, **_kwargs):
-            return SimpleNamespace(first=lambda: SimpleNamespace(company_name="Acme", overview="Overview"))
+        async def execute(self, sql, *_args, **_kwargs):
+            queries.append(str(sql))
+            row = (
+                SimpleNamespace(company_name="Acme", overview="Overview")
+                if "FROM brand_profile" in str(sql)
+                else SimpleNamespace(website_url="https://acme.example", favicon_url=None, logo_url=None, icon_url=None)
+            )
+            return SimpleNamespace(first=lambda: row)
 
     fake_db = SimpleNamespace(async_session_factory=lambda: _FakeSession())
-    monkeypatch.setattr(brand_profile_service, "get_database", AsyncMock(return_value=fake_db))
-    monkeypatch.setattr(
-        "framework.services.tenant_config_service.get_brand_assets",
-        AsyncMock(return_value={"website_url": "https://acme.example"}),
-    )
+    for module in (brand_profile_service, tenant_config_service):
+        monkeypatch.setattr(module, "get_database", AsyncMock(return_value=fake_db))
 
     assert await brand_profile_service.get_tenant_overview() == {
         "company_name": "Acme",
         "website_url": "https://acme.example",
         "overview": "Overview",
     }
+    assert len(checkouts) == 1
+    assert len(queries) == 2
 
 
 @pytest.mark.asyncio

@@ -130,36 +130,9 @@ SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
     """Resolve the AWS principal and frozen credential material that will pay Bedrock."""
     try:
-        import boto3
-        from botocore.config import Config
+        from framework.services.bedrock_identity import resolve_platform_bedrock_identity
 
-        session = boto3.Session(region_name=region)
-        credentials = session.get_credentials()
-        if credentials is None:
-            raise RuntimeError("AWS default credential chain returned no credentials")
-        frozen = credentials.get_frozen_credentials()
-        caller = session.client(
-            "sts",
-            region_name=region,
-            config=Config(connect_timeout=3, read_timeout=3, retries={"max_attempts": 2, "mode": "standard"}),
-        ).get_caller_identity()
-        account_id = caller.get("Account")
-        principal_arn = caller.get("Arn")
-        principal_user_id = caller.get("UserId")
-        if not all(isinstance(value, str) and value for value in (account_id, principal_arn, principal_user_id)):
-            raise RuntimeError("AWS STS returned an incomplete caller identity")
-        components = {
-            "auth_mode": "aws_default_chain",
-            "aws_region": region,
-            "aws_account_id": account_id,
-            "aws_principal_arn": principal_arn,
-            "aws_principal_user_id": principal_user_id,
-            "aws_access_key_id": frozen.access_key,
-            "aws_secret_access_key": frozen.secret_key,
-        }
-        if frozen.token:
-            components["aws_session_token"] = frozen.token
-        return components
+        return resolve_platform_bedrock_identity(region)
     except Exception as exc:  # noqa: BLE001 - credential providers expose heterogeneous failures
         raise RuntimeError("Could not resolve the AWS payer identity for Bedrock dispatch") from exc
 
