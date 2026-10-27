@@ -1035,8 +1035,13 @@ class ConversationService:
         status: str = "running",
         metadata: dict[str, Any] | None = None,
         run_id: str | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationRunData:
-        """Create a root execution lifecycle row for a conversation turn."""
+        """Create a root execution lifecycle row for a conversation turn.
+
+        ``session`` writes the row in the caller's transaction; the caller then
+        owns the commit and the stream wake that follows it.
+        """
         ConversationService._validate_run_status(status)
         now = utc_now_naive()
         db = await get_database()
@@ -1051,7 +1056,8 @@ class ConversationService:
                 started_at=now,
                 updated_at=now,
                 metadata=json_object_arg(metadata, "metadata"),
-            )
+            ),
+            session=session,
         )
 
     @staticmethod

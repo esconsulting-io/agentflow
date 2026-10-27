@@ -2642,6 +2642,7 @@ async def process_artifact_goal_follow_up_job(
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
     from framework.services.question_answer_follow_up import (
         QUESTION_ANSWER_FOLLOW_UP_OPERATION,
+        fail_question_answer_follow_up_run,
         trigger_question_answer_follow_up,
     )
 
@@ -2745,6 +2746,11 @@ async def process_artifact_goal_follow_up_job(
             )
             if busy_snapshot is None:
                 raise RuntimeError("Artifact goal progress busy checkpoint was not recorded") from exc
+        elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
+            await fail_question_answer_follow_up_run(
+                request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+                error=str(exc),
+            )
         await mark_failed(ownership, str(exc))
     except BatchJobClaimLost:
         return

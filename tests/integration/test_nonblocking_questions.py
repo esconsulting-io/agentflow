@@ -10,6 +10,8 @@ by the real outbox handler and batch-job processor.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import json
 import os
 from types import SimpleNamespace

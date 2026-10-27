@@ -16,6 +16,8 @@ from datetime import timedelta
 from typing import Any, Protocol
 import uuid
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
@@ -460,8 +462,12 @@ async def start_conversation_run(
     stream: bool,
     origin_type: str,
     client_call_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> str:
-    """Persist the root conversation run and fail if lifecycle tracking cannot start."""
+    """Persist the root conversation run and fail if lifecycle tracking cannot start.
+
+    ``session`` creates the run inside the caller's transaction.
+    """
     _require_conversation_run_user_id(user_id)
     run = await ConversationService.create_run(
         conversation_id=conversation_id,
@@ -475,6 +481,7 @@ async def start_conversation_run(
             "origin_type": origin_type,
             **({"client_call_id": client_call_id} if client_call_id else {}),
         },
+        session=session,
     )
     return run.id
 

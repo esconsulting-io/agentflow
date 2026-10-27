@@ -14,16 +14,22 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import hashlib
 import json
 from typing import Any, Literal
 from xml.sax.saxutils import escape
 
 import sqlalchemy as sa
 
-from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
+from framework.database.base import (
+    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
+    SYSTEM_EVENT_PART_TYPE,
+    ConversationPartData,
+)
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
+from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import HANDLER_QUESTION_ANSWER_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -56,6 +62,23 @@ class NonblockingQuestionRecord:
     answers: dict[str, QuestionAnswer] | None
     answer_part_id: str | None
     delivered_root_call_id: str | None
+
+
+QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE = "question_answer_follow_up"
+
+
+def _follow_up_digest(request_id: str) -> str:
+    return hashlib.sha256(request_id.encode()).hexdigest()[:32]
+
+
+def question_answer_follow_up_seed_part_id(request_id: str) -> str:
+    """Deterministic hidden user-part id for one answer's follow-up."""
+    return f"msg_question_answer_{_follow_up_digest(request_id)}"
+
+
+def question_answer_follow_up_call_id(request_id: str) -> str:
+    """Deterministic root call id for one answer's follow-up run (unique in ``conversation_runs``)."""
+    return f"question_follow_up_{_follow_up_digest(request_id)}"
 
 
 def question_answered_part_id(request_id: str) -> str:
@@ -208,6 +231,12 @@ async def answer_nonblocking_question(
         )
         if transitioned.first() is None:
             return False
+        follow_up_run_id = await _open_follow_up_run_unless_root_active(
+            session,
+            conversation_id=record.conversation_id,
+            user_id=record.user_id,
+            request_id=request_id,
+        )
         await db.create_conversation_part(
             ConversationPartData(
                 id=part_id,
@@ -227,9 +256,62 @@ async def answer_nonblocking_question(
     logger.info(
         "Non-blocking question answered",
         event="nonblocking_question.answered",
-        data={"request_id": request_id, "conversation_id": record.conversation_id, "answer_part_id": part_id},
+        data={
+            "request_id": request_id,
+            "conversation_id": record.conversation_id,
+            "answer_part_id": part_id,
+            "follow_up_run_id": follow_up_run_id,
+        },
     )
     return True
+
+
+async def _open_follow_up_run_unless_root_active(
+    session: Any,
+    *,
+    conversation_id: str,
+    user_id: str,
+    request_id: str,
+) -> str | None:
+    """Open the follow-up's root run in the answer transaction, unless a root run is already in flight.
+
+    An in-flight root run receives the answer through the mid-turn delivery
+    rail, so it gets no second run. Otherwise the follow-up is visible as an
+    active generation from the moment the answer commits; the follow-up job
+    adopts this run by its deterministic root call id and settles it.
+    """
+    result = await session.execute(
+        sa.text(
+            """
+            SELECT
+                c.agent_id,
+                EXISTS (
+                    SELECT 1
+                    FROM conversation_runs r
+                    WHERE r.conversation_id = c.id
+                      AND r.status = ANY(CAST(:in_flight AS VARCHAR(50)[]))
+                ) AS root_active
+            FROM conversations c
+            WHERE c.id = :conversation_id
+            """
+        ),
+        {"conversation_id": conversation_id, "in_flight": sorted(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES)},
+    )
+    row = result.one()
+    if row.root_active:
+        return None
+    if not isinstance(row.agent_id, str) or not row.agent_id:
+        raise RuntimeError(f"Conversation {conversation_id!r} has no agent to answer a non-blocking question")
+    return await start_conversation_run(
+        conversation_id=conversation_id,
+        message_id=question_answer_follow_up_seed_part_id(request_id),
+        root_call_id=question_answer_follow_up_call_id(request_id),
+        user_id=user_id,
+        agent_id=row.agent_id,
+        stream=False,
+        origin_type=QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE,
+        session=session,
+    )
 
 
 async def mark_nonblocking_question_answers_delivered(*, answer_part_ids: Sequence[str], root_call_id: str) -> None:
@@ -295,6 +377,9 @@ __all__ = [
     "get_nonblocking_question",
     "mark_nonblocking_question_answers_delivered",
     "nonblocking_question_answer_reached_a_turn",
+    "QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE",
+    "question_answer_follow_up_call_id",
+    "question_answer_follow_up_seed_part_id",
     "question_answered_part_id",
     "render_question_answer_body",
 ]

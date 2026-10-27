@@ -1576,25 +1576,26 @@ class PostgreSQLDatabase(
             raise
 
     # Conversation run operations
-    async def create_conversation_run(self, run: ConversationRunData) -> ConversationRunData:
-        """Create a durable root execution lifecycle row."""
+    async def create_conversation_run(
+        self,
+        run: ConversationRunData,
+        *,
+        session: AsyncSession | None = None,
+    ) -> ConversationRunData:
+        """Create a durable root execution lifecycle row.
+
+        A caller-supplied session owns the commit, and with it the stream wake.
+        """
+        if session is not None:
+            await _fence_root_turn(session, run.conversation_id)
+            db_run = self._conversation_run_row(run)
+            session.add(db_run)
+            await session.flush()
+            return self._conversation_run_to_data(db_run)
         try:
             async with self.async_session_factory() as session:
                 await _fence_root_turn(session, run.conversation_id)
-                db_run = ConversationRun(
-                    id=run.id,
-                    conversation_id=run.conversation_id,
-                    message_id=run.message_id,
-                    root_call_id=run.root_call_id,
-                    user_id=run.user_id,
-                    status=run.status,
-                    started_at=run.started_at,
-                    updated_at=run.updated_at,
-                    completed_at=run.completed_at,
-                    error_info=run.error_info,
-                    extra_metadata=run.metadata,
-                    root_turn_generation=_bound_root_turn_generation(run.conversation_id),
-                )
+                db_run = self._conversation_run_row(run)
                 session.add(db_run)
                 await session.commit()
                 await notify_conversation_stream_changed(run.conversation_id)
@@ -1602,6 +1603,23 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation run {run.id}: {e}")
             raise
+
+    @staticmethod
+    def _conversation_run_row(run: ConversationRunData) -> ConversationRun:
+        return ConversationRun(
+            id=run.id,
+            conversation_id=run.conversation_id,
+            message_id=run.message_id,
+            root_call_id=run.root_call_id,
+            user_id=run.user_id,
+            status=run.status,
+            started_at=run.started_at,
+            updated_at=run.updated_at,
+            completed_at=run.completed_at,
+            error_info=run.error_info,
+            extra_metadata=run.metadata,
+            root_turn_generation=_bound_root_turn_generation(run.conversation_id),
+        )
 
     async def get_conversation_run(self, run_id: str) -> ConversationRunData | None:
         """Get a conversation run by ID."""
