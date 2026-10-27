@@ -737,11 +737,9 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "gemini/gemini-2.5-pro",
     "gemini/gemini-2.5-flash",
     "gemini/gemini-2.5-flash-lite",
-    # Current direct-provider releases, alongside the reviewed alternatives.
-    "openai/gpt-6-astra",
+    # Current direct-provider releases; Astra and Fable remain opt-in due to cost.
     "openai/gpt-6.1-sol",
     "openai/gpt-6-luna",
-    "anthropic/claude-fable-5-1",
     "anthropic/claude-opus-5-5",
     "anthropic/claude-sonnet-5-5",
     "anthropic/claude-haiku-5-5",

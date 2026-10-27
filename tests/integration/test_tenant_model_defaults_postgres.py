@@ -76,6 +76,11 @@ async def test_new_tenant_uses_current_defaults_and_reprovision_preserves_saved_
         "gemini/gemini-3.8-flash",
         "xai/grok-4.7",
     } <= set(defaults["llm_enabled_models"])
+    assert {
+        "openai/gpt-6-astra",
+        "anthropic/claude-fable-5",
+        "anthropic/claude-fable-5-1",
+    }.isdisjoint(defaults["llm_enabled_models"])
     assert defaults["llm_helper_models"] == existing_before["llm_helper_models"]
     assert defaults["llm_enabled_embedding_models"] == existing_before["llm_enabled_embedding_models"]
     assert await selection(provisioner, existing_tenant) == existing_before
