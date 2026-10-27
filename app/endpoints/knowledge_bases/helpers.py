@@ -504,6 +504,7 @@ async def _knowledge_base_scope_authorizer(
     ) -> KnowledgeBaseAssignmentAuthorization:
         if not kb_ids:
             return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
+        uuid_ids = [uuid.UUID(kb_id) for kb_id in kb_ids]
 
         async def project(active_session: Any) -> KnowledgeBaseAssignmentAuthorization:
             rows = await active_session.execute(
@@ -513,7 +514,7 @@ async def _knowledge_base_scope_authorizer(
                     KnowledgeBaseModel.owner_scope_type,
                     KnowledgeBaseModel.owner_scope_id,
                 ).where(
-                    KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in kb_ids]),
+                    KnowledgeBaseModel.id.in_(uuid_ids),
                     KnowledgeBaseModel.is_active.is_(True),
                 )
             )
