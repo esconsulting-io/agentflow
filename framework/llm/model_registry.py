@@ -700,7 +700,6 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
 # selection; adding a catalog entry does not grant access automatically.
 DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "openai/gpt-5.5",
-    "openai/gpt-5.5-pro",
     "openai/gpt-5.4",
     "openai/gpt-5.4-mini",
     "openai/gpt-5.4-nano",
@@ -737,7 +736,7 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "gemini/gemini-2.5-pro",
     "gemini/gemini-2.5-flash",
     "gemini/gemini-2.5-flash-lite",
-    # Current direct-provider releases; Astra and Fable remain opt-in due to cost.
+    # Current direct-provider releases; Astra, Fable and GPT-5.5 Pro remain opt-in due to cost.
     "openai/gpt-6.1-sol",
     "openai/gpt-6-luna",
     "anthropic/claude-opus-5-5",

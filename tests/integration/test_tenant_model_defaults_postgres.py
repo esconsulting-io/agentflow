@@ -77,6 +77,7 @@ async def test_new_tenant_uses_current_defaults_and_reprovision_preserves_saved_
         "xai/grok-4.7",
     } <= set(defaults["llm_enabled_models"])
     assert {
+        "openai/gpt-5.5-pro",
         "openai/gpt-6-astra",
         "anthropic/claude-fable-5",
         "anthropic/claude-fable-5-1",
@@ -87,7 +88,7 @@ async def test_new_tenant_uses_current_defaults_and_reprovision_preserves_saved_
 
     connection = await connect(provisioner, new_tenant)
     try:
-        await connection.execute("UPDATE tenant_config SET llm_enabled_models = $1::jsonb", '["openai/gpt-5.5"]')
+        await connection.execute("UPDATE tenant_config SET llm_enabled_models = $1::jsonb", '["openai/gpt-5.5-pro"]')
     finally:
         await connection.close()
     saved = await selection(provisioner, new_tenant)
