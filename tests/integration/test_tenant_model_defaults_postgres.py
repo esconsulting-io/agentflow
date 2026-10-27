@@ -71,16 +71,20 @@ async def test_new_tenant_uses_current_defaults_and_reprovision_preserves_saved_
     defaults = await selection(provisioner, new_tenant)
     assert defaults["llm_enabled_models"] == list(get_default_enabled_model_ids())
     assert {
+        "openai/gpt-6-astra",
         "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+        "anthropic/claude-fable-5-1",
+        "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-5-5",
         "gemini/gemini-3.8-flash",
+        "gemini/gemini-3.5-flash-lite",
         "xai/grok-4.7",
     } <= set(defaults["llm_enabled_models"])
     assert {
         "openai/gpt-5.5-pro",
-        "openai/gpt-6-astra",
         "anthropic/claude-fable-5",
-        "anthropic/claude-fable-5-1",
     }.isdisjoint(defaults["llm_enabled_models"])
     assert defaults["llm_helper_models"] == existing_before["llm_helper_models"]
     assert defaults["llm_enabled_embedding_models"] == existing_before["llm_enabled_embedding_models"]

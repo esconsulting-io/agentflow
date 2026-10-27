@@ -69,7 +69,7 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-PRICING_VERSION = "2026-08-23-1"
+PRICING_VERSION = "2026-10-27-1"
 
 _OPENAI_DISCOUNTED_SERVICE_TIERS = frozenset({"flex", "batch"})
 _OPENAI_KNOWN_SERVICE_TIERS = frozenset({"default", "auto", "standard", "flex", "batch", "priority"})

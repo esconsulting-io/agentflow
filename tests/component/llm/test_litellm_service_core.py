@@ -1630,10 +1630,12 @@ async def test_new_direct_models_preserve_reasoning_when_remote_model_map_is_una
         service,
         model,
         supported_params=litellm.get_supported_openai_params(model=model),
-        top_p=None,
+        top_p=0.8,
         reasoning_effort=effort,
     )
     if model.startswith("gemini/"):
+        assert "temperature" not in request
+        assert "top_p" not in request
         response_body = {
             "candidates": [{"content": {"role": "model", "parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
             "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11},

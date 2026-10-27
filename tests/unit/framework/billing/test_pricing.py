@@ -16,6 +16,40 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.mark.parametrize(
+    ("model", "tier", "input_cost", "cached_cost", "output_cost"),
+    [
+        ("openai/gpt-6-astra", "default", "0.01", "0.001", "0.05"),
+        ("openai/gpt-6.1-sol", "default", "0.002", "0.0001", "0.01"),
+        ("openai/gpt-6-luna", "default", "0.0001", "0.00001", "0.0005"),
+        ("anthropic/claude-fable-5-1", "default", "0.01", "0.00025", "0.05"),
+        ("anthropic/claude-opus-5-5", "default", "0.004", "0.0002", "0.02"),
+        ("anthropic/claude-sonnet-5-5", "default", "0.002", "0.0001", "0.01"),
+        ("anthropic/claude-sonnet-5-5", "batch", "0.001", "0.00005", "0.005"),
+        ("anthropic/claude-haiku-5-5", "default", "0.0001", "0.00001", "0.0005"),
+        ("gemini/gemini-3.8-flash", "default", "0.00075", "0.000075", "0.00375"),
+        ("gemini/gemini-3.8-flash", "batch", "0.000375", "0.0000375", "0.001875"),
+        ("gemini/gemini-3.8-flash", "flex", "0.000375", "0.0000375", "0.001875"),
+        ("gemini/gemini-3.8-flash", "priority", "0.00135", "0.000135", "0.00675"),
+        ("gemini/gemini-3.5-flash-lite", "default", "0.0003", "0.00003", "0.0025"),
+        ("gemini/gemini-3.5-flash-lite", "batch", "0.00015", "0.00002", "0.00125"),
+        ("gemini/gemini-3.5-flash-lite", "flex", "0.00015", "0.00002", "0.00125"),
+        ("gemini/gemini-3.5-flash-lite", "priority", "0.00054", "0.00005", "0.0045"),
+        ("xai/grok-4.7", "default", "0.002", "0.0005", "0.006"),
+        ("xai/grok-4.7", "batch", "0.0016", "0.0004", "0.0048"),
+    ],
+)
+def test_current_model_usage_charges_match_published_prices(model, tier, input_cost, cached_cost, output_cost):
+    """Charge each usage bucket at reviewed provider prices, including rounded Google cache rates."""
+    result = compute_cost(
+        model_name=model, input_tokens=1000, cached_tokens=1000, output_tokens=1000, service_tier=tier
+    )
+    assert result["input_cost_usd"] == Decimal(input_cost)
+    assert result["cached_cost_usd"] == Decimal(cached_cost)
+    assert result["output_cost_usd"] == Decimal(output_cost)
+    assert result["total_cost_usd"] == Decimal(input_cost) + Decimal(cached_cost) + Decimal(output_cost)
+
+
+@pytest.mark.parametrize(
     ("model", "input_tokens", "tier", "expected_total"),
     [
         ("openai/gpt-6.1-sol", 272000, "default", "0.554"),
@@ -26,6 +60,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
         ("anthropic/claude-haiku-5-5", 100001, "default", "0.0525005"),
         ("xai/grok-4.7", 199999, "default", "0.405998"),
         ("xai/grok-4.7", 200000, "default", "0.812"),
+        ("xai/grok-4.7", 199999, "batch", "0.3247984"),
+        ("xai/grok-4.7", 200000, "batch", "0.6496"),
     ],
 )
 def test_current_model_request_prices_honor_context_boundaries(model, input_tokens, tier, expected_total):

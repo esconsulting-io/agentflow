@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import parse_database_url
+from framework.models.agent_models import AgentConfig
 
 pytestmark = [
     pytest.mark.integration,
@@ -105,3 +106,57 @@ def test_upgrade_removes_only_unsupported_top_p_values(monkeypatch: pytest.Monke
         "openrouter-gpt-54": {"model": "openrouter/openai/gpt-5.4", "top_p": 0.8},
         "without-top-p": {"model": "openai/gpt-5.4"},
     }
+
+
+def test_gemini_sampling_correction_preserves_saved_agent_hydration_and_other_models(monkeypatch):
+    migration = importlib.import_module("migrations.versions.0264_gemini_flash_lite_sampling")
+    previous = {
+        "model": "gemini/gemini-3.5-flash-lite",
+        "top_p": 0.8,
+        "temperature": 0.7,
+        "max_tokens": 4096,
+        "reasoning": {"mode": "effort", "effort": "low"},
+    }
+    corrected = {key: value for key, value in previous.items() if key != "top_p"}
+    unrelated = {**previous, "model": "gemini/gemini-2.5-flash"}
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        AgentConfig(name="Saved Gemini agent", llm_config=previous)
+
+    engine = sa.create_engine(_sync_url())
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    CREATE TEMP TABLE agents (
+                        id TEXT PRIMARY KEY,
+                        llm_config JSON NOT NULL,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT '2026-01-01T00:00:00Z'
+                    ) ON COMMIT DROP
+                    """
+                )
+            )
+            connection.execute(
+                sa.text("INSERT INTO agents (id, llm_config) VALUES (:id, CAST(:config AS JSON))"),
+                [
+                    {"id": "affected", "config": json.dumps(previous)},
+                    {"id": "already-correct", "config": json.dumps(corrected)},
+                    {"id": "unrelated", "config": json.dumps(unrelated)},
+                ],
+            )
+            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+            migration.upgrade()
+            after = dict(connection.execute(sa.text("SELECT id, llm_config FROM agents")).all())
+            timestamps = dict(connection.execute(sa.text("SELECT id, updated_at FROM agents")).all())
+            migration.upgrade()
+            migration.downgrade()
+            assert dict(connection.execute(sa.text("SELECT id, updated_at FROM agents")).all()) == timestamps
+            assert dict(connection.execute(sa.text("SELECT id, llm_config FROM agents")).all()) == after
+    finally:
+        engine.dispose()
+
+    assert after == {"affected": corrected, "already-correct": corrected, "unrelated": unrelated}
+    assert timestamps["affected"] > timestamps["already-correct"] == timestamps["unrelated"]
+    agent = AgentConfig(name="Saved Gemini agent", llm_config=after["affected"])
+    assert agent.llm_config["model"] == previous["model"]
+    assert agent.llm_config["reasoning"] == previous["reasoning"]
