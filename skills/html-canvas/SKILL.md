@@ -57,6 +57,7 @@ The artifact must be a complete, self-contained HTML document:
 - no scripts
 - no forms, iframes, embeds, `<noscript>`, external images, remote CSS `url()` or `image-set()`, CSS `@import`, SVG animation of `href`, inline event handlers, or navigation behavior
 - use semantic HTML, accessible contrast, and responsive sizing
+- stay within 512 KB, 128 nesting levels, and 256 attributes per element
 - prefer CSS, SVG, text, and data-shaped visuals over decorative stock imagery
 
 Keep it useful at chat width. Avoid layouts that depend on horizontal scrolling or tiny text.

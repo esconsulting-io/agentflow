@@ -12,6 +12,9 @@ serialization is what callers must store. It drops comments, escapes every
 ``<head>`` as the first ``<head`` match, so the renderer's CSP injection cannot
 be displaced and the stored markup cannot re-tokenize into elements that were
 never validated.
+
+Size is bounded before parsing; nesting and per-element attribute counts are
+bounded during parsing, before html5lib's depth and duplicate-name work grows.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 import math
 import re
+from typing import Any
 from urllib.parse import unquote_to_bytes, urlparse
 import xml.etree.ElementTree as ET
 
@@ -29,6 +33,7 @@ import html5lib
 
 MAX_HTML_BYTES = 512 * 1024
 MAX_HTML_DEPTH = 128
+MAX_HTML_ATTRIBUTES = 256
 MAX_MOTION_DURATION_SECONDS = 600
 
 _HTML_NS = "http://www.w3.org/1999/xhtml"
@@ -133,6 +138,45 @@ class HtmlValidationError(ValueError):
     """Raised when a generated HTML canvas violates the supported contract."""
 
 
+_ETREE_BUILDER = html5lib.getTreeBuilder("etree")
+
+
+class _DepthLimitedTreeBuilder(_ETREE_BUILDER):
+    """Bound parser stack work before html5lib builds an excessively deep tree."""
+
+    def _check_depth(self) -> None:
+        if len(self.openElements) >= MAX_HTML_DEPTH:
+            raise HtmlValidationError(f"HTML nesting exceeds the {MAX_HTML_DEPTH}-element limit.")
+
+    def insertElementNormal(self, token: dict[str, Any]) -> Any:
+        self._check_depth()
+        return super().insertElementNormal(token)
+
+    def insertElementTable(self, token: dict[str, Any]) -> Any:
+        self._check_depth()
+        return super().insertElementTable(token)
+
+
+class _BoundedHtmlParser(html5lib.HTMLParser):
+    def mainLoop(self) -> None:
+        # html5lib checks every new attribute against earlier names before it
+        # emits a token. Bound that list before its quadratic duplicate scan;
+        # a tree-builder hook alone runs too late for a single huge tag.
+        tokenizer = self.tokenizer
+        attribute_name_state = tokenizer.attributeNameState
+
+        def bounded_attribute_name_state() -> bool:
+            token = tokenizer.currentToken
+            if token is None or "data" not in token:
+                raise HtmlValidationError("HTML attribute parsing encountered an invalid token.")
+            if len(token["data"]) > MAX_HTML_ATTRIBUTES:
+                raise HtmlValidationError(f"HTML elements may not exceed {MAX_HTML_ATTRIBUTES} attributes.")
+            return attribute_name_state()
+
+        tokenizer.attributeNameState = bounded_attribute_name_state
+        super().mainLoop()
+
+
 def validate_html_canvas_document(html: str, *, require_motion: bool = False) -> HtmlValidationResult:
     """Validate a self-contained HTML artifact document and return its canonical form.
 
@@ -167,7 +211,7 @@ def validate_html_canvas_document(html: str, *, require_motion: bool = False) ->
 
 
 def _parse_document(html: str) -> ET.Element:
-    parser = html5lib.HTMLParser(tree=html5lib.getTreeBuilder("etree"), namespaceHTMLElements=True)
+    parser = _BoundedHtmlParser(tree=_DepthLimitedTreeBuilder, namespaceHTMLElements=True)
     return parser.parse(html)
 
 
