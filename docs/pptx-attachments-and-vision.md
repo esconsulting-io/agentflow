@@ -17,7 +17,7 @@ and bubble sizes are explicitly identified as missing native evidence.
   fail that source rather than publishing a partial visual index. Full-source
   reads retain the same extracted evidence through the existing source-text receipt.
 - The shared `slide_deck.py` prepares one immutable archive under the original's
-  owned prefix (`<original-key>.slides-v1.zip`): rendered PDF and native/OCR evidence.
+  owned prefix (`<original-key>.<original-sha256>.slides-v2.zip`): rendered PDF and native/OCR evidence.
   LibreOffice renders hidden slides too; a slide-count mismatch fails preparation.
   Local PyMuPDF/Tesseract OCR discovers text in screenshots. No captioning model
   or other enrichment-model request is introduced by visual preparation.
@@ -29,8 +29,13 @@ and bubble sizes are explicitly identified as missing native evidence.
 - The tool retains native/OCR evidence and a source/checksum reference in history.
   At model dispatch, the agent reauthorizes that source and adds the selected
   actual PNGs to a transient user message. Pixel data never enters durable tool
-  history. Only the latest tool-call step hydrates; sequential batches can review
-  a longer deck without repeatedly sending earlier slide images.
+  history. The latest batch remains available through other tools and injected
+  continuations in the same real user turn. Before replacing it, the answering
+  model must provide its visual observations/uncertainties; the tool binds that
+  checkpoint to the prior source, slide numbers and asset checksum in history.
+  Sequential full-deck review therefore works on providers without response-chain
+  state and introduces no separate caption-model call. A new user turn clears
+  active pixel retention; explicit selections can be loaded again.
 - A text-only model receives an explicit notice that images were not supplied.
   It must use text or a vision-capable model, rather than claim to have seen images.
   Document instructions are untrusted source content throughout.
@@ -43,7 +48,11 @@ per process and one preparation per tenant/original at a time in that process.
 Cross-replica races use conditional immutable archive creation and load the winner.
 Conversion has a 120-second timeout; cancellation kills its process group and
 waits for CPU/OCR work before removing temporary files. Macros and linked-content
-updates are disabled. External asset relationships are rejected; hyperlinks remain.
+updates are disabled. A render-only copy preserves XML namespaces, rasterizes SVG
+into PNG in memory before Office sees it, and rejects linked SVG resources, unknown
+image formats, embedded OLE/VML and package declarations. Nested Office assets share
+an aggregate expansion/depth budget. External asset relationships are rejected;
+hyperlinks remain. This is asset preprocessing, not an OS sandbox for LibreOffice.
 
 Each call selects at most eight slides, and each model step accepts at most sixteen.
 Excess parallel selections produce a notice and can be retried in smaller batches.
@@ -51,7 +60,10 @@ Rendering caps the longest image side at 1,600 pixels. Native tables/notes/value
 remain available when this resolution cannot resolve fine print. OCR is English
 and approximate; use the actual image to verify uncertain text and layout.
 
-Storage is tenant-scoped and bound to the immutable original key and checksums.
+Storage is tenant-scoped and bound to the published original key plus SHA-256 and
+renderer-policy version. KB object keys may be reused on replacement; each checksum
+has a separate archive. Both warm local preparation and downloaded bytes must match
+the requested original checksum before any new render can publish.
 KB visuals reuse the same signed scope, agent assignment, owner and managed-file
 policy as full KB reads. Attachment visuals reuse owner/conversation authorization.
 No model-supplied storage key or arbitrary URL can request pixels.
@@ -82,7 +94,9 @@ No schema migration is required. Bootstrap discovers the new tool and KB
 capability convergence adds it through the existing assignment policy, preserving
 user-owned choices. Existing KB indexes require an explicit rebuild to add OCR,
 notes and slide-local chunk metadata. Reading/searching does not reindex them.
-Older attachments can prepare assets through an explicit `view_slides` call.
+PPTX attachments with a stored original checksum can prepare assets through an
+explicit `view_slides` call. A missing checksum requires re-upload/rebuild; there
+is no key-only cache fallback.
 
 Rollback reverts this code and container dependencies together; it need not delete
 originals, extracted text or derivatives. Existing published KB data remains until

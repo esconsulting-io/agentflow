@@ -37,13 +37,13 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
         "file_size": 21,
         "uploaded_at": "2026-05-03T12:30:00Z",
         "agent_id": "agent-1",
-        "content_preview_truncated": True,
+        "content_preview_truncated": False,
     }
 
     async def _get_attachment_content(file_id: str, tenant: str | None = None, **_kwargs):
         state["content_calls"].append({"file_id": file_id, "tenant": tenant})
         return {
-            "metadata": metadata,
+            "metadata": {**metadata, "content_preview_truncated": True},
             "content": {"text": "attachment text", "summary": "attachment summary"},
         }
 

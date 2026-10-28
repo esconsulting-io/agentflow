@@ -20,12 +20,19 @@ from framework.knowledge import document_access
 from framework.knowledge.sources import slide_deck
 from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.vision import slide_messages
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.attachments.view_slides import view_slides
+from tools.attachments.view_slides import view_slides as _view_slides
 from tools.basic import file_operations
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+async def view_slides(source, slides):
+    return await _view_slides(
+        source, slides, previous_slide_observations="", runtime=build_tool_runtime_context(call_id="slide-test")
+    )
 
 
 class ObjectStore:
@@ -85,13 +92,14 @@ def authorized_deck(monkeypatch):
     file_id = str(uuid4())
     key = f"attachments/universal/unassigned/{file_id}_test.pptx"
     store = ObjectStore()
-    store.objects[slide_deck.asset_key(key)] = archive(key)
+    store.objects[slide_deck.asset_key(key, "a" * 64)] = archive(key)
     set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=user, agent_id=str(uuid4()))
     metadata = {
         "file_id": file_id,
         "original_name": "test.pptx",
         "uploaded_by_user_id": user,
         "file_type": ".pptx",
+        "content_hash": "a" * 64,
         "s3_key": key,
     }
     monkeypatch.setattr(slide_messages, "get_attachment_metadata", AsyncMock(return_value=metadata))
@@ -202,32 +210,25 @@ async def test_kb_text_and_slide_reads_share_signed_scope_denial(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_assets_are_tenant_bound_and_checksum_checked(authorized_deck):
-    assert await slide_deck.load_slide_deck("other-tenant", authorized_deck.key) is None
-    deck = await slide_deck.load_slide_deck(authorized_deck.tenant, authorized_deck.key)
+    assert (
+        await slide_deck.load_slide_deck("other-tenant", authorized_deck.key, authorized_deck.metadata["content_hash"])
+        is None
+    )
+    deck = await slide_deck.load_slide_deck(
+        authorized_deck.tenant, authorized_deck.key, authorized_deck.metadata["content_hash"]
+    )
     with pytest.raises(ValueError, match="original or rendered checksum"):
         slide_deck._read_archive(
-            authorized_deck.store.objects[slide_deck.asset_key(authorized_deck.key)], "another-original"
+            authorized_deck.store.objects[
+                slide_deck.asset_key(authorized_deck.key, authorized_deck.metadata["content_hash"])
+            ],
+            "another-original",
+            authorized_deck.metadata["content_hash"],
         )
     selection = slide_messages.SlideSelection(source=authorized_deck.source, slides=[1], asset_sha256="b" * 64)
     with pytest.raises(ToolError, match="changed or are unavailable"):
         await slide_messages.require_selected_deck(selection)
     assert deck.manifest.slides[1].ocr_text == "SCREENSHOT SECRET 7391"
-
-
-@pytest.mark.asyncio
-async def test_visuals_do_not_leak_from_an_older_model_step(authorized_deck):
-    result = await view_slides(authorized_deck.source, [2])
-    messages = [
-        {"role": "tool", "name": "view_slides", "content": json.dumps(result)},
-        {
-            "role": "assistant",
-            "tool_calls": [{"id": "new_step", "function": {"name": "calculator", "arguments": "{}"}}],
-        },
-        {"role": "tool", "name": "calculator", "content": "2"},
-    ]
-    authorized_deck.store.reads.clear()
-    assert await slide_messages.append_slide_images(messages, model="openai/gpt-5.4") == messages
-    assert authorized_deck.store.reads == []
 
 
 @pytest.mark.asyncio
@@ -245,9 +246,10 @@ async def test_native_and_ocr_publish_in_their_physical_slide_chunks(authorized_
         slide = presentation.slides.add_slide(presentation.slide_layouts[6])
         slide.shapes.add_textbox(0, 0, Inches(4), Inches(1)).text = label
     presentation.save(path)
-    authorized_deck.store.objects[slide_deck.asset_key(authorized_deck.key)] = archive(
-        authorized_deck.key, hashlib.sha256(path.read_bytes()).hexdigest()
-    )
+    authorized_deck.metadata["content_hash"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    authorized_deck.store.objects[
+        slide_deck.asset_key(authorized_deck.key, authorized_deck.metadata["content_hash"])
+    ] = archive(authorized_deck.key, authorized_deck.metadata["content_hash"])
     source = SourceFileInput(
         document_id=str(uuid4()), object_key=authorized_deck.key, source_file="deck.pptx", original_filename="deck.pptx"
     )
@@ -338,7 +340,9 @@ async def test_durable_worker_dispatches_decks_and_records_terminal_outcome(auth
     monkeypatch.setattr(slide_deck_jobs, "mark_completed", completed)
     monkeypatch.setattr(slide_deck_jobs, "mark_failed", failed)
     if outcome == "failed":
-        authorized_deck.store.objects[slide_deck.asset_key(authorized_deck.key)] = b"corrupt archive"
+        authorized_deck.store.objects[
+            slide_deck.asset_key(authorized_deck.key, authorized_deck.metadata["content_hash"])
+        ] = b"corrupt archive"
     worker = BatchJobWorker(tenant=authorized_deck.tenant, background_capacity=BatchJobBackgroundCapacity(1))
     await worker._process_job(
         {
@@ -361,7 +365,9 @@ async def test_durable_worker_dispatches_decks_and_records_terminal_outcome(auth
 
 @pytest.mark.asyncio
 async def test_warm_view_remote_io_is_independent_of_selected_slide_count(authorized_deck):
-    authorized_deck.store.objects[slide_deck.asset_key(authorized_deck.key)] = archive(authorized_deck.key, count=8)
+    authorized_deck.store.objects[
+        slide_deck.asset_key(authorized_deck.key, authorized_deck.metadata["content_hash"])
+    ] = archive(authorized_deck.key, count=8)
     for numbers in ([1], list(range(1, 9))):
         authorized_deck.store.reads.clear()
         result = await view_slides(authorized_deck.source, numbers)
@@ -382,5 +388,8 @@ async def test_warm_view_remote_io_is_independent_of_selected_slide_count(author
         ]
         request = await slide_messages.append_slide_images(messages, model="openai/gpt-5.4")
         assert sum(part["type"] == "image_url" for part in request[-1]["content"]) == len(numbers)
-        assert authorized_deck.store.reads == [slide_deck.asset_key(authorized_deck.key)] * 2
+        assert (
+            authorized_deck.store.reads
+            == [slide_deck.asset_key(authorized_deck.key, authorized_deck.metadata["content_hash"])] * 2
+        )
     assert authorized_deck.store.writes == []

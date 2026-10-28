@@ -55,3 +55,39 @@ Its useful service-level cases were already covered more directly by workspace, 
   took 2.33 seconds and the two model requests took 3.08 seconds combined.
 - No hosted CI, deployment or existing-KB rebuild was performed. Browser UI QA
   was not repeated; picker behavior is covered by the companion component tests.
+
+## Adversarial PR review (2026-10-28)
+
+Three independent reviewers found and helped correct six material gaps:
+
+- Cache identity now includes the published original SHA and renderer policy
+  (`slides-v2`), including when KB storage reuses an object key. Local bytes and
+  cached manifest identity are both checked; the same-key replacement regression
+  proves a new render is selected rather than prior visuals.
+- SVG reaches LibreOffice only as a PNG generated from in-memory bytes. Linked
+  SVG resources, active/unsupported image assets and declarations are rejected.
+  MIME-independent package inspection and nested package budgets cover misleading
+  asset declarations. A converter-boundary test fails if preprocessing is bypassed.
+- Active slide batches survive intervening tools/continuations. Before replacing a
+  batch, the answering model must supply observations bound to the prior selection;
+  a 24-slide non-chaining-provider test proves those checkpoints survive replay.
+- Package/OCR threads retain preparation capacity during first and repeated
+  cancellation. Four deterministic thread-event cases protect that ownership.
+- Cached OCR preview truncation propagates to prompt, viewer and HTTP responses.
+  The three endpoint regressions fail if returned metadata propagation is removed.
+- Safe preparation diagnostics preserve actionable limits/dependency messages for
+  valid files. The obsolete notes-removal rebuild test was replaced with a real
+  retained-original upgrade test covering notes, OCR, atomic publication and receipts.
+
+The hardened fast unit run passed 12,941 tests. Isolated PostgreSQL integration
+runs passed 34 tests (14 capability/source/queue tests and 20 source-rebuild tests),
+with no skips. Linux conversion/OCR passed with networking disabled. A renewed
+live model smoke check correctly selected slides 3/4/5/6 and answered the chart
+color question; this remains a smoke check with an in-memory store, not a deployed
+or SLA qualification. The SPA's 32 targeted tests pass; its CI-discovered nullable
+assertion was fixed without changing the existing type-error baseline.
+
+Hosted CI is recorded on AgentFlow #1968 and SPA #3611. AgentFlow's dependency
+vulnerability audit flagged unchanged ddtrace/litellm versions; those unrelated
+upgrades were not folded into this feature. PRs remain in review, with no merge,
+deployment or existing-KB rebuild performed.

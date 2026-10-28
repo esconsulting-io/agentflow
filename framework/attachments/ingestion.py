@@ -280,6 +280,15 @@ async def ingest_file(
 
     file_type = FileType(ext)
 
+    content_hash = None
+    if file_type == FileType.PPTX:
+
+        def hash_original() -> str:
+            with Path(file_path).open("rb") as original:
+                return hashlib.file_digest(original, "sha256").hexdigest()
+
+        content_hash = await asyncio.to_thread(hash_original)
+
     file_id = str(uuid.uuid4())
     s3_service = get_s3_service(normalized_tenant)
     s3_key = await _upload_to_attachment_s3(
@@ -296,6 +305,7 @@ async def ingest_file(
         "original_name": original_filename,
         "file_type": file_type.value,
         "file_size": file_size,
+        "content_hash": content_hash,
         "agent_id": agent_id,
         "conversation_id": conversation_id,
         "uploaded_by_user_id": uploaded_by_user_id,
@@ -776,6 +786,7 @@ def _attachment_metadata(attachment: AttachmentData) -> dict[str, Any]:
         "original_name": attachment.filename,
         "file_type": attachment.file_type,
         "file_size": attachment.file_size,
+        "content_hash": attachment.metadata.get("content_hash") if attachment.metadata else None,
         "content_type": attachment.content_type,
         "conversation_id": attachment.conversation_id,
         "metadata": attachment.metadata or {},
@@ -879,7 +890,7 @@ async def get_attachment_content(
                 from framework.attachments.parsers import MAX_TEXT_LENGTH, _truncate_context_text
                 from framework.knowledge.sources.slide_deck import load_slide_deck
 
-                deck = await load_slide_deck(normalized_tenant, s3_key)
+                deck = await load_slide_deck(normalized_tenant, s3_key, resolved_metadata["content_hash"])
                 if deck is not None:
                     text = deck.text
                     content = {
@@ -891,7 +902,10 @@ async def get_attachment_content(
                     }
                     if not full and len(text) > MAX_TEXT_LENGTH:
                         content["content_preview_truncated"] = True
-                    return {"metadata": resolved_metadata, "content": content}
+                    return {
+                        "metadata": {**resolved_metadata, "content_preview_truncated": len(text) > MAX_TEXT_LENGTH},
+                        "content": content,
+                    }
 
             # Download file from S3 to temp location
             temp_file_path = await s3_service.download_file(s3_key)
@@ -1100,7 +1114,7 @@ async def _delete_attachment_data(
             if s3_key.lower().endswith(".pptx"):
                 from framework.knowledge.sources.slide_deck import asset_key
 
-                await s3_service.delete_file(asset_key(s3_key))
+                await s3_service.delete_file(asset_key(s3_key, metadata["content_hash"]))
             logger.debug(f"Deleted S3 file: {s3_key}")
         except Exception as e:
             raise RuntimeError(f"Failed to delete S3 object for attachment {file_id}") from e

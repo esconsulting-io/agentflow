@@ -234,7 +234,7 @@ async def upload_attachment(
     Upload and process file attachment for agent conversation.
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supported file types: .txt, .md, .pdf, .csv, .docx, .pptx, .xlsx, .json, .html, .jpg, .png, .webp
     """
 
     conversation_id = _validate_conversation_id(conversation_id, required=True)
@@ -390,6 +390,7 @@ async def get_attachment_details(
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+    metadata = file_content["metadata"]
     content = file_content["content"]
 
     return {
@@ -536,7 +537,7 @@ async def upload_universal_attachment(
     Upload and process file attachment universally (not tied to specific agent).
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supported file types: .txt, .md, .pdf, .csv, .docx, .pptx, .xlsx, .json, .html, .jpg, .png, .webp
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
 
@@ -696,6 +697,7 @@ async def get_universal_attachment_details(
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+    metadata = file_content["metadata"]
     content = file_content["content"]
 
     return {

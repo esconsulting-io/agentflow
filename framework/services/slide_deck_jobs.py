@@ -42,7 +42,9 @@ async def process_slide_deck_job(*, job_id: str, request_payload: dict, tenant_i
         if metadata is not None:
             if metadata["file_type"] != ".pptx" or not metadata.get("s3_key"):
                 raise ValueError("Slide job requires a stored PowerPoint original")
-            await run_with_processing_lease(prepare_slide_deck(tenant_id, metadata["s3_key"]), ownership)
+            await run_with_processing_lease(
+                prepare_slide_deck(tenant_id, metadata["s3_key"], metadata["content_hash"]), ownership
+            )
         await mark_completed(ownership)
     except Exception as exc:  # noqa: BLE001 - failed background work must be durably observable
         await mark_failed(ownership, redact_text(str(exc), max_chars=512))

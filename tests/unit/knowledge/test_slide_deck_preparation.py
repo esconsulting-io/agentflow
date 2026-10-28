@@ -1,0 +1,245 @@
+"""Cold preparation must publish reusable, original-bound slide evidence."""
+
+import asyncio
+import hashlib
+import io
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+from xml.etree import ElementTree
+import zipfile
+
+from botocore.exceptions import ClientError
+from pptx import Presentation
+from pptx.util import Inches
+import pymupdf
+import pytest
+
+from framework.attachments import ingestion
+from framework.knowledge.chunking import ChunkingOverrides
+from framework.knowledge.source_files import SourceFileInput
+from framework.knowledge.sources import slide_deck
+from framework.knowledge.sources.file import FileKnowledgeSource
+from framework.knowledge.sources.slide_errors import SlidePreparationError
+from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+class AssetStore:
+    def __init__(self, key: str, original: bytes):
+        self.objects = {key: original}
+        self.writes = []
+        self.reads = []
+
+    async def download_bytes(self, key: str, *, max_bytes: int) -> bytes:
+        self.reads.append(key)
+        if key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        payload = self.objects[key]
+        assert len(payload) <= max_bytes
+        return payload
+
+    async def upload_bytes_if_absent(self, payload: bytes, key: str, *, content_type: str) -> bool:
+        assert content_type == "application/zip"
+        if key in self.objects:
+            return False
+        self.objects[key] = payload
+        self.writes.append(key)
+        return True
+
+    async def file_exists(self, key: str) -> bool:
+        return key in self.objects
+
+    async def delete_file(self, key: str) -> None:
+        self.objects.pop(key, None)
+
+
+def write_deck(path: Path, count: int = 2) -> None:
+    presentation = Presentation()
+    for number in range(1, count + 1):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        slide.shapes.add_textbox(0, 0, Inches(5), Inches(1)).text = f"Native slide evidence {number}"
+    presentation.save(path)
+
+
+@pytest.fixture
+def cold_deck(tmp_path, monkeypatch):
+    path = tmp_path / "source.pptx"
+    write_deck(path)
+    original = path.read_bytes()
+    key = "knowledge_bases/review/source.pptx"
+    checksum = hashlib.sha256(original).hexdigest()
+    store = AssetStore(key, original)
+    conversions = []
+    monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr(slide_deck.shutil, "which", lambda _name: "/test/soffice")
+
+    async def converter(*arguments, **_kwargs):
+        conversions.append(arguments)
+        directory = Path(arguments[arguments.index("--outdir") + 1])
+        source = Path(arguments[-1])
+        with pymupdf.open() as document:
+            for number in (1, 2):
+                page = document.new_page(width=640, height=360)
+                page.insert_text((30, 50), f"Image-only evidence {number}: control 7391")
+            document.save(directory / (source.stem + ".pdf"))
+
+        async def wait():
+            return 0
+
+        return SimpleNamespace(returncode=0, wait=wait)
+
+    # External process and OCR-engine boundaries are controlled; the owned
+    # native reader, archive, publication and subsequent loading remain real.
+    monkeypatch.setattr(slide_deck.asyncio, "create_subprocess_exec", converter)
+    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", lambda page, **_kwargs: page.get_textpage())
+    return SimpleNamespace(path=path, key=key, checksum=checksum, store=store, conversions=conversions)
+
+
+async def test_concurrent_cold_preparation_publishes_one_reusable_original_bound_archive(cold_deck):
+    first, second = await asyncio.gather(
+        *[
+            slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum, file_path=str(cold_deck.path))
+            for _ in range(2)
+        ]
+    )
+    assert first.checksum == second.checksum
+    assert "Native slide evidence 1" in first.manifest.slides[0].native_text
+    assert "Image-only evidence 2: control 7391" in first.manifest.slides[1].ocr_text
+    assert first.manifest.original_sha256 == cold_deck.checksum
+    assert len(cold_deck.conversions) == 1
+    assert cold_deck.store.writes == [slide_deck.asset_key(cold_deck.key, cold_deck.checksum)]
+    warm = await slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum)
+    assert warm.checksum == first.checksum
+    assert len(cold_deck.conversions) == 1
+    images = slide_deck.render_slide_images(warm, [1, 2])
+    assert all(image.startswith(b"\x89PNG") for image in images)
+    assert images[0] != images[1]
+
+
+async def test_warm_assets_cannot_hide_changed_local_original(cold_deck):
+    await slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum, file_path=str(cold_deck.path))
+    cold_deck.path.write_bytes(b"A different source has replaced these local bytes")
+    cold_deck.store.reads.clear()
+    with pytest.raises(ValueError, match="retained original checksum"):
+        await slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum, file_path=str(cold_deck.path))
+    assert cold_deck.store.reads == []
+    assert len(cold_deck.conversions) == 1
+
+
+@pytest.mark.parametrize("failure", ["slide_limit", "external_assets", "renderer_unavailable"])
+async def test_valid_kb_deck_retains_actionable_preparation_error(cold_deck, monkeypatch, failure):
+    if failure == "slide_limit":
+        write_deck(cold_deck.path, 201)
+        expected = "200"
+    elif failure == "external_assets":
+        payload = io.BytesIO()
+        with zipfile.ZipFile(cold_deck.path) as original, zipfile.ZipFile(payload, "w") as rewritten:
+            for info in original.infolist():
+                data = original.read(info.filename)
+                if info.filename == "ppt/slides/_rels/slide1.xml.rels":
+                    tree = ElementTree.fromstring(data)
+                    ElementTree.SubElement(
+                        tree,
+                        "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship",
+                        {
+                            "Id": "rIdExternalImage",
+                            "TargetMode": "External",
+                            "Target": "https://example.invalid/image.png",
+                            "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+                        },
+                    )
+                    data = ElementTree.tostring(tree)
+                rewritten.writestr(info, data)
+        cold_deck.path.write_bytes(payload.getvalue())
+        expected = "embedded"
+    else:
+        monkeypatch.setattr(slide_deck.shutil, "which", lambda _name: None)
+        expected = None
+    payload = cold_deck.path.read_bytes()
+    checksum = hashlib.sha256(payload).hexdigest()
+    with pytest.raises(SlidePreparationError) as error:
+        await slide_deck.prepare_slide_deck("review", cold_deck.key, checksum, file_path=str(cold_deck.path))
+    if expected is not None:
+        assert expected in str(error.value)
+    assert "Upload a valid copy" not in str(error.value)
+    source = SourceFileInput(
+        document_id=str(uuid4()),
+        object_key=cold_deck.key,
+        source_file="source.pptx",
+        original_filename="source.pptx",
+        checksum_sha256=checksum,
+    )
+    knowledge_source = FileKnowledgeSource(
+        paths=[str(cold_deck.path)],
+        file_sources={str(cold_deck.path): source},
+        tenant_id="review",
+        chunking_overrides=ChunkingOverrides(chunk_size=1000, overlap=0.0),
+    )
+    assert [chunk async for chunk in knowledge_source.load()] == []
+    assert knowledge_source.extraction_errors == {"source.pptx": str(error.value)}
+    assert cold_deck.store.writes == []
+    assert cold_deck.conversions == []
+
+
+async def test_cached_ocr_preview_marks_prompt_partial_without_mutating_stored_metadata(cold_deck, monkeypatch):
+    # Publish an actual archive through cold preparation, then grow OCR evidence
+    # beyond the preview bound to represent a screenshot-heavy source.
+    deck = await slide_deck.prepare_slide_deck(
+        "review", cold_deck.key, cold_deck.checksum, file_path=str(cold_deck.path)
+    )
+    manifest = deck.manifest.model_copy(
+        update={
+            "slides": [
+                slide_deck.SlideEvidence(
+                    number=1, native_text="Short native text", ocr_text="a " * 60_000 + "LATE EVIDENCE"
+                ),
+                deck.manifest.slides[1],
+            ]
+        }
+    )
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("manifest.json", manifest.model_dump_json())
+        archive.writestr("slides.pdf", deck.pdf)
+    cold_deck.store.objects[slide_deck.asset_key(cold_deck.key, cold_deck.checksum)] = payload.getvalue()
+    monkeypatch.setattr(ingestion, "get_s3_service", lambda _tenant: cold_deck.store)
+    file_id = str(uuid4())
+    metadata = {
+        "file_id": file_id,
+        "file_type": ".pptx",
+        "processing_status": "ready",
+        "s3_key": cold_deck.key,
+        "original_name": "source.pptx",
+        "content_hash": cold_deck.checksum,
+        "content_preview_truncated": False,
+    }
+    result = await ingestion.get_attachment_content(file_id, tenant="review", metadata=metadata)
+    assert result["metadata"]["content_preview_truncated"] is True
+    assert metadata["content_preview_truncated"] is False
+    assert "LATE EVIDENCE" not in result["content"]["text"]
+    context = build_llm_input_with_context_tags(message="What did the slide show?", file_contents=[result])
+    assert 'status="partial"' in context.llm_input
+    assert "Use read_file with this UUID" in context.llm_input
+
+
+async def test_replacing_original_at_same_key_cannot_reuse_prior_visuals(cold_deck):
+    first = await slide_deck.prepare_slide_deck(
+        "review", cold_deck.key, cold_deck.checksum, file_path=str(cold_deck.path)
+    )
+    replacement = Presentation(cold_deck.path)
+    replacement.slides[0].shapes[0].text = "Updated source evidence"
+    replacement.save(cold_deck.path)
+    original = cold_deck.path.read_bytes()
+    updated_sha = hashlib.sha256(original).hexdigest()
+    cold_deck.store.objects[cold_deck.key] = original
+    second = await slide_deck.prepare_slide_deck("review", cold_deck.key, updated_sha, file_path=str(cold_deck.path))
+    assert "Updated source evidence" in second.manifest.slides[0].native_text
+    assert "Updated source evidence" not in first.manifest.slides[0].native_text
+    assert second.manifest.original_sha256 == updated_sha
+    assert len(cold_deck.conversions) == 2
+    assert cold_deck.store.writes == [
+        slide_deck.asset_key(cold_deck.key, sha) for sha in (cold_deck.checksum, updated_sha)
+    ]
+    assert (await slide_deck.load_slide_deck("review", cold_deck.key, updated_sha)).checksum == second.checksum

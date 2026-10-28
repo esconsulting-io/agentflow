@@ -329,6 +329,7 @@ async def get_attachment_document_view(
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")
+    metadata = file_content["metadata"]
     content = file_content["content"]
 
     return _document_payload(
