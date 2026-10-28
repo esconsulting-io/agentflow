@@ -79,7 +79,7 @@ def prepare_render_package(payload: bytes, *, max_image_side: int) -> bytes:
             }
             relationships = {}
             images = set()
-            for name in names:
+            for name in sorted(names):
                 if not name.endswith(".rels"):
                     continue
                 tree = _read_xml(package.read(name))
@@ -103,42 +103,48 @@ def prepare_render_package(payload: bytes, *, max_image_side: int) -> bytes:
                             "Embedded OLE objects are unsupported. Replace them with static images."
                         )
                 relationships[name] = tree
-            for name in names:
+            for name in sorted(names):
+                media_type = overrides.get(name, defaults.get(PurePosixPath(name).suffix[1:], ""))
                 content = package.read(name)
-                if content.startswith(b"\x1f\x8b"):
-                    raise SlidePreparationError("Compressed embedded assets are unsupported. Use PNG images.")
                 leading = content.lstrip(b" \t\r\n")
                 if leading.startswith((b"<", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff", b"\x00<", b"\x00\x00\x00<")):
-                    tree = _read_xml(content)
-                    if tree.tag == "{http://www.w3.org/2000/svg}svg":
-                        images.add(name)
-                    rel_name = posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels")
-                    rels = {item.get("Id"): item for item in relationships.get(rel_name, [])}
-                    base = posixpath.dirname(name)
-                    for element in tree.iter():
-                        if element.tag.startswith("{urn:schemas-microsoft-com:vml}"):
-                            raise SlidePreparationError("VML drawings are unsupported. Use embedded PNG images.")
-                        if element.tag.rsplit("}", 1)[-1] not in {"blip", "svgBlip"}:
-                            continue
-                        for attribute, identifier in element.attrib.items():
-                            if attribute.rsplit("}", 1)[-1] not in {"embed", "link"}:
+                    try:
+                        tree = _read_xml(content)
+                    except ElementTree.XMLSyntaxError:
+                        # Font/other binary parts can share a UTF byte prefix.
+                        # Actual image references are still validated below.
+                        if name.endswith((".xml", ".rels", ".svg")) or media_type.endswith("xml"):
+                            raise SlidePreparationError("An XML package part is invalid. Re-save the deck.") from None
+                        tree = None
+                    if tree is not None:
+                        if tree.tag == "{http://www.w3.org/2000/svg}svg":
+                            images.add(name)
+                        rel_name = posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels")
+                        rels = {item.get("Id"): item for item in relationships.get(rel_name, [])}
+                        base = posixpath.dirname(name)
+                        for element in tree.iter():
+                            if element.tag.startswith("{urn:schemas-microsoft-com:vml}"):
+                                raise SlidePreparationError("VML drawings are unsupported. Use embedded PNG images.")
+                            if element.tag.rsplit("}", 1)[-1] not in {"blip", "svgBlip"}:
                                 continue
-                            relation = rels.get(identifier)
-                            if relation is None or relation.get("TargetMode") == "External":
-                                raise SlidePreparationError("Slide images must be embedded in the package.")
-                            target = relation.get("Target", "")
-                            images.add(
-                                posixpath.normpath(posixpath.join(base, target))
-                                if not target.startswith("/")
-                                else target[1:]
-                            )
-                media_type = overrides.get(name, defaults.get(PurePosixPath(name).suffix[1:], ""))
+                            for attribute, identifier in element.attrib.items():
+                                if attribute.rsplit("}", 1)[-1] not in {"embed", "link"}:
+                                    continue
+                                relation = rels.get(identifier)
+                                if relation is None or relation.get("TargetMode") == "External":
+                                    raise SlidePreparationError("Slide images must be embedded in the package.")
+                                target = relation.get("Target", "")
+                                images.add(
+                                    posixpath.normpath(posixpath.join(base, target))
+                                    if not target.startswith("/")
+                                    else target[1:]
+                                )
                 if media_type.startswith("image/"):
                     images.add(name)
                 if "vmlDrawing" in media_type:
                     raise SlidePreparationError("VML drawings are unsupported. Replace them with embedded PNG images.")
             replacements: dict[str, tuple[str, bytes]] = {}
-            for name in images:
+            for name in sorted(images):
                 if name not in names:
                     raise SlidePreparationError("A slide image is missing from the package. Embed all slide images.")
                 image = package.read(name)

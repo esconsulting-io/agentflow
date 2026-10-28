@@ -91,3 +91,9 @@ Hosted CI is recorded on AgentFlow #1968 and SPA #3611. AgentFlow's dependency
 vulnerability audit flagged unchanged ddtrace/litellm versions; those unrelated
 upgrades were not folded into this feature. PRs remain in review, with no merge,
 deployment or existing-KB rebuild performed.
+
+The final corpus preparation check passed all six original/additional benchmark
+PPTX files. It also caught a binary-font prefix being misclassified as XML;
+package scanning now preserves non-XML binary parts while keeping declared XML
+and actual image references strict. A focused font regression and the final
+asset/security suites pass. No original benchmark files were modified.

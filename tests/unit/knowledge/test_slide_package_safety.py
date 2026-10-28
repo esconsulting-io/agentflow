@@ -93,3 +93,21 @@ async def test_svg_linked_resources_are_rejected_before_office_conversion(refere
     with pytest.raises(SlidePreparationError, match="linked resources are not loaded"):
         await slide_deck.prepare_slide_deck("review", key, hashlib.sha256(payload).hexdigest())
     converter.assert_not_awaited()
+
+
+def test_binary_font_prefix_does_not_become_an_xml_document():
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
+        b'<rect width="20" height="20" fill="red"/></svg>'
+    )
+    original = svg_deck(svg)
+    result = io.BytesIO()
+    font = b"\x00<\xf1\x88not-an-xml-font-table"
+    with zipfile.ZipFile(io.BytesIO(original)) as source, zipfile.ZipFile(result, "w") as output:
+        for info in source.infolist():
+            output.writestr(info, source.read(info.filename))
+        output.writestr("ppt/fonts/font1.fntdata", font)
+    prepared = prepare_render_package(result.getvalue(), max_image_side=RENDER_WIDTH)
+    with zipfile.ZipFile(io.BytesIO(prepared)) as package:
+        assert package.read("ppt/fonts/font1.fntdata") == font
+        assert package.read("ppt/media/image1.svg.png").startswith(b"\x89PNG")
