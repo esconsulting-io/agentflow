@@ -178,7 +178,9 @@ async def test_claude_3_7_rejects_efforts_over_its_output_cap(service, effort):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("effort", "budget"), [("xhigh", 8192), ("max", 16384)])
 async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
-    thinking = AnthropicConfig._map_reasoning_effort(reasoning_effort=effort, model=BEDROCK_CLAUDE_4)
+    thinking = AnthropicConfig._map_reasoning_effort(
+        reasoning_effort=effort, model=BEDROCK_CLAUDE_4, custom_llm_provider="bedrock"
+    )
     assert thinking == {"type": "enabled", "budget_tokens": budget}
 
     spec = get_model_spec(BEDROCK_CLAUDE_4)
