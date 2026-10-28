@@ -6,7 +6,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import _background_child_context
+from framework.agents.tool_executor import ToolExecutor, _background_child_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.registry import tool_registry
 import tools.basic.file_operations  # noqa: F401
@@ -47,18 +47,32 @@ def test_sub_agent_controls_are_offered_only_to_agents_with_sub_agents() -> None
     assert not _SUB_AGENT_CONTROLS & _offered(_agent(with_sub_agent=False), AgentInvocationMode.DIRECT)
 
 
-def test_only_a_child_that_cannot_reach_the_user_loses_user_prompting_tools() -> None:
-    """A blocking in-process child streams its questions to the parent's client; a background child cannot.
-
-    Extensions grant ask_question to delegated specialists (for example an
-    email or meetings agent) that ask the user through the SPA while their
-    parent waits on them.
-    """
+@pytest.mark.parametrize("interactive_client", [True, False])
+@pytest.mark.parametrize("selected_tools", [None, ["ask_question"]])
+def test_delegated_question_grants_cannot_bypass_conversation_ownership(
+    interactive_client: bool,
+    selected_tools: list[str] | None,
+) -> None:
+    """Existing saved/extension grants and explicit selections cannot let a child prompt the user."""
     agent = _agent(with_sub_agent=True)
+    context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DELEGATED,
+        interactive_client=interactive_client,
+    )
+    definitions = agent._resolve_selected_tool_definitions(selected_tools, request_context=context)
+    allowed_names = agent._tool_names_from_definitions(definitions)
+    assert "ask_question" not in allowed_names
+    executor = ToolExecutor(
+        tool_manager=agent.tool_manager,
+        memory_manager=agent.memory_manager,
+        agent_name=agent.name,
+        allowed_tool_names=allowed_names,
+    )
+    with pytest.raises(ValueError, match="Tool 'ask_question' is not available in this execution scope"):
+        executor._resolve_tool_call_for_execution(tool_name="ask_question", raw_args={})
 
-    assert "ask_question" in _offered(agent, AgentInvocationMode.DIRECT)
-    assert "ask_question" in _offered(agent, AgentInvocationMode.DELEGATED)
-    assert "ask_question" not in _offered(agent, AgentInvocationMode.DELEGATED, interactive_client=False)
+    # Reusing the same agent for a direct conversation must not lose its saved grant.
+    assert "ask_question" in _offered(agent, AgentInvocationMode.DIRECT, interactive_client=interactive_client)
 
 
 def test_a_background_child_runs_without_user_prompting_tools() -> None:
