@@ -109,6 +109,7 @@ async def test_knowledge_base_capability_tools_are_left_to_marker_convergence() 
             "calculator": "tool-calculator",
             "load_skill": "tool-load-skill",
             "read_kb_document": "tool-read-kb-document",
+            "view_slides": "tool-view-slides",
             "retrieval": "tool-retrieval",
         },
         skills={

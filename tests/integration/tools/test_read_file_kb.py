@@ -59,6 +59,7 @@ class _FakeS3Service:
         self._contents = contents
         self.downloads: list[str] = []
         self.uploads: list[str] = []
+        self.extraction_uploads: list[str] = []
 
     async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
         if s3_key not in self._contents:
@@ -72,6 +73,12 @@ class _FakeS3Service:
         if s3_key not in self._contents:
             raise FileNotFoundError(f"missing fake S3 object: {s3_key}")
         return self._contents[s3_key]
+
+    async def upload_bytes(self, payload, file_type, *parts, metadata=None, content_type=None):
+        key = "/".join((file_type, *parts))
+        self._contents[key] = payload
+        self.extraction_uploads.append(key)
+        return key
 
     async def upload_kb_file(self, *, kb_id: str, local_file_path: str) -> str:
         s3_key = f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
@@ -311,7 +318,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
 ) -> None:
     from framework.database.connection import get_database, set_current_tenant
     from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
-    from framework.knowledge import creation_runtime, kb_registry, knowledge_base
+    from framework.knowledge import creation_runtime, kb_registry, knowledge_base, source_text
     from framework.knowledge.base import BaseEmbedder
     from framework.services import s3_service
     from framework.utils.file_utils import determine_source_type
@@ -354,6 +361,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
     fake_s3 = _FakeS3Service({})
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: fake_s3)
     monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: fake_s3)
+    monkeypatch.setattr(source_text, "get_s3_service", lambda _tenant: fake_s3)
 
     set_current_tenant("syncly")
     db = await get_database()
@@ -383,6 +391,8 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
         persisted_extensions = {Path(row.source_file).suffix for row in rows}
         assert len(indexed_documents) == 5
         assert len(fake_s3.uploads) == len(set(fake_s3.uploads)) == 5
+        assert len(fake_s3.extraction_uploads) == 1
+        assert b"PPTX source sentinel" in fake_s3._contents[fake_s3.extraction_uploads[0]]
         # One document per source; large sources legitimately persist multiple chunk rows.
         assert len({row.document_id for row in rows}) == 5
         assert persisted_extensions == {".pdf", ".docx", ".xlsx", ".pptx", ".txt"}

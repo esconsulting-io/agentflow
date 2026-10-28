@@ -33,31 +33,21 @@ from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS, validate_attachment_file_id
 from framework.context.tool_context import (
     get_agent_id,
-    get_auth_principal,
     get_conversation_id,
     get_is_tenant_admin,
-    get_knowledge_bases,
     get_tenant_id,
     get_user_id,
 )
-from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import (
-    runtime_managed_file_is_enabled,
-    runtime_resource_is_enabled,
-)
-from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
-from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
-from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
+from framework.knowledge.document_access import require_kb_document_reference
 from framework.knowledge.kb_source_objects import (
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
-from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge.source_text import SourceTextReference
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
@@ -263,13 +253,6 @@ def _render_attachment_read(
     return "\n".join(result_parts)
 
 
-_KB_DOCUMENT_NOT_FOUND_MESSAGE = (
-    "KB document not found. "
-    "Use the exact source URI returned by an available knowledge-base search result and pass it unchanged. "
-    "Do not construct document IDs from slugs or filenames."
-)
-
-
 _WORKSPACE_FILE_NOT_FOUND_MESSAGE = (
     "Workspace file not found. "
     "Use the exact relative path returned when the file was created or listed. "
@@ -352,60 +335,7 @@ async def _read_kb_document(
     wording as a genuinely missing document so the LLM can't distinguish
     unauthorized from missing.
     """
-    agent_id = get_agent_id()
-    if not agent_id:
-        raise ToolError(tool_name=tool_name, message="Agent context required for KB document access")
-
-    principal = get_auth_principal()
-    if not runtime_resource_is_enabled(
-        principal,
-        resource_type="knowledge_base",
-        resource_name=kb_id,
-        resource_id=kb_id,
-    ):
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-
-    scoped_kb_ids = get_knowledge_bases()
-    if scoped_kb_ids is not None and kb_id not in scoped_kb_ids:
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-
-    db = await get_database()
-    assigned_kb_ids = await db.get_knowledge_bases(agent_id)
-    if kb_id not in assigned_kb_ids:
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-
-    matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
-    kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
-    if kb is None:
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-    if not runtime_principal_can_read_owner(principal, getattr(kb, "owner_scope", None)):
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-    if not can_read_knowledge_base(
-        kb,
-        user_id=get_user_id(),
-        is_tenant_admin=get_is_tenant_admin(),
-    ):
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-
-    try:
-        reference = await lookup_kb_document_reference(
-            kb_id=kb_id,
-            document_id=document_id,
-            file_path=None,
-            source_is_readable=lambda source_id, source_file: runtime_managed_file_is_enabled(
-                principal,
-                kb_id=kb_id,
-                document_id=source_id,
-                resource_name=source_file,
-            ),
-        )
-    except KBSourceObjectIntegrityError as exc:
-        raise ToolError(
-            tool_name=tool_name,
-            message="KB document source text is unavailable. Reindex the knowledge base.",
-        ) from exc
-    if reference is None:
-        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    kb, reference = await require_kb_document_reference(kb_id, document_id, tool_name=tool_name)
     tenant = get_tenant_id()
     if not tenant:
         raise ToolError(tool_name=tool_name, message="Tenant context required for KB document access")

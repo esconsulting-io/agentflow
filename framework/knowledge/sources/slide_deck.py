@@ -1,0 +1,282 @@
+"""Shared, provider-free PowerPoint assets for search and answer-time vision.
+
+One immutable archive belongs to the retained original. It contains the rendered
+PDF and native/OCR evidence by physical slide; model-generated captions are not
+an ingestion prerequisite. Originals must be immutable object identities.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import signal
+import tempfile
+from xml.etree import ElementTree
+import zipfile
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+
+from framework.knowledge.sources.pptx import read_powerpoint
+from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
+
+MAX_DECK_BYTES = 128 * 1024 * 1024
+MAX_DECK_SLIDES = 200
+MAX_VIEW_SLIDES = 8
+RENDER_WIDTH = 1600
+ASSET_SUFFIX = ".slides-v1.zip"
+# Conversion/OCR is CPU-heavy. Bound it independently from provider concurrency.
+_render_slots = asyncio.Semaphore(2)
+
+
+@dataclass
+class _PreparationGate:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
+_preparation_gates: dict[tuple[str, str], _PreparationGate] = {}
+
+
+@asynccontextmanager
+async def _single_flight(tenant: str, key: str) -> AsyncIterator[None]:
+    identity = (tenant, key)
+    gate = _preparation_gates.setdefault(identity, _PreparationGate())
+    gate.users += 1
+    try:
+        async with gate.lock:
+            yield
+    finally:
+        gate.users -= 1
+        if gate.users == 0:
+            _preparation_gates.pop(identity)
+
+
+class SlideEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    number: StrictInt = Field(ge=1, le=MAX_DECK_SLIDES)
+    native_text: StrictStr
+    ocr_text: StrictStr
+
+    def text(self) -> str:
+        return self.native_text + ("\n[Slide OCR; verify against the image]\n" + self.ocr_text if self.ocr_text else "")
+
+
+class DeckManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    original_key: StrictStr = Field(min_length=1)
+    original_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    pdf_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    slides: list[SlideEvidence] = Field(min_length=1, max_length=MAX_DECK_SLIDES)
+
+
+@dataclass(frozen=True)
+class SlideDeck:
+    manifest: DeckManifest
+    pdf: bytes
+    checksum: str
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(slide.text() for slide in self.manifest.slides)
+
+
+def asset_key(original_key: str) -> str:
+    return original_key + ASSET_SUFFIX
+
+
+def _read_archive(payload: bytes, original_key: str) -> SlideDeck:
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        if set(archive.namelist()) != {"manifest.json", "slides.pdf"}:
+            raise ValueError("Slide asset archive has invalid members")
+        if sum(info.file_size for info in archive.infolist()) > MAX_DECK_BYTES:
+            raise ValueError("Slide asset archive exceeds the extraction limit")
+        manifest = DeckManifest.model_validate_json(archive.read("manifest.json"))
+        pdf = archive.read("slides.pdf")
+    if manifest.original_key != original_key or manifest.pdf_sha256 != hashlib.sha256(pdf).hexdigest():
+        raise ValueError("Slide assets do not match their original or rendered checksum")
+    if [s.number for s in manifest.slides] != list(range(1, len(manifest.slides) + 1)):
+        raise ValueError("Slide assets have inconsistent physical slide numbers")
+    return SlideDeck(manifest, pdf, hashlib.sha256(payload).hexdigest())
+
+
+async def load_slide_deck(tenant: str, original_key: str) -> SlideDeck | None:
+    """One read, no rebuilding on reads. Only a missing object is a cache miss."""
+    try:
+        payload = await get_s3_service(tenant).download_bytes(asset_key(original_key), max_bytes=MAX_DECK_BYTES)
+    except Exception as exc:
+        if is_s3_object_missing_error(exc):
+            return None
+        raise
+    return await asyncio.to_thread(_read_archive, payload, original_key)
+
+
+async def _convert(source: Path, directory: Path) -> Path:
+    executable = shutil.which("soffice")
+    if executable is None:
+        raise RuntimeError("PowerPoint rendering requires LibreOffice (soffice)")
+    profile = directory / "profile"
+    profile.mkdir()
+    # Never run document macros or update linked content in the converter profile.
+    user = profile / "user"
+    user.mkdir()
+    (user / "registrymodifications.xcu").write_text(
+        '<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry">'
+        '<item oor:path="/org.openoffice.Office.Common/Security/Scripting">'
+        '<prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>'
+        '<item oor:path="/org.openoffice.Office.Common/Load">'
+        '<prop oor:name="UpdateDocMode" oor:op="fuse"><value>0</value></prop></item></oor:items>'
+    )
+    process = await asyncio.create_subprocess_exec(
+        executable,
+        f"-env:UserInstallation={profile.as_uri()}",
+        "--headless",
+        "--nologo",
+        "--nodefault",
+        "--norestore",
+        "--convert-to",
+        'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}',
+        "--outdir",
+        str(directory),
+        str(source),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        await asyncio.wait_for(process.wait(), timeout=120)
+    except BaseException:
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+        await process.wait()
+        raise
+    output = directory / (source.stem + ".pdf")
+    if process.returncode != 0 or not output.is_file():
+        raise RuntimeError("PowerPoint rendering failed")
+    return output
+
+
+def _render_archive(pdf_path: Path, native: list[str], original_key: str, original_hash: str) -> bytes:
+    import pymupdf as fitz
+
+    if pdf_path.stat().st_size > MAX_DECK_BYTES:
+        raise ValueError("Rendered slide PDF exceeds the byte limit")
+    pdf = pdf_path.read_bytes()
+    slides = []
+    with fitz.open(stream=pdf, filetype="pdf") as document:
+        if len(document) != len(native):
+            raise ValueError("Rendered slide count differs from the PowerPoint; refusing misaligned evidence")
+        for index in range(len(document)):
+            number, page = index + 1, document[index]
+            # Full-page local OCR discovers screenshot text and preserves spatial
+            # text missed by native extraction. It makes no provider request.
+            ocr = page.get_textpage_ocr(
+                language="eng",
+                dpi=max(1, min(150, int(72 * RENDER_WIDTH / max(page.rect.width, page.rect.height)))),
+                full=True,
+            )
+            slides.append(SlideEvidence(number=number, native_text=native[number - 1], ocr_text=ocr.extractText()))
+    manifest = DeckManifest(
+        original_key=original_key,
+        original_sha256=original_hash,
+        pdf_sha256=hashlib.sha256(pdf).hexdigest(),
+        slides=slides,
+    )
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", manifest.model_dump_json())
+        archive.writestr("slides.pdf", pdf)
+    if len(pdf) + len(manifest.model_dump_json().encode("utf-8")) > MAX_DECK_BYTES:
+        raise ValueError("Prepared slide assets exceed the extraction limit")
+    payload = result.getvalue()
+    if len(payload) > MAX_DECK_BYTES:
+        raise ValueError("Prepared slide assets exceed the storage limit")
+    return payload
+
+
+async def prepare_slide_deck(tenant: str, original_key: str, *, file_path: str | None = None) -> SlideDeck:
+    """Explicit preparation operation, shared by ingestion workers and slide tools."""
+    existing = await load_slide_deck(tenant, original_key)
+    if existing is not None:
+        return existing
+    async with _single_flight(tenant, original_key), _render_slots:
+        # Recheck after capacity admission to reuse a worker/concurrent winner.
+        existing = await load_slide_deck(tenant, original_key)
+        if existing is not None:
+            return existing
+        with tempfile.TemporaryDirectory(prefix="agentflow-slides-") as temp:
+            directory = Path(temp)
+            source = directory / "deck.pptx"
+            if file_path is None:
+                payload = await get_s3_service(tenant).download_bytes(original_key, max_bytes=MAX_DECK_BYTES)
+            else:
+                if Path(file_path).stat().st_size > MAX_DECK_BYTES:
+                    raise ValueError("PowerPoint exceeds the rendering byte limit")
+                payload = await asyncio.to_thread(Path(file_path).read_bytes)
+            with zipfile.ZipFile(io.BytesIO(payload)) as package:
+                if sum(info.file_size for info in package.infolist()) > 256 * 1024 * 1024:
+                    raise ValueError("PowerPoint expanded package exceeds the rendering limit")
+                for name in package.namelist():
+                    if name.endswith(".rels"):
+                        for relationship in ElementTree.fromstring(package.read(name)):
+                            if relationship.get("TargetMode") == "External" and not relationship.get(
+                                "Type", ""
+                            ).endswith("/hyperlink"):
+                                raise ValueError(
+                                    "Slide rendering requires embedded assets; "
+                                    "externally linked resources are not loaded"
+                                )
+            await asyncio.to_thread(source.write_bytes, payload)
+            text, metadata = await read_powerpoint(str(source))
+            if not 1 <= metadata["slide_count"] <= MAX_DECK_SLIDES:
+                raise ValueError(f"Visual preparation supports 1–{MAX_DECK_SLIDES} slides")
+            native = [text[start:end] for _, start, end in metadata["slide_spans"]]
+            pdf_path = await _convert(source, directory)
+            task = asyncio.create_task(
+                asyncio.to_thread(_render_archive, pdf_path, native, original_key, hashlib.sha256(payload).hexdigest())
+            )
+            try:
+                archive = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # A CPU thread cannot be killed; drain it before removing its files.
+                await task
+                raise
+            await get_s3_service(tenant).upload_bytes_if_absent(
+                archive, asset_key(original_key), content_type="application/zip"
+            )
+            # Deletion removes the original before its derivative. This check
+            # also covers a renderer that finishes after deletion already ran.
+            service = get_s3_service(tenant)
+            if not await service.file_exists(original_key):
+                await service.delete_file(asset_key(original_key))
+                raise ValueError("The PowerPoint original was removed during visual preparation")
+        winner = await load_slide_deck(tenant, original_key)
+        if winner is None:
+            raise RuntimeError("Prepared slide assets were not retained")
+        return winner
+
+
+def render_slide_images(deck: SlideDeck, numbers: list[int]) -> list[bytes]:
+    import pymupdf as fitz
+
+    with fitz.open(stream=deck.pdf, filetype="pdf") as document:
+        if len(document) != len(deck.manifest.slides):
+            raise ValueError("Slide PDF does not match its manifest")
+        return [
+            document[n - 1]
+            .get_pixmap(
+                matrix=fitz.Matrix(
+                    RENDER_WIDTH / max(document[n - 1].rect.width, document[n - 1].rect.height),
+                    RENDER_WIDTH / max(document[n - 1].rect.width, document[n - 1].rect.height),
+                ),
+                alpha=False,
+            )
+            .tobytes("png")
+            for n in numbers
+        ]

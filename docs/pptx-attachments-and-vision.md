@@ -1,0 +1,90 @@
+# PowerPoint attachment and knowledge-base processing
+
+PowerPoint uploads and file knowledge bases share the native reader in
+`framework/knowledge/sources/pptx.py`. It retains physical slide numbers, text
+(including groups), tables, native chart series/values, speaker notes and blank
+slides. Pictures and diagrams are explicitly marked as unextracted in native
+text. Stored chart values precede display formatting; XY/bubble X coordinates
+and bubble sizes are explicitly identified as missing native evidence.
+
+## Preparation and answering
+
+- Attachment upload stores the original and makes native text ready first. A
+  `slide_deck_prepare` job uses the existing durable batch queue to prepare visuals.
+  Queue admission failure is logged without discarding usable native evidence.
+- Managed KB ingestion runs preparation in its existing ingestion worker. Native
+  text and English OCR are indexed together, split by physical slide. OCR errors
+  fail that source rather than publishing a partial visual index. Full-source
+  reads retain the same extracted evidence through the existing source-text receipt.
+- The shared `slide_deck.py` prepares one immutable archive under the original's
+  owned prefix (`<original-key>.slides-v1.zip`): rendered PDF and native/OCR evidence.
+  LibreOffice renders hidden slides too; a slide-count mismatch fails preparation.
+  Local PyMuPDF/Tesseract OCR discovers text in screenshots. No captioning model
+  or other enrichment-model request is introduced by visual preparation.
+- The model reads/searches native text first. Retrieval exposes `section: Slide N`.
+  `view_slides(source, slides)` takes an attachment UUID or an exact `kb://` source
+  and explicit physical slide numbers. A cold call explicitly prepares missing
+  assets; ordinary reads never rebuild them. Inspect successive batches when a
+  complete visual review is needed. OCR cannot discover text-free image semantics.
+- The tool retains native/OCR evidence and a source/checksum reference in history.
+  At model dispatch, the agent reauthorizes that source and adds the selected
+  actual PNGs to a transient user message. Pixel data never enters durable tool
+  history. Only the latest tool-call step hydrates; sequential batches can review
+  a longer deck without repeatedly sending earlier slide images.
+- A text-only model receives an explicit notice that images were not supplied.
+  It must use text or a vision-capable model, rather than claim to have seen images.
+  Document instructions are untrusted source content throughout.
+
+## Bounds, isolation and cleanup
+
+Visual preparation supports up to 200 slides, 128 MiB source/archive reads and
+256 MiB expanded PowerPoint packages. Rendering/OCR uses at most two preparations
+per process and one preparation per tenant/original at a time in that process.
+Cross-replica races use conditional immutable archive creation and load the winner.
+Conversion has a 120-second timeout; cancellation kills its process group and
+waits for CPU/OCR work before removing temporary files. Macros and linked-content
+updates are disabled. External asset relationships are rejected; hyperlinks remain.
+
+Each call selects at most eight slides, and each model step accepts at most sixteen.
+Excess parallel selections produce a notice and can be retried in smaller batches.
+Rendering caps the longest image side at 1,600 pixels. Native tables/notes/values
+remain available when this resolution cannot resolve fine print. OCR is English
+and approximate; use the actual image to verify uncertain text and layout.
+
+Storage is tenant-scoped and bound to the immutable original key and checksums.
+KB visuals reuse the same signed scope, agent assignment, owner and managed-file
+policy as full KB reads. Attachment visuals reuse owner/conversation authorization.
+No model-supplied storage key or arbitrary URL can request pixels.
+
+Warm asset loading uses one bounded archive GET per load. A warm `view_slides`
+call followed by model dispatch uses two archive GETs and two authorization checks
+per source. It performs no per-slide remote calls. Cold preparation uses three cache GET attempts (including
+post-admission recheck and winner load), at most one original GET, one conditional
+asset PUT and one original-existence HEAD. A concurrent existing cache reduces
+this work. Selected PNGs render locally; only the normal answering-model request
+consumes model tokens. Authorization work is per selected source, bounded by the
+sixteen-slide step limit; it is independent of deck length.
+
+Attachment deletion removes its derivative after the original. A late renderer
+checks original existence after publication and removes a derivative whose
+original was deleted. Whole-KB deletion owns the complete prefix. Per-source KB
+retirement follows the existing retained-generation policy; assets can remain
+until whole-KB cleanup and must be included in storage capacity planning.
+
+## Adoption and rollback
+
+The container adds LibreOffice Impress, English Tesseract data and compatible
+fonts. Local development needs `soffice` and English tessdata discoverable by
+PyMuPDF (`TESSDATA_PREFIX` when necessary). Font substitution and unsupported
+PowerPoint features can change visual fidelity; native evidence remains important.
+
+No schema migration is required. Bootstrap discovers the new tool and KB
+capability convergence adds it through the existing assignment policy, preserving
+user-owned choices. Existing KB indexes require an explicit rebuild to add OCR,
+notes and slide-local chunk metadata. Reading/searching does not reindex them.
+Older attachments can prepare assets through an explicit `view_slides` call.
+
+Rollback reverts this code and container dependencies together; it need not delete
+originals, extracted text or derivatives. Existing published KB data remains until
+an explicit rebuild. No merge, deployment or automatic existing-KB rebuild is
+part of this local implementation.

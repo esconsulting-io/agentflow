@@ -39,7 +39,7 @@ def _attachment_not_found_error(file_id: str, *, tool_name: str) -> ToolError:
     )
 
 
-async def _require_attachment_context_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
+async def require_attachment_context_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
     """Authorize attachment use from request-scoped tool context."""
     if get_is_tenant_admin():
         return
@@ -98,7 +98,7 @@ async def resolve_file_attachments(
             metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
             if not metadata:
                 raise _attachment_not_found_error(file_id, tool_name=tool_name)
-            await _require_attachment_context_access(metadata, file_id=file_id, tool_name=tool_name)
+            await require_attachment_context_access(metadata, file_id=file_id, tool_name=tool_name)
 
             s3_key = metadata.get("s3_key")
             if not s3_key:

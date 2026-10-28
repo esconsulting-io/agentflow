@@ -9,6 +9,10 @@ This audit covers the attachment-routing change and the nearby file-tool tests. 
 | Email metadata to attachment content | `get_email`/`email_threads` -> `get_email_attachment` | `tests/unit/framework/test_eval_fixture_dispatcher.py::test_core_fixture_attachment_returns_readable_live_contract`, `tests/unit/tools/test_emails_tools.py::test_get_email_attachment_returns_bounded_text_preview`, plus the `core_emails_attachment_01` eval traces | Catches the exact-ID, provider ownership, truncation, and final-content failures seen in production. |
 | Non-text email attachment | `get_email_attachment` parser/output contract | `tests/unit/tools/test_emails_tools.py::test_get_email_attachment_returns_metadata_only_for_image` | Prevents invented text when the tool correctly returns metadata only. |
 | Uploaded-file authorization and read | `search_attachments`/`read_file` -> attachment access checks | `tests/unit/tools/test_search_attachments_authorization.py` | Protects the security boundary and the valid generic-file path. |
+| PowerPoint source fidelity | KB source reader -> attachment preview/full read | `tests/unit/framework/test_powerpoint_attachments.py` | Protects shared extraction of grouped text, tables, native chart values, speaker notes, stable slide numbers, explicit image limitations, corrupt-file failure, and full retrieval beyond the preview limit. Visual transcription is not enabled by this parser. |
+| Slide images reach the answering model | `view_slides` -> `Agent.chat` provider request | `tests/unit/framework/test_slide_deck_vision.py` | Checks selected physical slide PNGs in the real model-request boundary, exact source matching, untrusted-document guidance, history without pixels, permission rechecks, changed assets, text-only notice and large-result previews. One-slide and eight-slide views require the same two archive reads. |
+| Image-only slide discovery | Shared prepared deck -> KB chunks and full source | `test_native_and_ocr_publish_in_their_physical_slide_chunks`, plus local macOS/Linux converter probes | Protects OCR text and physical slide identity in searchable chunks and saved source evidence. The Linux probe renders a screenshot, notes and a hidden slide with networking disabled. |
+| Background preparation lifecycle | Upload-ready state -> durable queue -> worker terminal state | `test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads`, `test_durable_worker_dispatches_decks_and_records_terminal_outcome`, `tests/integration/test_slide_deck_jobs.py` | Queues PPTX only after native evidence is ready, deduplicates persisted jobs, records failed assets and never resurrects a deleted source. |
 | Workspace browsing | `list_directory` -> isolated workspace | `tests/unit/tools/test_search_attachments_authorization.py::test_list_directory_allows_workspace_root` and the description contract test | Confirms directory browsing remains distinct from uploaded/provider attachment search. |
 | Workspace read bounds | `read_file` -> isolated workspace | `tests/unit/tools/test_search_attachments_authorization.py::test_read_file_caps_workspace_content` | Protects the production read-size limit without depending on checkout contents. |
 | KB source reads | `read_file(kb://...)` -> KB access/read path | `tests/integration/tools/test_read_file_kb.py` | Exercises the real persistence and authorization path for a separate `read_file` namespace. |
@@ -27,3 +31,27 @@ Its useful service-level cases were already covered more directly by workspace, 
 - Do not use provider labels as a substitute for an LLM call.
 - Do not snapshot entire prompt paragraphs. Test runtime prompt inclusion/exclusion and validate model-facing behavior with traces.
 - Record uncovered behavior as a gap rather than adding a weak assertion to make the suite look complete.
+
+## PowerPoint implementation verification (2026-10-28)
+
+- Fast unit run: 12,921 passed. Final focused checks after the additional upload/I/O
+  coverage and OCR text accessor cleanup: 116 passed, including existing PDF-image
+  ingestion/retry coverage. These counts overlap; they are not additive.
+- PostgreSQL: 14 integration checks passed against disposable local databases,
+  including tool convergence, source reads and the new persistent slide job.
+- SPA: 32 upload/picker checks passed in the isolated companion checkout.
+- Ruff/format and whitespace checks passed. Full Pyright reports zero errors with
+  existing warnings; focused checking of all new runtime modules reports zero
+  errors and zero warnings. The lockfile is consistent; Alembic retains one head.
+- Four temporary negative mutations were executed: omit request images, bypass
+  attachment authorization, drop OCR text, and accept a changed asset checksum.
+  Each authoritative test failed for its intended reason. All mutations were
+  restored and the focused tests passed afterward.
+- A live `gpt-5.4-mini-2026-03-17` smoke check used the already-approved Hydrogen
+  deck. The model chose slides 3/4/5 and correctly identified the two chart colors
+  using the actual `view_slides`/image-hydration path. The test used an in-memory
+  object store and full native/OCR context: it does not certify deployed storage,
+  autonomous KB retrieval quality or a production latency SLA. Local preparation
+  took 2.33 seconds and the two model requests took 3.08 seconds combined.
+- No hosted CI, deployment or existing-KB rebuild was performed. Browser UI QA
+  was not repeated; picker behavior is covered by the companion component tests.

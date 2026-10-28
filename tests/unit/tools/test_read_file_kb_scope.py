@@ -5,6 +5,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError
+from framework.knowledge import document_access
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tools.basic import file_operations
@@ -63,7 +64,7 @@ async def test_read_kb_document_denies_empty_signed_projection_before_database_l
         auth_principal=principal,
     )
     database_lookup = AsyncMock(side_effect=AssertionError("must not query outside signed KB scope"))
-    monkeypatch.setattr(file_operations, "get_database", database_lookup)
+    monkeypatch.setattr(document_access, "get_database", database_lookup)
 
     with pytest.raises(ToolError) as exc_info:
         await file_operations.read_kb_document("kb://kb-denied/doc-1")
@@ -101,10 +102,10 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
     )
 
     database = SimpleNamespace(get_knowledge_bases=AsyncMock(return_value=[kb_id]))
-    monkeypatch.setattr(file_operations, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(file_operations, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(document_access, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(document_access, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        file_operations,
+        document_access,
         "list_registered_knowledge_bases",
         AsyncMock(
             return_value=[
@@ -120,7 +121,7 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
         ),
     )
     document_lookup = AsyncMock(side_effect=AssertionError("must not inspect sibling documents"))
-    monkeypatch.setattr(file_operations, "lookup_kb_document_reference", document_lookup)
+    monkeypatch.setattr(document_access, "lookup_kb_document_reference", document_lookup)
 
     with pytest.raises(ToolError) as exc_info:
         await file_operations._read_kb_document(kb_id, "doc-1")
@@ -142,10 +143,10 @@ async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitte
         agent_id="agent-with-kbs",
     )
     database = SimpleNamespace(get_knowledge_bases=AsyncMock(return_value=[kb_id]))
-    monkeypatch.setattr(file_operations, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(file_operations, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(document_access, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(document_access, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        file_operations,
+        document_access,
         "list_registered_knowledge_bases",
         AsyncMock(
             return_value=[
@@ -161,7 +162,7 @@ async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitte
         ),
     )
     document_lookup = AsyncMock(side_effect=AssertionError("must not inspect a scoped document without scope"))
-    monkeypatch.setattr(file_operations, "lookup_kb_document_reference", document_lookup)
+    monkeypatch.setattr(document_access, "lookup_kb_document_reference", document_lookup)
 
     with pytest.raises(ToolError) as exc_info:
         await file_operations._read_kb_document(kb_id, "doc-1")
@@ -203,10 +204,10 @@ async def test_read_kb_document_surfaces_source_integrity_failure(monkeypatch: p
     async def _missing_source(**_kwargs):
         raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="missing_object")
 
-    monkeypatch.setattr(file_operations, "get_database", _database)
-    monkeypatch.setattr(file_operations, "list_registered_knowledge_bases", _registered_kbs)
-    monkeypatch.setattr(file_operations, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(file_operations, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_access, "get_database", _database)
+    monkeypatch.setattr(document_access, "list_registered_knowledge_bases", _registered_kbs)
+    monkeypatch.setattr(document_access, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(document_access, "lookup_kb_document_reference", _document_reference)
     monkeypatch.setattr(file_operations, "read_kb_source_object", _missing_source)
 
     with pytest.raises(ToolError, match="Refresh or re-ingest"):

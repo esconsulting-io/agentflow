@@ -1727,6 +1727,9 @@ class Agent(PromptMixin, Executable):
             raise ValueError("Agent LLM config must include a non-empty model")
         requested_model = target_model
         effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
+        from framework.vision.slide_messages import append_slide_images
+
+        working_messages = await append_slide_images(working_messages, model=effective_model)
         working_messages = fit_tool_messages_to_model(working_messages, model=effective_model)
 
         chain = response_chain or ResponseChainManager(

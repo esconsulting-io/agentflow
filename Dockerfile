@@ -24,6 +24,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     git \
     libffi-dev \
+    libreoffice-impress \
+    fonts-liberation \
+    fonts-crosextra-carlito \
+    tesseract-ocr-eng \
     libssl-dev \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419+deb13u1 \
     && rm -rf /var/lib/apt/lists/* \

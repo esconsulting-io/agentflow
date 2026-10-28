@@ -463,6 +463,14 @@ async def ingest_file(
             f"-> {metadata['estimated_tokens']:,} tokens for {agent_id}/{conversation_id}"
         )
 
+    if file_type == FileType.PPTX and metadata.get("processing_status") == ATTACHMENT_STATUS_READY:
+        from framework.services.slide_deck_jobs import enqueue_slide_deck
+
+        try:
+            await enqueue_slide_deck(file_id, tenant=normalized_tenant, user_id=uploaded_by_user_id)
+        except Exception:  # noqa: BLE001 - native evidence remains usable; explicit view_slides can prepare a cold deck
+            logger.exception("Slide asset preparation could not be queued", event="attachment.slides.queue_failed")
+
     return {"file_id": file_id, "metadata": metadata, "content": response_content}
 
 
@@ -867,6 +875,24 @@ async def get_attachment_content(
         try:
             s3_service = get_s3_service(normalized_tenant)
 
+            if resolved_metadata.get("file_type") == ".pptx":
+                from framework.attachments.parsers import MAX_TEXT_LENGTH, _truncate_context_text
+                from framework.knowledge.sources.slide_deck import load_slide_deck
+
+                deck = await load_slide_deck(normalized_tenant, s3_key)
+                if deck is not None:
+                    text = deck.text
+                    content = {
+                        "text": text if full else _truncate_context_text(text),
+                        "summary": (
+                            f"PowerPoint with {len(deck.manifest.slides)} slides; visuals available with view_slides"
+                        ),
+                        "structured": {"slide_count": len(deck.manifest.slides)},
+                    }
+                    if not full and len(text) > MAX_TEXT_LENGTH:
+                        content["content_preview_truncated"] = True
+                    return {"metadata": resolved_metadata, "content": content}
+
             # Download file from S3 to temp location
             temp_file_path = await s3_service.download_file(s3_key)
 
@@ -1071,6 +1097,10 @@ async def _delete_attachment_data(
         try:
             s3_service = get_s3_service(tenant)
             await s3_service.delete_file(s3_key)
+            if s3_key.lower().endswith(".pptx"):
+                from framework.knowledge.sources.slide_deck import asset_key
+
+                await s3_service.delete_file(asset_key(s3_key))
             logger.debug(f"Deleted S3 file: {s3_key}")
         except Exception as e:
             raise RuntimeError(f"Failed to delete S3 object for attachment {file_id}") from e

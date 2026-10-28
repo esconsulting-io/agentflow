@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context.tool_context import clear_context
+from framework.knowledge import document_access
 from framework.models.executable import EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -110,7 +111,7 @@ async def test_read_kb_document_miss_is_not_found_with_exact_source_guidance(mon
     """Prod: invented slug/hex ids got opaque 'KB document not found'."""
 
     monkeypatch.setattr(
-        file_operations,
+        document_access,
         "get_database",
         AsyncMock(return_value=AsyncMock(get_knowledge_bases=AsyncMock(return_value=[]))),
     )

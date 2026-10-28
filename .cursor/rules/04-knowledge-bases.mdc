@@ -71,9 +71,11 @@ File previews return sample chunks and deterministic configuration suggestions w
 call. The creation UI's explicit AI Suggest action owns generated configuration. Semantic chunking and optional
 image transcription remain separate provider-backed operations; a recursive native-only preview does not use them.
 
-Native PowerPoint extraction retains slide text, grouped text and tables, and excludes speaker notes. An explicit
-managed-source rebuild advances source generations and re-reads the retained original bytes before publishing the
-new content. Existing indexed notes remain until that rebuild; reading or searching does not remove them.
+Native PowerPoint extraction is shared with chat attachments and retains physical slide boundaries, grouped text,
+tables, chart values and speaker notes. Managed ingestion prepares cached PDF visuals and English OCR, publishing
+slide-local chunks. The authorized `view_slides` tool supplies selected actual images directly to the answering model;
+visual preparation makes no captioning-model calls. Existing KB indexes require an explicit rebuild for OCR, notes
+and slide-local metadata. See `docs/pptx-attachments-and-vision.md` for limits, storage, failure and rollback contracts.
 
 KB ingestion must request `extract_file_document(..., full_source=True)` so XLSX/XLS sources include every worksheet
 row. The default 1,000-row extraction bound belongs to previews. Existing indices created with that bound require

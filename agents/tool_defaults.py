@@ -79,6 +79,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "model_council",
         "model_election",
         "read_file",
+        "view_slides",
         "read_kb_document",
         "read_settings",
         "retrieval",
@@ -95,6 +96,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "load_artifact_spec",
             "read_conversation",
             "read_file",
+            "view_slides",
             "search_attachments",
         }
     ),

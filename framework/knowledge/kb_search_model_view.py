@@ -127,7 +127,8 @@ def chunk_section(metadata: Mapping[str, Any]) -> str | None:
         if text is not None:
             levels.append((int(match.group(1)), text))
     if not levels:
-        return None
+        slide = metadata.get("slide_number")
+        return f"Slide {slide}" if type(slide) is int and slide > 0 else None
     return " > ".join(value for _level, value in sorted(levels))
 
 

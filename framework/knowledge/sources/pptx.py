@@ -1,4 +1,4 @@
-"""PowerPoint text extraction for knowledge ingestion (.pptx)."""
+"""Shared PowerPoint extraction for knowledge bases and chat attachments."""
 
 from collections.abc import Iterable
 
@@ -17,6 +17,8 @@ async def read_powerpoint(file_path: str) -> tuple[str, dict]:
 
     def read_sync() -> tuple[str, dict]:
         from pptx import Presentation
+        from pptx.chart.series import XySeries
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
         from pptx.shapes.autoshape import Shape
         from pptx.shapes.base import BaseShape
         from pptx.shapes.graphfrm import GraphicFrame
@@ -25,7 +27,8 @@ async def read_powerpoint(file_path: str) -> tuple[str, dict]:
         presentation = Presentation(file_path)
 
         content_parts = []
-        metadata = {"slide_count": len(presentation.slides), "slides": []}
+        metadata = {"slide_count": len(presentation.slides), "slides": [], "slide_spans": []}
+        offset = 0
 
         def shape_text(shapes: Iterable[BaseShape]) -> list[str]:
             parts = []
@@ -37,23 +40,46 @@ async def read_powerpoint(file_path: str) -> tuple[str, dict]:
                         cells = [cell.text.strip() for cell in row.cells]
                         if any(cells):
                             parts.append(" | ".join(cells))
+                elif isinstance(shape, GraphicFrame) and shape.has_chart:
+                    chart = shape.chart
+                    parts.append("[Chart data: raw stored values, before display formatting]")
+                    if chart.has_title:
+                        parts.append(chart.chart_title.text_frame.text)
+                    for plot in chart.plots:
+                        labels = [" / ".join(levels) for levels in plot.categories.flattened_labels]
+                        for series in plot.series:
+                            parts.append(f"Series: {series.name}")
+                            if isinstance(series, XySeries):
+                                parts.append("[XY/bubble chart: X coordinates and bubble sizes are not extracted]")
+                            for index, value in enumerate(series.values):
+                                label = labels[index] if index < len(labels) else f"Point {index + 1}"
+                                parts.append(f"{label}: {value if value is not None else '[missing]'}")
+                elif shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                    parts.append("[Image: visual contents have not been extracted]")
+                elif isinstance(shape, GraphicFrame):
+                    parts.append("[Diagram: visual contents have not been extracted]")
                 elif isinstance(shape, Shape) and shape.text.strip():
                     parts.append(shape.text.strip())
             return parts
 
         for slide_idx, slide in enumerate(presentation.slides):
             slide_content = shape_text(slide.shapes)
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                notes = slide.notes_slide.notes_text_frame.text.strip()
+                if notes:
+                    slide_content.append(f"[Speaker Notes: {notes}]")
             slide_metadata = {
                 "slide_number": slide_idx + 1,
                 "layout_name": (slide.slide_layout.name if slide.slide_layout else "Unknown"),
             }
 
-            if slide_content:
-                slide_text = f"\n=== SLIDE {slide_idx + 1}: {slide_metadata['layout_name']} ===\n" + "\n".join(
-                    slide_content
-                )
-                content_parts.append(slide_text)
-                metadata["slides"].append(slide_metadata)
+            slide_text = f"\n=== SLIDE {slide_idx + 1}: {slide_metadata['layout_name']} ===\n" + "\n".join(
+                slide_content
+            )
+            content_parts.append(slide_text)
+            metadata["slide_spans"].append((slide_idx + 1, offset, offset + len(slide_text)))
+            offset += len(slide_text) + 2
+            metadata["slides"].append(slide_metadata)
 
         content = "\n\n".join(content_parts)
         logger.debug(f"Extracted content from PowerPoint: {len(content)} chars, {len(presentation.slides)} slides")

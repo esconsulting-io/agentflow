@@ -32,10 +32,20 @@ def test_build_attachment_excerpt_normalizes_and_bounds_preview_text():
 
 
 @pytest.mark.asyncio
-async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monkeypatch, tmp_path):
-    source_path = tmp_path / "pricing.txt"
+@pytest.mark.parametrize("suffix", [".txt", ".pptx"])
+async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monkeypatch, tmp_path, suffix):
+    from framework.services import slide_deck_jobs
+
+    source_path = tmp_path / f"pricing{suffix}"
     source_path.write_text("Enterprise pricing and onboarding details. " * 20)
     stored_rows = []
+    queued_decks = []
+
+    async def enqueue(file_id, *, tenant, user_id):
+        assert stored_rows[-1].metadata["processing_status"] == "ready"
+        queued_decks.append((file_id, tenant, user_id))
+
+    monkeypatch.setattr(slide_deck_jobs, "enqueue_slide_deck", enqueue)
 
     class _FakeParser:
         async def parse(self, _file_path: str):
@@ -50,7 +60,7 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
 
     class _FakeS3:
         async def upload_file(self, *_args, **_kwargs):
-            return "attachments/universal/conv-1/pricing.txt"
+            return f"attachments/universal/conv-1/pricing{suffix}"
 
         async def delete_file(self, _key: str):
             raise AssertionError("successful persistence must not roll back S3")
@@ -82,7 +92,7 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
-        original_filename="pricing.txt",
+        original_filename=f"pricing{suffix}",
         agent_id="universal",
         conversation_id="conv-1",
         tenant="tenant-a",
@@ -96,6 +106,7 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
     assert stored_rows[0].metadata["text_excerpt_truncated"] is True
     assert result["metadata"]["content_preview_truncated"] is True
     assert stored_rows[0].metadata["content_preview_truncated"] is True
+    assert queued_decks == ([(result["file_id"], "tenant-a", "user-1")] if suffix == ".pptx" else [])
 
 
 @pytest.mark.asyncio
