@@ -10,10 +10,11 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import budget as budget_endpoints
-from app.endpoints.knowledge_bases import documents, helpers, source_actions
+from app.endpoints.knowledge_bases import documents, helpers, refresh as refresh_endpoints, source_actions
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
 from framework.batch.job_store import BatchJobAlreadyExists
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.knowledge.refresh import RefreshJobSubmission
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion
 from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
@@ -175,6 +176,73 @@ async def test_retry_resolves_verified_selected_account_funding_before_queueing(
         assert response.json()["detail"] == "Budget scope resolution is temporarily unavailable."
         submit.assert_not_awaited()
         policy.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", ["refresh", "reindex"])
+@pytest.mark.parametrize("funding_available", [True, False])
+async def test_index_jobs_resolve_selected_funding_before_queueing(
+    kb_catalog, owner, monkeypatch, operation, funding_available
+):
+    """Rebuilding an existing KB must resolve the same funder as creating it."""
+    kb = kb_catalog["public"]
+    kb.owner_scope = ScopeRef(provider="fake", scope_type="account", scope_id="athens")
+    path = ScopePath(segments=(ScopeOption(ref=kb.owner_scope, display_name="Athens"),))
+    admin = owner.model_copy(update={"token_scopes": ("agentflow:admin",)})
+    monkeypatch.setattr(helpers, "resolve_admin_scope_selection", AsyncMock(return_value=("fake", path)))
+    funded = BudgetContext(
+        provider="fake", funder_subject=BudgetSubject(provider="fake", subject_type="account", subject_id="athens")
+    )
+    resolve_funding = AsyncMock(
+        return_value=funded,
+        side_effect=None if funding_available else PluginProviderUnavailableError("Funding provider unavailable"),
+    )
+    monkeypatch.setattr(helpers, "resolve_budget_context", resolve_funding)
+    job_id = str(uuid4())
+    submit = AsyncMock(return_value=RefreshJobSubmission(job_id=job_id, status="queued"))
+    monkeypatch.setattr(refresh_endpoints, f"submit_{operation}_job", submit)
+    monkeypatch.setattr(
+        refresh_endpoints,
+        "get_status",
+        AsyncMock(
+            return_value={
+                "id": job_id,
+                "status": "queued",
+                "processed_items": 0,
+                "total_items": 1,
+                "metadata": {
+                    "operation": f"kb_{operation}",
+                    "tenant_id": owner.tenant_name,
+                    "config": {"kb_id": kb.id},
+                },
+            }
+        ),
+    )
+    _set_dependency_override(get_current_user, admin)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/knowledge-bases/{kb.id}/{operation}",
+                headers={
+                    "x-agentflow-scope-provider": "fake",
+                    "x-agentflow-scope-type": "account",
+                    "x-agentflow-scope-id": "athens",
+                },
+            )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+    if funding_available:
+        assert response.status_code == 202, response.text
+        assert response.json()["job_id"] == job_id
+        assert response.json()["status"] == "queued"
+        assert submit.await_args.kwargs["budget_context"] == funded
+        assert submit.await_args.kwargs["budget_context"] != owner.runtime_budget_context
+    else:
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"] == "Knowledge-base scope resolution is temporarily unavailable."
+        submit.assert_not_awaited()
+    resolve_funding.assert_awaited_once()
+    assert resolve_funding.await_args.kwargs["scope_path"] == path
+    assert resolve_funding.await_args.kwargs["tenant_name"] == owner.tenant_name
 
 
 @pytest.mark.parametrize("rejection", ["public_non_owner", "budget_unavailable"])
