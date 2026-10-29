@@ -41,3 +41,14 @@ jobs:
           # Strategy, models, retries, and timeouts intentionally inherit the
           # action's defaults so measured improvements flow through upgrades.
           max_cost_usd: "0.25"
+
+      - name: Preserve review findings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: code-review-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: |
+            .review/findings.json
+            .review/summary.md
+          if-no-files-found: ignore
+          retention-days: 7
