@@ -1701,8 +1701,6 @@ class Agent(PromptMixin, Executable):
                 invariants=injection_invariants,
             )
 
-        working_messages = _finalize_llm_messages(working_messages)
-
         llm_config = self.config.llm_config.copy()
         if params.model is not None:
             llm_config["model"] = normalize_supported_model_id(params.model, field_name="model override")
@@ -1729,21 +1727,30 @@ class Agent(PromptMixin, Executable):
         effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
         from framework.vision.slide_messages import append_slide_images
 
-        slide_started = time.perf_counter()
-        previous_message_count = len(working_messages)
-        working_messages = await append_slide_images(
-            working_messages, model=effective_model, automatic=request_context.slide_context
-        )
-        if len(working_messages) > previous_message_count:
-            slide_content = working_messages[-1]["content"]
-            image_count = (
-                sum(part.get("type") == "image_url" for part in slide_content) if isinstance(slide_content, list) else 0
+        async def _prepare_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            finalized = _finalize_llm_messages(history)
+            slide_started = time.perf_counter()
+            previous_message_count = len(finalized)
+            finalized = await append_slide_images(
+                finalized,
+                model=effective_model,
+                automatic=request_context.slide_context,
+                selection_history=messages,
             )
-            context.add_custom_metric("slide_images_supplied", image_count)
-            context.add_custom_metric(
-                "slide_image_preparation_ms", round((time.perf_counter() - slide_started) * 1000, 1)
-            )
-        working_messages = fit_tool_messages_to_model(working_messages, model=effective_model)
+            if len(finalized) > previous_message_count:
+                slide_content = finalized[-1]["content"]
+                image_count = (
+                    sum(part.get("type") == "image_url" for part in slide_content)
+                    if isinstance(slide_content, list)
+                    else 0
+                )
+                context.add_custom_metric("slide_images_supplied", image_count)
+                context.add_custom_metric(
+                    "slide_image_preparation_ms", round((time.perf_counter() - slide_started) * 1000, 1)
+                )
+            return fit_tool_messages_to_model(finalized, model=effective_model)
+
+        working_messages = await _prepare_llm_messages(working_messages)
 
         chain = response_chain or ResponseChainManager(
             context=context,
@@ -1863,7 +1870,7 @@ class Agent(PromptMixin, Executable):
                 root_call_id=context.root_call_id,
             )
             context.conversation_history = recovered_history
-            working_messages = _finalize_llm_messages(recovered_history)
+            working_messages = await _prepare_llm_messages(recovered_history)
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 
@@ -1896,7 +1903,7 @@ class Agent(PromptMixin, Executable):
                 trigger_reason="outbound_context_guard",
             )
             context.conversation_history = compacted_history
-            working_messages = _finalize_llm_messages(compacted_history)
+            working_messages = await _prepare_llm_messages(compacted_history)
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 

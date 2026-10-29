@@ -152,7 +152,11 @@ def latest_slide_selections(messages: Sequence[Mapping[str, Any]]) -> list[Slide
 
 
 async def append_slide_images(
-    messages: list[dict[str, Any]], *, model: str, automatic: AutomaticSlideContext | None = None
+    messages: list[dict[str, Any]],
+    *,
+    model: str,
+    automatic: AutomaticSlideContext | None = None,
+    selection_history: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Rehydrate the active batch at dispatch; durable history retains references.
 
@@ -160,8 +164,11 @@ async def append_slide_images(
     answering model's explicit observation checkpoint rather than their pixels,
     so full-deck paging works for providers without server-side response state.
     """
-    selected_slides = latest_slide_selections(messages)
-    automatic = retrieved_slide_context(messages, automatic)
+    # A compacted provider request can omit the latest tool references. Resolve
+    # its active batch from the original turn, then recheck current read access.
+    selection_history = messages if selection_history is None else selection_history
+    selected_slides = latest_slide_selections(selection_history)
+    automatic = retrieved_slide_context(selection_history, automatic)
     if not selected_slides and automatic is None:
         return messages
     if not supports_vision_model(model):
