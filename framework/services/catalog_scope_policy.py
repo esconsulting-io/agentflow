@@ -8,13 +8,22 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from framework.context.tool_context import get_auth_principal
 from framework.knowledge.scope_policy import scope_refs_from_runtime_path
 from framework.plugins.contracts import ScopeRef
 
 
+def _catalog_principal(principal: Any) -> Any:
+    if principal is not None:
+        return principal
+    # Identity initialization imports artifact JSON contracts. Execution context
+    # is therefore resolved at lookup time, after that import graph is complete.
+    from framework.context.tool_context import get_auth_principal
+
+    return get_auth_principal()
+
+
 def selected_catalog_scope(principal: Any = None) -> tuple[ScopeRef, ...]:
-    principal = principal if principal is not None else get_auth_principal()
+    principal = _catalog_principal(principal)
     path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
     if path and getattr(principal, "runtime_provider", None) != path[0].provider:
         return ()
@@ -36,7 +45,7 @@ def can_read_catalog_owner(owner: object, principal: Any = None) -> bool:
 
 
 def can_manage_catalog_owner(owner: object, principal: Any = None) -> bool:
-    principal = principal if principal is not None else get_auth_principal()
+    principal = _catalog_principal(principal)
     path = selected_catalog_scope(principal)
     if getattr(principal, "runtime_scope_path", ()) and not path:
         return False
