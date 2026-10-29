@@ -9,11 +9,35 @@ from framework.services.tool_service import (
 )
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
-from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_failed_runtime_tool_reports_public_inputs_without_serializing_private_runtime():
+    async def reject_source(source: str, *, runtime: ToolRuntimeContext) -> None:
+        assert runtime.conversation.history
+        raise ValueError("source must be a canonical UUID")
+
+    tool = Tool(
+        name="runtime_failure_probe",
+        description="Reject invalid source",
+        func=reject_source,
+        strict_runtime_contract=True,
+    )
+    runtime = build_tool_runtime_context(
+        call_id="runtime_failure", conversation_history=[{"role": "user", "content": "private history"}]
+    )
+    events = [
+        event async for event in tool.run(input={"source": "attached_document:invalid"}, runtime=runtime, stream=False)
+    ]
+    error = next(event.content for event in events if event.type == EventType.ERROR)
+    assert error["error_message"] == "source must be a canonical UUID"
+    assert error["error_info"]["inputs"] == {"source": "attached_document:invalid"}
+    assert error["retryable"] is False
 
 
 @pytest.mark.asyncio

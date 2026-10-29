@@ -1801,6 +1801,9 @@ async def _prepare_agent_chat_run(
     record_preparation_timing("build_request_context", step_start)
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
     request_context.retrieval_mode = retrieval_mode
+    from framework.vision.slide_selection import build_automatic_slide_context
+
+    request_context.slide_context = build_automatic_slide_context(request.message, file_contents, kb_results)
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn

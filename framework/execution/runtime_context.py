@@ -11,6 +11,7 @@ from typing import Any
 from framework.budget.context import BudgetContext
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
+from framework.vision.slide_context import AutomaticSlideContext
 
 
 class AgentInvocationMode(StrEnum):
@@ -70,6 +71,7 @@ class RuntimeContext:
     goal_autonomy: GoalAutonomy | None = None
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
     budget_context: BudgetContext | None = None
+    slide_context: AutomaticSlideContext | None = None
 
     def __post_init__(self) -> None:
         self.user_company = _optional_string(self.user_company, "user_company")
@@ -125,6 +127,8 @@ class RuntimeContext:
         self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)
         self.set_agent_response_preferences(self.agent_response_preferences)
         self.budget_context = _optional_budget_context(self.budget_context)
+        if self.slide_context is not None:
+            self.slide_context = AutomaticSlideContext.model_validate(self.slide_context)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> RuntimeContext:
@@ -190,6 +194,8 @@ class RuntimeContext:
             _set_optional(payload, key, getattr(context, key))
         if context.goal_mode_active:
             payload["goal_mode_active"] = True
+        if context.slide_context is not None:
+            payload["slide_context"] = context.slide_context.model_dump()
         if context.goal_unattended:
             payload["goal_unattended"] = True
         if context.goal_autonomy is not None:
@@ -305,6 +311,7 @@ class RuntimeContext:
         child = self.copy()
         child.agent_invocation_mode = AgentInvocationMode.DELEGATED
         child.retrieval_mode = None
+        child.slide_context = None
         child.user_prompt_prefix_blocks = _exclude_prompt_blocks_by_opening_tag(
             child.user_prompt_prefix_blocks, {"<delegated_knowledge>"}
         )

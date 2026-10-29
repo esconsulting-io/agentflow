@@ -21,7 +21,9 @@ from framework.knowledge.sources import slide_deck
 from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool import Tool
 from framework.vision import slide_messages
+from framework.vision.slide_context import AutomaticSlideContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.attachments.view_slides import view_slides as _view_slides
 from tools.basic import file_operations
@@ -115,6 +117,171 @@ class Chain:
 
     async def record(self, _metadata):
         return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source", ["attached_document:899fc198-e411-428f-bac2-a3a21470e851", " file ", "kb://bad/path/extra"]
+)
+async def test_malformed_slide_source_is_a_nonretryable_validation_error(authorized_deck, source):
+    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides, strict_runtime_contract=True)
+    events = [
+        event
+        async for event in tool.run(
+            input={"source": source, "slides": [1], "previous_slide_observations": ""},
+            runtime=build_tool_runtime_context(call_id="malformed-source"),
+            stream=False,
+        )
+    ]
+    error = next(event.content for event in events if event.type.value == "error")
+    assert error["error_type"] == "ToolValidationError"
+    assert error["retryable"] is False
+    assert "canonical" in error["error_message"] or "kb://" in error["error_message"]
+    assert "mappingproxy" not in str(error)
+    assert authorized_deck.store.reads == []
+
+
+@pytest.mark.asyncio
+async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_context(authorized_deck):
+    crop = slide_deck.SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0)
+    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides, strict_runtime_contract=True)
+    events = [
+        event
+        async for event in tool.run(
+            input={
+                "source": authorized_deck.source,
+                "slides": [2],
+                "previous_slide_observations": "",
+                "crop": crop.model_dump(),
+            },
+            runtime=build_tool_runtime_context(call_id="zoom"),
+            stream=False,
+        )
+    ]
+    assert not [event for event in events if event.type.value == "error"]
+    result = next(event.content["result"] for event in events if event.type.value == "end")
+    assert result["crop"] == crop.model_dump()
+    history = [
+        {"role": "user", "content": "Zoom the right-hand diagram"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "zoom",
+                    "function": {
+                        "name": "view_slides",
+                        "arguments": json.dumps(
+                            {"source": authorized_deck.source, "slides": [2], "crop": crop.model_dump()}
+                        ),
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "name": "view_slides", "tool_call_id": "zoom", "content": json.dumps(result)},
+    ]
+    original = json.dumps(history)
+    authorized_deck.store.reads.clear()
+    request = await slide_messages.append_slide_images(
+        history,
+        model="openai/gpt-5.4",
+        automatic=AutomaticSlideContext(query="Read screenshot", sources=[authorized_deck.source]),
+    )
+    parts = request[-1]["content"]
+    images = [
+        fitz.Pixmap(base64.b64decode(part["image_url"]["url"].split(",")[1]))
+        for part in parts
+        if part["type"] == "image_url"
+    ]
+    assert len(images) == 3  # both automatic overviews plus the selected zoom
+    assert [(image.width, image.height) for image in images[:2]] == [(1600, 900), (1600, 900)]
+    assert images[2].height == 1600 and images[2].width < 1600
+    assert "zoom {'left': 0.5" in str(parts)
+    assert json.dumps(history) == original
+    assert len(authorized_deck.store.reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_invalid_zoom_geometry_is_rejected_before_any_source_read(authorized_deck):
+    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides, strict_runtime_contract=True)
+    events = [
+        event
+        async for event in tool.run(
+            input={
+                "source": authorized_deck.source,
+                "slides": [2],
+                "previous_slide_observations": "",
+                "crop": {"left": 0.8, "top": 0.0, "right": 0.2, "bottom": 1.0},
+            },
+            runtime=build_tool_runtime_context(call_id="invalid-zoom"),
+            stream=False,
+        )
+    ]
+    error = next(event.content for event in events if event.type.value == "error")
+    assert error["error_type"] == "ToolValidationError"
+    assert error["retryable"] is False
+    assert "width and height each at least 0.02" in error["error_message"]
+    assert authorized_deck.store.reads == []
+
+
+@pytest.mark.asyncio
+async def test_first_provider_request_has_relevant_slides_without_a_tool_call(authorized_deck):
+    from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+
+    requests = []
+
+    class Provider:
+        async def create_response(self, **kwargs):
+            requests.append(kwargs["messages"])
+
+            async def stream():
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="7391"), finish_reason="stop")]
+                )
+
+            return stream()
+
+    history = [{"role": "user", "content": "Read the screenshot secret on physical slide 2"}]
+    original = json.dumps(history)
+    agent = Agent(name="SlideAutomaticTest", llm_service=Provider(), llm_config={"model": "openai/gpt-5.4"})
+    runtime = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        slide_context=AutomaticSlideContext(
+            query=history[0]["content"],
+            sources=[authorized_deck.source],
+        ),
+    )
+    async for _ in agent.chat(
+        messages=history,
+        context=ExecutionContext(call_id=str(uuid4())),
+        request_context=runtime,
+        tools=[],
+        response_chain=Chain(),
+    ):
+        pass
+    parts = requests[0][-1]["content"]
+    assert isinstance(parts, list), "The first provider request must contain actual image parts"
+    images = [part for part in parts if part["type"] == "image_url"]
+    assert len(images) == 2
+    assert all(base64.b64decode(part["image_url"]["url"].split(",")[1]).startswith(b"\x89PNG") for part in images)
+    assert json.dumps(history) == original
+    assert len(authorized_deck.store.reads) == 1
+    assert not authorized_deck.store.writes
+    restored = RuntimeContext.from_payload(runtime.to_payload())
+    assert restored.slide_context == runtime.slide_context
+    assert restored.for_child_agent().slide_context is None
+
+
+@pytest.mark.asyncio
+async def test_automatic_slide_pixels_do_not_bypass_revoked_attachment_access(authorized_deck):
+    authorized_deck.metadata["uploaded_by_user_id"] = "other-owner"
+    messages = await slide_messages.append_slide_images(
+        [{"role": "user", "content": "Read diagram"}],
+        model="openai/gpt-5.4",
+        automatic=AutomaticSlideContext(query="Read diagram", sources=[authorized_deck.source]),
+    )
+    assert "Do not guess" in str(messages[-1])
+    assert "image_url" not in str(messages[-1])
+    assert authorized_deck.store.reads == []
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,7 @@ import signal
 import tempfile
 import zipfile
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, model_validator
 
 from framework.knowledge.sources.pptx import read_powerpoint
 from framework.knowledge.sources.slide_errors import SlidePreparationError
@@ -37,6 +37,22 @@ ASSET_VERSION = "slides-v2"
 ASSET_SUFFIX = f".{ASSET_VERSION}.zip"
 # Conversion/OCR is CPU-heavy. Bound it independently from provider concurrency.
 _render_slots = asyncio.Semaphore(2)
+
+
+class SlideCrop(BaseModel):
+    """Normalized PDF coordinates: top-left origin, with at most 50x magnification."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    left: StrictFloat = Field(ge=0, le=1)
+    top: StrictFloat = Field(ge=0, le=1)
+    right: StrictFloat = Field(ge=0, le=1)
+    bottom: StrictFloat = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def nonempty_region(self) -> SlideCrop:
+        if self.right - self.left < 0.02 or self.bottom - self.top < 0.02:
+            raise ValueError("crop width and height must each span at least 0.02 of the slide")
+        return self
 
 
 @dataclass
@@ -284,21 +300,23 @@ async def prepare_slide_deck(
         return winner
 
 
-def render_slide_images(deck: SlideDeck, numbers: list[int]) -> list[bytes]:
+def render_slide_images(deck: SlideDeck, numbers: list[int], *, crop: SlideCrop | None = None) -> list[bytes]:
     import pymupdf as fitz
 
     with fitz.open(stream=deck.pdf, filetype="pdf") as document:
         if len(document) != len(deck.manifest.slides):
             raise ValueError("Slide PDF does not match its manifest")
-        return [
-            document[n - 1]
-            .get_pixmap(
-                matrix=fitz.Matrix(
-                    RENDER_WIDTH / max(document[n - 1].rect.width, document[n - 1].rect.height),
-                    RENDER_WIDTH / max(document[n - 1].rect.width, document[n - 1].rect.height),
-                ),
-                alpha=False,
-            )
-            .tobytes("png")
-            for n in numbers
-        ]
+        images = []
+        for number in numbers:
+            page = document[number - 1]
+            region = page.rect
+            if crop is not None:
+                region = fitz.Rect(
+                    crop.left * region.width,
+                    crop.top * region.height,
+                    crop.right * region.width,
+                    crop.bottom * region.height,
+                )
+            scale = RENDER_WIDTH / max(region.width, region.height)
+            images.append(page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=region, alpha=False).tobytes("png"))
+        return images

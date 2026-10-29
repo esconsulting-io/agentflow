@@ -21,11 +21,29 @@ and bubble sizes are explicitly identified as missing native evidence.
   LibreOffice renders hidden slides too; a slide-count mismatch fails preparation.
   Local PyMuPDF/Tesseract OCR discovers text in screenshots. No captioning model
   or other enrichment-model request is introduced by visual preparation.
-- The model reads/searches native text first. Retrieval exposes `section: Slide N`.
+- Before the first answering request, attached PPTX originals and retrieved KB
+  originals supply up to eight relevant full-slide images across at most four
+  sources. Local lexical ranking covers separate questions, explicit physical
+  positions and quoted titles, with a small reserve for image-only slides whose
+  OCR may be poor. These are best-effort selections, not guaranteed visual search;
+  additional sources and unshown details require explicit inspection. Real KB
+  retrieval tool results can also trigger automatic images in the same user turn.
+  Each source is reauthorized and its checksum checked at dispatch. A cold source
+  uses the shared bounded preparation operation; its one-time conversion/OCR cost
+  is distinct from warm image selection and answering latency. No selection-model
+  or caption-model call is added. Failures yield a visible limitation rather than
+  silently presenting native text as visual evidence.
+- The model can read/search native text. Retrieval exposes `section: Slide N`.
   `view_slides(source, slides)` takes an attachment UUID or an exact `kb://` source
   and explicit physical slide numbers. A cold call explicitly prepares missing
   assets; ordinary reads never rebuild them. Inspect successive batches when a
   complete visual review is needed. OCR cannot discover text-free image semantics.
+- `view_slides` optionally accepts a normalized `crop` rectangle (top-left origin,
+  coordinates from 0 to 1, minimum width/height 0.02). It renders that PDF region
+  at its own resolution while retaining the overview and available automatic
+  context. Crop references are retained in observation checkpoints; pixels stay
+  transient. Malformed UUID/KB sources return non-retryable validation errors.
+  Runtime dependencies never enter public error inputs.
 - The tool retains native/OCR evidence and a source/checksum reference in history.
   At model dispatch, the agent reauthorizes that source and adds the selected
   actual PNGs to a transient user message. Pixel data never enters durable tool
@@ -65,7 +83,9 @@ image formats, embedded OLE/VML and package declarations. Nested Office assets s
 an aggregate expansion/depth budget. External asset relationships are rejected;
 hyperlinks remain. This is asset preprocessing, not an OS sandbox for LibreOffice.
 
-Each call selects at most eight slides, and each model step accepts at most sixteen.
+Each call selects at most eight slides, and each model step accepts at most sixteen
+images. A crop uses two images per selected slide (overview plus zoom); automatic
+images share the same step budget and repeated overview images are deduplicated.
 Excess parallel selections produce a notice and can be retried in smaller batches.
 Rendering caps the longest image side at 1,600 pixels. Native tables/notes/values
 remain available when this resolution cannot resolve fine print. OCR is English
@@ -86,7 +106,10 @@ post-admission recheck and winner load), at most one original GET, one condition
 asset PUT and one original-existence HEAD. A concurrent existing cache reduces
 this work. Selected PNGs render locally; only the normal answering-model request
 consumes model tokens. Authorization work is per selected source, bounded by the
-sixteen-slide step limit; it is independent of deck length.
+sixteen-image step limit; it is independent of deck length. Automatic sources are
+deduplicated before I/O and capped at four; a warm automatic-only request uses one
+archive GET per selected source, without per-slide remote calls. Selection and
+dispatch image counts/timing are available in request snapshots and root metrics.
 
 Attachment deletion removes its derivative after the original. A late renderer
 checks original existence after publication and removes a derivative whose
