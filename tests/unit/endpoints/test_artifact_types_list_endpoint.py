@@ -12,7 +12,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -22,13 +23,18 @@ from app.endpoints import (
     artifacts as artifacts_endpoint,
     shared as shared_endpoint,
 )
+from config import settings as config_settings
 from framework.artifacts import Artifact, specs as artifact_specs
 from framework.artifacts.defaults import (
     artifact_id_for,
     default_artifact_ids_for_new_agents,
 )
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -1290,12 +1296,33 @@ async def test_create_artifact_type_defaults_available_and_starts_unassigned(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [False, True])
 async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_catalog_row(
     monkeypatch: pytest.MonkeyPatch,
+    scoped: bool,
 ) -> None:
     artifact_id = "97e80b87-8bbb-47b2-b3b0-a6cf604f5bf1"
     access_calls: list[tuple[str, str, str]] = []
     finalize_calls: list[tuple[str, str]] = []
+    principal = authenticated_principal_fixture(user_id="auth0|user", tenant_name="tenant-a")
+    expected_path = (ScopeRef(provider="external", scope_type="hq", scope_id="verified-hq"),) if scoped else ()
+    previous_partition = current_runtime_scope_partition()
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    expected_partition = (
+        canonical_scope_partition(
+            "tenant-a",
+            [{"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id} for ref in expected_path],
+        )
+        if scoped
+        else previous_partition
+    )
+
+    async def resolve_scope(*_args, **_kwargs):
+        return "external", ScopePath(
+            segments=tuple(ScopeOption(ref=ref, display_name="Verified HQ") for ref in expected_path)
+        )
+
+    monkeypatch.setattr(artifact_types_endpoint, "resolve_admin_scope_selection", resolve_scope)
 
     class _FakeDB:
         async_session_factory = staticmethod(_catalog_session)
@@ -1333,9 +1360,11 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
         *,
         required_access_level: str,
     ) -> None:
+        assert current_runtime_scope_partition() == expected_partition
         access_calls.append((conversation_id, user_id, required_access_level))
 
-    async def _finalize_custom_artifact_draft(draft_id: str, *, user_id: str):
+    async def _finalize_custom_artifact_draft(draft_id: str, *, user_id: str, creation_scope_path=()):
+        assert creation_scope_path == expected_path
         finalize_calls.append((draft_id, user_id))
         return artifact_id
 
@@ -1352,17 +1381,62 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
 
     response = await artifact_types_endpoint.create_artifact_type_from_draft(
         draft_id="draft-1",
-        current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
+        current_user=principal,
+        http_request=Request(
+            {"type": "http", "headers": [(b"x-agentflow-scope-id", b"untrusted-input")] if scoped else []}
+        ),
     )
 
-    assert access_calls == [("conversation-1", "auth0|user", "editor")]
-    assert finalize_calls == [("draft-1", "auth0|user")]
+    assert access_calls == [("conversation-1", principal.user_id, "editor")]
+    assert finalize_calls == [("draft-1", principal.user_id)]
+    assert current_runtime_scope_partition() == previous_partition
     assert response["id"] == artifact_id
     assert response["agents"] == []
     assert response["mdx_source"] == _custom_mdx_source()
     assert response["example_data"] == _custom_example_data()
     assert response["render_spec"] is None
     assert response["example_content"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime", [False, True], ids=["denied-selected-scope", "runtime-cannot-save"])
+async def test_draft_save_denies_unverified_scope_or_runtime_admin_before_any_write(monkeypatch, runtime):
+    from app.middleware.auth0_middleware import get_current_user
+
+    principal = authenticated_principal_fixture(
+        user_id="draft-denied-user",
+        tenant_name="draft-denied-tenant",
+        token_scopes=("agentflow:admin",),
+        token_use="runtime_session" if runtime else None,
+    )
+
+    async def current_user():
+        return principal
+
+    async def deny_selection(*_args, **_kwargs):
+        raise HTTPException(status_code=403, detail="Artifact creation scope is invalid or no longer authorized.")
+
+    database = AsyncMock(side_effect=AssertionError("Denied authoring must not access draft storage"))
+    finalize = AsyncMock(side_effect=AssertionError("Denied authoring must not finalize a draft"))
+    monkeypatch.setattr(artifact_types_endpoint, "resolve_admin_scope_selection", deny_selection)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", database)
+    monkeypatch.setattr(artifact_types_endpoint, "finalize_custom_artifact_draft", finalize)
+    app = FastAPI()
+    app.include_router(artifact_types_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = current_user
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/artifact-types/from-draft/denied-draft", headers={"x-agentflow-scope-id": "denied"}
+        )
+    assert response.status_code == 403
+    expected = (
+        "Tenant admin permission required for artifact type changes."
+        if runtime
+        else "Artifact creation scope is invalid or no longer authorized."
+    )
+    assert response.json() == {"detail": expected}
+    database.assert_not_awaited()
+    finalize.assert_not_awaited()
 
 
 @pytest.mark.asyncio

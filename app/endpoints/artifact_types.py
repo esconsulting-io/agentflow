@@ -15,12 +15,13 @@ from dataclasses import replace
 import re
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_artifact_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
 from app.endpoints.shared import (
     MessageResponse,
     _resolve_agent_db_id,
@@ -30,6 +31,7 @@ from app.endpoints.shared import (
     invalidate_tenant_runtime_caches,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.scope_headers import selected_scope_headers_present
 from framework.artifacts import (
     Artifact,
     get_all_schemas,
@@ -52,6 +54,11 @@ from framework.artifacts.manifest import artifact_manifests
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
+from framework.execution.runtime_partition import (
+    bound_scope_partition,
+    current_runtime_scope_partition,
+    selected_scope_partition,
+)
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.access_control_service import require_conversation_access
@@ -478,23 +485,41 @@ async def create_artifact_type(
 async def create_artifact_type_from_draft(
     draft_id: str = Path(..., description="Custom artifact draft instance id"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    *,
+    http_request: Request,
 ):
     await _require_artifact_type_write(current_user)
+    selection = (
+        await resolve_admin_scope_selection(http_request, current_user, scope_label="Artifact creation")
+        if selected_scope_headers_present(http_request)
+        else None
+    )
+    creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
     db = await get_database()
     draft = await db.get_artifact(draft_id)
     if draft is None or draft.artifact_type != CUSTOM_ARTIFACT_DRAFT_TYPE:
         raise HTTPException(status_code=404, detail="Custom artifact draft not found.")
-    await require_conversation_access(
-        draft.conversation_id,
-        current_user.user_id,
-        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    partition = (
+        selected_scope_partition(
+            principal_with_verified_scope(current_user, provider_id=selection[0], scope_path=selection[1])
+        )
+        if selection is not None
+        else current_runtime_scope_partition()
     )
-    try:
-        artifact_id = await finalize_custom_artifact_draft(draft_id, user_id=current_user.user_id)
-    except CustomArtifactDraftNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Custom artifact draft not found.") from exc
-    except CustomArtifactDraftInvalidError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    with bound_scope_partition(partition):
+        await require_conversation_access(
+            draft.conversation_id,
+            current_user.user_id,
+            required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+        )
+        try:
+            artifact_id = await finalize_custom_artifact_draft(
+                draft_id, user_id=current_user.user_id, creation_scope_path=creation_scope_path
+            )
+        except CustomArtifactDraftNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Custom artifact draft not found.") from exc
+        except CustomArtifactDraftInvalidError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     spec = await get_artifact(db, str(artifact_id), include_unavailable=True)

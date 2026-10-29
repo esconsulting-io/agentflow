@@ -15,9 +15,12 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactDefinition,
     CustomArtifactDraftState,
 )
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, get_current_tenant
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
+from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
+from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 _AUTHORING_SURFACE = "artifacts_settings"
@@ -66,7 +69,9 @@ emit the artifact; explain what is missing instead of inventing a value.
 """
 
 
-async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid.UUID:
+async def finalize_custom_artifact_draft(
+    draft_id: str, *, user_id: str, creation_scope_path: tuple[ScopeRef, ...] = ()
+) -> uuid.UUID:
     """Create a catalog row and mark its draft saved in one transaction."""
     async with get_async_session() as session, session.begin():
         draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
@@ -91,6 +96,21 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
         )
         if conversation is None:
             raise CustomArtifactDraftInvalidError("Artifact draft conversation is missing.")
+
+        authoring_partition = cast(str | None, conversation.scope_partition_key)
+        if authoring_partition is not None:
+            tenant = get_current_tenant()
+            if tenant is None or not creation_scope_path:
+                raise CustomArtifactDraftInvalidError("Select the artifact draft's authoring scope before saving.")
+            selected_partition = canonical_scope_partition(
+                tenant,
+                [
+                    {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
+                    for ref in creation_scope_path
+                ],
+            )
+            if authoring_partition != selected_partition:
+                raise CustomArtifactDraftInvalidError("Artifact draft must be saved in its authoring scope.")
 
         metadata = conversation.origin_metadata
         if not isinstance(metadata, dict) or metadata.get("surface") != _AUTHORING_SURFACE:
@@ -138,6 +158,35 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
                 is_active=True,
             )
         )
+
+        if creation_scope_path:
+            root, leaf = creation_scope_path[0], creation_scope_path[-1]
+            creation = {
+                "scoped_creation": True,
+                "scoped_creation_scope_type": leaf.scope_type,
+                "scoped_creation_scope_id": leaf.scope_id,
+            }
+            if root != leaf:
+                await upsert_scoped_resource_binding_in_session(
+                    session,
+                    provider=root.provider,
+                    scope_type=root.scope_type,
+                    scope_id=root.scope_id,
+                    resource_type="artifact_type",
+                    resource_id=str(catalog_id),
+                    binding_action="remove",
+                    binding_document={**creation, "enabled": False},
+                )
+            await upsert_scoped_resource_binding_in_session(
+                session,
+                provider=leaf.provider,
+                scope_type=leaf.scope_type,
+                scope_id=leaf.scope_id,
+                resource_type="artifact_type",
+                resource_id=str(catalog_id),
+                binding_action="add",
+                binding_document={**creation, "enabled": True},
+            )
 
         now = utc_now_aware()
         draft.state = {
