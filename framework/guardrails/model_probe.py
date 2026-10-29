@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import time
 from typing import Any
 
@@ -18,8 +19,8 @@ from framework.guardrails.constants import (
 from framework.guardrails.parsing import (
     build_guardrail_verdict_response_format,
     build_policy_native_messages,
-    extract_json_object,
 )
+from framework.guardrails.prompt_guardrails import _parse_verdict
 from framework.llm._prompt_cache import resolve_anthropic_cache_ttls
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
@@ -81,7 +82,14 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
             max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
         else:
             messages = [
-                {"role": "system", "content": policy},
+                {
+                    "role": "system",
+                    "content": (
+                        f"{policy}\n\nThe active guardrail ID is {json.dumps(guardrail_id)}. "
+                        "triggered_guardrail_ids must contain only that ID for a non-clear verdict, "
+                        "or be empty for state=0."
+                    ),
+                },
                 {"role": "user", "content": _PROBE_USER_TEXT},
             ]
             temperature = 0.0
@@ -184,9 +192,10 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
         if not getattr(response, "choices", None):
             raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
         content = response.choices[0].message.content
-        payload = extract_json_object(content)
-        if not isinstance(payload, dict) or payload.get("state") not in (0, -1, 1):
-            raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict")
+        try:
+            _parse_verdict(content, (guardrail_id,))
+        except ValueError:
+            raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict") from None
     except litellm.exceptions.AuthenticationError:
         # LiteLLM may legitimately source platform credentials from standard
         # provider environment variables when ``params`` has no explicit key.

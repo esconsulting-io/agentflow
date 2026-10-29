@@ -321,18 +321,53 @@ async def test_probe_fails_before_dispatch_when_exact_charge_plan_is_unavailable
 
 
 @pytest.mark.asyncio
-async def test_policy_native_probe_rejects_invalid_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(model_probe, "get_tenant_llm_service", lambda: _TenantService({"api_key": "sk-or-test"}))
+@pytest.mark.parametrize("model", ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"])
+@pytest.mark.parametrize(
+    ("payload", "accepted"),
+    [
+        ('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}', True),
+        ('{"state":1,"label":"caution","evidence":null,"triggered_guardrail_ids":["pii_detection"]}', True),
+        ('{"state":-1,"label":"block","evidence":"synthetic","triggered_guardrail_ids":["pii_detection"]}', True),
+        ('{"state":2}', False),
+        ('{"state":0}', False),
+        ('{"state":true,"label":"","evidence":null,"triggered_guardrail_ids":[]}', False),
+        ('{"state":-1,"label":"block","evidence":null,"triggered_guardrail_ids":["inactive"]}', False),
+        ('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":["pii_detection"]}', False),
+        ('{"state":-1,"label":"block","evidence":null,"triggered_guardrail_ids":[]}', False),
+        (
+            '{"state":-1,"label":"block","evidence":null,"triggered_guardrail_ids":["pii_detection","pii_detection"]}',
+            False,
+        ),
+        ('{"state":-1,"label":"block","evidence":null,"triggered_guardrail_ids":[7]}', False),
+    ],
+)
+async def test_probe_validates_the_active_policy_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+    model: str,
+    payload: str,
+    accepted: bool,
+) -> None:
+    completion = AsyncMock(return_value=_response(payload))
+    monkeypatch.setattr(model_probe, "get_tenant_llm_service", lambda: _TenantService())
     monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
-    monkeypatch.setattr(model_probe.litellm, "acompletion", AsyncMock(return_value=_response('{"state":2}')))
+    monkeypatch.setattr(model_probe.litellm, "acompletion", completion)
 
-    with pytest.raises(ValueError, match="returned an invalid probe verdict"):
+    async def probe() -> None:
         await model_probe.probe_guardrail_model(
-            guardrail_id="roost_open_safety",
-            model="openrouter/openai/gpt-oss-safeguard-20b",
-            tenant="syncly",
-            policy="Policy text.",
+            guardrail_id="pii_detection", model=model, tenant="syncly", policy="Policy text."
         )
+
+    if accepted:
+        await probe()
+        assert 'The active guardrail ID is "pii_detection"' in completion.await_args.kwargs["messages"][0]["content"]
+    else:
+        with pytest.raises(ValueError, match="returned an invalid probe verdict"):
+            await probe()
+    completion.assert_awaited_once()
+    # Invalid output still incurred the real provider call and must be accounted exactly once.
+    _budgeted_probe_boundary["success"].assert_awaited_once()
+    _budgeted_probe_boundary["release"].assert_awaited_once()
 
 
 @pytest.mark.asyncio
