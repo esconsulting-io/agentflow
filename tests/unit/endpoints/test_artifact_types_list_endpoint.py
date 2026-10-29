@@ -1401,6 +1401,7 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime", [False, True], ids=["denied-selected-scope", "runtime-cannot-save"])
 async def test_draft_save_denies_unverified_scope_or_runtime_admin_before_any_write(monkeypatch, runtime):
+    from app.endpoints import catalog_scope
     from app.middleware.auth0_middleware import get_current_user
 
     principal = authenticated_principal_fixture(
@@ -1419,6 +1420,7 @@ async def test_draft_save_denies_unverified_scope_or_runtime_admin_before_any_wr
     database = AsyncMock(side_effect=AssertionError("Denied authoring must not access draft storage"))
     finalize = AsyncMock(side_effect=AssertionError("Denied authoring must not finalize a draft"))
     monkeypatch.setattr(artifact_types_endpoint, "resolve_admin_scope_selection", deny_selection)
+    monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", deny_selection)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", database)
     monkeypatch.setattr(artifact_types_endpoint, "finalize_custom_artifact_draft", finalize)
     app = FastAPI()

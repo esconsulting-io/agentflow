@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select
 
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -158,3 +158,171 @@ async def test_scoped_draft_cannot_be_saved_as_global_or_in_another_scope(scoped
         assert await session.scalar(select(ArtifactModel).where(ArtifactModel.label == label)) is None
         draft = await session.get(ArtifactInstance, draft_id)
         assert draft.state == {}
+
+
+async def _create_scoped_catalog_resource(scoped_draft, kind):
+    db, create = scoped_draft
+    if kind == "artifact":
+        draft_id, _conversation_id, _label, path = await create()
+        resource_id = str(
+            await finalize_custom_artifact_draft(draft_id, user_id="scoped-author", creation_scope_path=path)
+        )
+    else:
+        path = (
+            ScopeRef(provider="external", scope_type="product", scope_id=uuid4().hex),
+            ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex),
+        )
+        row = await db.create_db_skill(
+            name=f"g5-isolation-{uuid4().hex}",
+            description="Fictional scope probe",
+            body="Use supplied facts.",
+            files={"notes.md": "Fictional support notes"},
+            created_by_user_id="scoped-author",
+            creation_scope_path=path,
+        )
+        resource_id = row["id"]
+    return db, resource_id, path
+
+
+@pytest.mark.parametrize("kind", ["artifact", "skill"])
+@pytest.mark.parametrize("view", ["owner", "parent", "sibling", "descendant", "legacy", "other-provider"])
+async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_path(
+    scoped_draft, processing_tenant, kind, view
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.endpoints import artifact_types, skills
+    from app.middleware.auth0_middleware import get_current_user
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
+    if kind == "artifact":
+        router, route = artifact_types.router, "artifact-types"
+        legacy = await db.create_db_artifact(
+            name=f"g5_legacy_{uuid4().hex}",
+            description="Legacy tenant definition",
+            body="Fictional instructions.",
+            label="Fictional legacy brief",
+            created_by_user_id=None,
+            available=True,
+        )
+    else:
+        router, route = skills.router, "skills"
+        legacy = await db.create_db_skill(
+            name=f"g5-legacy-{uuid4().hex}",
+            description="Legacy tenant definition",
+            body="Fictional instructions.",
+            created_by_user_id=None,
+        )
+    selected_path = path if view == "owner" else path[:1]
+    if view == "sibling":
+        selected_path = (path[0], ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex))
+    elif view == "descendant":
+        selected_path = (*path, ScopeRef(provider="external", scope_type="account", scope_id=uuid4().hex))
+    elif view == "legacy":
+        selected_path = ()
+    elif view == "other-provider":
+        selected_path = tuple(
+            ScopeRef(provider="other", scope_type=ref.scope_type, scope_id=ref.scope_id) for ref in path
+        )
+    principal = authenticated_principal_fixture(
+        user_id="scoped-author",
+        tenant_name=processing_tenant,
+        token_scopes=("agentflow:admin",),
+        runtime_provider=selected_path[0].provider if selected_path else None,
+        runtime_scope_path=tuple(
+            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id} for ref in selected_path
+        ),
+    )
+
+    async def current_user():
+        return principal
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = current_user
+    get_stored = db.get_db_artifact if kind == "artifact" else db.get_db_skill
+    before = await get_stored(id=resource_id)
+    permitted = view in {"owner", "descendant"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        listing = await client.get(f"/api/v1/{route}")
+        detail = await client.get(f"/api/v1/{route}/{resource_id}")
+        assert listing.status_code == 200, listing.text
+        observed = {
+            "list_contains": resource_id in {row["id"] for row in listing.json()},
+            "detail_status": detail.status_code,
+        }
+        assert observed == {"list_contains": permitted, "detail_status": 200 if permitted else 404}
+        if kind == "skill":
+            content = await client.get(f"/api/v1/{route}/{resource_id}/content", params={"file_path": "notes.md"})
+            assert content.status_code == (200 if view in {"owner", "descendant"} else 404)
+            if content.status_code == 200:
+                assert content.json()["content"] == "Fictional support notes"
+        update = await client.put(
+            f"/api/v1/{route}/{resource_id}", json={"description": "Updated fictional description"}
+        )
+        if view == "owner":
+            assert update.status_code == 200, update.text
+            assert update.json()["id"] == resource_id
+            reopened = await client.get(f"/api/v1/{route}/{resource_id}")
+            assert reopened.json()["description"] == "Updated fictional description"
+            assert reopened.json()["owner_scope"] == path[-1].model_dump()
+        elif view == "descendant":
+            assert update.status_code == 403
+            label = "Artifact" if kind == "artifact" else "Skill"
+            assert update.json() == {"detail": f"{label} definition can only be edited at its creation scope."}
+        else:
+            assert update.status_code == 404
+    assert legacy["id"] in {row["id"] for row in listing.json()}
+    if view != "owner":
+        assert (await get_stored(id=resource_id))["description"] == before["description"]
+    if permitted:
+        assert detail.json()["owner_scope"] == path[-1].model_dump()
+        assert detail.json()["editable"] is (view == "owner")
+
+
+@pytest.mark.parametrize("kind", ["artifact", "skill"])
+async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_ownership(
+    scoped_draft, processing_tenant, kind
+):
+    from framework.artifacts import get_artifact
+    from framework.context.tool_context import set_auth_principal
+    from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
+    from framework.skills import get_skill
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
+    sibling = ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex)
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            delete(ScopedResourceBindingModel).where(ScopedResourceBindingModel.resource_id == resource_id)
+        )
+        await upsert_scoped_resource_binding_in_session(
+            session,
+            provider=sibling.provider,
+            scope_type=sibling.scope_type,
+            scope_id=sibling.scope_id,
+            resource_type="artifact_type" if kind == "artifact" else "skill",
+            resource_id=resource_id,
+            binding_action="add",
+            binding_document={"enabled": True},
+        )
+    get = get_artifact if kind == "artifact" else get_skill
+    for selected, expected_owner in [((*path[:1], sibling), None), (path, path[-1])]:
+        set_auth_principal(
+            authenticated_principal_fixture(
+                user_id="catalog-reader",
+                tenant_name=processing_tenant,
+                runtime_provider="external",
+                runtime_scope_path=tuple(
+                    {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id} for ref in selected
+                ),
+            )
+        )
+        definition = await get(db, resource_id)
+        if expected_owner is None:
+            assert definition is None
+        else:
+            assert definition is not None
+            assert definition.owner_scope == expected_owner

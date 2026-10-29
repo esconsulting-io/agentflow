@@ -1,0 +1,48 @@
+"""Immutable creation scope for skills and artifact definitions.
+
+Availability bindings can narrow access; they never transfer ownership.
+Legacy definitions without an owner retain their tenant-wide read behavior.
+"""
+
+from typing import Any
+
+from pydantic import ValidationError
+
+from framework.context.tool_context import get_auth_principal
+from framework.knowledge.scope_policy import scope_refs_from_runtime_path
+from framework.plugins.contracts import ScopeRef
+
+
+def selected_catalog_scope(principal: Any = None) -> tuple[ScopeRef, ...]:
+    principal = principal if principal is not None else get_auth_principal()
+    path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
+    if path and getattr(principal, "runtime_provider", None) != path[0].provider:
+        return ()
+    return path
+
+
+def catalog_owner_ref(owner: object) -> ScopeRef | None:
+    return ScopeRef.model_validate(owner) if owner is not None else None
+
+
+def can_read_catalog_owner(owner: object, principal: Any = None) -> bool:
+    if owner is None:
+        return True
+    try:
+        ref = catalog_owner_ref(owner)
+    except ValidationError:
+        return False
+    return ref in selected_catalog_scope(principal)
+
+
+def can_manage_catalog_owner(owner: object, principal: Any = None) -> bool:
+    principal = principal if principal is not None else get_auth_principal()
+    path = selected_catalog_scope(principal)
+    if getattr(principal, "runtime_scope_path", ()) and not path:
+        return False
+    if owner is None:
+        return len(path) <= 1
+    try:
+        return bool(path) and catalog_owner_ref(owner) == path[-1]
+    except ValidationError:
+        return False

@@ -1353,6 +1353,22 @@ class Attachment(Base):
     )
 
 
+_CATALOG_OWNER_SCOPE_CHECK = (
+    "owner_scope IS NULL OR (jsonb_typeof(owner_scope) = 'object' "
+    "AND owner_scope ?& ARRAY['provider', 'scope_type', 'scope_id'] "
+    "AND owner_scope - 'provider' - 'scope_type' - 'scope_id' = '{}'::jsonb "
+    "AND jsonb_typeof(owner_scope->'provider') = 'string' "
+    "AND jsonb_typeof(owner_scope->'scope_type') = 'string' "
+    "AND jsonb_typeof(owner_scope->'scope_id') = 'string' "
+    "AND length(btrim(owner_scope->>'provider')) > 0 "
+    "AND length(btrim(owner_scope->>'scope_type')) > 0 "
+    "AND length(btrim(owner_scope->>'scope_id')) > 0 "
+    "AND owner_scope->>'provider' = btrim(owner_scope->>'provider') "
+    "AND owner_scope->>'scope_type' = btrim(owner_scope->>'scope_type') "
+    "AND owner_scope->>'scope_id' = btrim(owner_scope->>'scope_id'))"
+)
+
+
 class SkillModel(Base):
     """Skill catalog row.
 
@@ -1370,6 +1386,7 @@ class SkillModel(Base):
     required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
+    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     revision = Column(sa.Integer, nullable=False, server_default=sa.text("1"))
@@ -1379,6 +1396,7 @@ class SkillModel(Base):
 
     __table_args__ = (
         sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
+        sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_skills_owner_scope"),
         Index("idx_skills_tags", "tags", postgresql_using="gin"),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
@@ -1484,12 +1502,14 @@ class ArtifactModel(Base):
     mdx_source = Column(Text, nullable=True)
     example_data = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_by_user_id = Column(String(255), nullable=True)
+    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     available = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
+        sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_artifacts_owner_scope"),
         sa.CheckConstraint("display_mode IN ('panel', 'inline')", name="check_artifacts_display_mode"),
         sa.CheckConstraint(
             "(render_spec IS NULL) = (example_content IS NULL)",

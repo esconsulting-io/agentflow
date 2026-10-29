@@ -263,12 +263,12 @@ class TestListArtifactNames:
     without a production bug: dropping ``a.available = true`` tells the agent it
     may author a type the tenant switched off, and re-selecting ``body`` /
     ``render_spec`` / ``example_content`` puts the teaching prompt, renderer
-    definition and worked example on the wire to read two columns.
+    definition and worked example on the wire to read three admission columns.
     """
 
     @pytest.mark.asyncio
-    async def test_reads_only_the_id_and_name_of_the_agents_available_assignments(self) -> None:
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report"), ("id-calendar", "calendar")]))
+    async def test_reads_only_id_name_and_owner_of_the_agents_available_assignments(self) -> None:
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None), ("id-calendar", "calendar", None)]))
         db = _FakeDb(session)
 
         names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123")
@@ -276,7 +276,7 @@ class TestListArtifactNames:
         assert names == frozenset({"report", "calendar"})
         statement = " ".join(session.executed[0].statement.split())
         assert statement == (
-            "SELECT a.id::text, a.name FROM artifacts a "
+            "SELECT a.id::text, a.name, a.owner_scope FROM artifacts a "
             "JOIN agent_artifacts j ON a.id = j.artifact_id "
             "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
             "AND a.available = true"
@@ -291,7 +291,7 @@ class TestListArtifactNames:
         only that one request's narrowing, which is exactly what cannot be
         shared with the next turn.
         """
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report"), ("id-calendar", "calendar")]))
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None), ("id-calendar", "calendar", None)]))
         db = _FakeDb(session)
 
         names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=["id-report"])
@@ -303,7 +303,7 @@ class TestListArtifactNames:
     @pytest.mark.asyncio
     async def test_empty_scope_narrows_to_nothing_instead_of_everything(self) -> None:
         """An empty allowlist grants no artifacts — it must not read as 'unscoped'."""
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report")]))
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None)]))
         db = _FakeDb(session)
 
         names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=[])
@@ -313,7 +313,7 @@ class TestListArtifactNames:
     @pytest.mark.asyncio
     async def test_scope_cannot_grant_an_artifact_the_agent_is_not_assigned(self) -> None:
         """The allowlist intersects the junction result; it never adds to it."""
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report")]))
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None)]))
         db = _FakeDb(session)
 
         names = await list_artifact_names(

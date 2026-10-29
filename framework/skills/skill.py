@@ -23,7 +23,9 @@ from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.plugins.contracts import ScopeRef
 from framework.services.agent_tool_assignment_service import session_scope
+from framework.services.catalog_scope_policy import can_read_catalog_owner, catalog_owner_ref
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_tools
 
@@ -46,6 +48,7 @@ class Skill:
     updated_at: datetime | None = None
     revision: int = 1
     frontmatter: dict[str, JsonValue] = field(default_factory=dict)
+    owner_scope: ScopeRef | None = None
 
     @property
     def is_available(self) -> bool:
@@ -200,6 +203,7 @@ def _row_to_skill(row) -> Skill:
         frontmatter=validate_skill_frontmatter(mapping["frontmatter"])
         if mapping is not None and "frontmatter" in mapping
         else {},
+        owner_scope=catalog_owner_ref(mapping.get("owner_scope")) if mapping is not None else None,
     )
 
 
@@ -253,7 +257,7 @@ async def list_skills(
                     "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, "
                     "s.enabled AS is_available_in_catalog, "
                     "a.is_active AS is_registered_to_agent, s.created_by_user_id, "
-                    "s.is_system_skill, s.created_at, s.updated_at, s.revision "
+                    "s.is_system_skill, s.created_at, s.updated_at, s.revision, s.owner_scope "
                     "FROM skills s "
                     "JOIN agent_skills a ON s.id = a.skill_id "
                     "WHERE a.agent_id = :agent_id AND s.is_active = true "
@@ -269,14 +273,14 @@ async def list_skills(
                     "SELECT id, name, description, '' AS body, tags, required_tools, "
                     "enabled AS is_available_in_catalog, "
                     "NULL AS is_registered_to_agent, "
-                    "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                    "created_by_user_id, is_system_skill, created_at, updated_at, revision, owner_scope "
                     "FROM skills WHERE is_active = true "
                     f"{disabled_filter} ORDER BY name"
                 )
             )
         rows = result.all()
 
-    catalog = [_row_to_skill(r) for r in rows]
+    catalog = [skill for row in rows if can_read_catalog_owner((skill := _row_to_skill(row)).owner_scope)]
     if scope is not None:
         allowed = set(scope)
         catalog = [s for s in catalog if s.id in allowed]
@@ -301,7 +305,7 @@ async def get_skill(
     columns = (
         "id, name, description, " + ("body" if include_body else "'' AS body") + ", tags, required_tools, "
         "enabled AS is_available_in_catalog, NULL AS is_registered_to_agent, "
-        "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter"
+        "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter, owner_scope"
     )
     sql = (
         f"SELECT * FROM (SELECT {columns}, 0 AS lookup_priority FROM skills "
@@ -313,4 +317,5 @@ async def get_skill(
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(sa_text(sql), {"v": id_or_name, "id": canonical_id})
         row = result.first()
-    return _row_to_skill(row) if row is not None else None
+    skill = _row_to_skill(row) if row is not None else None
+    return skill if skill is not None and can_read_catalog_owner(skill.owner_scope) else None

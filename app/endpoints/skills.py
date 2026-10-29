@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 
+from app.endpoints.catalog_scope import cached_catalog_scope_selection, get_catalog_principal
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
 from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
@@ -37,6 +38,7 @@ from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
+from framework.services.catalog_scope_policy import can_manage_catalog_owner
 from framework.skills import Skill, default_skill_ids_for_new_agents, get_skill, list_skill_file_entries, list_skills
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.frontmatter import validate_skill_frontmatter
@@ -51,7 +53,7 @@ from framework.skills.validation import (
     validate_skill_tags,
 )
 
-router = APIRouter(tags=["skills"])
+router = APIRouter(tags=["skills"], dependencies=[Depends(get_catalog_principal)])
 
 
 async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -89,6 +91,8 @@ def _guard_editable_skill(skill: Skill) -> None:
             status_code=409,
             detail=f"Skill '{skill.name}' is system-managed and cannot be edited from settings.",
         )
+    if not can_manage_catalog_owner(skill.owner_scope):
+        raise HTTPException(status_code=403, detail="Skill definition can only be edited at its creation scope.")
 
 
 def _validate_delete_file_paths(value: list[str] | None) -> list[str] | None:
@@ -230,7 +234,7 @@ def _can_edit_skill(skill: Skill, *, current_user: AuthenticatedPrincipal, is_ad
         return False
     from framework.agents.access import can_access_admin_agents
 
-    return is_admin and can_access_admin_agents(current_user)
+    return is_admin and can_access_admin_agents(current_user) and can_manage_catalog_owner(skill.owner_scope)
 
 
 def _skill_to_dict(
@@ -259,6 +263,7 @@ def _skill_to_dict(
         "created_at": skill.created_at,
         "updated_at": skill.updated_at,
         "revision": skill.revision,
+        "owner_scope": skill.owner_scope.model_dump() if skill.owner_scope is not None else None,
         "agents": agents,
         "default_for_new_agent": skill.id in _DEFAULT_NEW_AGENT_SKILL_IDS,
     }
@@ -441,11 +446,9 @@ async def create_skill(
     http_request: Request,
 ):
     await _require_skill_authoring(current_user)
-    selection = (
-        await resolve_admin_scope_selection(http_request, current_user, scope_label="Skill creation")
-        if selected_scope_headers_present(http_request)
-        else None
-    )
+    selection = cached_catalog_scope_selection(http_request, current_user)
+    if selection is None and selected_scope_headers_present(http_request):
+        selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Skill creation")
     creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
     db = await get_database()
     if request.name in _MANAGED_SKILL_NAMES:

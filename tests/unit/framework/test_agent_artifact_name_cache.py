@@ -31,6 +31,7 @@ class _RecordingDb:
 
     def __init__(self, rows_by_agent: dict[str, list[tuple[str, str]]]) -> None:
         self.rows_by_agent = rows_by_agent
+        self.owners: dict[str, dict[str, str]] = {}
         self.reads: list[str] = []
         self.failure: Exception | None = None
 
@@ -53,15 +54,16 @@ class _RecordingSession:
             raise self._db.failure
         agent_id = params["agent_id"]
         self._db.reads.append(agent_id)
-        return _RecordingResult(self._db.rows_by_agent.get(agent_id, []))
+        return _RecordingResult(self._db.rows_by_agent.get(agent_id, []), self._db.owners)
 
 
 class _RecordingResult:
-    def __init__(self, rows: list[tuple[str, str]]) -> None:
+    def __init__(self, rows: list[tuple[str, str]], owners: dict[str, dict[str, str]]) -> None:
         self._rows = rows
+        self._owners = owners
 
-    def all(self) -> list[tuple[str, str]]:
-        return self._rows
+    def all(self) -> list[tuple[str, str, dict[str, str] | None]]:
+        return [(row_id, name, self._owners.get(row_id)) for row_id, name in self._rows]
 
 
 @pytest.fixture
@@ -88,6 +90,33 @@ async def test_repeat_turns_for_one_agent_read_the_database_once(db: _RecordingD
     second = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
 
     assert first == second == frozenset({"report", "magazine"})
+    assert db.reads == ["agent-1"]
+
+
+@pytest.mark.asyncio
+async def test_shared_cache_retains_owner_ceiling_across_scope_switches_without_new_database_reads(db: _RecordingDb):
+    from framework.context.tool_context import set_auth_principal
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    owner = {"provider": "external", "scope_type": "hq", "scope_id": "owned"}
+    db.owners["id-report"] = owner
+    root = {"provider": "external", "scopeType": "product", "scopeId": "product"}
+    local = {"provider": "external", "scopeType": "hq", "scopeId": "owned"}
+    sibling = {"provider": "external", "scopeType": "hq", "scopeId": "sibling"}
+    child = {"provider": "external", "scopeType": "account", "scopeId": "child"}
+    for path, expected in [
+        ((root, local), {"report", "magazine"}),
+        ((root, sibling), {"magazine"}),
+        ((root, local, child), {"report", "magazine"}),
+        ((), {"magazine"}),
+        ((root, local), {"report", "magazine"}),
+    ]:
+        set_auth_principal(
+            authenticated_principal_fixture(
+                user_id="catalog-reader", tenant_name="tenant-a", runtime_provider="external", runtime_scope_path=path
+            )
+        )
+        assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset(expected)
     assert db.reads == ["agent-1"]
 
 
@@ -147,7 +176,7 @@ async def test_a_scoped_turn_cannot_narrow_the_entry_every_later_turn_reads(db: 
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1", scope=["id-report"])
 
     stored, _generation = catalog._agent_artifact_names_cache.get(("tenant-a", "agent-1"))
-    assert stored == frozenset({("id-report", "report"), ("id-magazine", "magazine")})
+    assert stored == frozenset({("id-report", "report", None), ("id-magazine", "magazine", None)})
 
     later = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
     assert later == frozenset({"report", "magazine"})

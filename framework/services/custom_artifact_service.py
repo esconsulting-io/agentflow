@@ -154,6 +154,7 @@ async def finalize_custom_artifact_draft(
                 mdx_source=mdx_source,
                 example_data=example_data,
                 created_by_user_id=user_id,
+                owner_scope=creation_scope_path[-1].model_dump() if creation_scope_path else None,
                 available=True,
                 is_active=True,
             )

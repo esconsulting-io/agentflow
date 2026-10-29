@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from sqlalchemy.exc import IntegrityError
 
+from app.endpoints.catalog_scope import cached_catalog_scope_selection, get_catalog_principal
 from app.endpoints.control_plane_permissions import require_artifact_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
@@ -65,6 +66,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
+from framework.services.catalog_scope_policy import can_manage_catalog_owner, selected_catalog_scope
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftInvalidError,
     CustomArtifactDraftNotFoundError,
@@ -90,7 +92,7 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
     invalidate_agent_artifact_names(tenant_name)
 
 
-router = APIRouter(tags=["artifact-types"])
+router = APIRouter(tags=["artifact-types"], dependencies=[Depends(get_catalog_principal)])
 _DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents())
 
 
@@ -127,6 +129,8 @@ def _guard_editable_artifact(spec: Artifact) -> None:
             status_code=409,
             detail=f"Artifact type '{spec.name}' is system-managed and cannot be edited from settings.",
         )
+    if not can_manage_catalog_owner(spec.owner_scope):
+        raise HTTPException(status_code=403, detail="Artifact definition can only be edited at its creation scope.")
 
 
 def _require_catalog_exposed_artifact(spec: Artifact, identifier: str) -> None:
@@ -212,7 +216,8 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "available": spec.available,
         "archived": not spec.is_active,
         "origin": "user" if custom else "system",
-        "editable": custom,
+        "editable": custom and can_manage_catalog_owner(spec.owner_scope),
+        "owner_scope": spec.owner_scope.model_dump() if spec.owner_scope is not None else None,
         "managed": False,
         "created_by_user_id": spec.created_by_user_id,
         "created_at": spec.created_at,
@@ -416,6 +421,7 @@ async def create_artifact_type(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
+    selected_path = selected_catalog_scope()
     if not is_artifact_exposed_in_catalog(request.name):
         raise HTTPException(status_code=409, detail="Artifact type name is unavailable.")
     if request.name in INTERNAL_ARTIFACT_TYPES:
@@ -465,6 +471,7 @@ async def create_artifact_type(
             mdx_source=definition.mdx.source if definition is not None else None,
             example_data=dict(definition.example_data) if definition is not None else None,
             created_by_user_id=current_user.user_id,
+            owner_scope=selected_path[-1] if selected_path else None,
             available=True,
         )
     except IntegrityError as exc:
@@ -489,11 +496,9 @@ async def create_artifact_type_from_draft(
     http_request: Request,
 ):
     await _require_artifact_type_write(current_user)
-    selection = (
-        await resolve_admin_scope_selection(http_request, current_user, scope_label="Artifact creation")
-        if selected_scope_headers_present(http_request)
-        else None
-    )
+    selection = cached_catalog_scope_selection(http_request, current_user)
+    if selection is None and selected_scope_headers_present(http_request):
+        selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Artifact creation")
     creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
     db = await get_database()
     draft = await db.get_artifact(draft_id)
