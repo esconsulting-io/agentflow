@@ -831,13 +831,32 @@ async def test_ready_creation_rejects_stale_save_and_cleanup(claimed_creation, t
     assert original_rows[0].chunk_count == 1
 
 
+@pytest.fixture
+def generated_resource_clock(monkeypatch):
+    """Own lease time independently of runner scheduling and PostgreSQL round trips."""
+
+    class Clock:
+        value = creation._now()
+
+        @classmethod
+        def now(cls, _timezone=None):
+            # Keep distinct state-transition timestamps without tying lease
+            # expiry to actual scheduler/DB latency.
+            cls.value += timedelta(microseconds=1)
+            return cls.value
+
+    monkeypatch.setattr(ownership_module, "datetime", Clock)
+    monkeypatch.setattr(creation, "_now", Clock.now)
+    monkeypatch.setattr(ownership_module, "KB_CREATION_STALE_SECONDS", 0.6)
+    return Clock
+
+
 @pytest.mark.parametrize("writer", ["file", "bytes"])
 async def test_recovery_and_cleanup_defer_until_cancelled_storage_executor_settles(
-    claimed_creation, pipeline, tmp_path, monkeypatch, writer
+    claimed_creation, pipeline, tmp_path, monkeypatch, writer, generated_resource_clock
 ):
     """Independent recovery cannot delete a prefix while a cancelled SDK thread can still write."""
     job, kb, ownership = claimed_creation.job, claimed_creation.kb, claimed_creation.ownership
-    monkeypatch.setattr(ownership_module, "KB_CREATION_STALE_SECONDS", 0.6)
     source = tmp_path / "source.txt"
     source.write_bytes(b"Retained supplier evidence")
     started, release = threading.Event(), threading.Event()
@@ -893,21 +912,30 @@ async def test_recovery_and_cleanup_defer_until_cancelled_storage_executor_settl
         )
         transfer.cancel()
         await asyncio.wait_for(cancellation_observed.wait(), timeout=3)
+        # A real renewal must move the persisted deadline after cancellation.
+        # Wall-clock scheduling may take longer than this artificial 0.6s lease;
+        # only this explicit clock advance owns expiry in the test.
+        generated_resource_clock.value += timedelta(seconds=0.2)
+        renewal_after = generated_resource_clock.value
         # Observe an actual renewal after cancellation, using the persisted
         # deadline rather than assuming the SDK drain finished on a timer.
         async with asyncio.timeout(3):
             while True:
                 async with get_async_session() as session:
-                    renewed_deadline = await session.scalar(
-                        sa.text(
-                            "SELECT upload_lease_expires_at FROM kb_creation_resource_ledger "
-                            "WHERE operation_id=:id AND resource_type='storage_prefix'"
-                        ),
-                        {"id": job.operation_id},
-                    )
-                if renewed_deadline > first_deadline:
+                    renewed_token, renewed_deadline = (
+                        await session.execute(
+                            sa.text(
+                                "SELECT upload_lease_token, upload_lease_expires_at FROM kb_creation_resource_ledger "
+                                "WHERE operation_id=:id AND resource_type='storage_prefix'"
+                            ),
+                            {"id": job.operation_id},
+                        )
+                    ).one()
+                if renewed_deadline >= renewal_after + timedelta(seconds=0.6):
                     break
                 await asyncio.sleep(0.01)
+        assert renewed_token == lease.token
+        assert renewed_deadline > first_deadline
         deferred = await creation.compensate_operation(str(job.operation_id), job.tenant)
         assert deferred["status"] == "cleanup_pending"
         assert transfer.done() is False
@@ -928,6 +956,59 @@ async def test_recovery_and_cleanup_defer_until_cancelled_storage_executor_settl
         release.set()
         with contextlib.suppress(Exception, asyncio.CancelledError):
             await transfer
+
+
+@pytest.mark.parametrize("loss", ["expired", "replaced"])
+async def test_generated_resource_heartbeat_rejects_lost_lease(claimed_creation, generated_resource_clock, loss):
+    """Controlled lease time must still reject expiry and a newer PostgreSQL owner."""
+    job, kb, ownership = claimed_creation.job, claimed_creation.kb, claimed_creation.ownership
+    lease = await claim_generated_resources(ownership, kb_id=UUID(kb.id))
+    generated_resource_clock.value += timedelta(seconds=1)
+    replacement = await claim_generated_resources(ownership, kb_id=UUID(kb.id)) if loss == "replaced" else None
+    async with get_async_session() as session:
+        expected_deadline = await session.scalar(
+            sa.text(
+                "SELECT upload_lease_expires_at FROM kb_creation_resource_ledger "
+                "WHERE operation_id=:id AND resource_type='storage_prefix'"
+            ),
+            {"id": job.operation_id},
+        )
+    settled = asyncio.Event()
+
+    async def work():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            settled.set()
+
+    task = asyncio.create_task(run_with_generated_resource_heartbeat(work(), lease))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=3)
+        assert task in done, "heartbeat must reject the lost lease without caller cancellation"
+        message = (
+            "Generated-resource lease was lost"
+            if loss == "expired"
+            else "Generated-resource lease was replaced before release"
+        )
+        with pytest.raises(CreationConflictError, match=f"^{message}$"):
+            await task
+        assert settled.is_set()
+        async with get_async_session() as session:
+            token, deadline = (
+                await session.execute(
+                    sa.text(
+                        "SELECT upload_lease_token, upload_lease_expires_at FROM kb_creation_resource_ledger "
+                        "WHERE operation_id=:id AND resource_type='storage_prefix'"
+                    ),
+                    {"id": job.operation_id},
+                )
+            ).one()
+        assert token == (replacement.token if replacement is not None else None)
+        assert deadline == (expected_deadline if replacement is not None else None)
+    finally:
+        task.cancel()
+        with contextlib.suppress(CreationConflictError, asyncio.CancelledError):
+            await task
 
 
 async def test_concurrent_cleanup_has_one_prefix_owner(claimed_creation, pipeline, monkeypatch):
