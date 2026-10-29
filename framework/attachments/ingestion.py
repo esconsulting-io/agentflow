@@ -883,6 +883,10 @@ async def get_attachment_content(
         if not s3_key:
             raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
 
+        content_hash = resolved_metadata.get("content_hash")
+        if resolved_metadata.get("file_type") == ".pptx" and not isinstance(content_hash, str):
+            raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
+
         try:
             s3_service = get_s3_service(normalized_tenant)
 
@@ -890,7 +894,7 @@ async def get_attachment_content(
                 from framework.attachments.parsers import MAX_TEXT_LENGTH, _truncate_context_text
                 from framework.knowledge.sources.slide_deck import load_slide_deck
 
-                deck = await load_slide_deck(normalized_tenant, s3_key, resolved_metadata["content_hash"])
+                deck = await load_slide_deck(normalized_tenant, s3_key, content_hash)
                 if deck is not None:
                     text = deck.text
                     content = {
@@ -1098,6 +1102,16 @@ async def _delete_attachment_data(
     db: Any,
     tenant: str,
 ) -> None:
+    s3_key = metadata.get("s3_key")
+    slide_asset_key = None
+    if s3_key and s3_key.lower().endswith(".pptx"):
+        from framework.knowledge.sources.slide_deck import asset_key
+
+        content_hash = metadata.get("content_hash")
+        if not isinstance(content_hash, str):
+            raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
+        slide_asset_key = asset_key(s3_key, content_hash)
+
     file_path = metadata.get("file_path")
     if file_path and Path(file_path).exists():
         try:
@@ -1106,15 +1120,12 @@ async def _delete_attachment_data(
         except OSError as e:
             raise RuntimeError(f"Failed to delete local attachment file for {file_id}") from e
 
-    s3_key = metadata.get("s3_key")
     if s3_key:
         try:
             s3_service = get_s3_service(tenant)
             await s3_service.delete_file(s3_key)
-            if s3_key.lower().endswith(".pptx"):
-                from framework.knowledge.sources.slide_deck import asset_key
-
-                await s3_service.delete_file(asset_key(s3_key, metadata["content_hash"]))
+            if slide_asset_key is not None:
+                await s3_service.delete_file(slide_asset_key)
             logger.debug(f"Deleted S3 file: {s3_key}")
         except Exception as e:
             raise RuntimeError(f"Failed to delete S3 object for attachment {file_id}") from e

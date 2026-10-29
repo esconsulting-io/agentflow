@@ -5,7 +5,7 @@ import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -1001,6 +1001,43 @@ async def test_delete_attachment_raises_on_s3_delete_failure(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Failed to delete S3 object for attachment file-1"):
         await ingestion_module.delete_attachment("file-1")
+
+
+@pytest.mark.asyncio
+async def test_pptx_read_requires_checksum_before_accessing_storage(monkeypatch):
+    storage = Mock()
+    monkeypatch.setattr(ingestion_module, "get_s3_service", storage)
+
+    with pytest.raises(ValueError, match="missing its original checksum; re-upload"):
+        await ingestion_module.get_attachment_content(
+            "file-1",
+            tenant="tenant-a",
+            metadata={"file_id": "file-1", "file_type": ".pptx", "s3_key": "attachments/deck.pptx"},
+        )
+
+    storage.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content_hash", [None, "", "invalid-sha256"])
+async def test_pptx_delete_validates_checksum_before_deleting_any_data(monkeypatch, tmp_path, content_hash):
+    original = tmp_path / "deck.pptx"
+    original.write_bytes(b"retained original")
+    storage = Mock()
+    db = SimpleNamespace(delete_attachment=AsyncMock())
+    monkeypatch.setattr(ingestion_module, "get_s3_service", storage)
+
+    with pytest.raises(ValueError, match="checksum"):
+        await ingestion_module._delete_attachment_data(
+            "file-1",
+            {"s3_key": "attachments/deck.pptx", "file_path": str(original), "content_hash": content_hash},
+            db=db,
+            tenant="tenant-a",
+        )
+
+    assert original.read_bytes() == b"retained original"
+    storage.assert_not_called()
+    db.delete_attachment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
