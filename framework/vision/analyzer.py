@@ -80,7 +80,7 @@ class VisionAnalyzer:
             img_base64 = base64.b64encode(image_bytes).decode("utf-8")
 
             file_content = {
-                "content": img_base64,
+                "vision_image": {"url": f"data:{mime_type};base64,{img_base64}"},
                 "metadata": {
                     "file_type": f".{mime_type.split('/')[-1]}",
                     "source": "vision_analyzer",
@@ -93,6 +93,10 @@ class VisionAnalyzer:
                 has_vision_model=True,
                 image_detail=detail_level,
             )
+            if not isinstance(vision_message_content, list) or not any(
+                part.get("type") == "image_url" for part in vision_message_content
+            ):
+                raise ValueError("Vision image content is unavailable.")
 
             response = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": vision_message_content}],
