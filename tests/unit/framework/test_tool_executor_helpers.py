@@ -2726,7 +2726,14 @@ async def test_read_kb_document_returns_a_graceful_history_error_when_token_acco
 @pytest.mark.asyncio
 async def test_read_kb_document_result_fits_the_real_recent_history_budget(monkeypatch):
     source_text = _kb_document_page(["large source sentence with varied tokens" for _ in range(100_000)])
-    prior_context = "prior conversation detail " * 75_000
+    model = "openai/gpt-5.4-mini"
+    context_window = result_serialization.get_model_context_window(model)
+    assert context_window is not None
+    context_sample = "prior conversation detail " * 1_000
+    sample_tokens = await count_message_tokens([{"role": MessageRole.USER, "content": context_sample}], model)
+    # Occupy more than the recent tail while leaving room for a bounded document.
+    # Provider context-window updates must not turn this into the no-room case.
+    prior_context = context_sample * int(context_window * 0.78 / sample_tokens)
 
     async def _skip_cache_large_result(**_kwargs):
         return None
@@ -2742,8 +2749,9 @@ async def test_read_kb_document_result_fits_the_real_recent_history_budget(monke
         agent_name="TestAgent",
     )
     ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
-    ctx.active_model = "openai/gpt-5.4-mini"
+    ctx.active_model = model
     ctx.conversation_history.append({"role": MessageRole.USER, "content": prior_context})
+    occupied_history = list(ctx.conversation_history)
 
     system_messages = [{"role": MessageRole.SYSTEM, "content": "system policy " * 2_000}]
     runtime_context_messages = [{"role": MessageRole.USER, "content": "runtime page and memory context " * 2_000}]
@@ -2771,10 +2779,9 @@ async def test_read_kb_document_result_fits_the_real_recent_history_budget(monke
 
     tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
     assert "context limit reached" in json.loads(tool_message["content"])
-    context_window = result_serialization.get_model_context_window(ctx.active_model)
-    assert context_window is not None
     complete_request = [
-        *ctx.conversation_history,
+        *occupied_history,
+        tool_message,
         *system_messages,
         *runtime_context_messages,
         {"role": MessageRole.SYSTEM, "content": json.dumps(tools, ensure_ascii=False)},

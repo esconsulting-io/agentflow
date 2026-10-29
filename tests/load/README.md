@@ -20,6 +20,110 @@ There are two documented ways to run them:
 
 Both write results under `tests/results/load` (gitignored) and exit non-zero when the run is not acceptable.
 
+## Single-tenant and concurrent multi-tenant campaigns
+
+`campaign.py` runs a bounded read/chat comparison on **prepared test tenants**. It does not provision tenants,
+change provider routing, change admission limits, or delete a tenant/database/bucket. Select an environment set
+aside for load before increasing traffic: tenant data isolation does not isolate shared service capacity.
+
+Copy `campaign.example.json` outside the repository and replace its target, deployed revision/image, agent IDs,
+model, and credential commands. The example latency limits are exercise settings, not product SLOs. Set your
+own limits or omit them to collect measurements with an **Inconclusive** performance verdict.
+
+Each actor's command is executed as an argument array, without a shell. It receives `LOAD_TENANT` and
+`LOAD_ACTOR` and must print only this JSON object:
+
+```json
+{
+  "token": "<bearer token from the supported authentication flow>",
+  "tenant": "load_a",
+  "user_id": "<canonical authenticated conversation owner ID>",
+  "scope_key": "tenant:load_a",
+  "expires_at": 1793296800
+}
+```
+
+The command owns obtaining valid credentials and reporting their authenticated identity, tenant, scope and
+Unix expiry. For a direct tenant identity, use a stable tenant scope key. For mapped runtime sessions, derive
+it from the authenticated product/HQ/account scope path; do not use token generation or expiry as the key.
+The runner checks authenticated API access and the owner returned by conversation creation. It refuses
+duplicate users within a tenant, changed user/scope bindings, and credentials that cannot last through a stage
+plus its completion/drain window. It refreshes between stages; it does not renew tokens during a stage.
+No `snc-userid` impersonation header is sent. A local development bypass is not hosted authentication proof.
+
+Keep bearer tokens out of manifest arguments and files committed to Git. The manifest contains credential
+command references, never literal bearer tokens. Temporary k6 plans are private and outside result artifacts;
+normal cleanup and recovery remove the recorded plan directory. Commands and raw credential errors are not
+copied into reports. The supplied revision/image are recorded as operator assertions, not verified deployments.
+
+```bash
+# Mocked chat: only on a service already configured for the stand-in.
+uv run python tests/load/campaign.py run /path/to/campaign.json
+
+# Real chat: explicitly consumes provider budget, including preflight/warmup.
+uv run python tests/load/campaign.py run /path/to/campaign.json --allow-real-inference
+```
+
+Use the model that the target tenant actually permits. Xplor's normal Bedrock composition needs its allowed
+Bedrock model and real inference; the Anthropic stand-in is not a per-tenant switch for that composition.
+`max_chat_turns` caps the entire planned matrix, including one warmup per actor and the extra arrival slot in
+each chat stage. The budget is checked before any target request. It is a turn ceiling, not a dollar ceiling.
+
+The first tenant supplies the single-tenant baseline. With two or more tenants, the same command also runs:
+
+| Comparison | Global offered rate |
+| --- | --- |
+| `single` | Each configured rate on the first tenant |
+| `multi_same_total` | The same total rate, distributed evenly across all tenants |
+| `multi_same_per_tenant` | The configured rate multiplied by the number of tenants |
+
+One k6 arrival stream rotates through tenants, then their real actors. Virtual-user slots are execution
+capacity, not authenticated users; reports count actors actually observed under load. Read and chat profiles
+run separately. Each rate gets its own measurement window and original k6 summary. The command stops further
+load after a failed stage or interruption and keeps the completed and partial evidence.
+
+Reads cover agent/conversation lists and an owned conversation's metadata/timeline, with response identity
+checks. Fixtures are created through the API. When chat is selected, one preflight turn per actor seeds short
+history and verifies provider routing. Every measured chat gets a fresh, precreated conversation, so fixture
+creation is outside its latency measurement. Those stage conversations are drained/removed before the next
+stage; final cleanup removes the initial fixtures. Reads alone seed empty conversation shells and call no model.
+Cleanup checks the durable runs of each owned conversation, cancels only its active runs, and verifies removal.
+An incomplete cleanup fails the campaign and names remaining objects in `resources.jsonl` and the receipts.
+
+The result directory contains:
+
+- `report.md`: global and per-tenant outcomes, latency percentiles, observed users, slowest tenant, and limits.
+- `campaign.json`: configuration without credentials, exact stage windows, dataset sizes, configured versus
+  observed actors, offered/achieved work, optional ECS/Aurora observations, generator CPU/RSS and cleanup receipts.
+- `stage-*.summary.json` and `stage-*.k6.log`: original k6 evidence for each measured level.
+- `resources.jsonl`: fsynced object ownership ledger for interrupted-run recovery.
+
+A failing tenant cannot pass through a healthy global average. Each tenant and the overall stage must meet
+the 99% success floor and 1% rejection limit; global dropped iterations are limited to 1%. Configured p95
+limits apply to both overall and tenant distributions. Missing required timing or unmeasured tenants are
+Inconclusive. Percentiles come directly from their respective distributions and are never averaged. Sparse
+tails, server-event first text, missing AWS telemetry and unmeasured provider cost remain explicit limitations.
+No browser latency, tool-journey coverage, security isolation, or autoscaling certification is implied.
+
+After an interrupted or killed run, repeat cleanup using the same target/actor manifest and result directory:
+
+```bash
+uv run python tests/load/campaign.py cleanup /path/to/campaign.json tests/results/load/campaigns/<run-id>
+```
+
+Cleanup obtains fresh credentials, stops only the recorded k6 process after checking its creation time and
+command, recovers ambiguous conversation creates using their run-owned origin IDs, and preserves unrelated
+tenant data. A lock prevents concurrent run/cleanup operations. Exit 1 means failure/interruption or leftover
+objects; exit 0 means measurements completed without those failures. Read the reported verdict: without
+latency limits a complete run can still be Inconclusive.
+
+The existing load self-check command includes campaign checks using real k6 against a controlled local API,
+without any customer credentials, tenants or provider calls:
+
+```bash
+uv run python tests/load/campaign_self_check.py
+```
+
 ## What a run records
 
 Per operation:

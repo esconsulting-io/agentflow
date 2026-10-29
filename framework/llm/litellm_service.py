@@ -7927,6 +7927,7 @@ class LiteLLMService:
                 "litellm_provider": "anthropic",
                 "mode": "chat",
                 "supports_reasoning": True,
+                "supports_adaptive_thinking": True,
                 "supports_output_config": True,
             }
             if reasoning_decision.effective_effort is not None:
