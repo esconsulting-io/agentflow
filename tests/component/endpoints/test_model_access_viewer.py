@@ -1,5 +1,6 @@
 """Saved-policy browsing never admits service, delegated, or runtime credentials."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import llm
+from app.middleware import auth0_middleware
 from config.settings import settings
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
 
@@ -37,6 +39,19 @@ def test_anonymous_cannot_browse_saved_model_access(viewer_app):
     app, factory = viewer_app
     response = TestClient(app).get("/api/v1/llm/model-access")
     assert response.status_code == 401
+    factory.assert_not_called()
+
+
+def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(viewer_app, monkeypatch):
+    app, factory = viewer_app
+    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setenv("DEV_TENANT_NAME", "viewer-test")
+    principal = asyncio.run(auth0_middleware._get_dev_user())
+    assert principal.token_scopes == ()
+    app.dependency_overrides[llm.get_current_principal] = lambda: principal
+    response = TestClient(app).get("/api/v1/llm/model-access")
+    assert response.status_code == 403
+    assert response.json() == {"detail": "This endpoint requires a non-delegated user with model access permission."}
     factory.assert_not_called()
 
 

@@ -171,6 +171,12 @@ Coverage keeps three things apart: routes excluded on purpose by a rule in `rout
 fixture (`uncovered`), and routes that returned an error (`failing`). A failing route is left out of the load
 phase but stays in the result, the job summary and the acceptance check.
 
+The local profile uses an unscoped development-bypass actor. It deliberately excludes
+`GET /api/v1/llm/model-access`, which requires a non-delegated human with an explicit chat or admin grant;
+that actor must receive 403. `test_model_access_viewer.py` preserves this negative boundary, and
+`test_model_access_viewer_postgres.py` covers successful scoped-human reads, tenant isolation and the
+four-column query. A successful local read-path profile does not measure this excluded endpoint.
+
 ## Inference
 
 No profile calls a model unless it says so:
