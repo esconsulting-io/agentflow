@@ -29,7 +29,8 @@ dependencies = [
     "croniter>=1.3.0",
     "cryptography>=50.0.0",
     "datadog>=0.49.0",
-    "ddtrace>=4.8.2",
+    # CVE-2026-116588 and CVE-2026-116589: query obfuscation and IAST denial of service.
+    "ddtrace>=4.15.6",
     "docstring-parser>=0.15",
     "duckdb>=0.10.0",
     "extruct>=0.18.0",
@@ -44,7 +45,8 @@ dependencies = [
     "jiter>=0.14.0",
     "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
-    "litellm==1.88.6",
+    # GHSA-g5ff-637f-6q2m and CVE-2026-114612: proxy credential and privilege boundaries.
+    "litellm==1.100.4",
     "markdown>=3.5",
     "model2vec==0.8.2",
     "jsonschema[format-nongpl]>=4.23.0",
