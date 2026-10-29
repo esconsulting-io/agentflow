@@ -289,10 +289,15 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
-def _rows_stub(spec: dict[str, Any], rows: list[Any]) -> str:
-    """The placeholder for a block's rows: unique to the whole saved block, so two blocks over the same rows
-    never share a stub (and never trade renderer stamps when an edit restores them)."""
-    digest = _digest({**{key: value for key, value in spec.items() if key not in _RENDERER_KEYS}, "rows": rows})
+def _rows_stub(spec: dict[str, Any], rows: list[Any], *, chart_index: int) -> str:
+    """Identify each saved chart occurrence, including identical blocks with their own renderer stamps."""
+    digest = _digest(
+        {
+            "chart_index": chart_index,
+            "spec": {key: value for key, value in spec.items() if key not in _RENDERER_KEYS},
+            "rows": rows,
+        }
+    )
     source = spec.get("source")
     origin = f"snapshotted from {source['cache_id']}" if isinstance(source, dict) and "cache_id" in source else "inline"
     return f"<{len(rows)} rows {origin}; not shown #{digest}>"
@@ -304,7 +309,7 @@ def elide_chart_rows(markdown: str) -> str:
     elided = {
         index: {
             **{key: value for key, value in spec.items() if key not in _RENDERER_KEYS},
-            "rows": _rows_stub(spec, spec["rows"]),
+            "rows": _rows_stub(spec, spec["rows"], chart_index=index),
         }
         for index, spec in specs.items()
         if isinstance(spec.get("rows"), list)
@@ -321,14 +326,19 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
     """
     _saved_fences, saved_specs = _object_fences(saved_markdown)
     saved_by_stub = {
-        _rows_stub(spec, spec["rows"]): (
+        _rows_stub(spec, spec["rows"], chart_index=index): (
             spec["rows"],
             {key: value for key, value in spec.items() if key in _RENDERER_KEYS},
+            {key: value for key, value in spec.items() if key == "source"},
         )
-        for spec in saved_specs.values()
+        for index, spec in saved_specs.items()
         if isinstance(spec.get("rows"), list)
     }
-    saved_snapshot_rows = {_digest(spec["rows"]) for spec in saved_specs.values() if isinstance(spec.get("rows"), list)}
+    saved_snapshot_rows: dict[str, set[str]] = {}
+    for spec in saved_specs.values():
+        if "source" in spec and isinstance(spec.get("rows"), list):
+            source = json.dumps(spec["source"], sort_keys=True)
+            saved_snapshot_rows.setdefault(source, set()).add(_digest(spec["rows"]))
     fences, specs = _object_fences(edited_markdown)
     restored: dict[int, dict[str, Any]] = {}
     for index, edited in specs.items():
@@ -340,14 +350,23 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
             if "ref" in spec:
                 restored[index] = {key: value for key, value in spec.items() if key != "rows"}
             elif rows in saved_by_stub:
-                saved_rows, stamps = saved_by_stub[rows]
+                saved_rows, stamps, saved_source = saved_by_stub[rows]
+                if {key: value for key, value in spec.items() if key == "source"} != saved_source:
+                    raise ReportChartError(
+                        f"Chart {index + 1}: snapshot rows cannot be edited directly; "
+                        'rebind its "ref" to change the data.'
+                    )
                 restored[index] = {**spec, "rows": saved_rows, **stamps}
             else:
                 raise ReportChartError(
                     f"Chart {index + 1}: rows {rows!r} is not a saved rows stub. Keep the stub as read, or bind "
                     'new data with "ref" (it replaces the rows).'
                 )
-        elif isinstance(rows, list) and "source" in spec and _digest(rows) not in saved_snapshot_rows:
+        elif (
+            isinstance(rows, list)
+            and "source" in spec
+            and _digest(rows) not in saved_snapshot_rows.get(json.dumps(spec["source"], sort_keys=True), set())
+        ):
             raise ReportChartError(
                 f'Chart {index + 1}: snapshot rows cannot be edited directly; rebind its "ref" to change the data.'
             )
