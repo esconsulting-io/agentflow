@@ -23,6 +23,7 @@ from framework.knowledge.sources.slide_deck import (
     MAX_VIEW_SLIDES,
     SlideCrop,
     SlideDeck,
+    asset_key,
     load_slide_deck,
     prepare_slide_deck,
     render_slide_images,
@@ -84,10 +85,16 @@ async def require_slide_original(source: str) -> tuple[str, str, str]:
         original_hash = metadata.get("content_hash")
     if Path(name).suffix.lower() != ".pptx" or not key:
         raise ToolError(tool_name=TOOL_NAME, message="view_slides requires a retained PowerPoint (.pptx) original")
-    if not isinstance(original_hash, str):
+    try:
+        if not isinstance(original_hash, str):
+            raise ValueError("Original checksum is required")
+        asset_key(key, original_hash)
+    except ValueError as exc:
         raise ToolError(
-            tool_name=TOOL_NAME, message="The original checksum is missing. Rebuild or re-upload this deck."
-        )
+            tool_name=TOOL_NAME,
+            message="The original checksum is missing or invalid. Rebuild or re-upload this deck.",
+            is_retryable=False,
+        ) from exc
     return tenant, key, original_hash
 
 

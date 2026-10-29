@@ -894,7 +894,7 @@ async def get_attachment_content(
                 from framework.attachments.parsers import MAX_TEXT_LENGTH, _truncate_context_text
                 from framework.knowledge.sources.slide_deck import load_slide_deck
 
-                deck = await load_slide_deck(normalized_tenant, s3_key, content_hash)
+                deck = await load_slide_deck(normalized_tenant, s3_key, resolved_metadata["content_hash"])
                 if deck is not None:
                     text = deck.text
                     content = {

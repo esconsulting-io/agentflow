@@ -120,6 +120,36 @@ class Chain:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_kind", ["attachment", "kb"])
+@pytest.mark.parametrize("checksum", [None, "", "g" * 64, "A" * 64])
+async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
+    authorized_deck, monkeypatch, source_kind, checksum
+):
+    source = authorized_deck.source
+    if source_kind == "kb":
+        source = "kb://test-kb/test-document"
+        monkeypatch.setattr(
+            slide_messages,
+            "require_kb_document_reference",
+            AsyncMock(
+                return_value=(
+                    None,
+                    {"file_name": "deck.pptx", "s3_key": authorized_deck.key, "original_sha256": checksum},
+                )
+            ),
+        )
+    else:
+        authorized_deck.metadata["content_hash"] = checksum
+
+    selection = slide_messages.SlideSelection(source=source, slides=[1], asset_sha256="b" * 64)
+    with pytest.raises(ToolError, match="checksum.*Rebuild or re-upload") as caught:
+        await slide_messages.require_selected_deck(selection)
+
+    assert caught.value.is_retryable is False
+    assert authorized_deck.store.reads == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "source", ["attached_document:899fc198-e411-428f-bac2-a3a21470e851", " file ", "kb://bad/path/extra"]
 )

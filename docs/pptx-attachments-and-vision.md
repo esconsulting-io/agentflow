@@ -83,8 +83,10 @@ A native-parser timeout also drains its thread; it cannot forcibly stop Python c
 Macros and linked-content
 updates are disabled. A render-only copy preserves XML namespaces, rasterizes SVG
 into PNG in memory before Office sees it, and rejects linked SVG resources, unknown
-image formats, embedded OLE/VML and package declarations. Nested Office assets share
-an aggregate expansion/depth budget. External asset relationships are rejected;
+image formats, embedded OLE/VML and package declarations. CSS resource references
+are limited to in-image fragments; external URLs, CSS imports and image-set sources
+are rejected before rasterization. Nested Office assets share an aggregate
+expansion/depth budget. External asset relationships are rejected;
 hyperlinks remain. This is asset preprocessing, not an OS sandbox for LibreOffice.
 
 Each call selects at most eight slides, and each model step accepts at most sixteen

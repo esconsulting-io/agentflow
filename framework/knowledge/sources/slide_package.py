@@ -14,6 +14,8 @@ import zipfile
 
 import lxml.etree as ElementTree
 from PIL import Image
+import tinycss2
+from tinycss2 import ast as css_ast
 
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 
@@ -40,6 +42,30 @@ def _read_xml(payload: bytes) -> ElementTree._Element:
     return root
 
 
+def _validate_svg_css(value: str) -> None:
+    tokens = list(tinycss2.parse_component_value_list(value, skip_comments=True))
+    while tokens:
+        token = tokens.pop()
+        external = isinstance(token, css_ast.URLToken) and not token.value.startswith("#")
+        if isinstance(token, css_ast.AtKeywordToken) and token.lower_value == "import":
+            external = True
+        if isinstance(token, css_ast.FunctionBlock):
+            if token.lower_name == "url":
+                arguments = [item for item in token.arguments if item.type not in {"whitespace", "comment"}]
+                external = not (
+                    len(arguments) == 1
+                    and isinstance(arguments[0], css_ast.StringToken)
+                    and arguments[0].value.startswith("#")
+                )
+            elif token.lower_name in {"image", "image-set", "-webkit-image-set", "src"}:
+                external = True
+            tokens.extend(token.arguments)
+        if isinstance(token, css_ast.ParseError) or external:
+            raise SlidePreparationError("SVG styles must embed their resources; linked resources are not loaded.")
+        if isinstance(token, (css_ast.CurlyBracketsBlock, css_ast.SquareBracketsBlock, css_ast.ParenthesesBlock)):
+            tokens.extend(token.content)
+
+
 def _rasterize_svg(payload: bytes, *, max_image_side: int) -> bytes:
     import pymupdf
 
@@ -47,15 +73,19 @@ def _rasterize_svg(payload: bytes, *, max_image_side: int) -> bytes:
         raise SlidePreparationError("SVG document declarations are unsupported. Use an embedded PNG image.")
     root = _read_xml(payload)
     for element in root.iter():
-        if element.tag.rsplit("}", 1)[-1] in {"script", "foreignObject"}:
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag in {"script", "foreignObject"}:
             raise SlidePreparationError("Active SVG content is unsupported. Use an embedded PNG image.")
+        if tag == "style":
+            _validate_svg_css(element.text or "")
         for key, value in element.attrib.items():
-            if key.rsplit("}", 1)[-1] in {"href", "src"} and not value.startswith(
-                ("#", "data:image/png;base64,", "data:image/jpeg;base64,")
-            ):
-                raise SlidePreparationError("SVG images must embed their resources; linked resources are not loaded.")
-    # Opening an in-memory SVG without an archive/base path prevents external
-    # image resolution even for constructs this renderer ignores (such as CSS).
+            if key.rsplit("}", 1)[-1] in {"href", "src"}:
+                if not value.startswith(("#", "data:image/png;base64,", "data:image/jpeg;base64,")):
+                    raise SlidePreparationError(
+                        "SVG images must embed their resources; linked resources are not loaded."
+                    )
+            else:
+                _validate_svg_css(value)
     with pymupdf.open(stream=payload, filetype="svg") as image:
         page = image[0]
         scale = max_image_side / max(page.rect.width, page.rect.height)

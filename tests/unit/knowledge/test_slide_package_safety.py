@@ -2,7 +2,7 @@
 
 import hashlib
 import io
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from xml.etree import ElementTree
 import zipfile
 
@@ -46,7 +46,8 @@ def svg_deck(svg: bytes, *, declared_extension: str = "svg") -> bytes:
 def test_embedded_svg_is_rasterized_even_when_the_declared_type_is_png(extension):
     svg = (
         b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
-        b'<rect width="20" height="20" fill="red"/></svg>'
+        b'<defs><clipPath id="clip"><rect width="20" height="20"/></clipPath></defs>'
+        b'<rect width="20" height="20" fill="red" clip-path="url(#clip)"/></svg>'
     )
     prepared = prepare_render_package(svg_deck(svg, declared_extension=extension), max_image_side=RENDER_WIDTH)
     with zipfile.ZipFile(io.BytesIO(prepared)) as package:
@@ -93,6 +94,29 @@ async def test_svg_linked_resources_are_rejected_before_office_conversion(refere
     with pytest.raises(SlidePreparationError, match="linked resources are not loaded"):
         await slide_deck.prepare_slide_deck("review", key, hashlib.sha256(payload).hexdigest())
     converter.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<rect style="fill:url(https://example.invalid/image)"/>',
+        '<rect fill="url(file:///outside-deck/canary.png)"/>',
+        '<style>rect { fill: URL("../canary.png") }</style>',
+        r'<style>rect { fill: u\72l("https://example.invalid/image") }</style>',
+        '<style>@import "https://example.invalid/styles.css";</style>',
+        "<style>@media all { rect { fill:url(https://example.invalid/image) } }</style>",
+        "<rect style=\"fill:image-set('https://example.invalid/image' 1x)\"/>",
+    ],
+)
+def test_svg_css_resources_are_rejected_before_rasterization(body, monkeypatch):
+    renderer = Mock(side_effect=AssertionError("SVG resource reached rasterization"))
+    monkeypatch.setattr("pymupdf.open", renderer)
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">{body}</svg>'.encode()
+
+    with pytest.raises(SlidePreparationError, match="linked resources are not loaded"):
+        prepare_render_package(svg_deck(svg), max_image_side=RENDER_WIDTH)
+
+    renderer.assert_not_called()
 
 
 def test_binary_font_prefix_does_not_become_an_xml_document():
