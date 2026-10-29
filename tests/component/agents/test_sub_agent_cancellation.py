@@ -14,8 +14,8 @@ parent's cancel signal never reached it.
 
 Tests use the real agent loop and real cancellation machinery (no mocks on
 that path). LLM and DB calls aren't exercised because the sub-agent's
-``_do`` is overridden with a polling sleep loop — the test's only concern is
-whether cancellation reaches the child within a tight window.
+``_do`` is overridden with a controlled polling loop. Explicit checkpoints
+ensure the child has started before cancellation and observes it before work.
 """
 
 import asyncio
@@ -67,8 +67,12 @@ class _PollingSubAgent(SubAgent):
         self._max_sleeps = max_sleeps
         self.observed_cancelled = False
         self.sleep_iterations = 0
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
 
     async def _do(self, _input, context: ExecutionContext, **_kwargs):  # type: ignore[override]
+        self.started.set()
+        await self.resume.wait()
         try:
             for _ in range(self._max_sleeps):
                 if context.cancellation_token and context.cancellation_token.is_set():
@@ -136,8 +140,7 @@ def _clean_active_calls():
 @pytest.mark.asyncio
 async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
     """Cancelling the parent call must raise OperationCancelled inside the
-    sub-agent's ``_do`` loop within a small polling window, not after the
-    loop would otherwise run to completion.
+    sub-agent's ``_do`` loop before it does any work after the cancel signal.
 
     ``Executable.run`` catches the OperationCancelled inside the sub-agent and
     converts it to a cancelled END event on the stream, so the outer consumer sees a
@@ -145,7 +148,7 @@ async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
     is that the *sub-agent's own loop* observed the cancel — that's the signal
     that no further LLM calls or tool dispatches will be issued for this call.
     """
-    sub = _PollingSubAgent()
+    sub = _PollingSubAgent(max_sleeps=1)
     parent_call_id = build_call_id("parent")
     parent_token = await register_call(parent_call_id)
 
@@ -158,20 +161,20 @@ async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
         ):
             pass
 
-    started_at = time.monotonic()
     task = asyncio.create_task(_consume())
-    # Give the sub-agent a few polling iterations so the race between
-    # "cancel arrives" and "loop hasn't started yet" is exercised.
-    await asyncio.sleep(0.1)
-    assert await cancel_call(parent_call_id) is True
-    await asyncio.wait_for(task, timeout=2.0)
-    elapsed = time.monotonic() - started_at
+    try:
+        await asyncio.wait_for(sub.started.wait(), timeout=5.0)
+        assert await cancel_call(parent_call_id) is True
+        sub.resume.set()
+        await asyncio.wait_for(task, timeout=2.0)
+    finally:
+        sub.resume.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     assert sub.observed_cancelled, "Sub-agent's _do must observe OperationCancelled"
-    # Sub would sleep for ~2s if the token didn't propagate. Cancellation
-    # should arrive well inside that budget (poll is 20ms, we cancel at
-    # 100ms; add a generous slack for event-loop scheduling).
-    assert elapsed < 0.5, f"Cancellation too slow: {elapsed:.3f}s (sub ran past cancel)"
+    assert sub.sleep_iterations == 0, "The child must stop before doing work after cancellation"
 
 
 @pytest.mark.asyncio
@@ -198,8 +201,9 @@ async def test_execute_as_tool_without_token_isolates_sub_agent():
             pass
 
     task = asyncio.create_task(_consume())
-    await asyncio.sleep(0.02)
+    await asyncio.wait_for(sub.started.wait(), timeout=5.0)
     assert await cancel_call(parent_call_id) is True
+    sub.resume.set()
     await asyncio.wait_for(task, timeout=2.0)
 
     # Parent's token flipped, but it never reached the child.
