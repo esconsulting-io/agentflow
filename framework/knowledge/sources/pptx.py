@@ -1,8 +1,12 @@
 """Shared PowerPoint extraction for knowledge bases and chat attachments."""
 
+import asyncio
 from collections.abc import Iterable
+import zipfile
 
+from framework.knowledge.sources import slide_package
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -24,6 +28,8 @@ async def read_powerpoint(file_path: str) -> tuple[str, dict]:
         from pptx.shapes.graphfrm import GraphicFrame
         from pptx.shapes.group import GroupShape
 
+        with zipfile.ZipFile(file_path) as package:
+            slide_package.validate_package_directory(package, max_bytes=slide_package.MAX_PACKAGE_BYTES)
         presentation = Presentation(file_path)
 
         content_parts = []
@@ -86,8 +92,9 @@ async def read_powerpoint(file_path: str) -> tuple[str, dict]:
 
         return content, metadata
 
-    return await run_with_timeout(
-        read_sync,
-        timeout_type="general",
-        wrap_errors=False,
-    )
+    async def read_owned() -> tuple[str, dict]:
+        # Timeout/cancellation cannot stop a thread. Retain its file and CPU
+        # capacity ownership until parsing exits, as the render stages do.
+        return await await_cancellation_safe(asyncio.to_thread(read_sync))
+
+    return await await_cancellation_safe(run_with_timeout(read_owned, timeout_type="general", wrap_errors=False))

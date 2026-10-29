@@ -72,11 +72,15 @@ prepared assets require explicit preparation or re-upload/rebuild.
 ## Bounds, isolation and cleanup
 
 Visual preparation supports up to 200 slides, 128 MiB source/archive reads and
-256 MiB expanded PowerPoint packages. Rendering/OCR uses at most two preparations
+256 MiB expanded PowerPoint packages. Native extraction checks expanded size and
+duplicate ZIP members before decompression; visual preprocessing reuses that check.
+Rendering/OCR uses at most two preparations
 per process and one preparation per tenant/original at a time in that process.
 Cross-replica races use conditional immutable archive creation and load the winner.
 Conversion has a 120-second timeout; cancellation kills its process group and
-waits for CPU/OCR work before removing temporary files. Macros and linked-content
+waits for package, native-parser and OCR threads before removing temporary files.
+A native-parser timeout also drains its thread; it cannot forcibly stop Python code.
+Macros and linked-content
 updates are disabled. A render-only copy preserves XML namespaces, rasterizes SVG
 into PNG in memory before Office sees it, and rejects linked SVG resources, unknown
 image formats, embedded OLE/VML and package declarations. Nested Office assets share

@@ -218,7 +218,7 @@ async def append_slide_images(
                         "type": "text",
                         "text": (
                             f"Slide images for source {source} are unavailable. Do not guess its visual facts. "
-                            "Explain the limitation or retry view_slides with this exact source."
+                            "Explain the limitation. If view_slides is available, retry with this exact source."
                         ),
                     }
                 )
@@ -232,7 +232,8 @@ async def append_slide_images(
                 "type": "text",
                 "text": (
                     "Relevant slides were selected automatically from the question and native/OCR evidence. "
-                    "The selection may omit needed slides. Use view_slides to inspect other positions or zoom; "
+                    "The selection may omit needed slides. If view_slides is available, use it to inspect other "
+                    "positions or zoom. Otherwise ask the user for the needed portion; "
                     "do not infer unshown visual details."
                     + (
                         f" {automatic.omitted_sources} additional decks were outside the automatic selection budget."

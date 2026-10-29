@@ -22,6 +22,16 @@ MAX_PACKAGE_BYTES = 256 * 1024 * 1024
 RASTER_FORMATS = frozenset({"PNG", "JPEG", "GIF", "BMP", "TIFF", "WEBP"})
 
 
+def validate_package_directory(package: zipfile.ZipFile, *, max_bytes: int) -> list[zipfile.ZipInfo]:
+    """Reject expansion and ambiguous members before any package contents are read."""
+    entries = package.infolist()
+    if sum(info.file_size for info in entries) > max_bytes:
+        raise SlidePreparationError("PowerPoint expanded package exceeds the extraction limit")
+    if len({info.filename for info in entries}) != len(entries):
+        raise SlidePreparationError("PowerPoint contains duplicate package entries. Upload a valid copy.")
+    return entries
+
+
 def _read_xml(payload: bytes) -> ElementTree._Element:
     parser = ElementTree.XMLParser(resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True)
     root = ElementTree.fromstring(payload, parser=parser)
@@ -61,13 +71,9 @@ def prepare_render_package(payload: bytes, *, max_image_side: int) -> bytes:
         if depth > 2:
             raise SlidePreparationError("Nested Office assets exceed the supported depth. Embed static images instead.")
         with zipfile.ZipFile(io.BytesIO(payload)) as package:
-            entries = package.infolist()
+            entries = validate_package_directory(package, max_bytes=remaining)
             remaining -= sum(info.file_size for info in entries)
-            if remaining < 0:
-                raise SlidePreparationError("PowerPoint expanded package exceeds the rendering limit")
             names = {info.filename for info in entries}
-            if len(names) != len(entries):
-                raise SlidePreparationError("PowerPoint contains duplicate package entries. Upload a valid copy.")
             types = _read_xml(package.read("[Content_Types].xml"))
             defaults = {
                 item.attrib["Extension"]: item.attrib["ContentType"] for item in types if item.tag.endswith("}Default")

@@ -1,9 +1,14 @@
 """Protect real slide content across KB ingestion, attachment previews and full reads."""
 
+from unittest.mock import Mock
+import zipfile
+
 import pytest
 
 from framework.attachments.parsers import MAX_TEXT_LENGTH, get_parser
+from framework.knowledge.sources import slide_package
 from framework.knowledge.sources.file import extract_file_document
+from framework.knowledge.sources.slide_errors import SlidePreparationError
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -98,9 +103,28 @@ async def test_large_powerpoint_preview_retains_full_text_for_later_read_file(tm
 
 @pytest.mark.asyncio
 async def test_corrupt_powerpoint_is_not_reported_as_readable_text(tmp_path):
-    from pptx.exc import PackageNotFoundError
-
     path = tmp_path / "broken.pptx"
     path.write_bytes(b"Not a PowerPoint package")
-    with pytest.raises(PackageNotFoundError):
+    with pytest.raises(zipfile.BadZipFile):
         await get_parser(str(path)).parse(str(path))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("defect", ["expanded_size", "duplicate_member"])
+async def test_native_powerpoint_rejects_unsafe_archive_before_decompression(deck_path, monkeypatch, defect):
+    import pptx
+
+    if defect == "expanded_size":
+        monkeypatch.setattr(slide_package, "MAX_PACKAGE_BYTES", 256 * 1024)
+        with zipfile.ZipFile(deck_path, "a", compression=zipfile.ZIP_DEFLATED) as package:
+            package.writestr("unused-padding.bin", b"x" * (256 * 1024 + 1))
+        message = "expanded package exceeds"
+    else:
+        with zipfile.ZipFile(deck_path, "a") as package, pytest.warns(UserWarning, match="Duplicate name"):
+            package.writestr("ppt/presentation.xml", b"duplicate")
+        message = "duplicate package entries"
+    presentation = Mock(side_effect=AssertionError("Unsafe archive reached the decompressor"))
+    monkeypatch.setattr(pptx, "Presentation", presentation)
+    with pytest.raises(SlidePreparationError, match=message):
+        await get_parser(str(deck_path)).parse(str(deck_path))
+    presentation.assert_not_called()

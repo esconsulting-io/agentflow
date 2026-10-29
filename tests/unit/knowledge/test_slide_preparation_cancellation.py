@@ -23,17 +23,26 @@ async def _event_loop_checkpoint() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["package", "ocr"])
+@pytest.mark.parametrize("stage", ["package", "native", "ocr"])
 @pytest.mark.parametrize("cancellations", [1, 2])
 async def test_cancelled_preparation_retains_slot_until_cpu_work_exits(monkeypatch, stage, cancellations):
     loop = asyncio.get_running_loop()
+    import pptx
+
+    from framework.knowledge.sources.pptx import read_powerpoint
+
+    original_presentation = pptx.Presentation
+    original = io.BytesIO()
+    presentation = original_presentation()
+    presentation.slides.add_slide(presentation.slide_layouts[6])
+    presentation.save(original)
     started = asyncio.Event()
     release = threading.Event()
     finished = threading.Event()
     waiting_for_slot = asyncio.Event()
     first_key = "attachments/cancelled.pptx"
     second_key = "attachments/replacement.pptx"
-    originals = {first_key: b"first synthetic source", second_key: b"replacement synthetic source"}
+    originals = {first_key: original.getvalue(), second_key: b"replacement synthetic source"}
     hashes = {key: hashlib.sha256(content).hexdigest() for key, content in originals.items()}
 
     class PreparationSlots(asyncio.Semaphore):
@@ -86,7 +95,16 @@ async def test_cancelled_preparation_retains_slot_until_cpu_work_exits(monkeypat
             blocked_cpu_work()
         return payload
 
-    async def read_native(_path):
+    def blocking_presentation(path):
+        blocked_cpu_work()
+        return original_presentation(path)
+
+    if stage == "native":
+        monkeypatch.setattr(pptx, "Presentation", blocking_presentation)
+
+    async def read_native(path):
+        if stage == "native" and Path(path).read_bytes() == originals[first_key]:
+            return await read_powerpoint(path)
         content = "Synthetic slide evidence"
         return content, {"slide_count": 1, "slide_spans": [(1, 0, len(content))]}
 
