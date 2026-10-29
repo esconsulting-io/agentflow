@@ -37,8 +37,10 @@ def _usage(**overrides: object) -> dict[str, object]:
 def test_real_pinned_transform_preserves_exact_cache_ttl_counts() -> None:
     install_bedrock_exact_usage_adapter()
 
-    transformed = AmazonConverseConfig()._transform_usage(_usage())
+    transformed = AmazonConverseConfig().transform_usage(_usage(), thinking_ran=True, provider_reasoning_tokens=2)
 
+    assert transformed.completion_tokens_details.reasoning_tokens == 2
+    assert transformed.completion_tokens_details.text_tokens == 1
     assert transformed.prompt_tokens == 25
     assert transformed.cache_read_input_tokens == 5
     assert transformed.cache_creation_input_tokens == 9
@@ -52,7 +54,7 @@ def test_real_pinned_transform_preserves_exact_cache_ttl_counts() -> None:
 def test_agentflow_recovers_exact_non_cached_and_per_ttl_quantities() -> None:
     install_bedrock_exact_usage_adapter()
 
-    transformed = AmazonConverseConfig()._transform_usage(_usage())
+    transformed = AmazonConverseConfig().transform_usage(_usage())
     cache_tokens = _extract_cache_tokens(transformed)
 
     assert transformed.prompt_tokens - cache_tokens.cache_read_tokens - cache_tokens.cache_creation_tokens == 11
@@ -115,7 +117,7 @@ def test_real_stream_decoder_preserves_cache_details_and_resolved_tier() -> None
 
 def test_stream_chunk_builder_usage_retains_bedrock_evidence() -> None:
     install_bedrock_exact_usage_adapter()
-    usage = AmazonConverseConfig()._transform_usage(_usage())
+    usage = AmazonConverseConfig().transform_usage(_usage())
     usage.service_tier = "priority"
     chunk = ModelResponseStream(model="anthropic.claude-test-v1:0", choices=[], usage=usage)
 
@@ -132,6 +134,28 @@ def test_stream_chunk_builder_usage_retains_bedrock_evidence() -> None:
     assert combined.service_tier == "priority"
 
 
+def test_stream_usage_adapter_forwards_prompt_counter_when_provider_omits_prompt_tokens() -> None:
+    install_bedrock_exact_usage_adapter()
+    usage = AmazonConverseConfig().transform_usage(
+        _usage(inputTokens=0, cacheReadInputTokens=0, cacheWriteInputTokens=0, cacheDetails=[])
+    )
+    chunk = ModelResponseStream(model="anthropic.claude-test-v1:0", choices=[], usage=usage)
+    counter = MagicMock(return_value=11)
+
+    combined = ChunkProcessor([chunk], messages=[]).calculate_usage(
+        chunks=[chunk],
+        model="anthropic.claude-test-v1:0",
+        completion_output="",
+        messages=[],
+        count_prompt_tokens=counter,
+    )
+
+    counter.assert_called_once_with()
+    assert combined.prompt_tokens == 11
+    assert combined.completion_tokens == 3
+    assert combined.total_tokens == 14
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -145,7 +169,7 @@ def test_malformed_or_inconsistent_cache_details_fail_closed(overrides: dict[str
     install_bedrock_exact_usage_adapter()
 
     with pytest.raises(BedrockExactUsageError, match="Bedrock usage.cacheDetails"):
-        AmazonConverseConfig()._transform_usage(_usage(**overrides))
+        AmazonConverseConfig().transform_usage(_usage(**overrides))
 
 
 def test_invalid_stream_service_tier_fails_closed_without_response_content() -> None:
@@ -168,19 +192,19 @@ def test_missing_cache_details_remains_absent_for_non_cache_write() -> None:
     usage = _usage(cacheWriteInputTokens=0)
     del usage["cacheDetails"]
 
-    transformed = AmazonConverseConfig()._transform_usage(usage)
+    transformed = AmazonConverseConfig().transform_usage(usage)
 
     assert not hasattr(transformed, "cache_details")
 
 
 def test_install_is_idempotent() -> None:
     install_bedrock_exact_usage_adapter()
-    first_transform = AmazonConverseConfig._transform_usage
+    first_transform = AmazonConverseConfig.transform_usage
     first_stream = AWSEventStreamDecoder.converse_chunk_parser
     first_builder = ChunkProcessor.calculate_usage
 
     install_bedrock_exact_usage_adapter()
 
-    assert AmazonConverseConfig._transform_usage is first_transform
+    assert AmazonConverseConfig.transform_usage is first_transform
     assert AWSEventStreamDecoder.converse_chunk_parser is first_stream
     assert ChunkProcessor.calculate_usage is first_builder

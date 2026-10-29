@@ -7882,6 +7882,7 @@ class LiteLLMService:
                 anthropic_thinking = AnthropicConfig._map_reasoning_effort(
                     reasoning_effort=reasoning_decision.effective_effort,
                     model=target_model,
+                    custom_llm_provider=target_spec.provider,
                 )
                 thinking_budget = anthropic_thinking.get("budget_tokens") if anthropic_thinking else None
             if thinking_budget is not None and max_tokens is not None and max_tokens <= thinking_budget:

@@ -255,7 +255,7 @@ async def test_adaptive_xhigh_rejected_on_4_6_generation(service, model):
     # LiteLLM rejects output_config effort="xhigh" for the 4.6 generation at
     # request-build time, so the specs must not declare it and the registry
     # mapping must fail loudly instead of letting the provider 400.
-    assert AnthropicConfig._validate_effort_for_model(model, "xhigh") is not None
+    assert AnthropicConfig._validate_effort_for_model(model, "xhigh", custom_llm_provider="anthropic") is not None
 
     with pytest.raises(ValueError, match="not supported by model"):
         await service.create_chat_completion(
@@ -272,7 +272,10 @@ async def test_adaptive_xhigh_rejected_on_4_6_generation(service, model):
 async def test_adaptive_none_effort_disables_thinking_and_keeps_temperature(service, model):
     # "none" maps to no Anthropic thinking config, so sampling params survive
     # on the 4.6 generation (which still accepts them without thinking).
-    assert AnthropicConfig._map_reasoning_effort(reasoning_effort="none", model=model) is None
+    assert (
+        AnthropicConfig._map_reasoning_effort(reasoning_effort="none", model=model, custom_llm_provider="anthropic")
+        is None
+    )
 
     params = await _complete_and_capture_params(
         service,
@@ -346,7 +349,9 @@ async def test_unsupported_effort_raises_value_error(service, model):
 @pytest.mark.parametrize(("effort", "budget"), [("xhigh", 8192), ("max", 16384)])
 async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
     model = "anthropic/claude-sonnet-4-5-20250929"
-    thinking = AnthropicConfig._map_reasoning_effort(reasoning_effort=effort, model=model)
+    thinking = AnthropicConfig._map_reasoning_effort(
+        reasoning_effort=effort, model=model, custom_llm_provider="anthropic"
+    )
     assert thinking == {"type": "enabled", "budget_tokens": budget}
 
     spec = get_model_spec(model)
@@ -504,6 +509,7 @@ def test_every_supported_effort_budget_fits_under_spec_max_tokens(model):
         thinking = AnthropicConfig._map_reasoning_effort(
             reasoning_effort=effort,
             model=model,
+            custom_llm_provider=spec.provider,
         )
         if effort == "none":
             assert thinking is None

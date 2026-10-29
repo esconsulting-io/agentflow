@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from functools import wraps
 from hashlib import sha256
 from importlib.metadata import version
@@ -13,8 +13,8 @@ from litellm.litellm_core_utils.streaming_chunk_builder_utils import ChunkProces
 from litellm.llms.bedrock.chat.converse_transformation import AmazonConverseConfig
 from litellm.llms.bedrock.chat.invoke_handler import AWSEventStreamDecoder
 
-_PINNED_LITELLM_VERSION = "1.88.6"
-_TRANSFORM_USAGE_PARAMETERS = ("self", "usage", "reasoning_content")
+_PINNED_LITELLM_VERSION = "1.103.10"
+_TRANSFORM_USAGE_PARAMETERS = ("self", "usage", "reasoning_content", "thinking_ran", "provider_reasoning_tokens")
 _CONVERSE_CHUNK_PARAMETERS = ("self", "chunk_data")
 _CALCULATE_USAGE_PARAMETERS = (
     "self",
@@ -23,10 +23,11 @@ _CALCULATE_USAGE_PARAMETERS = (
     "completion_output",
     "messages",
     "reasoning_tokens",
+    "count_prompt_tokens",
 )
-_TRANSFORM_USAGE_SOURCE_SHA256 = "a314b7bdc42a6848eb690a189af2ab13de51bb4f00a2c7f36023116a40e5abc7"
-_CONVERSE_CHUNK_SOURCE_SHA256 = "8fffa344cca5c7183aac10e28cdf8aa54649a8c5ddd283deb31dbd58fbbcb9ac"
-_CALCULATE_USAGE_SOURCE_SHA256 = "a16cf6c458a4781258868883d8374d166771818c2b527a05ac96846abfa1c6a4"
+_TRANSFORM_USAGE_SOURCE_SHA256 = "21f0289c27ef65fb6c4ebe8caf910e9cea55d8b7899a07f4287e3fa34a09079b"
+_CONVERSE_CHUNK_SOURCE_SHA256 = "3d32e34b21139a36cbb7af1d5fe08a6e35abfc965497f47a59b01ea9177ce21f"
+_CALCULATE_USAGE_SOURCE_SHA256 = "f97f0ad7d3d43043e879b607fb7e148ba662d507ea80652704c0c6497d292fd6"
 _ADAPTER_MARKER = "__agentflow_bedrock_exact_usage_adapter__"
 
 
@@ -47,10 +48,10 @@ def _assert_pinned_litellm_surface() -> None:
 
     surfaces = (
         (
-            AmazonConverseConfig._transform_usage,
+            AmazonConverseConfig.transform_usage,
             _TRANSFORM_USAGE_PARAMETERS,
             _TRANSFORM_USAGE_SOURCE_SHA256,
-            "AmazonConverseConfig._transform_usage",
+            "AmazonConverseConfig.transform_usage",
         ),
         (
             AWSEventStreamDecoder.converse_chunk_parser,
@@ -133,11 +134,11 @@ def _copy_bedrock_evidence(source: Any, target: Any) -> None:
 
 def install_bedrock_exact_usage_adapter() -> None:
     """Install the pinned, idempotent Bedrock Converse usage adapter."""
-    if getattr(AmazonConverseConfig._transform_usage, _ADAPTER_MARKER, False):
+    if getattr(AmazonConverseConfig.transform_usage, _ADAPTER_MARKER, False):
         return
 
     _assert_pinned_litellm_surface()
-    original_transform_usage = AmazonConverseConfig._transform_usage
+    original_transform_usage = AmazonConverseConfig.transform_usage
     original_converse_chunk_parser = AWSEventStreamDecoder.converse_chunk_parser
     original_calculate_usage = ChunkProcessor.calculate_usage
 
@@ -146,9 +147,17 @@ def install_bedrock_exact_usage_adapter() -> None:
         self: AmazonConverseConfig,
         usage: Any,
         reasoning_content: str | None = None,
+        thinking_ran: bool = False,
+        provider_reasoning_tokens: int | None = None,
     ) -> Any:
         details = _cache_details(usage)
-        transformed = original_transform_usage(self, usage, reasoning_content)
+        transformed = original_transform_usage(
+            self,
+            usage,
+            reasoning_content,
+            thinking_ran=thinking_ran,
+            provider_reasoning_tokens=provider_reasoning_tokens,
+        )
         if details is not None:
             setattr(transformed, "cache_details", details)  # noqa: B010
         return transformed
@@ -178,11 +187,12 @@ def install_bedrock_exact_usage_adapter() -> None:
     @wraps(original_calculate_usage)
     def calculate_usage(
         self: ChunkProcessor,
-        chunks: list[Any],
+        chunks: Sequence[Any],
         model: str,
         completion_output: str,
-        messages: list[Any] | None = None,
+        messages: Sequence[Any] | None = None,
         reasoning_tokens: int | None = None,
+        count_prompt_tokens: Callable[[], int] | None = None,
     ) -> Any:
         transformed = original_calculate_usage(
             self,
@@ -191,6 +201,7 @@ def install_bedrock_exact_usage_adapter() -> None:
             completion_output=completion_output,
             messages=messages,
             reasoning_tokens=reasoning_tokens,
+            count_prompt_tokens=count_prompt_tokens,
         )
         for chunk in reversed(chunks):
             usage = _usage_from_chunk(chunk)
@@ -204,6 +215,6 @@ def install_bedrock_exact_usage_adapter() -> None:
     setattr(transform_usage, _ADAPTER_MARKER, True)
     setattr(converse_chunk_parser, _ADAPTER_MARKER, True)
     setattr(calculate_usage, _ADAPTER_MARKER, True)
-    AmazonConverseConfig._transform_usage = transform_usage
+    AmazonConverseConfig.transform_usage = transform_usage
     AWSEventStreamDecoder.converse_chunk_parser = converse_chunk_parser
     ChunkProcessor.calculate_usage = calculate_usage
