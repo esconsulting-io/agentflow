@@ -2,6 +2,9 @@
 Unit tests for artifact XML parsing.
 """
 
+import json
+from xml.sax.saxutils import escape
+
 import pytest
 
 from framework.streaming.artifact_parsers import parse_artifact_xml
@@ -43,14 +46,85 @@ def test_parse_slack_history_json_with_angle_brackets_in_message_text() -> None:
 def test_parse_xml_field_based_artifact_remains_supported() -> None:
     """Field-based XML artifacts should still parse through the XML path."""
     xml_content = (
-        "<draft_email><to>alex@example.com</to><subject>Test subject</subject><body>Hello world</body></draft_email>"
+        "<draft_email><to>alex@example.com</to><subject>Test &amp; subject</subject>"
+        "<body>Hello world</body></draft_email>"
     )
 
     parsed = parse_artifact_xml("draft_email", xml_content)
 
     assert parsed["to"] == "alex@example.com"
-    assert parsed["subject"] == "Test subject"
+    assert parsed["subject"] == "Test & subject"
     assert parsed["body"] == "Hello world"
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize(
+    "wire_body,body",
+    [
+        (
+            "Hello &lt;review&gt; &amp; &quot;quoted&quot; &apos;ok&apos; &#38; &#x1F680;",
+            "Hello <review> & \"quoted\" 'ok' & 🚀",
+        ),
+        ("Literal &amp;lt;review&amp;gt; &amp;#38; &#38;lt;", "Literal &lt;review&gt; &#38; &lt;"),
+        ('Hello <review> & "quoted"', 'Hello <review> & "quoted"'),
+        ('<p title="R&amp;D">A &lt;b&gt; &amp; B</p>', '<p title="R&amp;D">A &lt;b&gt; &amp; B</p>'),
+        ("<![CDATA[<p>A &amp; B </body></p>]]>", "<p>A &amp; B </body></p>"),
+        ("Plan &amp; <![CDATA[<review> &amp; literal]]> &#x1F680;", "Plan & <review> &amp; literal 🚀"),
+    ],
+    ids=["xml-references", "one-layer-only", "plain-text", "raw-html", "cdata-end-tag", "mixed-cdata"],
+)
+def test_email_xml_fields_decode_transport_text_without_rewriting_literal_content(
+    partial: bool, wire_body: str, body: str
+) -> None:
+    parsed = parse_artifact_xml(
+        "draft_email",
+        "<draft_email><subject>Numbers 42 & 7</subject><body>" + wire_body + "</body></draft_email>",
+        partial=partial,
+    )
+
+    assert parsed == {"subject": "Numbers 42 & 7", "body": body}
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_xml_text_fields_never_expand_declared_entities_or_invalid_character_references(partial: bool) -> None:
+    body = "&internal; &external; &nbsp; &#0; &#xD800; &#1114112; &#" + "9" * 5000 + ";"
+    parsed = parse_artifact_xml(
+        "draft_email",
+        '<!DOCTYPE draft_email [<!ENTITY internal "expanded">'
+        '<!ENTITY external SYSTEM "file:///must-not-read">]>'
+        "<draft_email><subject>Unchanged</subject><body>" + body + "</body></draft_email>",
+        partial=partial,
+    )
+
+    assert parsed == {"subject": "Unchanged", "body": body}
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_email_json_values_bypass_xml_reference_decoding(partial: bool) -> None:
+    payload = {"subject": "Literal &amp; text", "body": '<p title="R&amp;D">&lt;review&gt;</p>'}
+    parsed = parse_artifact_xml(
+        "draft_email", "<draft_email>" + json.dumps(payload) + "</draft_email>", partial=partial
+    )
+
+    assert parsed == payload
+
+
+@pytest.mark.parametrize("transport", ["raw", "escaped", "cdata"])
+@pytest.mark.parametrize("script", [False, True])
+def test_xml_html_transport_preserves_validation_boundary(transport: str, script: bool) -> None:
+    from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+
+    html = '<section title="R&amp;D">A &lt;B&gt;' + ("<script>bad()</script>" if script else "") + "</section>"
+    wire = escape(html) if transport == "escaped" else f"<![CDATA[{html}]]>" if transport == "cdata" else html
+
+    parsed = parse_artifact_xml("html_canvas", "<html_canvas><html>" + wire + "</html></html_canvas>")
+
+    assert parsed == {"html": html}
+    if script:
+        with pytest.raises(HtmlValidationError, match="Unsupported HTML tag <script>"):
+            validate_html_canvas_document(parsed["html"])
+    else:
+        assert validate_html_canvas_document(parsed["html"]).html_bytes == len(html.encode())
 
 
 def test_parse_declared_content_attributes_preserves_only_the_artifact_contract(monkeypatch) -> None:

@@ -463,8 +463,39 @@ def _parse_json_payload(raw_payload: str, *, partial: bool = False) -> dict[str,
     return {"value": parsed_payload}
 
 
-_XML_FIELD_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)(?:\s[^>]*)?>([\s\S]*?)</\1>")
+_XML_FIELD_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)(?:\s[^>]*)?>")
+_XML_CDATA_RE = re.compile(r"<!\[CDATA\[([\s\S]*?)\]\]>")
+_XML_CHARACTER_REFERENCE_RE = re.compile(r"&(?:(amp|lt|gt|apos|quot)|#(x[0-9A-Fa-f]+|[0-9]+));")
+_XML_NAMED_CHARACTERS = {"amp": "&", "lt": "<", "gt": ">", "apos": "'", "quot": '"'}
 _INLINE_MARKUP_TAGS = frozenset({"cite", "mention", "badge"})
+
+
+def _decode_xml_text_field(raw: str) -> str:
+    """Decode one XML text layer; keep raw HTML and CDATA contents literal."""
+    parts = _XML_CDATA_RE.split(raw)
+    if any("<" in part for part in parts[::2]):
+        # Embedded markup owns its own entity encoding and attribute quoting.
+        return raw
+
+    def decode_reference(match: re.Match[str]) -> str:
+        name, number = match.groups()
+        if name is not None:
+            return _XML_NAMED_CHARACTERS[name]
+        digits = number[1:] if number.startswith("x") else number
+        digits = digits.lstrip("0") or "0"
+        if len(digits) > 7:
+            return match.group(0)
+        codepoint = int(digits, 16 if number.startswith("x") else 10)
+        if codepoint in (9, 10, 13) or 0x20 <= codepoint <= 0xD7FF or 0xE000 <= codepoint <= 0xFFFD:
+            return chr(codepoint)
+        if 0x10000 <= codepoint <= 0x10FFFF:
+            return chr(codepoint)
+        return match.group(0)
+
+    return "".join(
+        part if index % 2 else _XML_CHARACTER_REFERENCE_RE.sub(decode_reference, part)
+        for index, part in enumerate(parts)
+    )
 
 
 def _looks_like_email_body(text: str) -> bool:
@@ -479,7 +510,7 @@ def _looks_like_email_body(text: str) -> bool:
 
 
 def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
-    """Extract <key>value</key> pairs preserving raw text values.
+    """Extract <key>value</key> pairs as strings, decoding one XML text layer.
 
     Unlike xmltodict, this does not recursively parse inner XML — values
     are kept as plain strings so numeric-looking fields (e.g. thread_ts)
@@ -489,15 +520,23 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
     Duplicate keys are last-wins, except ``body`` keeps a sendable email
     over a later notes stub.
     """
-    matches = list(_XML_FIELD_RE.finditer(inner_content))
-    if not matches:
-        return None
     fields: dict[str, Any] = {}
-    for m in matches:
+    position = 0
+    while m := _XML_FIELD_RE.search(inner_content, position):
         key = m.group(1)
+        closing_tag = f"</{key}>"
+        # Skip whole CDATA blocks so literal closing tags cannot truncate a field.
+        boundary_pattern = re.compile(r"<!\[CDATA\[[\s\S]*?\]\]>|" + re.escape(closing_tag))
+        for boundary in boundary_pattern.finditer(inner_content, m.end()):
+            if boundary.group(0) == closing_tag:
+                break
+        else:
+            position = m.end()
+            continue
+        position = boundary.end()
         if key in _INLINE_MARKUP_TAGS:
             continue
-        raw = m.group(2).strip()
+        raw = _decode_xml_text_field(inner_content[m.end() : boundary.start()].strip())
         if not raw:
             continue
         existing = fields.get(key)
