@@ -410,9 +410,8 @@ async def test_kb_text_and_slide_reads_share_signed_scope_denial(monkeypatch):
 async def test_cached_archive_rejects_duplicate_members(authorized_deck, member):
     key = slide_deck.asset_key(authorized_deck.key, "a" * 64)
     payload = io.BytesIO(authorized_deck.store.objects[key])
-    with zipfile.ZipFile(payload, "a") as package:
-        with pytest.warns(UserWarning, match="Duplicate name"):
-            package.writestr(member, package.read(member))
+    with zipfile.ZipFile(payload, "a") as package, pytest.warns(UserWarning, match="Duplicate name"):
+        package.writestr(member, package.read(member))
     authorized_deck.store.objects[key] = payload.getvalue()
 
     with pytest.raises(ValueError, match="archive has invalid members"):
